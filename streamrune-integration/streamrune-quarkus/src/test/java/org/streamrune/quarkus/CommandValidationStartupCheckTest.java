@@ -2,9 +2,11 @@ package org.streamrune.quarkus;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -41,6 +43,7 @@ class CommandValidationStartupCheckTest {
     Instance<T> instance = mock(Instance.class);
     Instance.Handle<T> handle = mock(Instance.Handle.class);
     when(handle.get()).thenReturn(value);
+    when(instance.get()).thenReturn(value);
     when(instance.isUnsatisfied()).thenReturn(false);
     when(instance.isResolvable()).thenReturn(true);
     when(instance.getHandle()).thenReturn(handle);
@@ -135,16 +138,93 @@ class CommandValidationStartupCheckTest {
         text(events.getFirst()).contains(OpenCommands.class.getName()), text(events.getFirst()));
   }
 
+  /** A validator that knows the constraints of {@code known} only, as an index-built one does. */
+  private static jakarta.validation.Validator knowing(Class<?>... known) {
+    jakarta.validation.Validator validator = mock(jakarta.validation.Validator.class);
+    when(validator.getConstraintsForClass(any()))
+        .thenAnswer(
+            invocation -> {
+              jakarta.validation.metadata.BeanDescriptor descriptor =
+                  mock(jakarta.validation.metadata.BeanDescriptor.class);
+              when(descriptor.isBeanConstrained())
+                  .thenReturn(List.of(known).contains(invocation.getArgument(0)));
+              return descriptor;
+            });
+    return validator;
+  }
+
   @Test
-  void aValidatorBeanLeavesNothingToCheck() {
+  void aValidatorThatKnowsTheConstraintsStartsTheApplication() {
     var check =
         check(
             Map.of(),
-            producing(mock(jakarta.validation.Validator.class)),
-            producing(null),
+            producing(knowing(ConstrainedCommand.class)),
+            producing(new BeanValidationInterceptor(knowing(ConstrainedCommand.class))),
+            PlainCommand.class,
             ConstrainedCommand.class);
 
     assertDoesNotThrow(() -> check.validate(new StartupEvent()));
+  }
+
+  @Test
+  void aValidatorThatDoesNotKnowAConstrainedCommandRefusesTheStart() {
+    var check =
+        check(
+            Map.of(),
+            producing(knowing()),
+            producing(new BeanValidationInterceptor(knowing())),
+            PlainCommand.class,
+            ConstrainedCommand.class);
+
+    var refused =
+        assertThrows(IllegalStateException.class, () -> check.validate(new StartupEvent()));
+
+    String message = refused.getMessage();
+    assertTrue(message.contains(ConstrainedCommand.class.getName()), message);
+    assertFalse(message.contains(PlainCommand.class.getName()), message);
+    assertTrue(message.contains("quarkus.index-dependency.<name>.group-id"), message);
+    assertTrue(message.contains("each supertype that declares their constraints"), message);
+    assertTrue(message.contains("META-INF/beans.xml"), message);
+    assertTrue(message.contains("streamrune.validation-enabled=false"), message);
+  }
+
+  /** The interceptor's own validator is asked, not the {@code Validator} bean beside it. */
+  @Test
+  void theValidatorTheInterceptorHoldsIsAsked() {
+    var refused =
+        check(
+            Map.of(),
+            producing(knowing(ConstrainedCommand.class)),
+            producing(new BeanValidationInterceptor(knowing())),
+            ConstrainedCommand.class);
+    var started =
+        check(
+            Map.of(),
+            producing(knowing()),
+            producing(new BeanValidationInterceptor(knowing(ConstrainedCommand.class))),
+            ConstrainedCommand.class);
+
+    assertThrows(IllegalStateException.class, () -> refused.validate(new StartupEvent()));
+    assertDoesNotThrow(() -> started.validate(new StartupEvent()));
+  }
+
+  /** An interceptor without a validator, or no single interceptor, has nothing to cross-check. */
+  @Test
+  void anInterceptorWithoutAValidatorOrAnAmbiguousOneIsNotCrossChecked() {
+    var withoutValidator =
+        check(
+            Map.of(),
+            producing(knowing()),
+            producing(new BeanValidationInterceptor(null)),
+            ConstrainedCommand.class);
+    Instance<BeanValidationInterceptor> ambiguousInterceptors =
+        producing(new BeanValidationInterceptor(knowing()));
+    when(ambiguousInterceptors.isResolvable()).thenReturn(false);
+    var ambiguousInterceptor =
+        check(Map.of(), producing(knowing()), ambiguousInterceptors, ConstrainedCommand.class);
+
+    assertDoesNotThrow(() -> withoutValidator.validate(new StartupEvent()));
+    assertDoesNotThrow(() -> ambiguousInterceptor.validate(new StartupEvent()));
   }
 
   @Test

@@ -1,7 +1,10 @@
 package org.streamrune.micronaut;
 
+import io.micronaut.core.annotation.AnnotationMetadata;
 import io.micronaut.core.beans.BeanIntrospector;
+import io.micronaut.core.beans.BeanProperty;
 import io.micronaut.core.beans.exceptions.IntrospectionException;
+import io.micronaut.core.type.Argument;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.Validator;
 import jakarta.validation.executable.ExecutableValidator;
@@ -33,6 +36,14 @@ import org.streamrune.runtime.CommandConstraints;
 final class IntrospectionSafeValidator implements Validator {
 
   private static final Logger logger = LoggerFactory.getLogger(IntrospectionSafeValidator.class);
+
+  /** The marker {@code micronaut-validation-processor} writes on an element to validate. */
+  private static final String VALIDATED_ELEMENT =
+      "io.micronaut.validation.annotation.ValidatedElement";
+
+  private static final String CONSTRAINT = "jakarta.validation.Constraint";
+
+  private static final String VALID = "jakarta.validation.Valid";
 
   private final Validator delegate;
   private final boolean requiresIntrospection;
@@ -115,6 +126,108 @@ final class IntrospectionSafeValidator implements Validator {
         .filter(type -> !type.isInterface() && !Modifier.isAbstract(type.getModifiers()))
         .filter(type -> BeanIntrospector.SHARED.findIntrospection(type).isEmpty())
         .toList();
+  }
+
+  /**
+   * Returns the introspected command types among {@code registeredCommandTypes}, and the permitted
+   * subclasses of the sealed ones, with a constraint Micronaut's validator will not reach without
+   * {@code micronaut-validation-processor}:
+   *
+   * <ul>
+   *   <li>a constraint or a cascade on a type argument ({@code List<@NotBlank String>}, {@code
+   *       List<@Valid Line>}): the validator descends into a property's type arguments only when
+   *       the property carries the {@code ValidatedElement} marker the processor writes;
+   *   <li>a constrained property whose introspection holds none of its constraints, such as one
+   *       inherited from an interface's getter, which only the processor copies into the
+   *       introspection.
+   * </ul>
+   *
+   * <p>None when the delegate reads classes by reflection.
+   *
+   * @param registeredCommandTypes the command types registered with a command bus
+   * @return those types, in registration order
+   */
+  List<Class<?>> typesNeedingTheValidationProcessor(Collection<Class<?>> registeredCommandTypes) {
+    if (!requiresIntrospection) {
+      return List.of();
+    }
+    return introspectedConstrainedTypes(registeredCommandTypes).stream()
+        .filter(
+            type -> {
+              Set<String> constrained = CommandConstraints.constrainedPropertyNames(type);
+              return BeanIntrospector.SHARED.getIntrospection(type).getBeanProperties().stream()
+                  .anyMatch(
+                      property ->
+                          unmarkedConstrainedContainer(property.asArgument())
+                              || (constrained.contains(property.getName())
+                                  && !constrainedWithin(property.asArgument())));
+            })
+        .toList();
+  }
+
+  /**
+   * Returns the introspected command types among {@code registeredCommandTypes}, and the permitted
+   * subclasses of the sealed ones, that declare a constraint on a field or getter their
+   * introspection exposes as no readable property, such as a field without a getter: Micronaut's
+   * validator checks the properties of the introspection only. None when the delegate reads classes
+   * by reflection.
+   *
+   * @param registeredCommandTypes the command types registered with a command bus
+   * @return those types, in registration order
+   */
+  List<Class<?>> typesWithUnexposedConstraints(Collection<Class<?>> registeredCommandTypes) {
+    if (!requiresIntrospection) {
+      return List.of();
+    }
+    return introspectedConstrainedTypes(registeredCommandTypes).stream()
+        .filter(
+            type -> {
+              Set<String> readable =
+                  BeanIntrospector.SHARED.getIntrospection(type).getBeanProperties().stream()
+                      .filter(property -> !property.isWriteOnly())
+                      .map(BeanProperty::getName)
+                      .collect(java.util.stream.Collectors.toSet());
+              return !readable.containsAll(CommandConstraints.constrainedPropertyNames(type));
+            })
+        .toList();
+  }
+
+  private static List<Class<?>> introspectedConstrainedTypes(
+      Collection<Class<?>> registeredCommandTypes) {
+    return CommandConstraints.constrainedCommandTypes(registeredCommandTypes).stream()
+        .filter(type -> !type.isInterface() && !Modifier.isAbstract(type.getModifiers()))
+        .filter(type -> BeanIntrospector.SHARED.findIntrospection(type).isPresent())
+        .toList();
+  }
+
+  /**
+   * Whether {@code argument}, or one of its type arguments, has a type argument that holds a
+   * constraint or a cascade, itself or further down, while it lacks the {@code ValidatedElement}
+   * marker the validator descends by.
+   */
+  private static boolean unmarkedConstrainedContainer(Argument<?> argument) {
+    boolean marked = argument.getAnnotationMetadata().hasAnnotation(VALIDATED_ELEMENT);
+    for (Argument<?> typeArgument : argument.getTypeParameters()) {
+      if ((!marked && constrainedWithin(typeArgument))
+          || unmarkedConstrainedContainer(typeArgument)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Whether {@code argument} or one of its type arguments, recursively, holds a constraint. */
+  private static boolean constrainedWithin(Argument<?> argument) {
+    AnnotationMetadata metadata = argument.getAnnotationMetadata();
+    if (metadata.hasStereotype(CONSTRAINT) || metadata.hasStereotype(VALID)) {
+      return true;
+    }
+    for (Argument<?> typeArgument : argument.getTypeParameters()) {
+      if (constrainedWithin(typeArgument)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private boolean skipNonIntrospected(Class<?> type) {

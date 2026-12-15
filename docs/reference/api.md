@@ -148,8 +148,11 @@ slot until it actually finishes.
 A decorator of the bus (metrics, tracing, rate limiting) extends `ForwardingCommandBus` and
 overrides what it changes. The base class forwards every `CommandBus` method to the wrapped bus on
 the calling thread, the wiring probes `supportsIdempotentExecution()` and
-`sagaFenceStorageIdentity()` and methods added in later releases included, so the saga runners and
-the dead-letter retry runner accept the decorator wherever they accept the wrapped bus.
+`sagaFenceStorageIdentity()` and methods added in later releases included, so the saga runners
+accept the decorator wherever they accept the wrapped bus. The dead-letter retry runner replays
+keyed through it as well and takes, besides, the registry the wrapped bus names commands with:
+`commandTypeRegistry(bus.commandTypes())` (see
+[Retry and resilience](../guide/advanced/retry-and-resilience.md#the-automatic-retry-runner)).
 
 ---
 

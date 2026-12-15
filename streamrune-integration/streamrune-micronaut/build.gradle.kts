@@ -130,7 +130,32 @@ tasks.named<Test>("test") {
     }
 }
 
-tasks.named("check") { dependsOn(openTelemetryAbsentTest, sqliteCryptoAbsentTest) }
+// Commands compiled as the frameworks guide's Micronaut build compiles them, with
+// micronaut-validation-processor: their introspections carry the marker Micronaut's validator
+// descends into type arguments by, so the command validation startup check lets them start and the
+// validator rejects what breaks a type-argument constraint. This module's own tests are compiled
+// without the processor, the build the check refuses.
+val validationProcessorTestSourceSet = project.the<SourceSetContainer>().create("validationProcessorTest") {
+    compileClasspath += testSourceSet.output + testSourceSet.compileClasspath
+    runtimeClasspath += testSourceSet.output + testSourceSet.runtimeClasspath
+}
+
+dependencies {
+    "validationProcessorTestAnnotationProcessor"(libs.micronaut.inject.java)
+    "validationProcessorTestAnnotationProcessor"(libs.micronaut.validation.processor)
+}
+
+val validationProcessorTest =
+    tasks.register<Test>("validationProcessorTest") {
+        group = "verification"
+        description = "Checks commands compiled with micronaut-validation-processor."
+        testClassesDirs = validationProcessorTestSourceSet.output.classesDirs
+        classpath = validationProcessorTestSourceSet.runtimeClasspath
+    }
+
+tasks.named("check") {
+    dependsOn(openTelemetryAbsentTest, sqliteCryptoAbsentTest, validationProcessorTest)
+}
 
 // ConfigurationDocLintTest reads the guides, this module's README, the pages listed in
 // gradle/doc-lint-pages.txt (declared by the root build) and the main sources of this module and of

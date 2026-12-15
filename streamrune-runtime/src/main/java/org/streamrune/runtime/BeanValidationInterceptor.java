@@ -46,6 +46,11 @@ public class BeanValidationInterceptor implements CommandInterceptor {
     this.validator = validator;
   }
 
+  /** The validator this interceptor validates with, or {@code null} for a no-op. */
+  Validator validator() {
+    return validator;
+  }
+
   @Override
   public boolean before(CommandContext ctx) {
     if (validator == null) {

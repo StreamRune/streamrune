@@ -123,6 +123,76 @@ class IntrospectionSafeValidatorTest {
     var validator = new IntrospectionSafeValidator(mock(Validator.class));
 
     assertEquals(List.of(), validator.uncheckedConstrainedTypes(List.of(ConstrainedCommand.class)));
+    assertEquals(
+        List.of(), validator.typesNeedingTheValidationProcessor(List.of(IntrospectedSkus.class)));
+    assertEquals(List.of(), validator.typesWithUnexposedConstraints(List.of(FieldOnly.class)));
+  }
+
+  @io.micronaut.core.annotation.Introspected
+  record IntrospectedSkus(List<@jakarta.validation.constraints.NotBlank String> skus) {}
+
+  @io.micronaut.core.annotation.Introspected
+  record IntrospectedNestedSkus(
+      java.util.Map<String, List<@jakarta.validation.constraints.NotBlank String>> skus) {}
+
+  record Line(@jakarta.validation.constraints.NotBlank String sku) {}
+
+  @io.micronaut.core.annotation.Introspected
+  record IntrospectedCascade(List<@jakarta.validation.Valid Line> lines) {}
+
+  @io.micronaut.core.annotation.Introspected
+  record IntrospectedPlainList(
+      List<String> skus, @jakarta.validation.constraints.NotNull String id) {}
+
+  @io.micronaut.core.annotation.Introspected
+  static final class FieldOnly {
+    @jakarta.validation.constraints.NotBlank private String name = "x";
+
+    String name() {
+      return name;
+    }
+  }
+
+  @io.micronaut.core.annotation.Introspected
+  static final class FieldWithGetter {
+    @jakarta.validation.constraints.NotBlank private String name = "x";
+
+    public String getName() {
+      return name;
+    }
+  }
+
+  @Test
+  void anIntrospectionWithoutTheProcessorsMarkerNeedsTheProcessorForTypeArguments() {
+    var validator =
+        new IntrospectionSafeValidator(mock(io.micronaut.validation.validator.Validator.class));
+
+    assertEquals(
+        List.of(IntrospectedSkus.class, IntrospectedNestedSkus.class, IntrospectedCascade.class),
+        validator.typesNeedingTheValidationProcessor(
+            List.of(
+                IntrospectedSkus.class,
+                IntrospectedNestedSkus.class,
+                IntrospectedCascade.class,
+                IntrospectedPlainList.class,
+                IntrospectedConstrainedCommand.class,
+                ConstrainedCommand.class,
+                PlainCommand.class)));
+  }
+
+  @Test
+  void aConstrainedFieldWithoutAReadablePropertyIsUnexposed() {
+    var validator =
+        new IntrospectionSafeValidator(mock(io.micronaut.validation.validator.Validator.class));
+
+    assertEquals(
+        List.of(FieldOnly.class),
+        validator.typesWithUnexposedConstraints(
+            List.of(
+                FieldOnly.class,
+                FieldWithGetter.class,
+                IntrospectedConstrainedCommand.class,
+                ConstrainedCommand.class)));
   }
 
   @Test

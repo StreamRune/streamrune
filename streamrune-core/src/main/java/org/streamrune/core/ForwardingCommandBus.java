@@ -34,11 +34,14 @@ import org.streamrune.core.types.IdempotencyKey;
  * }</pre>
  *
  * <p>{@link #supportsIdempotentExecution()} and {@link #sagaFenceStorageIdentity()} report what the
- * wrapped bus reports, so {@code SagaRunner}, {@code SagaTimeoutRunner} and the dead-letter retry
- * runner accept the decorator wherever they accept the wrapped bus (see the decorator section of
- * {@link CommandBus}). A method added to {@link CommandBus} in a later release is forwarded here as
- * well, so a decorator that extends this class keeps reporting the wrapped bus's answer after an
- * upgrade instead of the interface's default.
+ * wrapped bus reports, so {@code SagaRunner} and {@code SagaTimeoutRunner} accept the decorator
+ * wherever they accept the wrapped bus (see the decorator section of {@link CommandBus}). The
+ * dead-letter retry runner replays keyed through the decorator as well, and needs the registry the
+ * wrapped bus names commands with besides: {@code commandTypeRegistry(bus.commandTypes())}, since
+ * it reads the registry only of a {@code VirtualThreadCommandBus} or a {@code StreamRune} facade. A
+ * method added to {@link CommandBus} in a later release is forwarded here as well, so a decorator
+ * that extends this class keeps reporting the wrapped bus's answer after an upgrade instead of the
+ * interface's default.
  */
 public abstract class ForwardingCommandBus implements CommandBus {
 

@@ -27,8 +27,16 @@ import org.streamrune.runtime.VirtualThreadCommandBus;
  * <p>The provider is missing when no {@code Validator} bean exists and the default provider does
  * not bootstrap, which is when {@link StreamRuneProducers#beanValidationInterceptor} produces no
  * interceptor. A {@code BeanValidationInterceptor} bean of the application takes the producer's
- * place, so this check then has nothing to do. The command types are those registered with every
- * {@link VirtualThreadCommandBus} bean, read through {@link CommandConstraints}.
+ * place, and the check then reads that interceptor's validator, as below. The command types are
+ * those registered with every {@link VirtualThreadCommandBus} bean, read through {@link
+ * CommandConstraints}.
+ *
+ * <p>With a command validation interceptor, the producer's or the application's, the check refuses
+ * the start when a registered command declares constraints the validator that interceptor holds
+ * does not know of ({@link CommandConstraints#constrainedTypesUnknownTo}). {@code
+ * quarkus-hibernate-validator} builds its validator over the classes of Quarkus' index, so a
+ * command compiled in a module Quarkus does not index would pass every dispatch unchecked; the
+ * refusal names the commands and how to index their module.
  *
  * @hidden
  */
@@ -49,7 +57,8 @@ public class CommandValidationStartupCheck {
   /**
    * @param commandBuses every command bus of the application, whatever its qualifiers
    * @param properties the StreamRune configuration
-   * @param validators the application's {@code Validator} bean, if any
+   * @param validators the application's {@code Validator} bean, if any: the one the producer's
+   *     interceptor validates with
    * @param interceptors the command validation interceptor: the producer's, or the application's
    */
   @jakarta.inject.Inject
@@ -81,7 +90,8 @@ public class CommandValidationStartupCheck {
    * cross-classloader reason given on {@link StreamRuneConfigValidator#validate}.
    *
    * @param event the Quarkus startup event
-   * @throws IllegalStateException when a registered command declares constraints nothing checks
+   * @throws IllegalStateException when a registered command declares constraints nothing checks or
+   *     the interceptor's validator does not know of
    */
   public void validate(
       @Observes @Priority(Interceptor.Priority.LIBRARY_BEFORE) StartupEvent event) {
@@ -89,11 +99,30 @@ public class CommandValidationStartupCheck {
     for (VirtualThreadCommandBus bus : commandBuses) {
       registered.addAll(bus.registeredCommandTypes());
     }
-    if (!properties.validationEnabled() || !validators.isUnsatisfied()) {
+    if (!properties.validationEnabled()) {
+      return;
+    }
+    if (interceptors.isResolvable()) {
+      Instance.Handle<BeanValidationInterceptor> handle = interceptors.getHandle();
+      try {
+        BeanValidationInterceptor interceptor = handle.get();
+        if (interceptor != null) {
+          List<Class<?>> unknown =
+              CommandConstraints.constrainedTypesUnknownTo(interceptor, registered);
+          if (!unknown.isEmpty()) {
+            throw new IllegalStateException(unknownConstraintsRefusal(unknown));
+          }
+          return;
+        }
+      } finally {
+        handle.destroy();
+      }
+    }
+    if (!validators.isUnsatisfied()) {
       return;
     }
     String cause = bootstrapFailure();
-    if (cause == null || applicationInterceptor()) {
+    if (cause == null) {
       return;
     }
     List<Class<?>> constrained = CommandConstraints.constrainedCommandTypes(registered);
@@ -109,25 +138,28 @@ public class CommandValidationStartupCheck {
     logger.info(CommandConstraints.NOTHING_TO_VALIDATE);
   }
 
+  static String unknownConstraintsRefusal(List<Class<?>> unknown) {
+    return "StreamRune: "
+        + CommandConstraints.declare(unknown.size())
+        + " Jakarta constraints that the command validation interceptor's Validator does not know"
+        + " of: "
+        + CommandConstraints.names(unknown.stream().map(Class::getName).toList())
+        + ". Command validation is enabled (streamrune.validation-enabled), and that Validator"
+        + " would pass these commands unchecked. quarkus-hibernate-validator knows the constraints"
+        + " of the classes in Quarkus' index only: index the module that compiles these commands,"
+        + " and that of each supertype that declares their constraints"
+        + " (quarkus.index-dependency.<name>.group-id and quarkus.index-dependency.<name>.artifact-id"
+        + " in application.properties, or a Jandex index or META-INF/beans.xml in each module), or"
+        + " set streamrune.validation-enabled=false to run these commands without their constraints"
+        + " checked.";
+  }
+
   /** The default provider's bootstrap failure, or {@code null} when it bootstraps. */
   private static String bootstrapFailure() {
     try (var factory = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
       return null;
     } catch (jakarta.validation.ValidationException e) {
       return e.getMessage();
-    }
-  }
-
-  /** Whether a {@code BeanValidationInterceptor} of the application replaces the producer's. */
-  private boolean applicationInterceptor() {
-    if (!interceptors.isResolvable()) {
-      return false;
-    }
-    Instance.Handle<BeanValidationInterceptor> handle = interceptors.getHandle();
-    try {
-      return handle.get() != null;
-    } finally {
-      handle.destroy();
     }
   }
 }

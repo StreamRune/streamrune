@@ -26,6 +26,9 @@ dependencies {
     testImplementation(project(":streamrune-integration:streamrune-integration-tck"))
     // The readiness check is a bean only with the MicroProfile Health extension.
     testImplementation(libs.quarkus.smallrye.health)
+    // The Validator bean the command validation startup check holds the registered commands'
+    // constraints against (QuarkusCommandIndexTest).
+    testImplementation(libs.quarkus.hibernate.validator)
     testImplementation(libs.quarkus.agroal)
     testImplementation(libs.quarkus.jdbc.postgresql)
     testImplementation(libs.quarkus.junit5)
