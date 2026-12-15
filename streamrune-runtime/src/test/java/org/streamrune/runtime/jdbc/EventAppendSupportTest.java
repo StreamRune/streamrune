@@ -1349,10 +1349,6 @@ class EventAppendSupportTest {
   }
 
   /**
-   * A mapper that records what it serializes, {@code metadata} for event metadata and {@code
-   * payload} for anything else, and fails on the values {@code failOn} accepts.
-   */
-  /**
    * The test mapper, recording each event payload ({@code "payload"}), metadata ({@code
    * "metadata"}) and state it serializes, and failing for the values {@code failOn} names.
    */
