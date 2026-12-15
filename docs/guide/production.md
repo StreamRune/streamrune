@@ -422,7 +422,7 @@ single source of truth — the table below tracks it):
 | `streamrune.subscriptions.delivery.latency` | Timer | Subscription delivery latency |
 | `streamrune.subscriptions.lag` | Gauge | Events between the global head and the last committed offset |
 | `streamrune.subscriptions.listener.reconnects` | Counter | LISTEN/NOTIFY listener reconnect attempts — a **rising** count signals a *flapping* push path. A LISTEN connection whose server vanished without closing it is detected by the listener's liveness probe and counts here too. It cannot tell you the push path is **dead**: a listener that failed at startup never increments it and one that exhausted a finite reconnect cap stops incrementing it, so both read exactly what a perfectly healthy listener reads. For a dead push path use the subscription health signal below, not this counter |
-| `streamrune.tracing.failures` | Counter | Failures of the tracing that StreamRune caught, tagged `operation` (`enabled`, `start`, `startChild`, `propagating`, `setAttribute`, `recordSuccess`, `recordError`, `link`, `close`): a sampler or a span processor of the OpenTelemetry SDK, or a `StreamRuneTracing` of your own, threw, and the traced work went on without the span. A correct tracing never throws — **alert on any nonzero value**: spans are being lost. The first failure also logs a `WARN` (logger `org.streamrune.runtime.GuardedTracing`), later ones at most once per five minutes; when counting the failure throws too, the exception of that `WARN` carries the metrics failure as suppressed. Counted in the `StreamRuneMetrics` of the component whose tracing failed: the metrics bean under an integration, the `metrics(...)` of the builder in hand-built wiring. A component built without metrics (a locker made with `traced(tracing)` alone, a builder with no `metrics(...)`) logs the failure and counts nothing |
+| `streamrune.tracing.failures` | Counter | Failures of the tracing that StreamRune caught, tagged `operation` (`enabled`, `start`, `startChild`, `propagating`, `setAttribute`, `recordSuccess`, `recordError`, `link`, `close`): a sampler or a span processor of the OpenTelemetry SDK, or a `StreamRuneTracing` of your own, threw, and the traced work went on without the span. OpenTelemetry SDK 1.69 or newer catches a span processor's failure itself, unless it is a `LinkageError` or a `VirtualMachineError`, and logs it under its own logger, so such a failure never reaches this counter. A correct tracing never throws — **alert on any nonzero value**: spans are being lost. The first failure also logs a `WARN` (logger `org.streamrune.runtime.GuardedTracing`), later ones at most once per five minutes; when counting the failure throws too, the exception of that `WARN` carries the metrics failure as suppressed. Counted in the `StreamRuneMetrics` of the component whose tracing failed: the metrics bean under an integration, the `metrics(...)` of the builder in hand-built wiring. A component built without metrics (a locker made with `traced(tracing)` alone, a builder with no `metrics(...)`) logs the failure and counts nothing |
 | `streamrune.snapshots.created` | Counter | Snapshots created |
 | `streamrune.snapshots.refused` | Counter | Snapshot saves refused because a GDPR forget purged the stream's snapshot after the command loaded it; nothing was written and the next command snapshots again. Nonzero means forgets raced commands on the same aggregates |
 | `streamrune.snapshots.loaded` | Counter | Snapshots loaded during aggregate reconstruction |
@@ -598,7 +598,9 @@ this table cannot drift from what is actually exported. All StreamRune span attr
   id of `spanContext` is the command span's own; its trace id follows the OpenTelemetry context of
   the request, so a `traceparent` header that the server's instrumentation accepts chooses it. No
   StreamRune header, baggage entry or request-context value is ever copied into it. A span the
-  sampler drops still has a valid context, so the links hold under a parent-based sampler.
+  sampler drops still has a valid context, so the links hold under a parent-based sampler. An SDK
+  whose tracer provider has no span processor at all hands out no-op spans (OpenTelemetry SDK 1.67
+  or newer), which have no context: StreamRune's spans then carry no link.
   `TracingEventListener` links its span to the command of the first event it delivers,
   `saga/{SagaType}/step` to the command of the event it handles, and `outbox/publish` to the
   command whose append wrote the entry.
@@ -725,8 +727,9 @@ a deployment switches an area without a rebuild.
   its spans and write their span context into every event's metadata and every outbox row: one
   without an exporter (`otel.traces.exporter=none`, `management.tracing.export.enabled=false`,
   `quarkus.otel.traces.exporter=none`), whose span processors still receive the spans, and one
-  whose sampler drops every trace. `streamrune.tracing.enabled=false` stops that whatever the
-  SDK.
+  whose sampler drops every trace. An SDK whose tracer provider has no span processor at all
+  (OpenTelemetry SDK 1.67 or newer) hands out no-op spans, so no span context is written.
+  `streamrune.tracing.enabled=false` stops that whatever the SDK.
 - **Tracing never fails the work it traces.** Every component guards the tracing it is given, and
   `OpenTelemetryTracing.of` returns its tracing already guarded. When the OpenTelemetry SDK throws
   underneath it — a sampler, a span processor's `onStart` or `onEnd`, a context storage — or a

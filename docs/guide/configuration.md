@@ -229,8 +229,10 @@ is present but switched off counts as no OpenTelemetry when one of its own setti
 `quarkus.otel.traces.enabled=false` on Quarkus. Any other SDK makes StreamRune start spans and
 write their span context into events and outbox rows: one without an exporter
 (`otel.traces.exporter=none`, `management.tracing.export.enabled=false`), whose span processors
-still receive the spans, and one whose sampler drops every trace. `streamrune.tracing.enabled=false`
-is the switch that stops it whatever the SDK. See
+still receive the spans, and one whose sampler drops every trace. An SDK whose tracer provider has
+no span processor at all (OpenTelemetry SDK 1.67 or newer) hands out no-op spans, so no span
+context is written. `streamrune.tracing.enabled=false` is the switch that stops it whatever the
+SDK. See
 [Tracing](production.md#tracing).
 
 | Property | Default | Meaning |
