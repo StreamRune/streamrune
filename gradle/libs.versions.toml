@@ -183,6 +183,7 @@ quarkus-rest-processor = { module = "io.quarkus.resteasy.reactive:resteasy-react
 quarkus-jdbc-postgresql = { module = "io.quarkus:quarkus-jdbc-postgresql", version.ref = "quarkus" }
 quarkus-agroal = { module = "io.quarkus:quarkus-agroal", version.ref = "quarkus" }
 quarkus-smallrye-health = { module = "io.quarkus:quarkus-smallrye-health", version.ref = "quarkus" }
+quarkus-hibernate-validator = { module = "io.quarkus:quarkus-hibernate-validator", version.ref = "quarkus" }
 quarkus-micrometer-prometheus = { module = "io.quarkus:quarkus-micrometer-registry-prometheus", version.ref = "quarkus" }
 quarkus-security = { module = "io.quarkus:quarkus-security", version.ref = "quarkus" }
 quarkus-security-api = { module = "io.quarkus.security:quarkus-security", version.ref = "quarkus-security-api" }
