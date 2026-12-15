@@ -262,6 +262,74 @@ class CommandConstraintsTest {
     assertTrue(CommandConstraints.declaresConstraints(ImplementsConstrainedContract.class));
   }
 
+  // --- constrainedPropertyNames ---
+
+  static final class AcronymGetter {
+    @NotNull
+    public String getURL() {
+      return "";
+    }
+
+    @NotNull
+    public String getX() {
+      return "";
+    }
+  }
+
+  @Test
+  void theConstrainedPropertiesAreNamedAsJavaBeansNamesThem() {
+    assertEquals(
+        java.util.Set.of("id"),
+        CommandConstraints.constrainedPropertyNames(ComponentConstraint.class));
+    assertEquals(
+        java.util.Set.of("skus"),
+        CommandConstraints.constrainedPropertyNames(TypeUseConstraint.class));
+    assertEquals(
+        java.util.Set.of("id"), CommandConstraints.constrainedPropertyNames(FieldConstraint.class));
+    assertEquals(
+        java.util.Set.of("id"),
+        CommandConstraints.constrainedPropertyNames(GetterConstraint.class));
+    assertEquals(
+        java.util.Set.of("active"),
+        CommandConstraints.constrainedPropertyNames(BooleanGetters.class));
+    assertEquals(
+        java.util.Set.of("lines"), CommandConstraints.constrainedPropertyNames(HasGetter.class));
+    assertEquals(
+        java.util.Set.of("URL", "x"),
+        CommandConstraints.constrainedPropertyNames(AcronymGetter.class));
+  }
+
+  @Test
+  void theConstrainedPropertiesOfASupertypeAreNamed() {
+    assertEquals(
+        java.util.Set.of("id"),
+        CommandConstraints.constrainedPropertyNames(InheritsConstraint.class));
+    assertEquals(
+        java.util.Set.of("id"),
+        CommandConstraints.constrainedPropertyNames(ImplementsConstrainedContract.class));
+  }
+
+  @Test
+  void aClassLevelConstraintNamesNoProperty() {
+    assertEquals(
+        java.util.Set.of(),
+        CommandConstraints.constrainedPropertyNames(ClassLevelConstraint.class));
+    assertEquals(
+        java.util.Set.of(), CommandConstraints.constrainedPropertyNames(Unconstrained.class));
+  }
+
+  @Test
+  void thePropertiesOfAnUnreadableTypeAreRefusedByName() throws Exception {
+    Class<?> unreadable = classWithAFieldOfAMissingType("PropertiesOfAMissingType");
+    var thrown =
+        assertThrows(
+            IllegalStateException.class,
+            () -> CommandConstraints.constrainedPropertyNames(unreadable));
+    assertTrue(thrown.getMessage().contains(unreadable.getName()), thrown.getMessage());
+    assertThrows(
+        IllegalArgumentException.class, () -> CommandConstraints.constrainedPropertyNames(null));
+  }
+
   // --- constrainedCommandTypes ---
 
   @Test
@@ -360,7 +428,12 @@ class CommandConstraintsTest {
 
   /** A class with a field whose type is not on the class path: reading its fields fails. */
   static Class<?> classWithAFieldOfAMissingType() throws IllegalAccessException {
-    String name = CommandConstraintsTest.class.getPackageName() + ".FieldOfAMissingType";
+    return classWithAFieldOfAMissingType("FieldOfAMissingType");
+  }
+
+  /** {@link #classWithAFieldOfAMissingType()} under another name, defined once per name. */
+  static Class<?> classWithAFieldOfAMissingType(String simpleName) throws IllegalAccessException {
+    String name = CommandConstraintsTest.class.getPackageName() + "." + simpleName;
     byte[] bytes =
         java.lang.classfile.ClassFile.of()
             .build(

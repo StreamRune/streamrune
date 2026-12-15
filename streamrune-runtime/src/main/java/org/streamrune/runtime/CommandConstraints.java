@@ -118,6 +118,33 @@ public final class CommandConstraints {
   }
 
   /**
+   * Returns the concrete command types among {@code registeredCommandTypes}, and the permitted
+   * subclasses of the sealed ones, that declare constraints the given validator does not know of:
+   * {@code validator.getConstraintsForClass(type).isBeanConstrained()} is {@code false}. Such a
+   * validator passes every instance of the type unchecked. A validator that reads classes by
+   * reflection knows every constraint this class finds; one built over a fixed set of classes, as
+   * Quarkus builds Hibernate Validator from the classes of its index, knows the constraints of
+   * those classes only. Interfaces and abstract classes are not asked: no dispatched command is an
+   * instance of one of them alone.
+   *
+   * @param validator the validator command validation runs with
+   * @param registeredCommandTypes the command types registered with a command bus
+   * @return those types, each once, in registration order
+   * @throws IllegalArgumentException if an argument is null
+   * @throws IllegalStateException if a sealed type's permitted subclasses cannot be read
+   */
+  public static List<Class<?>> constrainedTypesUnknownTo(
+      jakarta.validation.Validator validator, Collection<Class<?>> registeredCommandTypes) {
+    if (validator == null) {
+      throw new IllegalArgumentException("validator is required");
+    }
+    return constrainedCommandTypes(registeredCommandTypes).stream()
+        .filter(type -> !type.isInterface() && !Modifier.isAbstract(type.getModifiers()))
+        .filter(type -> !validator.getConstraintsForClass(type).isBeanConstrained())
+        .toList();
+  }
+
+  /**
    * Whether {@code type}, or one of its supertypes, declares a constraint or a cascade.
    *
    * @param type the type to inspect
@@ -143,12 +170,48 @@ public final class CommandConstraints {
         | TypeNotPresentException
         | java.lang.reflect.MalformedParameterizedTypeException
         | java.lang.annotation.AnnotationFormatError unreadable) {
-      throw new IllegalStateException(
-          "StreamRune: cannot read the constraints of command type "
-              + type.getName()
-              + ": "
-              + unreadable,
-          unreadable);
+      throw unreadableType(type, unreadable);
+    }
+  }
+
+  private static IllegalStateException unreadableType(Class<?> type, Throwable unreadable) {
+    return new IllegalStateException(
+        "StreamRune: cannot read the constraints of command type "
+            + type.getName()
+            + ": "
+            + unreadable,
+        unreadable);
+  }
+
+  /**
+   * Returns the names of the properties of {@code type} and its supertypes that carry a constraint
+   * or a cascade, as {@link #declaresConstraints} finds them: a field or a record component by its
+   * name, a JavaBeans getter by its property ({@code getUnitPrice()} is {@code unitPrice}, {@code
+   * isActive()} is {@code active}, {@code hasLines()} is {@code lines}, {@code getURL()} is {@code
+   * URL}). A constraint on the type itself names no property.
+   *
+   * @param type the type to inspect
+   * @return the property names, each once, in the order they are found
+   * @throws IllegalArgumentException if {@code type} is null
+   * @throws IllegalStateException naming the type, when the JVM cannot read its members
+   */
+  public static Set<String> constrainedPropertyNames(Class<?> type) {
+    if (type == null) {
+      throw new IllegalArgumentException("type is required");
+    }
+    Set<Class<?>> hierarchy = new LinkedHashSet<>();
+    Set<String> names = new LinkedHashSet<>();
+    try {
+      collectSupertypes(type, hierarchy);
+      for (Class<?> declaring : hierarchy) {
+        collectConstrainedProperties(declaring, names);
+      }
+      return names;
+    } catch (LinkageError
+        | TypeNotPresentException
+        | java.lang.reflect.MalformedParameterizedTypeException
+        | java.lang.annotation.AnnotationFormatError unreadable) {
+      throw unreadableType(type, unreadable);
     }
   }
 
@@ -245,31 +308,51 @@ public final class CommandConstraints {
     if (anyConstraint(type.getDeclaredAnnotations())) {
       return true;
     }
+    Set<String> names = new LinkedHashSet<>();
+    collectConstrainedProperties(type, names);
+    return !names.isEmpty();
+  }
+
+  /** Adds the properties {@code type} itself declares with a constraint or a cascade. */
+  private static void collectConstrainedProperties(Class<?> type, Set<String> out) {
     for (Field field : type.getDeclaredFields()) {
       if (!Modifier.isStatic(field.getModifiers())
           && !field.isSynthetic()
           && (anyConstraint(field.getDeclaredAnnotations())
-              || constrainedType(field.getAnnotatedType()))) {
-        return true;
+              || constrainedTypeArgument(field.getAnnotatedType()))) {
+        out.add(field.getName());
       }
     }
     for (Method method : type.getDeclaredMethods()) {
       if (isGetter(method)
           && (anyConstraint(method.getDeclaredAnnotations())
-              || constrainedType(method.getAnnotatedReturnType()))) {
-        return true;
+              || constrainedTypeArgument(method.getAnnotatedReturnType()))) {
+        out.add(propertyName(method.getName()));
       }
     }
     RecordComponent[] components = type.getRecordComponents();
     if (components != null) {
       for (RecordComponent component : components) {
         if (anyConstraint(component.getDeclaredAnnotations())
-            || constrainedType(component.getAnnotatedType())) {
-          return true;
+            || constrainedTypeArgument(component.getAnnotatedType())) {
+          out.add(component.getName());
         }
       }
     }
-    return false;
+  }
+
+  /**
+   * The JavaBeans property of a getter's name: the prefix dropped and the first letter lowered,
+   * unless the first two letters are both upper case.
+   */
+  private static String propertyName(String getterName) {
+    String bare = getterName.substring(getterName.startsWith("is") ? 2 : 3);
+    if (bare.length() > 1
+        && Character.isUpperCase(bare.charAt(0))
+        && Character.isUpperCase(bare.charAt(1))) {
+      return bare;
+    }
+    return Character.toLowerCase(bare.charAt(0)) + bare.substring(1);
   }
 
   /**
@@ -298,12 +381,17 @@ public final class CommandConstraints {
    * does not validate against them, and a recursive bound would not end.
    */
   private static boolean constrainedType(AnnotatedType annotated) {
-    if (annotated == null) {
-      return false;
-    }
-    if (anyConstraint(annotated.getDeclaredAnnotations())) {
-      return true;
-    }
+    return anyConstraint(annotated.getDeclaredAnnotations()) || constrainedTypeArgument(annotated);
+  }
+
+  /**
+   * Whether a constraint sits on a type argument, wildcard bound or array component type of the
+   * declared type, recursively. A type-use annotation on the declared type itself ({@code
+   * String @NotNull []}, or a constraint whose only target is {@code TYPE_USE} in front of a
+   * field's type) is not read: a provider takes a member's constraints from its declaration
+   * annotations.
+   */
+  private static boolean constrainedTypeArgument(AnnotatedType annotated) {
     return switch (annotated) {
       case AnnotatedParameterizedType parameterized ->
           anyConstrainedType(parameterized.getAnnotatedActualTypeArguments());
