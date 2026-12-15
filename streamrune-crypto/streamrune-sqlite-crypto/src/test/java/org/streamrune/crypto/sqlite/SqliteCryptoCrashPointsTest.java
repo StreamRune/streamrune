@@ -222,7 +222,7 @@ class SqliteCryptoCrashPointsTest {
   void errorAfterTheTombstoneInsert_commitsNothing_andARerunConverges() throws Exception {
     var recording =
         new RecordingDataSource(SqliteFiles.dataSource(dir.resolve("crash-after-tombstone.db")));
-    try (SqliteDatabase recorded = SqliteFiles.migrated(recording)) {
+    try (SqliteDatabase _ = SqliteFiles.migrated(recording)) {
       // On a closed handle no open handle shares a data source with: each write on a connection of
       // its own.
       SqliteDatabase products = SqliteFiles.closedHandle(recording);

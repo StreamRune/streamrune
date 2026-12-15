@@ -201,7 +201,7 @@ public final class CommandNamesWiring {
         }
       }
       return true;
-    } catch (RuntimeException e) {
+    } catch (RuntimeException _) {
       return false;
     }
   }

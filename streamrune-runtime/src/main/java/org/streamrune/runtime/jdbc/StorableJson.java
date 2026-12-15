@@ -420,7 +420,7 @@ public final class StorableJson {
     BigDecimal value;
     try {
       value = new BigDecimal(number);
-    } catch (NumberFormatException e) {
+    } catch (NumberFormatException _) {
       // A scale beyond int: far beyond numeric's digits.
       return DIGITS;
     }
@@ -600,7 +600,7 @@ public final class StorableJson {
         }
       }
       return rootValues == 0 ? NOT_JSON : null;
-    } catch (IOException e) {
+    } catch (IOException _) {
       return NOT_JSON;
     }
   }
@@ -732,7 +732,7 @@ public final class StorableJson {
   private static void closeQuietly(JsonGenerator generator) {
     try {
       generator.close();
-    } catch (IOException | RuntimeException ignored) {
+    } catch (IOException | RuntimeException _) {
       // The write already failed; its exception is the one reported.
     }
   }

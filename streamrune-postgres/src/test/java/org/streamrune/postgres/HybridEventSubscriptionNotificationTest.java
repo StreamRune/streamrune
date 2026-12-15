@@ -271,7 +271,7 @@ class HybridEventSubscriptionNotificationTest {
       runner.close();
       try {
         thread.join(10_000);
-      } catch (InterruptedException e) {
+      } catch (InterruptedException _) {
         Thread.currentThread().interrupt();
       }
     }

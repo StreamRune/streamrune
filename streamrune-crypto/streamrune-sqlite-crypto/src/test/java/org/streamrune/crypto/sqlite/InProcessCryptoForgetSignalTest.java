@@ -286,7 +286,7 @@ class InProcessCryptoForgetSignalTest {
   void aSignalThatASubscribersErrorEndedReadsDownInHealth() {
     try (var ending = new InProcessCryptoForgetSignal(database);
         var staying = new InProcessCryptoForgetSignal(database);
-        var logs = LogCapture.attach(InProcessCryptoForgetSignal.class)) {
+        var _ = LogCapture.attach(InProcessCryptoForgetSignal.class)) {
       ending.subscribe(
           token -> {
             throw new LinkageError("the subscriber's code cannot be linked");
@@ -373,7 +373,7 @@ class InProcessCryptoForgetSignalTest {
     List<String> peer = new CopyOnWriteArrayList<>();
     var listeningStarted = new CountDownLatch(1);
     var releaseListening = new CountDownLatch(1);
-    try (var logs = LogCapture.attach(InProcessCryptoForgetSignal.class);
+    try (var _ = LogCapture.attach(InProcessCryptoForgetSignal.class);
         var signal = new InProcessCryptoForgetSignal(database);
         var publisher = new InProcessCryptoForgetSignal(database)) {
       publisher.subscribe(peer::add);
@@ -418,7 +418,7 @@ class InProcessCryptoForgetSignalTest {
   void aFailureThatCannotBeLoggedStopsNeitherTheOtherSignalsNorThePublisher() {
     List<String> first = new CopyOnWriteArrayList<>();
     List<String> second = new CopyOnWriteArrayList<>();
-    try (var logs = LogCapture.attach(InProcessCryptoForgetSignal.class);
+    try (var _ = LogCapture.attach(InProcessCryptoForgetSignal.class);
         var publisher = new InProcessCryptoForgetSignal(database);
         var throwingException = new InProcessCryptoForgetSignal(database);
         var throwingError = new InProcessCryptoForgetSignal(database);
@@ -501,7 +501,7 @@ class InProcessCryptoForgetSignalTest {
   void deleteKeyReturnsWhenAnotherSubscriberOnTheFileThrowsAnError_andTheOtherEnginesEvict() {
     database.migrate(org.streamrune.sqlite.SqliteSchemaSeries.CRYPTO);
     SubjectId subject = SubjectId.of("erased-subject");
-    try (var logs = LogCapture.attach(InProcessCryptoForgetSignal.class);
+    try (var _ = LogCapture.attach(InProcessCryptoForgetSignal.class);
         var signalA = new InProcessCryptoForgetSignal(database);
         var signalB = new InProcessCryptoForgetSignal(database);
         var failing = new InProcessCryptoForgetSignal(database)) {

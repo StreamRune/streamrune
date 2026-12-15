@@ -438,7 +438,7 @@ final class AppendBatcher {
                 + " store; it completes on its own",
             millis);
       }
-    } catch (InterruptedException interrupted) {
+    } catch (InterruptedException _) {
       Thread.currentThread().interrupt();
     }
   }
@@ -599,7 +599,7 @@ final class AppendBatcher {
   private static void logStopped(Throwable death) {
     try {
       log.error(STOPPED, death);
-    } catch (RuntimeException unloggable) {
+    } catch (RuntimeException _) {
       log.error(STOPPED + "; the failure: {}", String.valueOf(death));
     }
   }

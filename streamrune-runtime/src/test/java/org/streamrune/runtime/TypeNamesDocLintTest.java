@@ -465,7 +465,7 @@ class TypeNamesDocLintTest {
       } else if (qualified.matcher(name).matches() && name.startsWith("org.streamrune.")) {
         try {
           Class.forName(name);
-        } catch (ClassNotFoundException e) {
+        } catch (ClassNotFoundException _) {
           problems.add("no such class: " + name);
         }
       } else if ((m = bareMethod.matcher(name)).matches()) {
@@ -819,7 +819,7 @@ class TypeNamesDocLintTest {
     for (String pkg : PACKAGES) {
       try {
         return Optional.of(Class.forName(pkg + binary));
-      } catch (ClassNotFoundException e) {
+      } catch (ClassNotFoundException _) {
         // not in this package
       }
     }

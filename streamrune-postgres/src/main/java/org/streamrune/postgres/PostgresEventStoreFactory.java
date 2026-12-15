@@ -343,7 +343,7 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
     try {
       Thread.sleep(FREEZE_RETRY_PAUSE_MILLIS);
       return true;
-    } catch (InterruptedException e) {
+    } catch (InterruptedException _) {
       Thread.currentThread().interrupt();
       return false;
     }

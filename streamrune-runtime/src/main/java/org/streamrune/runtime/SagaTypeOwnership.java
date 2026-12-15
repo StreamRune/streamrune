@@ -613,7 +613,7 @@ public final class SagaTypeOwnership {
   private static Set<String> storedTypesOf(SagaStore sagaStore, boolean logSkips) {
     try {
       return sagaStore.storedSagaTypes();
-    } catch (UnsupportedOperationException e) {
+    } catch (UnsupportedOperationException _) {
       if (logSkips) {
         LOG.warn(
             "{} cannot report its saga types; the startup check for sagas of a saga type no"
@@ -659,7 +659,7 @@ public final class SagaTypeOwnership {
       SagaDeadLetterStore deadLetterStore, boolean logSkips) {
     try {
       return deadLetterStore.storedSagaTypes();
-    } catch (UnsupportedOperationException e) {
+    } catch (UnsupportedOperationException _) {
       if (logSkips) {
         LOG.warn(
             "{} cannot report its saga types; the startup check for saga dead letters of a saga"

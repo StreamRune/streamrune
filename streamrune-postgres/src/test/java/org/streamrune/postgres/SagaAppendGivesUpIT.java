@@ -128,7 +128,7 @@ class SagaAppendGivesUpIT {
     EventEnvelope opened = nodes.append(new Opened(ORDER));
 
     Throwable delivered;
-    try (AutoCloseable held = wait.hold(node, opened)) {
+    try (AutoCloseable _ = wait.hold(node, opened)) {
       delivered = catchThrowable(() -> node.deliver(opened));
       assertGaveUp(delivered, "gave up after 1000 ms waiting for " + wait.shown);
     }
@@ -156,7 +156,7 @@ class SagaAppendGivesUpIT {
           delivered[0] = catchThrowable(() -> node.deliver(opened));
           flag[0] = Thread.currentThread().isInterrupted();
         };
-    try (AutoCloseable held = wait.hold(node, opened)) {
+    try (AutoCloseable _ = wait.hold(node, opened)) {
       Thread thread =
           virtual ? Thread.ofVirtual().start(delivery) : Thread.ofPlatform().start(delivery);
       awaitWaiting(wait, node);

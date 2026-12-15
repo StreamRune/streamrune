@@ -92,7 +92,7 @@ class StorableJsonParityIT {
           cast.executeQuery().close();
           stored = true;
           savepointScope.release();
-        } catch (SQLException e) {
+        } catch (SQLException _) {
           stored = false;
         }
         String refusal = rules.refusal(document);

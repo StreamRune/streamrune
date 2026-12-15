@@ -1595,7 +1595,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   private String threadNameOf(Class<?> commandClass) {
     try {
       return commandTypes.commandTypeOf(commandClass);
-    } catch (RuntimeException unnamed) {
+    } catch (RuntimeException _) {
       return commandClass.getSimpleName();
     }
   }

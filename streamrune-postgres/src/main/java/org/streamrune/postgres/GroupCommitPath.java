@@ -108,7 +108,7 @@ final class GroupCommitPath implements AppendPath {
             throw AppendGaveUp.interrupted(interrupt, shownStream, WAITING_FOR);
           }
           taken = true;
-        } catch (TimeoutException expired) {
+        } catch (TimeoutException _) {
           if (pending.cancel(false)) {
             throw AppendGaveUp.expired(deadline, shownStream, WAITING_FOR);
           }

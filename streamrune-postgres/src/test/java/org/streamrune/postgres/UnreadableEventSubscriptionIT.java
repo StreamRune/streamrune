@@ -131,7 +131,7 @@ class UnreadableEventSubscriptionIT {
     for (int i = toClose.size() - 1; i >= 0; i--) {
       try {
         toClose.get(i).close();
-      } catch (Exception e) {
+      } catch (Exception _) {
         // each resource is closed whatever the one before it did
       }
     }
@@ -251,7 +251,7 @@ class UnreadableEventSubscriptionIT {
     try {
       subscription.triggerImmediatePoll();
       throw new AssertionError("the read of the unreadable event did not fail");
-    } catch (RuntimeException expected) {
+    } catch (RuntimeException _) {
       // the read of the page that holds the event fails; the pages before it are delivered
     }
   }

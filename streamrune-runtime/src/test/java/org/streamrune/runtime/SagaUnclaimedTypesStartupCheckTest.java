@@ -707,7 +707,7 @@ class SagaUnclaimedTypesStartupCheckTest {
     SagaStore before = store;
     try {
       check(List.of(runner(FULFILLMENT)), List.of());
-    } catch (IllegalStateException expected) {
+    } catch (IllegalStateException _) {
       // refused
     }
     assertThat(before.storedSagaTypes()).containsExactly("refund");

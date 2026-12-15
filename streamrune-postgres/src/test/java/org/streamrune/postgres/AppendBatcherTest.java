@@ -857,7 +857,7 @@ class AppendBatcherTest {
             sender.entered.release();
             try {
               release.await();
-            } catch (InterruptedException e) {
+            } catch (InterruptedException _) {
               Thread.currentThread().interrupt();
             }
             throw refused;
@@ -895,7 +895,7 @@ class AppendBatcherTest {
           if (items.stream().anyMatch(in -> in.stream().aggregateId().value().equals("h"))) {
             try {
               release.await();
-            } catch (InterruptedException e) {
+            } catch (InterruptedException _) {
               Thread.currentThread().interrupt();
             }
             throw refused;

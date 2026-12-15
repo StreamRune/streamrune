@@ -278,7 +278,7 @@ public final class StoredNamesAssertion {
     List<String> lines;
     try {
       lines = Files.readAllLines(namesFile, StandardCharsets.UTF_8);
-    } catch (NoSuchFileException missing) {
+    } catch (NoSuchFileException _) {
       throw new AssertionError(
           "The names file "
               + namesFile
@@ -323,7 +323,7 @@ public final class StoredNamesAssertion {
       for (Class<?> type : events.registeredTypes()) {
         try {
           eventNames.put(events.eventTypeOf(type).value(), classLiteral(type));
-        } catch (UnregisteredEventClassException notAnEvent) {
+        } catch (UnregisteredEventClassException _) {
           stateNames.put(events.stateTypeOf(type), classLiteral(type));
         }
       }
@@ -344,7 +344,7 @@ public final class StoredNamesAssertion {
         case SAGA -> sagas.containsKey(name);
         default -> events.resolveStateType(name) != null;
       };
-    } catch (UnknownEventTypeException unknown) {
+    } catch (UnknownEventTypeException _) {
       return false;
     }
   }

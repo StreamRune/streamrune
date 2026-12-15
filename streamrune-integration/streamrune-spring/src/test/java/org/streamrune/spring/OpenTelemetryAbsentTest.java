@@ -127,7 +127,7 @@ class OpenTelemetryAbsentTest {
         type.getDeclaredMethods();
         type.getDeclaredFields();
         type.getDeclaredConstructors();
-      } catch (LinkageError | ClassNotFoundException e) {
+      } catch (LinkageError | ClassNotFoundException _) {
         failing.add(name);
       }
     }
