@@ -152,19 +152,18 @@ public final class PostgresCommandInbox implements CommandInbox {
     try {
       return RetentionBatches.deleteUntilDrainedOrStopped(
           stop,
-          () -> {
-            return PostgresTransactions.onBorrowed(
-                dataSource,
-                log,
-                "command inbox retention",
-                conn -> {
-                  try (PreparedStatement ps = conn.prepareStatement(DELETE_BATCH)) {
-                    ps.setObject(1, Timestamp.from(cutoff));
-                    ps.setInt(2, retentionBatchSize);
-                    return ps.executeUpdate();
-                  }
-                });
-          });
+          () ->
+              PostgresTransactions.onBorrowed(
+                  dataSource,
+                  log,
+                  "command inbox retention",
+                  conn -> {
+                    try (PreparedStatement ps = conn.prepareStatement(DELETE_BATCH)) {
+                      ps.setObject(1, Timestamp.from(cutoff));
+                      ps.setInt(2, retentionBatchSize);
+                      return ps.executeUpdate();
+                    }
+                  }));
     } catch (java.sql.SQLException e) {
       throw new EventStoreException("Failed to prune command inbox", e);
     }

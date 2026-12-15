@@ -16,7 +16,7 @@ final class IntrospectingBeanValidationInterceptor extends BeanValidationInterce
     this.validator = validator;
   }
 
-  IntrospectionSafeValidator validator() {
+  IntrospectionSafeValidator safeValidator() {
     return validator;
   }
 }

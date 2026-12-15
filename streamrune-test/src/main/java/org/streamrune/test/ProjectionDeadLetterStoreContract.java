@@ -333,6 +333,6 @@ public abstract class ProjectionDeadLetterStoreContract {
     assertStoreFailure(kind, "read", () -> failing.read(ORDERS, 10));
     assertStoreFailure(kind, "readAll", () -> failing.readAll(10));
     assertStoreFailure(kind, "discard", () -> failing.discard(ORDERS, GlobalOffset.of(1)));
-    assertStoreFailure(kind, "countPending", () -> failing.countPending());
+    assertStoreFailure(kind, "countPending", failing::countPending);
   }
 }

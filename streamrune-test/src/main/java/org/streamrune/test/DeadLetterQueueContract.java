@@ -768,7 +768,7 @@ public abstract class DeadLetterQueueContract {
     assertStoreFailure(
         kind, "updateAttempts", () -> failing.updateAttempts(CommandId.of("outage-1"), 1, T0));
     assertStoreFailure(kind, "readRetryable", () -> failing.readRetryable(3, 10, true, T0));
-    assertStoreFailure(kind, "countPending", () -> failing.countPending());
+    assertStoreFailure(kind, "countPending", failing::countPending);
     assertStoreFailure(
         kind, "countAwaitingOperator", () -> failing.countAwaitingOperator(3, true, T0));
     assertStoreFailure(
