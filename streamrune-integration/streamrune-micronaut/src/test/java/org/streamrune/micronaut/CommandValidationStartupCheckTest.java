@@ -2,6 +2,7 @@ package org.streamrune.micronaut;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -21,6 +22,30 @@ class CommandValidationStartupCheckTest {
   record ConstrainedCommand(@jakarta.validation.constraints.NotBlank String id) {}
 
   record PlainCommand(String id) {}
+
+  /**
+   * Compiled without {@code micronaut-validation-processor}, as this module's tests are: the
+   * introspection holds the type-argument constraint but not the marker the validator descends by.
+   */
+  @io.micronaut.core.annotation.Introspected
+  record AddSkus(String id, List<@jakarta.validation.constraints.NotBlank String> skus) {}
+
+  /** Its constrained field has no getter, so its introspection exposes no property for it. */
+  @io.micronaut.core.annotation.Introspected
+  static final class Rename {
+    @jakarta.validation.constraints.NotBlank private String name;
+
+    public Rename(String name) {
+      this.name = name;
+    }
+
+    String name() {
+      return name;
+    }
+  }
+
+  @io.micronaut.core.annotation.Introspected
+  record IntrospectedCommand(@jakarta.validation.constraints.NotBlank String id) {}
 
   private static VirtualThreadCommandBus bus(
       List<CommandInterceptor> interceptors, Set<Class<?>> commandTypes) {
@@ -59,6 +84,63 @@ class CommandValidationStartupCheckTest {
     assertTrue(
         refused.getMessage().contains("streamrune.validation-enabled=false"), refused.getMessage());
     assertTrue(refused.getMessage().contains("@Introspected"), refused.getMessage());
+  }
+
+  @Test
+  void anIntrospectedTypeArgumentConstraintWithoutTheValidationProcessorRefusesTheStart() {
+    var check = check(bus(List.of(micronautValidation()), Set.of(AddSkus.class)));
+
+    var refused =
+        assertThrows(
+            IllegalStateException.class, () -> check.onApplicationEvent(mock(StartupEvent.class)));
+
+    String message = refused.getMessage();
+    assertTrue(message.contains(AddSkus.class.getName()), message);
+    assertTrue(
+        message.contains(
+            "annotationProcessor(\"io.micronaut.validation:micronaut-validation-processor\")"),
+        message);
+    assertTrue(message.contains("streamrune.validation-enabled=false"), message);
+    assertFalse(message.contains("@Introspected"), message);
+  }
+
+  @Test
+  void aConstrainedFieldTheIntrospectionDoesNotExposeRefusesTheStart() {
+    var check = check(bus(List.of(micronautValidation()), Set.of(Rename.class)));
+
+    var refused =
+        assertThrows(
+            IllegalStateException.class, () -> check.onApplicationEvent(mock(StartupEvent.class)));
+
+    String message = refused.getMessage();
+    assertTrue(message.contains(Rename.class.getName()), message);
+    assertTrue(message.contains("public getter"), message);
+    assertTrue(message.contains("streamrune.validation-enabled=false"), message);
+  }
+
+  @Test
+  void everyReasonIsNamedInOneRefusal() {
+    var check =
+        check(
+            bus(
+                List.of(micronautValidation()),
+                Set.of(ConstrainedCommand.class, AddSkus.class, Rename.class)));
+
+    var refused =
+        assertThrows(
+            IllegalStateException.class, () -> check.onApplicationEvent(mock(StartupEvent.class)));
+
+    String message = refused.getMessage();
+    assertTrue(message.contains(ConstrainedCommand.class.getName()), message);
+    assertTrue(message.contains(AddSkus.class.getName()), message);
+    assertTrue(message.contains(Rename.class.getName()), message);
+  }
+
+  @Test
+  void anIntrospectedCommandWithPropertyConstraintsStarts() {
+    var check = check(bus(List.of(micronautValidation()), Set.of(IntrospectedCommand.class)));
+
+    assertDoesNotThrow(() -> check.onApplicationEvent(mock(StartupEvent.class)));
   }
 
   @Test
