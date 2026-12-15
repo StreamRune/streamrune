@@ -11,6 +11,13 @@ JUnit BOM of its own, so a JUnit at or above 5.12.2 that your build or framework
 your tests run on. With Maven, manage JUnit through `org.junit:junit-bom` in
 `<dependencyManagement>` (Spring Boot and Quarkus do).
 
+The examples use a variant of the quick start's order aggregate: its records are nested in the
+sealed interfaces (`OrderCommand.CreateOrder`, `OrderEvent.OrderCreated`) and its state carries an
+`OrderStatus`. The tests have the same shape for the quick start's `OrderDecider`. A test of a
+Spring Boot, Quarkus or Micronaut application starts the application with the framework's own test
+support (`@SpringBootTest`, `@QuarkusTest`, `@MicronautTest`) against the PostgreSQL container of
+[Integration Testing with TestContainers](#integration-testing-with-testcontainers).
+
 ---
 
 ## Unit Testing Deciders

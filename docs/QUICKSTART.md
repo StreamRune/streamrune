@@ -12,15 +12,17 @@ Step-by-step guide to building your first event-sourced application with StreamR
   `tasks.withType<Test>().configureEach { jvmArgs("-XX:+UnlockExperimentalVMOptions", "-XX:-UseJVMCICompiler") }`,
   and the same for `JavaExec` tasks such as `bootRun` and `run`
 - **Gradle 9.1 or newer** — the first Gradle release that runs on Java 25. StreamRune itself is
-  built and tested with Gradle 9.9.3 (its wrapper). A new project without a wrapper gets one with
-  `gradle wrapper --gradle-version 9.9.3`; then build with `./gradlew`
+  built and tested with Gradle 9.9.3 (its wrapper). A new project gets a wrapper with
+  `gradle wrapper --gradle-version 9.9.3`, run once its `settings.gradle.kts` exists (section 2);
+  then build with `./gradlew`
 - **PostgreSQL 17 or newer** (only if using `streamrune-postgres`; the test module works without it) —
   tested on 17 and 18; an older server is refused at startup. A small single-instance service can
   run on one SQLite file instead (`streamrune-sqlite`): this guide uses PostgreSQL, and the
   [SQLite guide](guide/sqlite.md) shows the same wiring on SQLite
 - **Spring Boot 4.2, Quarkus 3.40 or Micronaut 5.2**, if you run StreamRune in one of them — the
   integrations are built and tested against Spring Boot 4.2.0, Quarkus 3.40.1 and Micronaut 5.2
-  (micronaut-core 5.2.27). Section 8 runs the service on Spring Boot;
+  (compiled against micronaut-core 5.2.27; a later 5.2 patch works). Section 8 runs the service on
+  Spring Boot;
   [Spring Boot, Quarkus and Micronaut](guide/frameworks.md) runs it on the other two
 
 ---
@@ -37,6 +39,11 @@ Maven Central snapshot repository it needs are in [Preview builds](https://githu
 ---
 
 ## 2. Create a New Project
+
+```kotlin
+// settings.gradle.kts
+rootProject.name = "orders"
+```
 
 ```kotlin
 // build.gradle.kts
@@ -78,7 +85,9 @@ tasks.test {
 
 Domain events implement the `org.streamrune.core.DomainEvent` marker interface and must be
 Jackson-serializable (records are ideal). A sealed interface plus one record per variant keeps the
-`switch` exhaustive.
+`switch` exhaustive. The snippets of this guide show several types together: put each public type
+in a file of its own (`OrderEvent.java`, `OrderPlaced.java`, ...), or nest the records in the sealed
+interface.
 
 ```java
 package com.example;
@@ -523,6 +532,7 @@ Inject the framework-agnostic `org.streamrune.core.CommandBus`. The Spring integ
 ```java
 package com.example;
 
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -543,7 +553,44 @@ public class OrderController {
         CommandBus.CommandResult result = commandBus.execute(command);
         return result.streamId().toString();
     }
+
+    @PostMapping("/{id}/confirm")
+    public String confirmOrder(@PathVariable String id) {
+        return commandBus.execute(new ConfirmOrder(id)).streamId().toString();
+    }
 }
+```
+
+A command the
+decider rejects — a second `confirm` of the same order — throws `DomainException` out of
+`execute`; without a handler Spring answers `500`. Map it to `409 Conflict`:
+
+```java
+package com.example;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.streamrune.core.DomainException;
+
+@RestControllerAdvice
+public class DomainExceptionAdvice {
+
+    @ExceptionHandler(DomainException.class)
+    public ResponseEntity<String> conflict(DomainException exception) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(exception.getMessage());
+    }
+}
+```
+
+The `application.yml` above expects PostgreSQL 17 or newer on `localhost:5432` with a database and
+a user named `orders`, and reads the password from `DB_PASSWORD`. For a local try:
+
+```bash
+docker run -d --name orders-db -p 5432:5432 \
+  -e POSTGRES_DB=orders -e POSTGRES_USER=orders -e POSTGRES_PASSWORD=orders postgres:17
+export DB_PASSWORD=orders
 ```
 
 Run it with `./gradlew bootRun` (on GraalVM with the JVM flags of the
@@ -657,15 +704,16 @@ Projections run after the command: the command commits its events, and the proje
 subscription applies them in a batch of its own. A read sent right after the command can therefore
 miss its effect for a moment — the `GET /orders/{id}` above can answer `404` just after the
 `POST /orders` that created the order. A client that must see its own write polls or retries the
-read; `streamrune.polling-interval` (default `5s`) bounds how long the subscription waits before it
-looks for new events on its own.
+read; `streamrune.polling-interval` (default `5s`, plus a random `streamrune.polling-jitter` of up
+to `1s`) bounds how long the subscription waits before it looks for new events on its own.
 
 ### Health and validation
 
-With `spring-boot-starter-actuator`, `GET /actuator/health` includes a `streamRune` component: the
-state and lag of every projection subscription. It shows the component's details with
-`management.endpoint.health.show-details: always` (see
-[Health checks](guide/production.md#health-checks)).
+With `spring-boot-starter-actuator` and `management.endpoint.health.show-details: always`,
+`GET /actuator/health` lists a `streamRune` component: the state and lag of every projection
+subscription. Without that property Spring Boot answers only the overall status, `{"status":"UP"}`,
+and lists no component (`show-components: always` lists them without their details); see
+[Health checks](guide/production.md#health-checks).
 
 The integration also registers a command-validation interceptor (`streamrune.validation-enabled`,
 default `true`). Without a Bean Validation provider on the classpath it logs a warning at startup
@@ -712,7 +760,7 @@ import org.streamrune.crypto.filesystem.FileSystemCryptoEngine;  // or other eng
 import org.streamrune.postgres.PostgresEventStoreFactory;
 
 CryptoEngine crypto = FileSystemCryptoEngine.builder()
-    .keyDirectory(Path.of("/var/lib/streamrune/keys"))
+    .keyDirectory(Path.of("keys"))   // a directory the application may write to
     .build();
 
 // The facade only threads a CryptoEngine into event stores it CONSTRUCTS. You must therefore let it
@@ -889,7 +937,7 @@ streamrune:
   crypto:
     filesystem:
       enabled: true
-      key-directory: /var/lib/streamrune/keys
+      key-directory: ./keys   # a directory the application may write to
     cache:
       maximum-size: 10000
       expire-after-write: 5m
@@ -916,8 +964,10 @@ The AWS KMS engine records erasure tombstones in PostgreSQL (the crypto baseline
 build and startup fails, rather than keeping tombstones in memory where a restart would lose them.
 
 The file-system engine creates the key directory and its subdirectories (owner-only) when it writes
-the first key, so the directory need not exist; the process must be allowed to create it.
-`key-directory` defaults to `/var/lib/streamrune/keys`.
+the first key, so the directory need not exist; the process must be allowed to create it. A
+relative directory (`./keys`) is resolved against the working directory, which suits a local try.
+In production keep the keys in a directory of their own; `key-directory` defaults to
+`/var/lib/streamrune/keys`.
 
 **An enabled engine also needs a `SnapshotPurger` bean.** With a crypto engine, the integration
 builds a `ForgetSubjectService` (the GDPR erasure of
@@ -928,34 +978,28 @@ Build it from the integration's `BackendStores` bean, with a function that retur
 state holds the subject's personal data:
 
 ```java
+package com.example;
+
 import java.util.List;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 import org.streamrune.core.backend.BackendStores;
 import org.streamrune.core.gdpr.SnapshotPurger;
 
-// OrderState holds no personal data, so no stream's snapshot has to go: the mapping returns an
-// empty list.
+@Configuration
+public class GdprConfiguration {
 
-// Spring: a method of the @Configuration class of section 8
-@Bean
-SnapshotPurger snapshotPurger(BackendStores stores) {
-    return stores.snapshotPurger(subjectId -> List.of());
-}
-
-// Quarkus: a method of a CDI producer class (jakarta.enterprise.inject.Produces,
-// jakarta.inject.Singleton)
-@Produces
-@Singleton
-SnapshotPurger snapshotPurger(BackendStores stores) {
-    return stores.snapshotPurger(subjectId -> List.of());
-}
-
-// Micronaut: a method of a @Factory class (jakarta.inject.Singleton)
-@Singleton
-SnapshotPurger snapshotPurger(BackendStores stores) {
-    return stores.snapshotPurger(subjectId -> List.of());
+    // OrderState holds no personal data, so no stream's snapshot has to go: the mapping returns
+    // an empty list.
+    @Bean
+    public SnapshotPurger snapshotPurger(BackendStores stores) {
+        return stores.snapshotPurger(subjectId -> List.of());
+    }
 }
 ```
+
+The Quarkus producer and the Micronaut factory method are in
+[Encryption at rest](guide/frameworks.md#encryption-at-rest).
 
 An aggregate whose state copies a subject's data returns that aggregate's streams — for a customer
 aggregate keyed by the subject id,
@@ -985,7 +1029,7 @@ import org.streamrune.postgres.PostgresEventStoreFactory;
 import org.streamrune.runtime.StreamRune;
 
 // 1. Choose an engine
-Path keyDir = Path.of("/var/lib/streamrune/keys");
+Path keyDir = Path.of("keys");   // a directory the application may write to
 CryptoEngine crypto = new CachedCryptoEngine.Builder()
     .delegate(FileSystemCryptoEngine.builder().keyDirectory(keyDir).build())
     .maximumSize(5_000)

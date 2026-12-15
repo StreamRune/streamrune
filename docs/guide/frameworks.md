@@ -4,7 +4,13 @@ The [quick start](../QUICKSTART.md) builds an order service in plain Java (secti
 runs it on Spring Boot (section 8). This page runs the same service on Quarkus and on Micronaut:
 the build file, the configuration, the beans the application supplies, a read model, a query and
 the health check. The domain code of the quick start (`OrderEvent`, `OrderCommand`, `OrderState`,
-`OrderDecider`) is used unchanged; every class below is in the package `com.example`.
+`OrderDecider`) is used unchanged; every class below is in the package `com.example`, one public
+type per file.
+
+The build files name the release, `1.0.0`. To build against the preview of the next release before
+it is on Maven Central, add the snapshot repository and use the version that
+[Preview builds](https://github.com/StreamRune/streamrune/blob/main/README.md#preview-builds) names. Each build file goes with a
+`settings.gradle.kts` of one line, `rootProject.name = "orders"`.
 
 ## Supported versions
 
@@ -12,7 +18,7 @@ the health check. The domain code of the quick start (`OrderEvent`, `OrderComman
 |---|---|---|
 | Spring Boot | `streamrune-spring` | Spring Boot 4.2.0 |
 | Quarkus | `streamrune-quarkus` | Quarkus 3.40.1 |
-| Micronaut | `streamrune-micronaut` | Micronaut 5.2 (micronaut-core 5.2.27) |
+| Micronaut | `streamrune-micronaut` | Micronaut 5.2 (compiled against micronaut-core 5.2.27; a later 5.2 patch works, and the 5.2.10 platform of the build file below resolves 5.2.30) |
 
 Use the same minor line in your application. Each module brings the rest of the framework with it
 (core, runtime, the PostgreSQL event store and the crypto engines), so it is the only StreamRune
@@ -26,8 +32,18 @@ Inject `org.streamrune.core.CommandBus` to send commands; there is no injectable
 
 **On GraalVM** run every JVM with `-XX:+UnlockExperimentalVMOptions -XX:-UseJVMCICompiler` (the
 Graal JIT is not supported and StreamRune refuses to start on it; see
-[Supported JVMs](production.md#supported-jvms)). The build files below set the flags for the
-test JVMs and for every `JavaExec` task; add them to `java -jar` yourself.
+[Supported JVMs](production.md#supported-jvms)). The Quarkus build file below sets them for the
+test JVMs and for `quarkusDev`, the Micronaut one for the test JVMs and for every `JavaExec` task
+(`run`); add them to `java -jar` yourself.
+
+**A database.** The configurations below expect PostgreSQL 17 or newer on `localhost:5432` with a
+database and a user named `orders`, and read the password from `DB_PASSWORD`. For a local try:
+
+```bash
+docker run -d --name orders-db -p 5432:5432 \
+  -e POSTGRES_DB=orders -e POSTGRES_USER=orders -e POSTGRES_PASSWORD=orders postgres:17
+export DB_PASSWORD=orders
+```
 
 ## Spring Boot
 
@@ -66,9 +82,13 @@ dependencies {
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
+// GraalVM only: the Graal JIT is not supported.
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
-    jvmArgs("-XX:+UnlockExperimentalVMOptions", "-XX:-UseJVMCICompiler")   // GraalVM only
+    jvmArgs("-XX:+UnlockExperimentalVMOptions", "-XX:-UseJVMCICompiler")
+}
+tasks.named<io.quarkus.gradle.tasks.QuarkusDev>("quarkusDev") {
+    jvmArguments.addAll("-XX:+UnlockExperimentalVMOptions", "-XX:-UseJVMCICompiler")
 }
 ```
 
@@ -228,6 +248,31 @@ public class OrderResource {
 The projection runs after the command commits, so a `GET` sent right after the `POST` can answer
 `404` for a moment (see [Reading your own write](../QUICKSTART.md#reading-your-own-write)).
 
+A command the decider rejects throws `DomainException` out of `execute`; without a mapping it is a
+`500`. Map it to `409 Conflict` with a JAX-RS exception mapper:
+
+```java
+package com.example;
+
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.ext.ExceptionMapper;
+import jakarta.ws.rs.ext.Provider;
+import org.streamrune.core.DomainException;
+
+@Provider
+public class DomainExceptionMapper implements ExceptionMapper<DomainException> {
+
+    @Override
+    public Response toResponse(DomainException exception) {
+        return Response.status(Response.Status.CONFLICT)
+            .type(MediaType.TEXT_PLAIN)
+            .entity(exception.getMessage())
+            .build();
+    }
+}
+```
+
 ### Run it
 
 ```bash
@@ -262,7 +307,7 @@ repositories {
 micronaut {
     version("5.2.10")   // the Micronaut platform; it manages micronaut-core 5.2.30
     runtime("netty")
-    testRuntime("junit5")
+    testRuntime("junit5")   // JUnit Jupiter for the tests
     processing {
         incremental(true)
         annotations("com.example.*")
@@ -303,6 +348,22 @@ public class Application {
         Micronaut.run(Application.class, args);
     }
 }
+```
+
+Logback logs at `DEBUG` without a configuration of its own; give it one:
+
+```xml
+<!-- src/main/resources/logback.xml -->
+<configuration>
+  <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
+    <encoder>
+      <pattern>%d{HH:mm:ss.SSS} %-5level %logger{36} - %msg%n</pattern>
+    </encoder>
+  </appender>
+  <root level="INFO">
+    <appender-ref ref="STDOUT"/>
+  </root>
+</configuration>
 ```
 
 ### Configuration
@@ -360,16 +421,18 @@ public class OrderFactory {
 
 ### A read model
 
-The projection is the Quarkus one above with `jakarta.inject.Singleton` and no `@Inject` on its
-constructor (Micronaut injects a single public constructor). Micronaut serializes HTTP bodies with
+The projection is the Quarkus one above without `@Inject` on its constructor (Micronaut injects a
+single public constructor). Micronaut serializes HTTP bodies with
 Micronaut Serialization, which needs each type it reads or writes to be `@Serdeable`; the controller
 below imports the two domain records it uses with `@SerdeImport`, so the domain classes stay free of
-Micronaut annotations.
+Micronaut annotations. A record nested in one of them (a value object, the element type of a list)
+needs a `@SerdeImport` of its own.
 
 ```java
 package com.example;
 
 import io.micronaut.http.HttpResponse;
+import io.micronaut.http.MediaType;
 import io.micronaut.http.annotation.Body;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
@@ -393,7 +456,7 @@ public class OrderController {
         this.readModels = readModels;
     }
 
-    @Post
+    @Post(produces = MediaType.TEXT_PLAIN)
     public String placeOrder(@Body PlaceOrder command) {
         return commandBus.execute(command).streamId().toString();
     }
@@ -404,6 +467,33 @@ public class OrderController {
             .findById(ProjectionName.of(OrderSummaryProjection.NAME), id, OrderSummary.class)
             .<HttpResponse<OrderSummary>>map(HttpResponse::ok)
             .orElse(HttpResponse.notFound());
+    }
+}
+```
+
+A command the decider rejects throws `DomainException` out of `execute`; without a handler it is a
+`500`. Map it to `409 Conflict`:
+
+```java
+package com.example;
+
+import io.micronaut.http.HttpRequest;
+import io.micronaut.http.HttpResponse;
+import io.micronaut.http.HttpStatus;
+import io.micronaut.http.MediaType;
+import io.micronaut.http.annotation.Produces;
+import io.micronaut.http.server.exceptions.ExceptionHandler;
+import jakarta.inject.Singleton;
+import org.streamrune.core.DomainException;
+
+@Produces(MediaType.TEXT_PLAIN)
+@Singleton
+public class DomainExceptionHandler
+        implements ExceptionHandler<DomainException, HttpResponse<String>> {
+
+    @Override
+    public HttpResponse<String> handle(HttpRequest request, DomainException exception) {
+        return HttpResponse.<String>status(HttpStatus.CONFLICT).body(exception.getMessage());
     }
 }
 ```
@@ -425,13 +515,46 @@ otherwise.
 
 ## Encryption at rest
 
-A crypto engine is switched on with properties; the engines and their options are in the quick
-start's [Encryption-at-Rest](../QUICKSTART.md#9-encryption-at-rest-crypto-engine) and in the
-[configuration reference](configuration.md). The file-system engine on Quarkus:
+In an integration, encryption is three things and no code beyond them: the `@Encrypted`
+annotation on the personal data, the properties that switch an engine on, and a `SnapshotPurger`
+bean. The plain-Java builder of the quick start's
+[Encryption-at-Rest](../QUICKSTART.md#9-encryption-at-rest-crypto-engine) section does not apply;
+the engines and their options are listed there and in the [configuration reference](configuration.md).
+
+Annotate the field on the event and on every command that carries it (a failed command is stored
+in the dead-letter queue, and only its own `@Encrypted` components are encrypted there).
+`subjectId` names the component that holds the subject the key belongs to:
+
+```java
+package com.example;
+
+import org.streamrune.core.Command;
+import org.streamrune.core.crypto.Encrypted;
+
+public record RegisterCustomer(
+    String customerId,
+    @Encrypted(subjectId = "customerId") String email
+) implements Command {}
+```
+
+```java
+package com.example;
+
+import org.streamrune.core.DomainEvent;
+import org.streamrune.core.crypto.Encrypted;
+
+public record CustomerRegistered(
+    String customerId,
+    @Encrypted(subjectId = "customerId") String email
+) implements DomainEvent {}
+```
+
+Switch the file-system engine on, on Quarkus:
 
 ```properties
 streamrune.crypto.filesystem.enabled=true
-streamrune.crypto.filesystem.key-directory=/var/lib/streamrune/keys
+# A directory the application may write to; ./keys is resolved against the working directory.
+streamrune.crypto.filesystem.key-directory=./keys
 ```
 
 and on Micronaut:
@@ -441,8 +564,11 @@ streamrune:
   crypto:
     filesystem:
       enabled: true
-      key-directory: /var/lib/streamrune/keys
+      key-directory: ./keys   # a directory the application may write to
 ```
+
+The engine creates the directory when it writes the first key. In production keep the keys in a
+directory of their own, outside the working directory; the default is `/var/lib/streamrune/keys`.
 
 With an engine on, the application also declares a `SnapshotPurger` bean, or it does not start:
 
