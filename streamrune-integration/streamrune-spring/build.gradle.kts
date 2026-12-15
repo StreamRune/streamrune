@@ -61,15 +61,21 @@ dependencies {
 }
 
 // A second test JVM whose classpath carries the Bean Validation API but NO provider —
-// the common transitive-classpath state (any library shipping jakarta.validation-api, no
-// hibernate-validator) in which StreamRune must degrade to validation-disabled instead of failing
-// context refresh with NoProviderFoundException. This cannot be expressed as a classloader trick
+// the state of every application without hibernate-validator, since streamrune-runtime brings the
+// API. StreamRune starts there unless a registered command declares constraints that nothing would
+// check, and refuses the start when one does. This cannot be expressed as a classloader trick
 // inside the main test JVM: jakarta.validation's bootstrap falls back to resolving providers
 // through its OWN classloader when the thread-context classloader yields none, so a
 // FilteredClassLoader can never hide a provider that is on the JVM classpath. hibernate-validator
 // therefore stays on the main `test` classpath (keeping the provider-present wiring covered) and
-// the degradation test runs here instead.
+// the no-provider tests run here instead.
 val noValidationProviderTestClass = "org.streamrune.spring.BeanValidationNoProviderTest"
+
+// The command validation tests of the wiring contract run here too, where they assert the refusal
+// of a command whose constraints no provider would check; the main test JVM, with
+// hibernate-validator, asserts the same tests' checked side.
+val noValidationProviderContractTests =
+    "org.streamrune.spring.SpringIntegrationWiringContractTest.commandValidation*"
 
 val testSourceSet = project.the<SourceSetContainer>()["test"]
 
@@ -77,12 +83,15 @@ val noValidationProviderTest =
     tasks.register<Test>("noValidationProviderTest") {
         group = "verification"
         description =
-            "Runs the Bean Validation API-without-provider degradation test on a " +
+            "Runs the Bean Validation API-without-provider tests on a " +
                 "classpath with hibernate-validator removed."
         testClassesDirs = testSourceSet.output.classesDirs
         classpath =
             testSourceSet.runtimeClasspath.filter { !it.name.startsWith("hibernate-validator") }
-        filter { includeTestsMatching(noValidationProviderTestClass) }
+        filter {
+            includeTestsMatching(noValidationProviderTestClass)
+            includeTestsMatching(noValidationProviderContractTests)
+        }
     }
 
 // A test JVM whose classpath GENUINELY lacks the optional dependencies this

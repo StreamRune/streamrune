@@ -6,10 +6,14 @@ import jakarta.validation.ConstraintViolation;
 import jakarta.validation.Validator;
 import jakarta.validation.executable.ExecutableValidator;
 import jakarta.validation.metadata.BeanDescriptor;
+import java.lang.reflect.Modifier;
+import java.util.Collection;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.streamrune.runtime.CommandConstraints;
 
 /**
  * A {@link Validator} decorator that treats Micronaut's "no bean introspection" failure as "no
@@ -19,9 +23,12 @@ import org.slf4j.LoggerFactory;
  * {@code @Introspected} (or registered via {@code @Introspected(classes = ...)}) and throws a
  * {@code ValidationException} for everything else. Command classes are framework-agnostic domain
  * types and frequently lack that annotation — without this guard every command dispatch would fail.
- * When the delegate is Micronaut's validator, non-introspected types are skipped and logged once
- * per type so the gap is visible. Reflection-based validators (e.g., Hibernate Validator) are
- * delegated to unconditionally.
+ * When the delegate is Micronaut's validator, non-introspected types are skipped: a type without
+ * constraints has nothing to check, and one with constraints is logged once at WARN so the gap is
+ * visible. {@link CommandValidationStartupCheck} refuses the start for a registered command of the
+ * second kind ({@link #uncheckedConstrainedTypes}), so the WARN reports a command that check cannot
+ * see: a subtype of a registered command type that is not sealed. Reflection-based validators
+ * (e.g., Hibernate Validator) are delegated to unconditionally.
  */
 final class IntrospectionSafeValidator implements Validator {
 
@@ -29,7 +36,7 @@ final class IntrospectionSafeValidator implements Validator {
 
   private final Validator delegate;
   private final boolean requiresIntrospection;
-  private final Set<Class<?>> warnedTypes = ConcurrentHashMap.newKeySet();
+  private final Set<Class<?>> skippedTypes = ConcurrentHashMap.newKeySet();
 
   IntrospectionSafeValidator(Validator delegate) {
     this.delegate = delegate;
@@ -92,6 +99,24 @@ final class IntrospectionSafeValidator implements Validator {
     return delegate.forExecutables();
   }
 
+  /**
+   * Returns the command types among {@code registeredCommandTypes}, and the permitted subclasses of
+   * the sealed ones, that declare constraints this validator would skip: none when the delegate
+   * reads classes by reflection, otherwise the concrete ones without a bean introspection.
+   *
+   * @param registeredCommandTypes the command types registered with a command bus
+   * @return the types whose constraints would not be checked, in registration order
+   */
+  List<Class<?>> uncheckedConstrainedTypes(Collection<Class<?>> registeredCommandTypes) {
+    if (!requiresIntrospection) {
+      return List.of();
+    }
+    return CommandConstraints.constrainedCommandTypes(registeredCommandTypes).stream()
+        .filter(type -> !type.isInterface() && !Modifier.isAbstract(type.getModifiers()))
+        .filter(type -> BeanIntrospector.SHARED.findIntrospection(type).isEmpty())
+        .toList();
+  }
+
   private boolean skipNonIntrospected(Class<?> type) {
     if (!requiresIntrospection) {
       return false;
@@ -104,11 +129,11 @@ final class IntrospectionSafeValidator implements Validator {
   }
 
   private void warnOnce(Class<?> type) {
-    if (warnedTypes.add(type)) {
+    if (skippedTypes.add(type) && CommandConstraints.declaresConstraints(type)) {
       logger.warn(
-          "Skipping validation for {}: no Micronaut bean introspection. "
-              + "Annotate the class with @Introspected (or register it via "
-              + "@Introspected(classes = ...)) to enable constraint validation.",
+          "Skipping validation for {}: it declares Jakarta constraints but has no Micronaut bean"
+              + " introspection. Annotate the class with @Introspected (or register it via"
+              + " @Introspected(classes = ...)) to enable constraint validation.",
           type.getName());
     }
   }

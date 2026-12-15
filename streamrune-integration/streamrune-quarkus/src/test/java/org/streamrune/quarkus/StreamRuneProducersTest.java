@@ -1399,7 +1399,7 @@ class StreamRuneProducersTest {
   void beanValidationInterceptorNull_whenValidationDisabled() {
     var producers = new StreamRuneProducers();
     var props = TestProperties.of(Map.of("streamrune.validation-enabled", "false"));
-    var interceptor = producers.beanValidationInterceptor(props, unsatisfied());
+    var interceptor = producers.beanValidationInterceptor(props, unsatisfied(), unsatisfied());
     assertNull(interceptor);
   }
 

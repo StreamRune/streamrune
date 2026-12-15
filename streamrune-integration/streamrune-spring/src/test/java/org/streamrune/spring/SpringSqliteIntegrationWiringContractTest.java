@@ -52,6 +52,11 @@ class SpringSqliteIntegrationWiringContractTest extends IntegrationWiringContrac
   }
 
   @Override
+  protected boolean checksConstraintsOfAPlainCommand() {
+    return contract.checksConstraintsOfAPlainCommand();
+  }
+
+  @Override
   protected String healthCheckName() {
     return contract.healthCheckName();
   }

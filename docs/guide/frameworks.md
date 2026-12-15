@@ -499,10 +499,13 @@ public class DomainExceptionHandler
 ```
 
 **Command validation.** On Micronaut the Bean Validation interceptor validates a command only if
-its class has a bean introspection (`@Introspected`, or `@Serdeable`, which implies it). For any
-other command it logs, once per command type, that it skips validation, and runs the command.
-Annotate the command records whose constraints you want checked; the warning is harmless
-otherwise.
+its class has a bean introspection (`@Introspected`, or `@Serdeable`, which implies it). A command
+without one and without Jakarta constraints has nothing to check: it runs, and nothing is logged. A
+registered command that declares constraints and has no introspection refuses the start, naming the
+command: annotate it, declare a `BeanValidationInterceptor` bean of your own over a validator that
+reads classes by reflection (Hibernate Validator), or set `streamrune.validation-enabled=false`. A
+command the startup check cannot see, a subtype of a registered command type that is not sealed,
+is logged at `WARN` once per type instead when its constraints are skipped.
 
 ### Run it
 
@@ -599,11 +602,14 @@ data is in the quick start's [Auto-Configuration](../QUICKSTART.md#auto-configur
   a `SnapshotPurger` bean (see *Encryption at rest* above) or sets
   `streamrune.gdpr.snapshot-purge=none`, which is only for an application that has never stored a
   snapshot.
-- **A Bean Validation provider, or `streamrune.validation-enabled=false`.** The integrations
-  register a command-validation interceptor by default. On Spring Boot and Quarkus, without a
-  provider on the classpath (`spring-boot-starter-validation`, `quarkus-hibernate-validator`) the
-  integration logs a warning at startup that command validation is disabled; add one to validate
-  commands, or set the property to `false`. On Micronaut see *Command validation* above.
+- **A Bean Validation provider, or `streamrune.validation-enabled=false`, once a command declares
+  constraints.** The integrations register a command-validation interceptor by default. On Spring
+  Boot and Quarkus without a provider on the classpath (`spring-boot-starter-validation`,
+  `quarkus-hibernate-validator`), an application whose commands declare no Jakarta constraint starts
+  and logs one `INFO` line that command validation has nothing to check. A registered command that
+  declares a constraint, or `@Valid`, refuses the start: the refusal names the command types (the
+  first three, and how many more). Add a provider, or set the property to `false` to run those
+  commands without their constraints checked. On Micronaut see *Command validation* above.
 - **Reads that may trail writes.** Projections apply events after the command has committed; see
   [Reading your own write](../QUICKSTART.md#reading-your-own-write).
 

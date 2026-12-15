@@ -763,18 +763,19 @@ public class StreamRuneProducers {
   }
 
   /**
-   * Produces a {@link BeanValidationInterceptor} when Jakarta Validation is available and
-   * validation is enabled. Dependent-scoped optional bean: returns {@code null} when disabled, no
-   * Validator bean exists, and no validation provider (e.g. Hibernate Validator) is on the
-   * classpath — command validation is an optional feature and must not fail application startup.
-   * The no-provider case logs a WARN naming the remedy, exactly as on Spring: silently disabled
-   * command validation deserves a visible signal on every framework.
+   * Produces a {@link BeanValidationInterceptor} when validation is enabled. Dependent-scoped
+   * optional bean: returns {@code null} when validation is disabled, and when no Validator bean
+   * exists and no validation provider (e.g. Hibernate Validator) is on the classpath. In that last
+   * case it reports the missing provider to {@link CommandValidationStartupCheck}, which refuses
+   * the start when a registered command declares constraints nothing would check, and lets it go on
+   * otherwise.
    */
   @Produces
   @DefaultBean
   public BeanValidationInterceptor beanValidationInterceptor(
       StreamRuneQuarkusProperties properties,
-      Instance<jakarta.validation.Validator> validatorInstance) {
+      Instance<jakarta.validation.Validator> validatorInstance,
+      Instance<CommandValidationStartupCheck> commandValidationStartupCheck) {
     if (!properties.validationEnabled()) {
       return null;
     }
@@ -786,12 +787,11 @@ public class StreamRuneProducers {
           jakarta.validation.Validation.buildDefaultValidatorFactory().getValidator());
     } catch (jakarta.validation.ValidationException e) {
       // No provider on the classpath (NoProviderFoundException extends ValidationException).
-      LOG.warn(
-          "StreamRune: jakarta.validation-api is on the classpath but no Bean Validation provider"
-              + " could be bootstrapped — command validation is DISABLED. Add hibernate-validator"
-              + " (or another provider) to enable it, or set streamrune.validation-enabled=false"
-              + " to silence this warning. Cause: {}",
-          e.getMessage());
+      LOG.debug(
+          "StreamRune: no Bean Validation provider could be bootstrapped: {}", e.getMessage());
+      if (commandValidationStartupCheck.isResolvable()) {
+        commandValidationStartupCheck.get().providerMissing();
+      }
       return null;
     }
   }

@@ -146,6 +146,7 @@ comes from — see [Request identity](#request-identity).
 | `StreamRuneRequestIdentityValidator` | Startup listener: logs the request-identity mode once and refuses startup when a command bus authorizes against the request identity but requests can have no identity |
 | `ProjectionIndexDeclarer` (`@Internal`) | Startup listener: declares every `ProjectionIndex` bean on the application's `ProjectionRepository` bean (the default read-model store's repository or its own) before the projection runners start; a refused key or a failed creation fails startup |
 | `StreamRuneAuthorizationValidator` | Startup listener: refuses startup when a command bus registers `@RequireRole`/`@RequirePermission` commands without an `AnnotationAuthorizationInterceptor` in its chain |
+| `CommandValidationStartupCheck` | Startup listener: refuses startup when a command bus validates through Micronaut's validator and registers a command that declares Jakarta constraints without a bean introspection |
 | `StreamRuneContextHelper` | The request context of the request the calling thread serves, where `StreamRuneContext.CURRENT` is not bound: the context the filter stored on the current request, and otherwise a ThreadLocal mirror kept in sync by Micronaut's `PropagatedContext` (see [Context Propagation](#context-propagation)) |
 | `UnboundRequestContextQueryBus` (`streamrune-runtime`) | The `QueryBus` bean's outer layer: a query dispatched where `StreamRuneContext.CURRENT` is not bound runs under the request's context (see [Context Propagation](#context-propagation)) |
 | `StreamRuneLifecycle` | Starts `MultiProjectionRunner`, `ScheduledProjectionRunner`, `OutboxPoller`, the outbox, inbox, saga dead-letter and command dead-letter retention sweepers, and `DeadLetterRetryRunner` on context startup and closes them on shutdown |
@@ -568,7 +569,11 @@ controller returns it. An object Serde cannot write answers `500`, and Micronaut
 Commands are validated by `BeanValidationInterceptor` using the container's
 `jakarta.validation.Validator` (Micronaut Validation). Micronaut's validator is compile-time:
 annotate commands with `@Introspected` (or register them via `@Introspected(classes = ...)`) to
-enable constraint validation — non-introspected commands are skipped with a one-time warning.
+enable constraint validation. A command without an introspection and without Jakarta constraints
+is not validated, silently: it has nothing to check. A registered command that declares constraints
+and has no introspection refuses the start, naming the command; annotate it, declare a
+`BeanValidationInterceptor` bean over Hibernate Validator, or set
+`streamrune.validation-enabled=false`.
 
 ## Native image
 

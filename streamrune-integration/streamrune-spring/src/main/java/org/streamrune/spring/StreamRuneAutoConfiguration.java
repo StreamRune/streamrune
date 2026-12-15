@@ -1215,14 +1215,14 @@ public class StreamRuneAutoConfiguration {
      * validation is enabled.
      *
      * <p><strong>Validation provider:</strong> {@code @ConditionalOnClass} can only see the API
-     * jar, not a provider, and jakarta.validation-api is a common <em>transitive</em> dependency.
-     * With the API present, no {@code Validator} bean, and no provider (no hibernate-validator /
+     * jar, not a provider, and jakarta.validation-api reaches every application through {@code
+     * streamrune-runtime}. With no {@code Validator} bean and no provider (no hibernate-validator /
      * spring-boot-starter-validation), the {@code buildDefaultValidatorFactory()} fallback below
-     * throws {@code NoProviderFoundException}; without the catch that would <em>fail context
-     * initialization</em> — the application would not boot, from a dependency graph that boots fine
-     * without StreamRune. That case degrades to validation-disabled (returning {@code null}, which
-     * Spring skips) with a WARN naming the remedy, exactly as on Quarkus: silently disabled command
-     * validation deserves a visible signal on every framework.
+     * throws {@code NoProviderFoundException}, and a {@code Validator} bean of Spring MVC has no
+     * provider behind it ({@link #hasProvider}). The factory then returns {@code null}, which
+     * Spring skips, and reports the missing provider to {@link CommandValidationStartupCheck}: that
+     * check refuses the start when a registered command declares constraints nothing would check,
+     * and lets it go on otherwise.
      */
     @Bean
     @Order(CommandInterceptorOrdering.ORDER_VALIDATION)
@@ -1232,23 +1232,59 @@ public class StreamRuneAutoConfiguration {
         havingValue = "true",
         matchIfMissing = true)
     public BeanValidationInterceptor beanValidationInterceptor(
-        ObjectProvider<jakarta.validation.Validator> validatorProvider) {
+        ObjectProvider<jakarta.validation.Validator> validatorProvider,
+        CommandValidationStartupCheck commandValidationStartupCheck) {
+      jakarta.validation.Validator validator;
       try {
-        jakarta.validation.Validator validator =
+        validator =
             validatorProvider.getIfAvailable(
                 () -> jakarta.validation.Validation.buildDefaultValidatorFactory().getValidator());
-        return new BeanValidationInterceptor(validator);
       } catch (jakarta.validation.ValidationException e) {
         // No usable provider on the classpath (NoProviderFoundException extends
         // ValidationException).
-        LOG.warn(
-            "StreamRune: jakarta.validation-api is on the classpath but no Bean Validation provider"
-                + " could be bootstrapped — command validation is DISABLED. Add hibernate-validator"
-                + " (or spring-boot-starter-validation) to enable it, or set"
-                + " streamrune.validation-enabled=false to silence this warning. Cause: {}",
-            e.getMessage());
+        LOG.debug(
+            "StreamRune: no Bean Validation provider could be bootstrapped: {}", e.getMessage());
+        commandValidationStartupCheck.providerMissing();
         return null;
       }
+      if (!hasProvider(validator)) {
+        LOG.debug("StreamRune: the Validator bean has no Bean Validation provider behind it");
+        commandValidationStartupCheck.providerMissing();
+        return null;
+      }
+      return new BeanValidationInterceptor(validator);
+    }
+
+    /**
+     * Whether a {@code Validator} bean can validate. Spring MVC registers its {@code mvcValidator}
+     * as an {@code OptionalValidatorFactoryBean} when spring-boot-validation is absent; without a
+     * provider that bean has no validator behind it, and every call answers {@code
+     * IllegalStateException} ("No target Validator set"). Once the bean exists, Spring matches it
+     * as a {@code jakarta.validation.Validator}, so whether the interceptor finds it depends on the
+     * order the beans are created in. A command dispatched through an interceptor over it would
+     * fail, so it counts as no provider.
+     */
+    static boolean hasProvider(jakarta.validation.Validator validator) {
+      try {
+        validator.getConstraintsForClass(Object.class);
+        return true;
+      } catch (IllegalStateException noTargetValidator) {
+        return false;
+      }
+    }
+
+    /**
+     * Refuses the start when command validation is enabled, no provider could be bootstrapped and a
+     * registered command declares constraints; see {@link CommandValidationStartupCheck}.
+     */
+    @Bean
+    @ConditionalOnProperty(
+        name = "streamrune.validation-enabled",
+        havingValue = "true",
+        matchIfMissing = true)
+    CommandValidationStartupCheck commandValidationStartupCheck(
+        ObjectProvider<org.streamrune.runtime.VirtualThreadCommandBus> commandBuses) {
+      return new CommandValidationStartupCheck(commandBuses);
     }
   }
 

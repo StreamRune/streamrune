@@ -15,17 +15,16 @@ import org.streamrune.runtime.BeanValidationInterceptor;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 
 /**
- * The Bean Validation <strong>API</strong> on the classpath with <strong>no provider</strong> must
- * degrade to validation-disabled, not abort context refresh.
+ * The Bean Validation <strong>API</strong> on the classpath with <strong>no provider</strong>: the
+ * context starts without the command validation interceptor, unless a registered command declares
+ * constraints nothing would check ({@link CommandValidationStartupCheck}; the wiring contract's
+ * {@code commandValidation*} tests, which run in this JVM too, cover the refusal).
  *
  * <p>{@code @ConditionalOnClass(jakarta.validation.Validator.class)} can only see the API jar, and
  * {@code streamrune.validation-enabled} defaults to true, so the {@code beanValidationInterceptor}
- * factory's fallback — {@code Validation.buildDefaultValidatorFactory()} — was the default
- * execution path for every app that pulls jakarta.validation-api transitively without a provider.
- * It threw {@code NoProviderFoundException}, failing context initialization: the application did
- * not boot, from a dependency graph that boots fine without StreamRune. The Quarkus sibling
- * degrades gracefully for exactly this case; Micronaut is safe because micronaut-validation is a
- * hard implementation dependency.
+ * factory's fallback — {@code Validation.buildDefaultValidatorFactory()} — runs for every
+ * application without a provider, and throws {@code NoProviderFoundException} there. Micronaut
+ * always has a provider, because micronaut-validation is an implementation dependency.
  *
  * <p><strong>This class runs in its own test JVM</strong> ({@code noValidationProviderTest} in
  * {@code build.gradle.kts}), whose classpath has hibernate-validator removed. It is excluded from
@@ -46,8 +45,8 @@ class BeanValidationNoProviderTest {
 
   @Test
   void thisJvmHasTheValidationApiButNoProvider() {
-    // Guards the harness itself: if a provider ever leaks back onto this task's classpath the two
-    // tests below would silently stop covering the degradation path.
+    // Guards the harness itself: if a provider ever leaks back onto this task's classpath the
+    // tests below would silently stop covering the no-provider path.
     assertThat(jakarta.validation.Validator.class).isNotNull();
     assertThatExceptionOfType(jakarta.validation.NoProviderFoundException.class)
         .isThrownBy(jakarta.validation.Validation::buildDefaultValidatorFactory);
@@ -75,8 +74,25 @@ class BeanValidationNoProviderTest {
   }
 
   @Test
+  void springMvcsValidatorWithoutAProvider_contextStartsWithoutTheInterceptor() {
+    // Spring MVC's mvcValidator without spring-boot-validation: an OptionalValidatorFactoryBean
+    // that
+    // found no provider, a Validator that answers every call with "No target Validator set".
+    runner
+        .withBean(
+            "mvcValidator",
+            org.springframework.validation.beanvalidation.OptionalValidatorFactoryBean.class)
+        .run(
+            ctx -> {
+              assertThat(ctx).hasNotFailed();
+              assertThat(ctx.getBeanProvider(BeanValidationInterceptor.class).getIfAvailable())
+                  .isNull();
+            });
+  }
+
+  @Test
   void validatorBeanSuppliedByTheApplication_stillWiresTheInterceptor() {
-    // The degradation must be limited to the no-provider fallback: an application that supplies its
+    // The no-provider path is limited to the factory's fallback: an application that supplies its
     // own Validator bean (spring-boot-starter-validation, or a hand-built one) keeps command
     // validation, because the ObjectProvider resolves before the fallback runs.
     runner

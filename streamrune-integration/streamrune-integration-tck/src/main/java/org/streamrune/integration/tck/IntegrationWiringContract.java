@@ -37,6 +37,7 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.CommandInterceptor;
 import org.streamrune.core.EventStore;
+import org.streamrune.core.ValidationException;
 import org.streamrune.core.audit.AuditEntry;
 import org.streamrune.core.backend.BackendStores;
 import org.streamrune.core.outbox.OutboxEntry;
@@ -82,6 +83,8 @@ import org.streamrune.integration.tck.ContractBeans.BothContextsCommandTypes;
 import org.streamrune.integration.tck.ContractBeans.BusContinuousProjection;
 import org.streamrune.integration.tck.ContractBeans.BusInlineProjection;
 import org.streamrune.integration.tck.ContractBeans.CommandInboxBean;
+import org.streamrune.integration.tck.ContractBeans.ConstrainedCommand;
+import org.streamrune.integration.tck.ContractBeans.ConstrainedCommandRegistration;
 import org.streamrune.integration.tck.ContractBeans.ContractCommand;
 import org.streamrune.integration.tck.ContractBeans.ContractCommandNames;
 import org.streamrune.integration.tck.ContractBeans.ContractCommandRegistration;
@@ -227,6 +230,17 @@ public abstract class IntegrationWiringContract {
    * @return each key with its default as {@link DefaultRendering} writes it
    */
   protected abstract Map<String, String> configurationDefaults(Application application);
+
+  /**
+   * Whether the integration, as this test JVM runs it, checks the Jakarta constraints of {@link
+   * ContractBeans.ConstrainedCommand}, a plain record with no framework annotation: a Bean
+   * Validation provider is on the class path, and the validator the integration builds reads the
+   * record by reflection. Where it does not, a start that registers the command with command
+   * validation enabled is refused.
+   *
+   * @return {@code true} when the command's constraints are checked on dispatch
+   */
+  protected abstract boolean checksConstraintsOfAPlainCommand();
 
   /**
    * How long a test waits for a running application to reach the state it asserts: its projection
@@ -1003,6 +1017,65 @@ public abstract class IntegrationWiringContract {
           () -> "the check must report the head of the event store: " + health);
       assertEquals(
           "UP", String.valueOf(health.get("status")), () -> "the check must be UP: " + health);
+    }
+  }
+
+  /**
+   * Command validation is enabled by default. A registered command that declares Jakarta
+   * constraints the integration cannot check refuses the start: the refusal names the command and
+   * the property that switches command validation off. Where the integration checks them, the
+   * application starts and a command that breaks them is rejected before its decider runs.
+   */
+  @Test
+  public void commandValidationRefusesACommandWhoseConstraintsWouldNotBeChecked() {
+    try (Application application =
+        start(null, Map.of(), Set.of(ConstrainedCommandRegistration.class))) {
+      if (checksConstraintsOfAPlainCommand()) {
+        assertStarted(application);
+        VirtualThreadCommandBus bus = application.bean(VirtualThreadCommandBus.class);
+        assertThrows(
+            ValidationException.class,
+            () -> bus.execute(new ConstrainedCommand("an-id-longer-than-eight")));
+      } else {
+        assertRefused(
+            application, ConstrainedCommand.class.getName(), "streamrune.validation-enabled=false");
+      }
+    }
+  }
+
+  /**
+   * With command validation switched off, a command that declares constraints starts whether or not
+   * the integration could check them.
+   */
+  @Test
+  public void commandValidationSwitchedOffStartsWithAConstrainedCommand() {
+    try (Application application =
+        start(
+            null,
+            Map.of("streamrune.validation-enabled", "false"),
+            Set.of(ConstrainedCommandRegistration.class))) {
+      assertStarted(application);
+    }
+  }
+
+  /**
+   * A command without constraints gives command validation nothing to check: the application
+   * starts, and its start logs no warning about command validation, whether or not the integration
+   * could check constraints.
+   */
+  @Test
+  public void commandValidationWithNothingToCheckStartsWithoutAWarning() {
+    try (Application application =
+        start(null, Map.of(), Set.of(ContractCommandRegistration.class))) {
+      assertStarted(application);
+      List<String> warnings =
+          application.startupLogLines().stream()
+              .filter(line -> line.startsWith("WARN") || line.startsWith("ERROR"))
+              .filter(line -> line.toLowerCase(Locale.ROOT).contains("validation"))
+              .toList();
+      assertTrue(
+          warnings.isEmpty(),
+          () -> "the start must log no warning about validation; it logged:\n  " + warnings);
     }
   }
 

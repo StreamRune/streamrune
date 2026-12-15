@@ -1,0 +1,280 @@
+package org.streamrune.runtime;
+
+import jakarta.validation.Constraint;
+import jakarta.validation.Valid;
+import java.lang.annotation.Annotation;
+import java.lang.reflect.AnnotatedArrayType;
+import java.lang.reflect.AnnotatedParameterizedType;
+import java.lang.reflect.AnnotatedType;
+import java.lang.reflect.AnnotatedWildcardType;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.lang.reflect.RecordComponent;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import org.streamrune.core.Internal;
+import org.streamrune.core.SealedHierarchy;
+
+/**
+ * Finds the command types that declare Jakarta Bean Validation constraints, by plain reflection: no
+ * Bean Validation provider is needed to read them.
+ *
+ * <p>The integrations run it at startup when command validation is enabled but cannot be carried
+ * out. A command that declares constraints refuses the start there, since its constraints would not
+ * be checked; with no such command, nothing would be validated anyway and the start goes on.
+ *
+ * <p>A type declares constraints when the type itself, one of its superclasses or interfaces, a
+ * field that is not static, a JavaBeans getter ({@code getId()}, {@code isActive()}) or a record
+ * component carries a constraint, or carries one on a type argument or an array component type of
+ * its declared type ({@code List<@NotBlank String>}). A constraint is an annotation whose type is
+ * meta-annotated with {@link Constraint}, the container of a repeated constraint
+ * ({@code @Size.List}) or {@link Valid}, which cascades validation into the value. Types of the
+ * {@code java.} packages are not read.
+ *
+ * <p>For each registered command type the type itself is inspected and, for a sealed type, every
+ * permitted subclass recursively. Non-sealed subtypes of a registered type cannot be enumerated
+ * without classpath scanning and are not inspected. A sealed type whose permitted subclasses cannot
+ * be read is refused with an {@link IllegalStateException} (see {@link SealedHierarchy}).
+ *
+ * @hidden
+ */
+@Internal
+public final class CommandConstraints {
+
+  /** How many command types a message names before it counts the rest. */
+  private static final int NAMED = 3;
+
+  /**
+   * The INFO line of a start whose command validation is enabled, cannot be carried out for want of
+   * a Bean Validation provider, and has nothing to check.
+   */
+  public static final String NOTHING_TO_VALIDATE =
+      "StreamRune: no registered command declares a Jakarta constraint, so command validation has"
+          + " nothing to check; no Bean Validation provider is on the classpath to check one.";
+
+  private CommandConstraints() {}
+
+  /**
+   * Returns the command types among {@code registeredCommandTypes}, and the permitted subclasses of
+   * the sealed ones, that declare constraints.
+   *
+   * @param registeredCommandTypes the command types registered with a command bus
+   * @return the types that declare constraints, each once, in registration order
+   * @throws IllegalArgumentException if {@code registeredCommandTypes} is null
+   * @throws IllegalStateException if a sealed type's permitted subclasses cannot be read
+   */
+  public static List<Class<?>> constrainedCommandTypes(
+      Collection<Class<?>> registeredCommandTypes) {
+    if (registeredCommandTypes == null) {
+      throw new IllegalArgumentException("registeredCommandTypes is required");
+    }
+    Set<Class<?>> candidates = new LinkedHashSet<>();
+    for (Class<?> commandType : registeredCommandTypes) {
+      collectSealedHierarchy(commandType, candidates);
+    }
+    List<Class<?>> constrained = new ArrayList<>();
+    for (Class<?> candidate : candidates) {
+      if (declaresConstraints(candidate)) {
+        constrained.add(candidate);
+      }
+    }
+    return List.copyOf(constrained);
+  }
+
+  /**
+   * Whether {@code type}, or one of its supertypes, declares a constraint or a cascade.
+   *
+   * @param type the type to inspect
+   * @return {@code true} when a Bean Validation provider would find something to check on it
+   * @throws IllegalArgumentException if {@code type} is null
+   */
+  public static boolean declaresConstraints(Class<?> type) {
+    if (type == null) {
+      throw new IllegalArgumentException("type is required");
+    }
+    Set<Class<?>> hierarchy = new LinkedHashSet<>();
+    collectSupertypes(type, hierarchy);
+    for (Class<?> declaring : hierarchy) {
+      if (declaresOwnConstraints(declaring)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The refusal of a start whose command validation is enabled while no Bean Validation provider
+   * can be bootstrapped, and some registered commands declare constraints.
+   *
+   * @param constrained the command types that declare constraints, at least one
+   * @param providers the providers the application can add, as the integration's users name them
+   * @return the message
+   */
+  public static String noProviderRefusal(List<Class<?>> constrained, String providers) {
+    return "StreamRune: "
+        + declare(constrained.size())
+        + " Jakarta constraints that would not be checked: "
+        + names(constrained.stream().map(Class::getName).toList())
+        + ". Command validation is enabled (streamrune.validation-enabled), but no Bean Validation"
+        + " provider could be bootstrapped. Add one ("
+        + providers
+        + "), or set streamrune.validation-enabled=false to run these commands without their"
+        + " constraints checked.";
+  }
+
+  /**
+   * The subject of a message about {@code count} command types: {@code "1 command type declares"}
+   * or {@code "N command types declare"}.
+   *
+   * @param count how many command types the message is about
+   * @return the subject and its verb
+   */
+  public static String declare(int count) {
+    return count == 1 ? "1 command type declares" : count + " command types declare";
+  }
+
+  /**
+   * Joins the first three names with commas and counts the rest: {@code "a.A, b.B, c.C and 2
+   * more"}.
+   *
+   * @param typeNames the names, in the order to list them
+   * @return the list as a message writes it
+   */
+  public static String names(List<String> typeNames) {
+    String named = String.join(", ", typeNames.subList(0, Math.min(NAMED, typeNames.size())));
+    int rest = typeNames.size() - NAMED;
+    return rest > 0 ? named + " and " + rest + " more" : named;
+  }
+
+  private static void collectSealedHierarchy(Class<?> type, Set<Class<?>> out) {
+    if (type == null || !out.add(type)) {
+      return;
+    }
+    for (Class<?> permitted :
+        SealedHierarchy.permittedSubclasses(type, "the command validation startup check")) {
+      collectSealedHierarchy(permitted, out);
+    }
+  }
+
+  private static void collectSupertypes(Class<?> type, Set<Class<?>> out) {
+    if (type == null || type.getName().startsWith("java.") || !out.add(type)) {
+      return;
+    }
+    collectSupertypes(type.getSuperclass(), out);
+    for (Class<?> implemented : type.getInterfaces()) {
+      collectSupertypes(implemented, out);
+    }
+  }
+
+  private static boolean declaresOwnConstraints(Class<?> type) {
+    if (anyConstraint(type.getDeclaredAnnotations())) {
+      return true;
+    }
+    for (Field field : type.getDeclaredFields()) {
+      if (!Modifier.isStatic(field.getModifiers())
+          && !field.isSynthetic()
+          && (anyConstraint(field.getDeclaredAnnotations())
+              || constrainedType(field.getAnnotatedType()))) {
+        return true;
+      }
+    }
+    for (Method method : type.getDeclaredMethods()) {
+      if (isGetter(method)
+          && (anyConstraint(method.getDeclaredAnnotations())
+              || constrainedType(method.getAnnotatedReturnType()))) {
+        return true;
+      }
+    }
+    RecordComponent[] components = type.getRecordComponents();
+    if (components != null) {
+      for (RecordComponent component : components) {
+        if (anyConstraint(component.getDeclaredAnnotations())
+            || constrainedType(component.getAnnotatedType())) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * A JavaBeans getter, the only methods whose constraints {@code Validator#validate} checks: no
+   * parameters, a value returned, a name of {@code get}, {@code is} or {@code has} and more.
+   */
+  private static boolean isGetter(Method method) {
+    String name = method.getName();
+    return method.getParameterCount() == 0
+        && method.getReturnType() != void.class
+        && ((name.startsWith("get") && name.length() > 3)
+            || (name.startsWith("is") && name.length() > 2)
+            || (name.startsWith("has") && name.length() > 3))
+        && !Modifier.isStatic(method.getModifiers())
+        && !method.isSynthetic()
+        && !method.isBridge();
+  }
+
+  /**
+   * Whether a constraint sits on the declared type or, recursively, on one of its type arguments,
+   * wildcard bounds or array component types. A type variable's bounds are not read: a provider
+   * does not validate against them, and a recursive bound would not end.
+   */
+  private static boolean constrainedType(AnnotatedType annotated) {
+    if (annotated == null) {
+      return false;
+    }
+    if (anyConstraint(annotated.getDeclaredAnnotations())) {
+      return true;
+    }
+    return switch (annotated) {
+      case AnnotatedParameterizedType parameterized ->
+          anyConstrainedType(parameterized.getAnnotatedActualTypeArguments());
+      case AnnotatedArrayType array -> constrainedType(array.getAnnotatedGenericComponentType());
+      case AnnotatedWildcardType wildcard ->
+          anyConstrainedType(wildcard.getAnnotatedUpperBounds())
+              || anyConstrainedType(wildcard.getAnnotatedLowerBounds());
+      default -> false;
+    };
+  }
+
+  private static boolean anyConstrainedType(AnnotatedType[] types) {
+    for (AnnotatedType type : types) {
+      if (constrainedType(type)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static boolean anyConstraint(Annotation[] annotations) {
+    for (Annotation annotation : annotations) {
+      if (isConstraint(annotation.annotationType())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * A constraint, a cascade, or the container of a repeated constraint: an annotation type whose
+   * {@code value()} is an array of a constraint type.
+   */
+  private static boolean isConstraint(Class<? extends Annotation> annotationType) {
+    if (annotationType == Valid.class || annotationType.isAnnotationPresent(Constraint.class)) {
+      return true;
+    }
+    for (Method member : annotationType.getDeclaredMethods()) {
+      Class<?> returned = member.getReturnType();
+      if (member.getName().equals("value")
+          && returned.isArray()
+          && returned.getComponentType().isAnnotation()
+          && returned.getComponentType().isAnnotationPresent(Constraint.class)) {
+        return true;
+      }
+    }
+    return false;
+  }
+}

@@ -119,6 +119,9 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
    */
   static final String COMMAND_REGISTRATION = "contract.command-registration";
 
+  static final String CONSTRAINED_COMMAND_REGISTRATION =
+      "contract.constrained-command-registration";
+
   /** The property that declares the {@link DispatchingController} of a start. */
   static final String DISPATCHING_ROUTE = "contract.dispatching-route";
 
@@ -286,6 +289,14 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
     DeciderRegistration<ContractCommand, ContractCommandState, ContractCommandExecuted>
         contractCommandRegistration() {
       return new ContractCommandRegistration().get();
+    }
+
+    @Singleton
+    @Requires(property = CONSTRAINED_COMMAND_REGISTRATION, value = "true")
+    DeciderRegistration<
+            ContractBeans.ConstrainedCommand, ContractCommandState, ContractCommandExecuted>
+        constrainedCommandRegistration() {
+      return new ContractBeans.ConstrainedCommandRegistration().get();
     }
 
     @Singleton
@@ -467,6 +478,8 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
         configuration.put(SAGA_WITH_BUILDER_PARALLELISM, "true");
       } else if (beanClass == ContractCommandRegistration.class) {
         configuration.put(COMMAND_REGISTRATION, "true");
+      } else if (beanClass == ContractBeans.ConstrainedCommandRegistration.class) {
+        configuration.put(CONSTRAINED_COMMAND_REGISTRATION, "true");
       } else if (beanClass == DispatchingRoute.class) {
         configuration.put(DISPATCHING_ROUTE, "true");
       } else if (beanClass == DefaultStoreProjection.class) {
@@ -541,6 +554,15 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
         }
       }
     }
+  }
+
+  /**
+   * The integration validates through Micronaut's validator, which reads only classes with a bean
+   * introspection, and the contract's command has none.
+   */
+  @Override
+  protected boolean checksConstraintsOfAPlainCommand() {
+    return false;
   }
 
   @Override

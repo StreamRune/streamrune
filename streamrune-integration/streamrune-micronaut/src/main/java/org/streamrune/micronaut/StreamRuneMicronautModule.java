@@ -714,7 +714,8 @@ public class StreamRuneMicronautModule {
    * jakarta.validation.Validator} bean (Micronaut Validation registers one); when absent, builds
    * the default JSR-380 validator so validation never silently no-ops. The validator is wrapped in
    * {@link IntrospectionSafeValidator} because Micronaut's compile-time validator throws for
-   * commands that are not {@code @Introspected}.
+   * commands that are not {@code @Introspected}; {@link CommandValidationStartupCheck} refuses the
+   * start when such a command declares constraints.
    *
    * @param validator the JSR-380 validator, or {@code null} when no bean is available
    * @return a new {@link BeanValidationInterceptor}
@@ -732,7 +733,7 @@ public class StreamRuneMicronautModule {
     if (validator == null) {
       validator = jakarta.validation.Validation.buildDefaultValidatorFactory().getValidator();
     }
-    return new BeanValidationInterceptor(new IntrospectionSafeValidator(validator));
+    return new IntrospectingBeanValidationInterceptor(new IntrospectionSafeValidator(validator));
   }
 
   /**

@@ -1524,6 +1524,8 @@ suffix, naming the key to set, and Quarkus every name its mapping does not decla
 - Startup validators, all fail-closed: `StreamRuneConfigValidator` (durations),
   `SagaRetentionValidator`, `SagaStateCryptoValidator`, `StreamRuneAuthorizationValidator`,
   `StreamRuneCommandNamesValidator` (the command names every command bus stores),
+  `CommandValidationStartupCheck` (Jakarta constraints of a registered command that nothing would
+  check: no Bean Validation provider on Spring Boot and Quarkus, no bean introspection on Micronaut),
   `StreamRuneRequestIdentityValidator`, the `@Encrypted`-without-engine check, and the JVM check
   (`GraalJitGuard`, see Operations; `streamrune.jvm.allow-graal-jit`). The validator the
   integrations share, `SagaRetentionValidator`, and `GraalJitGuard` are

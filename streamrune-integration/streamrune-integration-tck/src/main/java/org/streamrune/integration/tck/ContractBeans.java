@@ -346,6 +346,63 @@ public final class ContractBeans {
   }
 
   /**
+   * A command that declares a Jakarta constraint on its record component, and carries nothing a
+   * framework reads besides: no Micronaut introspection, so only a validator that reads the record
+   * by reflection checks it.
+   *
+   * @param id the aggregate id, at most {@value #MAX_ID_LENGTH} characters
+   */
+  public record ConstrainedCommand(
+      @jakarta.validation.constraints.Size(max = MAX_ID_LENGTH) String id) implements Command {
+
+    /** The longest id the constraint accepts. */
+    public static final int MAX_ID_LENGTH = 8;
+  }
+
+  /**
+   * The application's registration of {@link ConstrainedCommand}, under the aggregate type {@value
+   * #TYPE}: each command stores one {@link ContractCommandExecuted}, so the event types of {@link
+   * ContractCommandRegistration} name its events too.
+   */
+  public static final class ConstrainedCommandRegistration
+      implements Supplier<
+          DeciderRegistration<ConstrainedCommand, ContractCommandState, ContractCommandExecuted>> {
+
+    /** The aggregate type of the constrained command. */
+    public static final String TYPE = "constrained_command";
+
+    @Override
+    public DeciderRegistration<ConstrainedCommand, ContractCommandState, ContractCommandExecuted>
+        get() {
+      return new DeciderRegistration<>(
+          AggregateType.of(TYPE),
+          ConstrainedCommand.class,
+          command -> AggregateId.of(command.id()),
+          new ConstrainedCommandDecider());
+    }
+  }
+
+  /** Stores one event per constrained command and keeps no state. */
+  static final class ConstrainedCommandDecider
+      implements Decider<ConstrainedCommand, ContractCommandState, ContractCommandExecuted> {
+    @Override
+    public ContractCommandState initialState() {
+      return new ContractCommandState();
+    }
+
+    @Override
+    public List<ContractCommandExecuted> decide(
+        ConstrainedCommand command, ContractCommandState state) {
+      return List.of(new ContractCommandExecuted(command.id()));
+    }
+
+    @Override
+    public ContractCommandState evolve(ContractCommandState state, ContractCommandExecuted event) {
+      return state;
+    }
+  }
+
+  /**
    * The application's event types: {@link ContractCommandExecuted}, the event of {@link
    * ContractCommandRegistration}, and {@link ContractCommandState}. The command bus names the
    * contract command's event through it, and the event store the integration builds reads it back

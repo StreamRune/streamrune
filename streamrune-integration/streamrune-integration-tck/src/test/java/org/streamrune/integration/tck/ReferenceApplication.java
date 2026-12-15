@@ -85,6 +85,7 @@ import org.streamrune.integration.tck.ContractBeans.ContractScheduledProjection;
 import org.streamrune.integration.tck.ContractBeans.DefaultAliasProjection;
 import org.streamrune.integration.tck.ContractBeans.DispatchingRoute;
 import org.streamrune.integration.tck.ContractBeans.RecordingAuditStore;
+import org.streamrune.runtime.CommandConstraints;
 import org.streamrune.runtime.DeadLetterRetryRunner;
 import org.streamrune.runtime.DeciderRegistration;
 import org.streamrune.runtime.DerivedCommandTypes;
@@ -192,7 +193,10 @@ final class ReferenceApplication implements Application {
     UNREADABLE_SAGA_STORE_REFUSED,
     SAGA_STORES_READ_AFTER_THE_MIGRATION,
     LEADERSHIP_READ_BY_THE_SAGA_TYPE_CHECK,
-    SAGA_TYPES_WATCHED
+    SAGA_TYPES_WATCHED,
+    UNCHECKED_CONSTRAINTS_REFUSED,
+    VALIDATION_SWITCH_READ,
+    NO_VALIDATION_WARNING_WITHOUT_CONSTRAINTS
   }
 
   /** The durations among the keys the contract sets, read as an integration binds them. */
@@ -289,6 +293,7 @@ final class ReferenceApplication implements Application {
         beans.add(commandBus);
       }
       validateCommandNames();
+      validateCommandConstraints();
       createBusDependentBeans(extraBeans);
       startTracedRunners();
       startRunner();
@@ -298,6 +303,35 @@ final class ReferenceApplication implements Application {
       refusal = e.getMessage();
     }
     this.failure = refusal;
+  }
+
+  /**
+   * Command validation as an integration without a Bean Validation provider runs it: a registered
+   * command that declares constraints refuses the start while validation is enabled; without one,
+   * the start goes on and logs the INFO line that validation has nothing to check.
+   */
+  private void validateCommandConstraints() {
+    boolean enabled =
+        !"false".equalsIgnoreCase(properties.get("streamrune.validation-enabled"))
+            || !keeps(Rule.VALIDATION_SWITCH_READ);
+    if (!enabled || commandBus == null) {
+      return;
+    }
+    List<Class<?>> constrained =
+        CommandConstraints.constrainedCommandTypes(commandBus.registeredCommandTypes());
+    if (!constrained.isEmpty() && keeps(Rule.UNCHECKED_CONSTRAINTS_REFUSED)) {
+      throw new IllegalStateException(
+          CommandConstraints.noProviderRefusal(constrained, "a Bean Validation provider"));
+    }
+    if (keeps(Rule.NO_VALIDATION_WARNING_WITHOUT_CONSTRAINTS)) {
+      logLines.add(
+          "INFO org.streamrune.reference.CommandValidation: "
+              + CommandConstraints.NOTHING_TO_VALIDATE);
+    } else {
+      logLines.add(
+          "WARN org.streamrune.reference.CommandValidation: no Bean Validation provider, command"
+              + " validation is DISABLED");
+    }
   }
 
   static ReferenceApplication start(

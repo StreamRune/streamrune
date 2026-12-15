@@ -268,6 +268,20 @@ class SpringIntegrationWiringContractTest extends IntegrationWiringContract {
     }
   }
 
+  /**
+   * The module's main test JVM carries hibernate-validator, its {@code noValidationProviderTest}
+   * JVM, which runs the command validation tests of this contract too, does not: the answer is
+   * whether a provider bootstraps here.
+   */
+  @Override
+  protected boolean checksConstraintsOfAPlainCommand() {
+    try (var factory = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
+      return factory.getValidator() != null;
+    } catch (jakarta.validation.NoProviderFoundException noProvider) {
+      return false;
+    }
+  }
+
   @Override
   protected DataSource database() {
     synchronized (SpringIntegrationWiringContractTest.class) {

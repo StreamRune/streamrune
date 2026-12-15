@@ -104,6 +104,12 @@ jars. In brief:
   integrations: a trusted gateway's `X-User-Id` header when
   `streamrune.security.trust-user-id-header=true`, otherwise the authenticated principal, otherwise
   anonymous. Startup is refused when command authorization is configured and the mode is anonymous.
+- **Command constraints are checked or the start is refused.** With `streamrune.validation-enabled`
+  (default `true`), a registered command that declares Jakarta constraints the integration cannot
+  check refuses the start, naming the command: on Spring Boot and Quarkus without a Bean Validation
+  provider, on Micronaut without a bean introspection. An application whose commands declare no
+  constraint starts without a warning; on Spring Boot and Quarkus without a provider it logs one
+  `INFO` line that command validation has nothing to check.
 - **A subscription that cannot read says so, and a failing page waits for its backoff.** A read of
   the event stream that fails — the store is unreachable, or an event of the page cannot be read
   (an unregistered type, a payload that does not bind, an upcaster that throws) — keeps a
