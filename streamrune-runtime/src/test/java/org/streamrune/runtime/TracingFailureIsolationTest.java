@@ -441,7 +441,12 @@ class TracingFailureIsolationTest {
 
   // ── the OpenTelemetry tracing over an SDK extension that throws ────────────────────────────
 
-  /** Throws from {@code onStart} and {@code onEnd} of every span. */
+  /**
+   * Throws from {@code onStart} and {@code onEnd} of every span. It throws a {@link LinkageError},
+   * what a processor built against another version of a library it calls throws: the SDK passes a
+   * linkage error on to the code that starts or ends the span, where it catches and logs any other
+   * failure of a span processor itself.
+   */
   static final class ThrowingProcessor implements SpanProcessor {
     final AtomicInteger thrown = new AtomicInteger();
     private final boolean onStart;
@@ -455,7 +460,7 @@ class TracingFailureIsolationTest {
     @Override
     public void onStart(Context parentContext, ReadWriteSpan span) {
       thrown.incrementAndGet();
-      throw new IllegalStateException("span processor failed in onStart");
+      throw new NoClassDefFoundError("span processor failed in onStart");
     }
 
     @Override
@@ -466,13 +471,23 @@ class TracingFailureIsolationTest {
     @Override
     public void onEnd(ReadableSpan span) {
       thrown.incrementAndGet();
-      throw new IllegalStateException("span processor failed in onEnd");
+      throw new NoClassDefFoundError("span processor failed in onEnd");
     }
 
     @Override
     public boolean isEndRequired() {
       return onEnd;
     }
+  }
+
+  /**
+   * A span processor that exports to memory. The SDK hands out no-op tracers, whose spans have no
+   * context and reach no sampler, when its tracer provider has no span processor; an application
+   * that traces has one, so every provider here that is meant to start real spans gets this one.
+   */
+  private static SpanProcessor exporting() {
+    return io.opentelemetry.sdk.trace.export.SimpleSpanProcessor.create(
+        io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter.create());
   }
 
   private static StreamRuneTracing over(SdkTracerProvider provider) {
@@ -493,6 +508,9 @@ class TracingFailureIsolationTest {
           .as("no span is left current on the calling thread")
           .isFalse();
     }
+    assertThat(((GuardedTracing) tracing).failureCount())
+        .as("the guard caught the failures")
+        .isPositive();
   }
 
   @Test
@@ -534,7 +552,8 @@ class TracingFailureIsolationTest {
           }
         };
     commandsSucceedAndNoContextIsLeft(
-        over(SdkTracerProvider.builder().setSampler(sampler).build()));
+        over(
+            SdkTracerProvider.builder().setSampler(sampler).addSpanProcessor(exporting()).build()));
     assertThat(thrown.get()).isPositive();
   }
 
@@ -545,7 +564,7 @@ class TracingFailureIsolationTest {
    */
   @Test
   void aSpanThatCannotBeMadeCurrentIsEnded() {
-    SdkTracerProvider sdk = SdkTracerProvider.builder().build();
+    SdkTracerProvider sdk = SdkTracerProvider.builder().addSpanProcessor(exporting()).build();
     AtomicInteger started = new AtomicInteger();
     AtomicInteger ended = new AtomicInteger();
     io.opentelemetry.api.OpenTelemetry openTelemetry =
@@ -646,7 +665,9 @@ class TracingFailureIsolationTest {
     assertThat(tracing).isInstanceOf(GuardedTracing.class);
 
     OpenTelemetrySdk healthy =
-        OpenTelemetrySdk.builder().setTracerProvider(SdkTracerProvider.builder().build()).build();
+        OpenTelemetrySdk.builder()
+            .setTracerProvider(SdkTracerProvider.builder().addSpanProcessor(exporting()).build())
+            .build();
     Span parent = healthy.getTracer("app").spanBuilder("request").startSpan();
     try (var _ = parent.makeCurrent()) {
       assertThatCode(
@@ -668,5 +689,8 @@ class TracingFailureIsolationTest {
       parent.end();
     }
     assertThat(processor.thrown.get()).isPositive();
+    assertThat(((GuardedTracing) tracing).failureCount())
+        .as("the guard caught the failures")
+        .isPositive();
   }
 }
