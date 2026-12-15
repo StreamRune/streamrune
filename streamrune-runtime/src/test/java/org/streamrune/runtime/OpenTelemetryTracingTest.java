@@ -147,9 +147,14 @@ class OpenTelemetryTracingTest {
 
   @Test
   void aSpanTheSamplerDrops_stillHasALink_whenItsContextIsValid() {
+    // The SDK exports through a span processor; one without any hands out no-op tracers, whose
+    // spans have no context, so the provider here exports to memory like an application's would.
+    var exporter = io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter.create();
     try (var provider =
         io.opentelemetry.sdk.trace.SdkTracerProvider.builder()
             .setSampler(io.opentelemetry.sdk.trace.samplers.Sampler.alwaysOff())
+            .addSpanProcessor(
+                io.opentelemetry.sdk.trace.export.SimpleSpanProcessor.create(exporter))
             .build()) {
       StreamRuneTracing dropped =
           OpenTelemetryTracing.of(
@@ -166,6 +171,7 @@ class OpenTelemetryTracingTest {
       assertThat(recording).isFalse();
       assertThat(link.isPresent()).isTrue();
       assertThat(link.isW3c()).isTrue();
+      assertThat(exporter.getFinishedSpanItems()).as("the dropped span is not exported").isEmpty();
     }
   }
 
