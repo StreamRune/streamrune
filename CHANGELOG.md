@@ -340,7 +340,7 @@ stability policy, requirements, known limitations and license.
   `SagaDeadLetterStore.storedSagaTypes()` (the sets of stored saga types, read on PostgreSQL and
   SQLite one index probe per type; both baselines index `saga_dead_letters.saga_type` for it,
   `idx_saga_dead_letters_type`) are optional, implemented by the PostgreSQL, SQLite and in-memory
-  stores and forwarded by the test kit's forwarding stores; the check counts the sagas of a type
+  stores and forwarded by the test kit's fault-injecting stores; the check counts the sagas of a type
   nothing drives with `SagaStore.countByStatus`. `SagaTypeOwnership.requireNoUnclaimedRows`, run by
   the Spring, Quarkus and Micronaut integrations at startup, refuses a start while a saga that is
   not over, or a saga dead-letter entry, is stored under a type no `SagaRunner` of the application
@@ -386,6 +386,25 @@ stability policy, requirements, known limitations and license.
   `InMemoryProjectionRepository`, which rethrows it so that a test sees it).
 - **`AtomicBatchProcessorContract.locksPerProjection()`.** A store whose write lock spans every
   projection returns `false`, which skips the one case that needs a lock per projection.
+- **`ForwardingCommandBus` in `streamrune-core`.** The base class of a production `CommandBus`
+  decorator: it forwards every method of the interface to the wrapped bus on the calling thread, the
+  `default` methods and the wiring probes (`supportsIdempotentExecution()`,
+  `sagaFenceStorageIdentity()`) included, and forwards a method added in a later release as well,
+  so `SagaRunner`, `SagaTimeoutRunner` and the dead-letter retry runner accept a decorator that
+  extends it wherever they accept the wrapped bus.
+- **Fault-injecting decorators in the test kit.** `FaultInjectingEventStore`,
+  `FaultInjectingSagaStore`, `FaultInjectingSagaDeadLetterStore`, `FaultInjectingDeadLetterQueue`,
+  `FaultInjectingOffsetStore`, `FaultInjectingProjectionDeadLetterStore`,
+  `FaultInjectingOutboxStore` and `FaultInjectingCommandBus` (built on `ForwardingCommandBus`)
+  forward every method of their port and inject the faults of a `FaultSchedule`.
+- **A startup check for command constraints.** With `streamrune.validation-enabled` (default
+  `true`), `CommandValidationStartupCheck` refuses the start when a registered command type, or a
+  permitted subtype of a sealed one, declares Jakarta constraints that nothing would check: on
+  Spring Boot and Quarkus without a Bean Validation provider (the refusal carries the bootstrap
+  failure), on Micronaut without a bean introspection. On Spring Boot and Quarkus without a
+  provider, a registered interface or abstract class that is not sealed is named in a `WARN`; with
+  no constrained command, the start logs one `INFO` line. In a native image the check reads only the
+  members registered for reflection.
 
 ### Changed
 
@@ -870,6 +889,21 @@ stability policy, requirements, known limitations and license.
   measures the forward deadline from it on every store (index `idx_saga_state_deadline_timeout`), so
   time spent `FAULTED` does not count toward `timeout()`.
 
+- **Dependency scopes of the integrations.** `streamrune-quarkus` brings the Quarkus Security API
+  (`io.quarkus.security:quarkus-security`) at `compile` scope and `quarkus-vertx` at `runtime`
+  scope; `streamrune-micronaut` brings `micronaut-json-core` at `compile` scope and
+  `micronaut-serde-jackson` at `runtime` scope. `verifyApiSurface` holds each module to a fixed list
+  of optional dependencies its public signatures may name, and fails on one outside the list and on
+  a listed one no signature names. `verifyQuarkusManagedVersions` fails when a version
+  `streamrune-quarkus` publishes, the OpenTelemetry API's included, is above the one the Quarkus BOM
+  manages; the modules publish the OpenTelemetry API floor, 1.47.0.
+- **The integrations always register their startup checks.** Spring registers
+  `SagaParallelismStartupCheck` whatever beans the application declares, as Quarkus and Micronaut do
+  with their checks: a bean of such a type adds a bean and does not disable or replace the check.
+- **Compatibility rules for 1.x.** The API stability section states how records, public enums,
+  sealed hierarchies and the interfaces only StreamRune implements may grow in a minor release;
+  `CommandBus.ShortCircuitReason`, `SortDirection` and `SpanKind` are closed.
+
 ### Removed
 
 - **`ProjectionProcessorResolution`.** The one-processor-bean rule and the factory's separate
@@ -892,6 +926,11 @@ stability policy, requirements, known limitations and license.
 - **The one-argument constructor of `BaseProjection`.** No constructor derives the name of the read
   models from the class name: every projection passes its name to `BaseProjection(repository,
   projectionName)`, so renaming a projection class leaves its read models where they are.
+- **The `Forwarding*` decorators of `streamrune-test`** (`ForwardingEventStore`,
+  `ForwardingSagaStore`, `ForwardingSagaDeadLetterStore`, `ForwardingDeadLetterQueue`,
+  `ForwardingOffsetStore`, `ForwardingProjectionDeadLetterStore`, `ForwardingOutboxStore`,
+  `ForwardingCommandBus`). The test kit's fault-injecting decorators are the `FaultInjecting*`
+  classes, and `ForwardingCommandBus` is the production base class in `streamrune-core`.
 
 ### Fixed
 
@@ -1242,7 +1281,7 @@ interface it decorates to the interface's default. See [API stability](README.md
   `CronExpression`) and Jackson's `jackson-datatype-jsr310`; and, as `api` dependencies (Maven
   `compile` scope), the Jakarta Validation API 3.0.2 (`BeanValidationInterceptor` and
   `ValidatingProjectionDecorator` take a `jakarta.validation.Validator`, and validate only with a
-  provider the application adds) and Caffeine 3.2 (`CachingQueryBusBuilder.ticker` takes a Caffeine
+  provider the application adds) and Caffeine 3.3 (`CachingQueryBusBuilder.ticker` takes a Caffeine
   `Ticker`).
 - **Dependency scopes.** Every type a public signature of a published module names is the JDK's, the
   module's own, or comes from a dependency the POM lists at `compile` scope (an `api` dependency of
@@ -1298,9 +1337,9 @@ interface it decorates to the interface's default. See [API stability](README.md
   `sqlite-jdbc.version`, `kafka.version`, `caffeine.version`, `jackson-2-bom.version`).
 - Outbox brokers: Kafka clients 3.9 (`streamrune-kafka-outbox`), RabbitMQ `amqp-client` 5.25
   (`streamrune-rabbitmq-outbox`), each an `api` dependency (Maven `compile` scope): the publisher's
-  builder takes the application's `KafkaProducer` or `Channel`. Crypto backends: AWS SDK v2 KMS 2.57.3 (`streamrune-aws-kms-crypto`);
+  builder takes the application's `KafkaProducer` or `Channel`. Crypto backends: AWS SDK v2 KMS 2.60.4 (`streamrune-aws-kms-crypto`);
   HashiCorp Vault with the transit engine enabled, over its HTTP API (`streamrune-vault-crypto`).
-  `streamrune-crypto-api` brings Caffeine 3.2.
+  `streamrune-crypto-api` brings Caffeine 3.3.
 - GraalVM native image: GraalVM CE 25.0.1.
 - `streamrune-test` runs on JUnit Jupiter 5.12.2 or newer, 6.x included: it requires
   `junit-jupiter-api` at 5.12.2 (an `api` dependency) and brings no JUnit BOM of its own, so an
