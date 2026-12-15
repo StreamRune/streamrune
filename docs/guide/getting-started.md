@@ -449,7 +449,8 @@ public class OrderRegistry implements Projection {
 > of the same status is idempotent, so a redelivered batch leaves the registry as it was. The runner
 > hands an `AT_LEAST_ONCE_IDEMPOTENT` projection no transaction-scoped repository, so the one-arg
 > `process(List)` above is all it needs. In a framework integration the same bean declares
-> `@ProjectionConfig(name = "order_registry", deliveryMode = AT_LEAST_ONCE_IDEMPOTENT)`; for a
+> `@ProjectionConfig(name = "order_registry", deliveryMode = AT_LEAST_ONCE_IDEMPOTENT)`
+> (`org.streamrune.core.ProjectionConfig`); for a
 > PostgreSQL read model extend `org.streamrune.core.projection.BaseProjection` over the
 > `ProjectionRepository` bean (the default read-model store's `JdbcProjectionRepository`) and declare
 > `TRANSACTIONAL_LOCAL` — its `save()`/`findById()`/`delete()` helpers then work in the same
@@ -540,8 +541,9 @@ The same `CommandBus` injection works in Quarkus (`@jakarta.inject.Inject`) and 
 | Quarkus | `streamrune-quarkus` |
 | Micronaut | `streamrune-micronaut` |
 
-See the [streamrune-integration README](../../streamrune-integration/README.md) for
-configuration properties and examples. The
+[Spring Boot, Quarkus and Micronaut](frameworks.md) shows the build file, the configuration, the
+beans, a read model and the health check of each, and the
+[configuration reference](configuration.md) lists every property. The
 [ecommerce demo](https://github.com/StreamRune/streamrune-ecommerce-demo) — a separate repository —
 shows all three frameworks wired end to end.
 

@@ -4,13 +4,24 @@ Step-by-step guide to building your first event-sourced application with StreamR
 
 ## Prerequisites
 
-- **Java 25** — StreamRune uses virtual threads and modern APIs
+- **Java 25** — StreamRune uses virtual threads and modern APIs. On GraalVM, start every JVM that
+  runs StreamRune (the application's, and the test JVMs of your build) with
+  `-XX:+UnlockExperimentalVMOptions -XX:-UseJVMCICompiler`: the Graal JIT is not supported on
+  JDK 25, and StreamRune refuses to start on it (see
+  [Supported JVMs](guide/production.md#supported-jvms)). In a Gradle build:
+  `tasks.withType<Test>().configureEach { jvmArgs("-XX:+UnlockExperimentalVMOptions", "-XX:-UseJVMCICompiler") }`,
+  and the same for `JavaExec` tasks such as `bootRun` and `run`
 - **Gradle 9.1 or newer** — the first Gradle release that runs on Java 25. StreamRune itself is
-  built and tested with Gradle 9.9.3 (its wrapper)
+  built and tested with Gradle 9.9.3 (its wrapper). A new project without a wrapper gets one with
+  `gradle wrapper --gradle-version 9.9.3`; then build with `./gradlew`
 - **PostgreSQL 17 or newer** (only if using `streamrune-postgres`; the test module works without it) —
   tested on 17 and 18; an older server is refused at startup. A small single-instance service can
   run on one SQLite file instead (`streamrune-sqlite`): this guide uses PostgreSQL, and the
   [SQLite guide](guide/sqlite.md) shows the same wiring on SQLite
+- **Spring Boot 4.2, Quarkus 3.40 or Micronaut 5.2**, if you run StreamRune in one of them — the
+  integrations are built and tested against Spring Boot 4.2.0, Quarkus 3.40.1 and Micronaut 5.2
+  (micronaut-core 5.2.27). Section 8 runs the service on Spring Boot;
+  [Spring Boot, Quarkus and Micronaut](guide/frameworks.md) runs it on the other two
 
 ---
 
@@ -18,24 +29,23 @@ Step-by-step guide to building your first event-sourced application with StreamR
 
 StreamRune's modules all share the `org.streamrune` group and one version, and a release resolves
 from `mavenCentral()` — there is no local build step, and each module pulls in the rest of the
-framework it needs transitively. The next section shows a complete `build.gradle` for `1.0.0`, the
-first release (the [CHANGELOG](../CHANGELOG.md) says what it contains). `1.0.0` is not on Maven
+framework it needs transitively. The next section shows a complete `build.gradle.kts` for `1.0.0`, the
+first release (the [CHANGELOG](https://github.com/StreamRune/streamrune/blob/main/CHANGELOG.md) says what it contains). `1.0.0` is not on Maven
 Central yet: until it is, use the unsigned preview of the next release instead — its version and the
-Maven Central snapshot repository it needs are in [Preview builds](../README.md#preview-builds).
+Maven Central snapshot repository it needs are in [Preview builds](https://github.com/StreamRune/streamrune/blob/main/README.md#preview-builds).
 
 ---
 
 ## 2. Create a New Project
 
-```groovy
-// build.gradle
+```kotlin
+// build.gradle.kts
 plugins {
-    id 'java-library'
+    `java-library`
 }
 
 java {
-    sourceCompatibility = '25'
-    targetCompatibility = '25'
+    toolchain { languageVersion = JavaLanguageVersion.of(25) }
 }
 
 repositories {
@@ -46,6 +56,15 @@ dependencies {
     implementation("org.streamrune:streamrune-core:1.0.0")
     implementation("org.streamrune:streamrune-runtime:1.0.0")
     implementation("org.streamrune:streamrune-postgres:1.0.0")
+    // InMemoryEventStore (section 5) and the test fixtures of the testing guide.
+    testImplementation("org.streamrune:streamrune-test:1.0.0")
+    testImplementation(platform("org.junit:junit-bom:6.1.3"))
+    testImplementation("org.junit.jupiter:junit-jupiter")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+tasks.test {
+    useJUnitPlatform()
 }
 ```
 
@@ -179,6 +198,11 @@ case of its own does not compile.
 ## 5. Set Up the Event Store
 
 ```java
+import java.util.List;
+import org.streamrune.core.EventTypeRegistry;
+import org.streamrune.core.SimpleEventTypeRegistry;
+import org.streamrune.postgres.PostgresEventStore;
+
 // Map event-type names to your event classes: the command bus stores each event under its name,
 // and the store reads the name back to the class.
 EventTypeRegistry typeRegistry = SimpleEventTypeRegistry.builder()
@@ -222,6 +246,8 @@ PostgreSQL does — as JSON, read back through the same registry — so an event
 register, or one Jackson cannot serialize, fails the unit test instead of production:
 
 ```java
+import org.streamrune.test.InMemoryEventStore;   // streamrune-test
+
 InMemoryEventStore eventStore = new InMemoryEventStore(typeRegistry);
 ```
 
@@ -313,7 +339,15 @@ import org.streamrune.core.types.ProjectionName;
 import org.streamrune.postgres.PostgresOffsetStore;
 import org.streamrune.runtime.ContinuousProjectionRunner;
 
-// Your own read-model write target (a table, a repository, an in-memory map, ...).
+// Your own read-model write target: an interface of your application, implemented with a table
+// upsert, a key-value store, an in-memory map, ... (here it only prints).
+interface OrderSummaryRepository {
+    void upsert(String orderId, String productId, int quantity);
+}
+
+OrderSummaryRepository orderSummaryRepository = (orderId, productId, quantity) ->
+    System.out.println(orderId + ": " + quantity + " x " + productId);
+
 Projection orderSummary = batch -> {
     for (EventEnvelope envelope : batch) {
         if (envelope.event() instanceof OrderPlaced e) {
@@ -345,18 +379,65 @@ streamRune.stopProjections();
 ```
 
 Query the read model from wherever the projection wrote it (here, `orderSummaryRepository`) — the
-facade does not expose a generic projection accessor.
+facade does not expose a generic projection accessor. The runner applies an event after the command
+that appended it has returned, so a read right after a command may not see it yet (see
+[Reading your own write](#reading-your-own-write)).
+
+This is the plain-Java wiring. In a Spring Boot, Quarkus or Micronaut application you build no
+runner and no offset store: the integration starts every projection bean it finds, and section 8
+shows one ([A read model](#a-read-model)).
 
 ---
 
 ## 8. Run with Spring Boot
 
-```groovy
-// build.gradle
+This section runs the order service as a Spring Boot application. The same service on Quarkus and
+on Micronaut is in [Spring Boot, Quarkus and Micronaut](guide/frameworks.md).
+
+```kotlin
+// build.gradle.kts
+import org.springframework.boot.gradle.plugin.SpringBootPlugin
+
+plugins {
+    java
+    id("org.springframework.boot") version "4.2.0"
+}
+
+java {
+    toolchain { languageVersion = JavaLanguageVersion.of(25) }
+}
+
+repositories {
+    mavenCentral()
+}
+
 dependencies {
+    implementation(platform(SpringBootPlugin.BOM_COORDINATES))   // Spring Boot's managed versions
     implementation("org.streamrune:streamrune-spring:1.0.0")
     implementation("org.springframework.boot:spring-boot-starter-web")
-    implementation("org.springframework.boot:spring-boot-starter-jdbc")   // the DataSource bean
+    implementation("org.springframework.boot:spring-boot-starter-jdbc")       // the DataSource bean
+    implementation("org.springframework.boot:spring-boot-starter-actuator")   // /actuator/health
+    testImplementation("org.streamrune:streamrune-test:1.0.0")
+    testImplementation("org.junit.jupiter:junit-jupiter")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+tasks.test {
+    useJUnitPlatform()
+}
+```
+
+```java
+package com.example;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+
+@SpringBootApplication
+public class OrderApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(OrderApplication.class, args);
+    }
 }
 ```
 
@@ -440,6 +521,12 @@ Inject the framework-agnostic `org.streamrune.core.CommandBus`. The Spring integ
 `StreamRune` facade as an injectable bean, so inject `CommandBus`, not `StreamRune`.
 
 ```java
+package com.example;
+
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 import org.streamrune.core.CommandBus;
 
 @RestController
@@ -459,8 +546,131 @@ public class OrderController {
 }
 ```
 
-Read models are served from wherever your projections write them (a repository, a query bus); the
-command side only returns a `CommandResult`.
+Run it with `./gradlew bootRun` (on GraalVM with the JVM flags of the
+[Prerequisites](#prerequisites)). A decider sees only its own stream: a command that must check
+another aggregate (is the product on sale?) is checked by the controller against a read model before
+it is sent, or becomes a step of a [saga](guide/advanced/saga.md).
+
+### A read model
+
+The integration creates the default read-model store on the `DataSource` (its tables come with the
+schema, under `streamrune.read-model.schema.auto-initialize`) and exposes its
+`ProjectionRepository` as a bean. A bean annotated `@ProjectionConfig` is a projection: the
+integration finds it and starts it, with no runner or offset store to build. Extend `BaseProjection`
+over the `ProjectionRepository` bean and declare `TRANSACTIONAL_LOCAL`: every row the projection
+writes with `save(...)` commits in one transaction with its checkpoint, so a redelivered batch never
+applies twice.
+
+```java
+package com.example;
+
+public record OrderSummary(String orderId, String productId, int quantity, String status) {}
+```
+
+```java
+package com.example;
+
+import java.util.List;
+import org.springframework.stereotype.Component;
+import org.streamrune.core.EventEnvelope;
+import org.streamrune.core.ProjectionConfig;
+import org.streamrune.core.projection.BaseProjection;
+import org.streamrune.core.projection.ProjectionDeliveryMode;
+import org.streamrune.core.projection.ProjectionRepository;
+
+@Component
+@ProjectionConfig(name = OrderSummaryProjection.NAME,
+    deliveryMode = ProjectionDeliveryMode.TRANSACTIONAL_LOCAL)
+public class OrderSummaryProjection extends BaseProjection {
+
+    public static final String NAME = "order_summary";
+
+    public OrderSummaryProjection(ProjectionRepository repository) {
+        super(repository, NAME);
+    }
+
+    @Override
+    public void process(List<EventEnvelope> batch) {
+        for (EventEnvelope envelope : batch) {
+            switch (envelope.event()) {
+                case OrderPlaced e -> save(e.orderId(),
+                    new OrderSummary(e.orderId(), e.productId(), e.quantity(), "PLACED"));
+                case OrderConfirmed e -> changeStatus(e.orderId(), "CONFIRMED");
+                case OrderCancelled e -> changeStatus(e.orderId(), "CANCELLED");
+                default -> { }   // events of other aggregates
+            }
+        }
+    }
+
+    private void changeStatus(String orderId, String status) {
+        findById(orderId, OrderSummary.class).ifPresent(s ->
+            save(orderId, new OrderSummary(s.orderId(), s.productId(), s.quantity(), status)));
+    }
+}
+```
+
+`@ProjectionConfig` is `org.streamrune.core.ProjectionConfig`; the delivery modes, and an
+`AT_LEAST_ONCE_IDEMPOTENT` projection that writes somewhere else, are in
+[Delivery modes](guide/concepts.md#delivery-modes--what-a-projection-promises), and several stores
+in one application in [Read-model stores](guide/read-model-stores.md).
+
+Read the row back through the same `ProjectionRepository` bean:
+
+```java
+package com.example;
+
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+import org.streamrune.core.projection.ProjectionRepository;
+import org.streamrune.core.types.ProjectionName;
+
+@RestController
+@RequestMapping("/orders")
+public class OrderQueryController {
+    private final ProjectionRepository readModels;
+
+    public OrderQueryController(ProjectionRepository readModels) {
+        this.readModels = readModels;
+    }
+
+    @GetMapping("/{id}")
+    public ResponseEntity<OrderSummary> summary(@PathVariable String id) {
+        return readModels
+            .findById(ProjectionName.of(OrderSummaryProjection.NAME), id, OrderSummary.class)
+            .map(ResponseEntity::ok)
+            .orElse(ResponseEntity.notFound().build());
+    }
+}
+```
+
+To answer reads through a query bus instead — for cached answers or audited reads — inject the
+`QueryBus` bean the integration provides, register a `QueryHandler` for each `Query<R>` record once
+at startup (`queryBus.register(GetOrderSummary.class, query -> ...)`, in the constructor of a bean),
+and dispatch with `queryBus.dispatch(query)`; see [Query result caching](guide/advanced/query-cache.md).
+
+### Reading your own write
+
+Projections run after the command: the command commits its events, and the projection's
+subscription applies them in a batch of its own. A read sent right after the command can therefore
+miss its effect for a moment — the `GET /orders/{id}` above can answer `404` just after the
+`POST /orders` that created the order. A client that must see its own write polls or retries the
+read; `streamrune.polling-interval` (default `5s`) bounds how long the subscription waits before it
+looks for new events on its own.
+
+### Health and validation
+
+With `spring-boot-starter-actuator`, `GET /actuator/health` includes a `streamRune` component: the
+state and lag of every projection subscription. It shows the component's details with
+`management.endpoint.health.show-details: always` (see
+[Health checks](guide/production.md#health-checks)).
+
+The integration also registers a command-validation interceptor (`streamrune.validation-enabled`,
+default `true`). Without a Bean Validation provider on the classpath it logs a warning at startup
+that command validation is disabled: add `spring-boot-starter-validation` to validate commands
+annotated with Jakarta constraints, or set `streamrune.validation-enabled: false`.
 
 ---
 
@@ -502,7 +712,7 @@ import org.streamrune.crypto.filesystem.FileSystemCryptoEngine;  // or other eng
 import org.streamrune.postgres.PostgresEventStoreFactory;
 
 CryptoEngine crypto = FileSystemCryptoEngine.builder()
-    .keyDirectory(Path.of("/var/streamrune/keys"))
+    .keyDirectory(Path.of("/var/lib/streamrune/keys"))
     .build();
 
 // The facade only threads a CryptoEngine into event stores it CONSTRUCTS. You must therefore let it
@@ -538,7 +748,7 @@ which the crypto-shredding module reads back as `[REDACTED]`. What each engine r
 - **Vault** — records a tombstone in its forgotten-subject store, then sets `deletion_allowed=true`
   on the subject's transit key and deletes it. The Vault token needs `update` on
   `<mount>/keys/+/config` and `delete` on `<mount>/keys/+`; the
-  [Vault module README](../streamrune-crypto/streamrune-vault-crypto/README.md) lists the full policy.
+  [Vault module README](https://github.com/StreamRune/streamrune/blob/main/streamrune-crypto/streamrune-vault-crypto/README.md) lists the full policy.
 - **AWS KMS** — records a tombstone only: one shared CMK encrypts every subject, so there is no
   per-subject key to delete.
 
@@ -679,7 +889,7 @@ streamrune:
   crypto:
     filesystem:
       enabled: true
-      key-directory: /var/streamrune/keys
+      key-directory: /var/lib/streamrune/keys
     cache:
       maximum-size: 10000
       expire-after-write: 5m
@@ -705,11 +915,77 @@ The AWS KMS engine records erasure tombstones in PostgreSQL (the crypto baseline
 `forgotten_subjects` table), so it needs a `DataSource` bean: without one, the engine refuses to
 build and startup fails, rather than keeping tombstones in memory where a restart would lose them.
 
+The file-system engine creates the key directory and its subdirectories (owner-only) when it writes
+the first key, so the directory need not exist; the process must be allowed to create it.
+`key-directory` defaults to `/var/lib/streamrune/keys`.
+
+**An enabled engine also needs a `SnapshotPurger` bean.** With a crypto engine, the integration
+builds a `ForgetSubjectService` (the GDPR erasure of
+[gdpr-erasure.md](guide/advanced/gdpr-erasure.md)), and that service must also purge the aggregate
+snapshots, which store a state's fields in the clear. Until the application declares a
+`SnapshotPurger` bean, the application does not start, and the message names the bean to declare.
+Build it from the integration's `BackendStores` bean, with a function that returns the streams whose
+state holds the subject's personal data:
+
+```java
+import java.util.List;
+import org.springframework.context.annotation.Bean;
+import org.streamrune.core.backend.BackendStores;
+import org.streamrune.core.gdpr.SnapshotPurger;
+
+// OrderState holds no personal data, so no stream's snapshot has to go: the mapping returns an
+// empty list.
+
+// Spring: a method of the @Configuration class of section 8
+@Bean
+SnapshotPurger snapshotPurger(BackendStores stores) {
+    return stores.snapshotPurger(subjectId -> List.of());
+}
+
+// Quarkus: a method of a CDI producer class (jakarta.enterprise.inject.Produces,
+// jakarta.inject.Singleton)
+@Produces
+@Singleton
+SnapshotPurger snapshotPurger(BackendStores stores) {
+    return stores.snapshotPurger(subjectId -> List.of());
+}
+
+// Micronaut: a method of a @Factory class (jakarta.inject.Singleton)
+@Singleton
+SnapshotPurger snapshotPurger(BackendStores stores) {
+    return stores.snapshotPurger(subjectId -> List.of());
+}
+```
+
+An aggregate whose state copies a subject's data returns that aggregate's streams — for a customer
+aggregate keyed by the subject id,
+`subjectId -> List.of(StreamId.of(CUSTOMER, AggregateId.of(subjectId.value())))`. When the subject
+is not the aggregate id (orders that carry a customer id), look the streams up: an index your
+application keeps, or a read model that has a `customer_id` column, with the caveat that a read
+model which lags behind the event store can miss the newest stream. See
+[Aggregate snapshots](guide/advanced/gdpr-erasure.md#aggregate-snapshots-a-forget-needs-a-snapshot-purger).
+Setting `streamrune.gdpr.snapshot-purge=none` instead is only for an application that has never
+stored a snapshot; the integrations snapshot every `streamrune.snapshot-every-n-events` (100) events
+by default.
+
 #### Quick Start with Encryption
 
 ```java
+import java.nio.file.Path;
+import java.time.Duration;
+import org.streamrune.core.Command;
+import org.streamrune.core.DomainEvent;
+import org.streamrune.core.crypto.CryptoEngine;
+import org.streamrune.core.crypto.Encrypted;
+import org.streamrune.core.types.AggregateId;
+import org.streamrune.core.types.AggregateType;
+import org.streamrune.crypto.CachedCryptoEngine;
+import org.streamrune.crypto.filesystem.FileSystemCryptoEngine;
+import org.streamrune.postgres.PostgresEventStoreFactory;
+import org.streamrune.runtime.StreamRune;
+
 // 1. Choose an engine
-Path keyDir = Path.of("/var/streamrune/keys");
+Path keyDir = Path.of("/var/lib/streamrune/keys");
 CryptoEngine crypto = new CachedCryptoEngine.Builder()
     .delegate(FileSystemCryptoEngine.builder().keyDirectory(keyDir).build())
     .maximumSize(5_000)
@@ -735,7 +1011,19 @@ public record CustomerRegistered(
     String customerId,
     @Encrypted(subjectId = "customerId") String email  // ← encrypted at rest
 ) implements DomainEvent {}
+
+// 4. Annotate the command that carries the same data too: a failed command is stored in the
+//    dead-letter queue, and only its own @Encrypted components are encrypted there.
+public record RegisterCustomer(
+    String customerId,
+    @Encrypted(subjectId = "customerId") String email
+) implements Command {}
 ```
+
+`CustomerDecider` decides `RegisterCustomer` into `CustomerRegistered` as `OrderDecider` does in
+section 4. In an integration, set the engine's `streamrune.crypto.*` properties
+([Auto-Configuration](#auto-configuration)) instead of building it, and add the `SnapshotPurger`
+bean shown there.
 
 ---
 
@@ -900,10 +1188,14 @@ do not take this path.
 
 | Topic | Where to learn more |
 |---|---|
-| Architecture & concepts | [streamrune-core/README.md](../streamrune-core/README.md) |
-| Command bus & projections | [streamrune-runtime/README.md](../streamrune-runtime/README.md) |
-| PostgreSQL event store | [streamrune-postgres/README.md](../streamrune-postgres/README.md) |
+| Architecture & concepts | [guide/concepts.md](guide/concepts.md) |
+| Step-by-step tutorial | [guide/getting-started.md](guide/getting-started.md) |
+| Spring / Quarkus / Micronaut | [guide/frameworks.md](guide/frameworks.md) |
+| Every configuration property | [guide/configuration.md](guide/configuration.md) |
+| Testing | [guide/testing.md](guide/testing.md) |
+| Read models and their stores | [guide/read-model-stores.md](guide/read-model-stores.md) |
+| Encryption and erasure (GDPR) | [guide/advanced/gdpr-erasure.md](guide/advanced/gdpr-erasure.md) |
+| Running in production | [guide/production.md](guide/production.md) |
 | SQLite backend | [guide/sqlite.md](guide/sqlite.md) |
-| Encryption (GDPR) | [streamrune-crypto/README.md](../streamrune-crypto/README.md) |
-| Spring / Quarkus / Micronaut | [streamrune-integration/README.md](../streamrune-integration/README.md) |
+| API reference | [reference/api.md](reference/api.md) |
 | Full CQRS/ES demo | [streamrune-ecommerce-demo](https://github.com/StreamRune/streamrune-ecommerce-demo) (separate repository) |

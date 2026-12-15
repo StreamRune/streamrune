@@ -750,6 +750,12 @@ runs every `SubjectDataPurger` bean, and the purger `BackendStores.snapshotPurge
 Build it from the integration's `BackendStores` bean:
 
 ```java
+import java.util.List;
+import org.streamrune.core.backend.BackendStores;
+import org.streamrune.core.gdpr.SnapshotPurger;
+import org.streamrune.core.types.AggregateId;
+import org.streamrune.core.types.StreamId;
+
 // Spring: a @Bean method
 @Bean
 SnapshotPurger customerSnapshotPurger(BackendStores stores) {
@@ -774,6 +780,18 @@ SnapshotPurger customerSnapshotPurger(BackendStores stores) {
 ```
 
 `snapshotPurger` builds a new purger on every call; declare one bean per mapping.
+
+**What the mapping returns.** The streams whose snapshots may hold the subject's data in the clear —
+the streams of every aggregate whose state copies something from the subject's `@Encrypted` fields.
+An application whose states hold no personal data at all (ids, flags, amounts) returns an empty list
+(`subjectId -> List.of()`): the purger then purges nothing, and the forget service still has the
+snapshot purger it requires. When the subject is not the aggregate id — orders that carry a
+customer id, with the customer as the subject — the mapping looks the streams up: an index of
+stream ids per subject that the application keeps, or a read model with a subject column (`SELECT
+order_id FROM order_summary WHERE customer_id = ?`). A read model applies events after the command
+that appended them, so a forget that runs while it trails the event store misses the newest
+streams; keep the personal data out of such states, or call `forget` again once the read model has
+caught up.
 
 **The rule is checked on the purger object the service receives.** A wrapper or decorator around a
 snapshot purger, and a purger for another store, must implement `SnapshotPurger` themselves. A
