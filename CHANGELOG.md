@@ -401,10 +401,16 @@ stability policy, requirements, known limitations and license.
   `true`), `CommandValidationStartupCheck` refuses the start when a registered command type, or a
   permitted subtype of a sealed one, declares Jakarta constraints that nothing would check: on
   Spring Boot and Quarkus without a Bean Validation provider (the refusal carries the bootstrap
-  failure), on Micronaut without a bean introspection. On Spring Boot and Quarkus without a
-  provider, a registered interface or abstract class that is not sealed is named in a `WARN`; with
-  no constrained command, the start logs one `INFO` line. In a native image the check reads only the
-  members registered for reflection.
+  failure); on Quarkus when the command validation interceptor's validator does not know the
+  command's constraints, as `quarkus-hibernate-validator` does not know those of a class outside
+  Quarkus' index (the refusal names the remedy for the command's module and its supertypes'); on
+  Micronaut without a bean introspection, with a constraint or cascade on a type argument, or one
+  inherited from an interface, compiled without `micronaut-validation-processor`, or with a
+  constrained field the introspection exposes as no property. A constraint of a subtype that is
+  neither registered nor permitted by a sealed registered type is not seen. On Spring Boot and
+  Quarkus without a provider, a registered interface or abstract class that is not sealed is named
+  in a `WARN`; with no constrained command, the start logs one `INFO` line. In a native image the
+  check reads only the members registered for reflection.
 
 ### Changed
 

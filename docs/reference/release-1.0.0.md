@@ -1532,8 +1532,13 @@ suffix, naming the key to set, and Quarkus every name its mapping does not decla
   `StreamRuneRequestIdentityValidator`, the `@Encrypted`-without-engine check, and the JVM check
   (`GraalJitGuard`, see Operations; `streamrune.jvm.allow-graal-jit`).
   `CommandValidationStartupCheck` refuses the start for the Jakarta constraints of a registered
-  command that nothing would check (no Bean Validation provider on Spring Boot and Quarkus, no bean
-  introspection on Micronaut), as far as it can read them: it inspects registered command types and
+  command that nothing would check, as far as it can read them: no Bean Validation provider on
+  Spring Boot and Quarkus; on Quarkus, constraints the command validation interceptor's validator
+  does not know (`quarkus-hibernate-validator` knows only the classes in Quarkus' index, and the
+  refusal names the remedy for the command's module and its supertypes'); on Micronaut, no bean
+  introspection, a constraint or cascade on a type argument, or one inherited from an interface,
+  compiled without `micronaut-validation-processor`, or a constrained field the introspection
+  exposes as no property. It inspects registered command types and
   the permitted subtypes of sealed ones, on Spring Boot and Quarkus logs a `WARN` naming an
   interface or abstract class that
   is not sealed, whose subtypes it cannot see, and in a native image reads only the members
