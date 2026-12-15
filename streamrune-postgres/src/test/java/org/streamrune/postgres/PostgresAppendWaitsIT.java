@@ -217,7 +217,7 @@ class PostgresAppendWaitsIT {
     }
     List<Duration> took = new ArrayList<>();
     List<Future<IdempotentAppendResult>> waiting = new ArrayList<>();
-    try (Connection _ = lock.hold()) {
+    try (var _ = lock.hold()) {
       long held = System.nanoTime();
       for (int i = 0; i < WAITING; i++) {
         int number = i;
@@ -279,7 +279,7 @@ class PostgresAppendWaitsIT {
                 .build());
 
     List<Future<IdempotentAppendResult>> waiting = new ArrayList<>();
-    try (Connection _ = lock.hold()) {
+    try (var _ = lock.hold()) {
       for (int i = 0; i < WAITING; i++) {
         int number = i;
         waiting.add(threads.submit(() -> lock.append(counting[0], number)));
@@ -408,7 +408,7 @@ class PostgresAppendWaitsIT {
     PostgresEventStore later = mode == AppendMode.SINGLE_FLIGHT ? store : store(BOUND);
     Future<IdempotentAppendResult> one;
     Future<IdempotentAppendResult> other;
-    try (Connection _ = laneHeld()) {
+    try (var _ = laneHeld()) {
       one = threads.submit(() -> append(store, first, colliding[0], null));
       awaitALockWait();
       other = threads.submit(() -> append(later, second, colliding[1], null));
@@ -438,7 +438,7 @@ class PostgresAppendWaitsIT {
     PostgresEventStore otherInstance = store(BOUND);
     Future<IdempotentAppendResult> winner;
     Future<IdempotentAppendResult> loser;
-    try (Connection _ = laneHeld()) {
+    try (var _ = laneHeld()) {
       winner = threads.submit(() -> append(store, X, K, null));
       awaitALockWait();
       loser = threads.submit(() -> append(otherInstance, X, K, null));
@@ -500,8 +500,8 @@ class PostgresAppendWaitsIT {
   @Test
   void keyAndFenceBothHeld() throws Exception {
     Future<IdempotentAppendResult> appended;
-    try (Connection _ = Lock.FENCE.hold()) {
-      try (Connection _ = Lock.KEY.hold()) {
+    try (var _ = Lock.FENCE.hold()) {
+      try (var _ = Lock.KEY.hold()) {
         appended = threads.submit(() -> append(store, X, K, FORWARD));
         awaitRetries(Lock.KEY, 2);
         assertThat(retries(Lock.FENCE)).isZero();
@@ -532,7 +532,7 @@ class PostgresAppendWaitsIT {
   void deadline_namesWhatItWaitedFor(Lock lock) throws Exception {
     PostgresEventStore bounded = store(Duration.ofSeconds(1));
     String stream = lock == Lock.KEY ? "test:x" : "test:fenced-0";
-    try (Connection _ = lock.hold()) {
+    try (var _ = lock.hold()) {
       long start = System.nanoTime();
       Throwable thrown = catchThrowable(() -> lock.append(bounded, 0));
       Duration took = Duration.ofNanos(System.nanoTime() - start);
@@ -573,7 +573,7 @@ class PostgresAppendWaitsIT {
     AppendPermits permits = bounded.appendPermits();
     Future<Throwable> appended;
     Duration took;
-    try (Connection _ = Lock.KEY.hold()) {
+    try (var _ = Lock.KEY.hold()) {
       long start = System.nanoTime();
       appended = threads.submit(() -> catchThrowable(() -> append(bounded, X, K, null)));
       awaitRetries(Lock.KEY, 1);
@@ -605,12 +605,12 @@ class PostgresAppendWaitsIT {
     Future<Throwable> appended;
     Future<?> frozen;
     Duration took;
-    try (Connection _ = Lock.KEY.hold()) {
+    try (var _ = Lock.KEY.hold()) {
       long start = System.nanoTime();
       appended = threads.submit(() -> catchThrowable(() -> append(bounded, X, K, null)));
       awaitRetries(Lock.KEY, 1);
       Thread.sleep(1_200);
-      try (Connection _ = laneHeld()) {
+      try (var _ = laneHeld()) {
         frozen = threads.submit(() -> plainAppend(bounded, X, 0));
         awaitALockWait();
         Throwable thrown = appended.get(10, TimeUnit.SECONDS);
@@ -633,7 +633,7 @@ class PostgresAppendWaitsIT {
   void withoutAStatementTimeoutThereIsNoDeadline(Lock lock) throws Exception {
     PostgresEventStore unbounded = store(Duration.ZERO);
     Future<IdempotentAppendResult> appended;
-    try (Connection _ = lock.hold()) {
+    try (var _ = lock.hold()) {
       appended = threads.submit(() -> lock.append(unbounded, 0));
       awaitRetries(lock, 8);
       long start = System.nanoTime();
@@ -657,7 +657,7 @@ class PostgresAppendWaitsIT {
   @CsvSource({"KEY, true", "KEY, false", "FENCE, true", "FENCE, false"})
   void anInterruptEndsTheWait(Lock lock, boolean virtual) throws Exception {
     PostgresEventStore unbounded = store(Duration.ZERO);
-    try (Connection _ = lock.hold()) {
+    try (var _ = lock.hold()) {
       Interrupted append = new Interrupted(virtual, () -> lock.append(unbounded, 0));
       awaitRetries(lock, 3);
 
@@ -695,7 +695,7 @@ class PostgresAppendWaitsIT {
   @ParameterizedTest
   @CsvSource({"KEY, true", "KEY, false", "FENCE, true", "FENCE, false"})
   void anInterruptedThreadWhoseLockIsHeld_doesNotWait(Lock lock, boolean virtual) throws Exception {
-    try (Connection _ = lock.hold()) {
+    try (var _ = lock.hold()) {
       new Interrupted(
               virtual,
               () -> {
@@ -734,7 +734,7 @@ class PostgresAppendWaitsIT {
   @ValueSource(booleans = {true, false})
   void anInterruptDuringTheFlightIsHeldBack(boolean virtual) throws Exception {
     Interrupted append;
-    try (Connection _ = laneHeld()) {
+    try (var _ = laneHeld()) {
       append = new Interrupted(virtual, () -> append(store, X, K, FORWARD));
       awaitALockWait();
       for (int i = 0; i < 3; i++) {
@@ -812,7 +812,7 @@ class PostgresAppendWaitsIT {
                     BOUND)
                 .build());
     Future<IdempotentAppendResult> appended;
-    try (Connection _ = Lock.FENCE.hold()) {
+    try (var _ = Lock.FENCE.hold()) {
       appended = threads.submit(() -> append(failing, X, K, FORWARD));
       awaitRetries(Lock.FENCE, 3);
     }
@@ -831,7 +831,7 @@ class PostgresAppendWaitsIT {
     for (Lock lock : Lock.values()) {
       recorder.clear();
       Future<IdempotentAppendResult> appended;
-      try (Connection _ = lock.hold()) {
+      try (var _ = lock.hold()) {
         appended = threads.submit(() -> lock.append(store, 0));
         awaitRetries(lock, 3);
       }

@@ -138,7 +138,7 @@ class PostgresEventStorePlainAppendIT {
     int threads = 32;
     List<Future<AppendResult>> appends = new ArrayList<>();
     try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
-      try (Connection _ = laneHeld()) {
+      try (var _ = laneHeld()) {
         for (int i = 0; i < threads; i++) {
           StreamId stream = TestStreams.stream("s" + i);
           appends.add(pool.submit(() -> append(store[0], stream, 0)));
@@ -317,7 +317,7 @@ class PostgresEventStorePlainAppendIT {
     PostgresEventStore store = wired(recorder);
 
     AppendingThread append;
-    try (Connection _ = laneHeld()) {
+    try (var _ = laneHeld()) {
       append = new AppendingThread(virtual, () -> append(store, X, 0));
       await().until(() -> !rows("SELECT 1 FROM pg_locks WHERE NOT granted").isEmpty());
       for (int i = 0; i < 3; i++) {
@@ -520,7 +520,7 @@ class PostgresEventStorePlainAppendIT {
     PostgresEventStore store = wired(recorder, Duration.ofSeconds(3));
     append(store, X, 0);
     append(store, X, 1);
-    try (Connection _ = laneHeld()) {
+    try (var _ = laneHeld()) {
       assertThatThrownBy(() -> append(store, X, 1))
           .isExactlyInstanceOf(OptimisticLockException.class)
           .hasMessage(
@@ -551,7 +551,7 @@ class PostgresEventStorePlainAppendIT {
   @Test
   void aStatementThatRunsIntoItsBound() throws SQLException {
     PostgresEventStore store = wired(recorder, Duration.ofMillis(500));
-    try (Connection _ = laneHeld()) {
+    try (var _ = laneHeld()) {
       Throwable thrown = catchThrowable(() -> append(store, X, 0));
 
       assertThat(thrown)
@@ -779,7 +779,7 @@ class PostgresEventStorePlainAppendIT {
       PostgresEventStore store = wired(pool);
       EventEnvelope event = event(X, 1);
       Throwable thrown;
-      try (Connection _ = laneHeld();
+      try (var _ = laneHeld();
           var executor = Executors.newVirtualThreadPerTaskExecutor()) {
         Future<Throwable> failed =
             executor.submit(

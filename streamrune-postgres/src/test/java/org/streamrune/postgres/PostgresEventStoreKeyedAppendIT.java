@@ -280,7 +280,7 @@ class PostgresEventStoreKeyedAppendIT {
   void aVersionConflict_isRefusedWhileTheLaneIsHeld() throws SQLException {
     PostgresEventStore store = wired(recorder, Duration.ofSeconds(3));
     append(store, 0, IdempotencyKey.of("first"));
-    try (Connection _ = laneHeld()) {
+    try (var _ = laneHeld()) {
       assertThatThrownBy(() -> append(store, 3, K))
           .isExactlyInstanceOf(OptimisticLockException.class)
           .hasMessage(
@@ -319,7 +319,7 @@ class PostgresEventStoreKeyedAppendIT {
   void aStatementThatRunsIntoItsBound() throws SQLException {
     PostgresEventStore store = wired(recorder, Duration.ofMillis(500));
     int opened = recorder.connectionsOpened();
-    try (Connection _ = laneHeld()) {
+    try (var _ = laneHeld()) {
       Throwable thrown = catchThrowable(() -> append(store, 0, K));
 
       assertThat(thrown)
@@ -365,7 +365,7 @@ class PostgresEventStoreKeyedAppendIT {
     try (HikariDataSource pool = new HikariDataSource(config)) {
       PostgresEventStore store = wired(pool);
       Throwable thrown;
-      try (Connection _ = laneHeld();
+      try (var _ = laneHeld();
           var executor = Executors.newVirtualThreadPerTaskExecutor()) {
         Future<Throwable> failed = executor.submit(() -> catchThrowable(() -> append(store, 0, K)));
         await().until(() -> !rows("SELECT 1 FROM pg_locks WHERE NOT granted").isEmpty());

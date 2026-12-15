@@ -409,7 +409,7 @@ class VerifiedCipherTest {
     AtomicInteger runs = new AtomicInteger();
 
     AEADBadTagException thrown;
-    try (LogCapture _ = LogCapture.attach(CryptoMetricsGuard.class)) {
+    try (var _ = LogCapture.attach(CryptoMetricsGuard.class)) {
       thrown =
           assertThrows(
               AEADBadTagException.class,
@@ -431,7 +431,7 @@ class VerifiedCipherTest {
         cipherWith(new ThrowingCryptoMetrics(new NoClassDefFoundError("io/metrics/Registry")));
 
     CryptoOperationException ex;
-    try (LogCapture _ = LogCapture.attach(CryptoMetricsGuard.class)) {
+    try (var _ = LogCapture.attach(CryptoMetricsGuard.class)) {
       ex =
           assertThrows(
               CryptoOperationException.class,

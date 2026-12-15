@@ -160,7 +160,7 @@ class SqliteCryptoEngineInABatchTest {
     batch(
         1,
         tx -> {
-          try (java.sql.Connection _ = pool.getConnection()) {
+          try (var _ = pool.getConnection()) {
             tx.save(P, "fresh", new CustomerView("fresh", "erin@example.com"));
             tx.save(P, "existing", new CustomerView("existing", "frank@example.com"));
             assertThat(tx.findById(P, "fresh", CustomerView.class).orElseThrow().email())
