@@ -229,12 +229,18 @@ private object QuarkusManagedVersions {
                 "applications, beside the older OpenTelemetry SDK of the Quarkus extension",
         )
 
-    /** Whether `declared` is a higher version than `managed`, number by number. */
+    /**
+     * Whether `declared` is a higher version than `managed`, number by number; the shorter one
+     * counts as followed by zeros, so 1.62.0.1 is above 1.62.0 and 1.62 equals 1.62.0.
+     */
     fun exceeds(declared: String, managed: String): Boolean {
         fun parts(version: String) = version.split('.', '-').mapNotNull { it.toIntOrNull() }
-        return parts(declared).zip(parts(managed))
-            .firstOrNull { (d, m) -> d != m }
-            ?.let { (d, m) -> d > m } ?: false
+        val d = parts(declared)
+        val m = parts(managed)
+        return (0 until maxOf(d.size, m.size))
+            .map { d.getOrElse(it) { 0 } to m.getOrElse(it) { 0 } }
+            .firstOrNull { (dp, mp) -> dp != mp }
+            ?.let { (dp, mp) -> dp > mp } ?: false
     }
 
     /** The declared versions out of step with the managed ones; empty when every one is in step. */
@@ -267,6 +273,9 @@ private object QuarkusManagedVersions {
                 Case("an at-most module a minor above, lower patch", micrometer, "1.17.0", "1.16.5", false),
                 Case("versions compare by number, not text", micrometer, "1.9.0", "1.10.0", true),
                 Case("a two-digit minor above a one-digit one", otel, "1.69.0", "1.9.0", false),
+                Case("a longer version above", otel, "1.62.0.1", "1.62.0", false),
+                Case("a patch above a version without one", otel, "1.62.1", "1.62", false),
+                Case("a shorter version equal to a longer one", otel, "1.62", "1.62.0", true),
                 Case("an exact module at the managed version", security, "2.3.2", "2.3.2", true),
                 Case("an exact module below the managed version", security, "2.3.1", "2.3.2", false),
                 Case("an exact module above the managed version", security, "2.3.3", "2.3.2", false),
