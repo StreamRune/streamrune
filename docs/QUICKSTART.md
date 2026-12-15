@@ -12,8 +12,8 @@ Step-by-step guide to building your first event-sourced application with StreamR
   `tasks.withType<Test>().configureEach { jvmArgs("-XX:+UnlockExperimentalVMOptions", "-XX:-UseJVMCICompiler") }`,
   and the same for `JavaExec` tasks such as `bootRun` and `run`
 - **Gradle 9.1 or newer** — the first Gradle release that runs on Java 25. StreamRune itself is
-  built and tested with Gradle 9.9.3 (its wrapper). A new project gets a wrapper with
-  `gradle wrapper --gradle-version 9.9.3`, run once its `settings.gradle.kts` exists (section 2);
+  built and tested with Gradle 9.9.4 (its wrapper). A new project gets a wrapper with
+  `gradle wrapper --gradle-version 9.9.4`, run once its `settings.gradle.kts` exists (section 2);
   then build with `./gradlew`
 - **PostgreSQL 17 or newer** (only if using `streamrune-postgres`; the test module works without it) —
   tested on 17 and 18; an older server is refused at startup. A small single-instance service can
