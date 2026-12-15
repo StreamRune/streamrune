@@ -32,8 +32,8 @@ import org.streamrune.runtime.DeciderRegistration;
  * container ({@link RealArcTestContainer}), with a {@code Validator} bean that does not know the
  * constraints of the registered command, as {@code quarkus-hibernate-validator} does not know those
  * of a class outside Quarkus' index: the producer's interceptor would pass the command unchecked,
- * so the start is refused. An interceptor bean of the application validates with a validator the
- * check cannot see, and is left to the application.
+ * so the start is refused. An interceptor bean of the application is held to the validator it
+ * validates with.
  */
 class QuarkusCommandValidationWiringTest {
 
@@ -62,7 +62,29 @@ class QuarkusCommandValidationWiringTest {
   }
 
   @Test
-  void theApplicationsOwnInterceptorIsLeftToTheApplication() throws Exception {
+  void theApplicationsInterceptorOverTheSameValidatorRefusesTheStart() throws Exception {
+    try (var arc =
+        RealArcTestContainer.boot(
+            List.of(
+                StreamRuneProducers.class,
+                Infrastructure.class,
+                InMemoryEventStoreConfig.class,
+                RenameRegistrationConfig.class,
+                IndexBlindValidatorConfig.class,
+                ValidatingInterceptorConfig.class,
+                CommandValidationStartupCheck.class))) {
+      var check = arc.container().instance(CommandValidationStartupCheck.class).get();
+
+      var refused =
+          assertThrows(IllegalStateException.class, () -> check.validate(new StartupEvent()));
+
+      assertTrue(
+          refused.getMessage().contains(RenameCommand.class.getName()), refused.getMessage());
+    }
+  }
+
+  @Test
+  void theApplicationsInterceptorWithoutAValidatorChecksNothing() throws Exception {
     try (var arc =
         RealArcTestContainer.boot(
             List.of(
@@ -123,7 +145,19 @@ class QuarkusCommandValidationWiringTest {
     }
   }
 
-  /** The application's command validation interceptor, which replaces the producer's. */
+  /**
+   * The application's interceptor over the {@code Validator} bean, which replaces the producer's.
+   */
+  @ApplicationScoped
+  public static class ValidatingInterceptorConfig {
+    @Produces
+    @Singleton
+    public BeanValidationInterceptor beanValidationInterceptor(Validator validator) {
+      return new BeanValidationInterceptor(validator);
+    }
+  }
+
+  /** The application's command validation interceptor without a validator, a no-op. */
   @ApplicationScoped
   public static class ApplicationInterceptorConfig {
     @Produces

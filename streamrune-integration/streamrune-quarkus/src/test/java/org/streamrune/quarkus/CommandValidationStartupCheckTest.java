@@ -38,17 +38,10 @@ class CommandValidationStartupCheckTest {
     return instance;
   }
 
+  @SuppressWarnings("unchecked")
   private static <T> Instance<T> producing(T value) {
-    return producing(value, StreamRuneProducers.class);
-  }
-
-  @SuppressWarnings({"unchecked", "rawtypes"})
-  private static <T> Instance<T> producing(T value, Class<?> beanClass) {
     Instance<T> instance = mock(Instance.class);
     Instance.Handle<T> handle = mock(Instance.Handle.class);
-    jakarta.enterprise.inject.spi.Bean bean = mock(jakarta.enterprise.inject.spi.Bean.class);
-    when(bean.getBeanClass()).thenReturn(beanClass);
-    when(handle.getBean()).thenReturn(bean);
     when(handle.get()).thenReturn(value);
     when(instance.get()).thenReturn(value);
     when(instance.isUnsatisfied()).thenReturn(false);
@@ -166,7 +159,7 @@ class CommandValidationStartupCheckTest {
         check(
             Map.of(),
             producing(knowing(ConstrainedCommand.class)),
-            producing(new BeanValidationInterceptor(null)),
+            producing(new BeanValidationInterceptor(knowing(ConstrainedCommand.class))),
             PlainCommand.class,
             ConstrainedCommand.class);
 
@@ -179,7 +172,7 @@ class CommandValidationStartupCheckTest {
         check(
             Map.of(),
             producing(knowing()),
-            producing(new BeanValidationInterceptor(null)),
+            producing(new BeanValidationInterceptor(knowing())),
             PlainCommand.class,
             ConstrainedCommand.class);
 
@@ -190,39 +183,47 @@ class CommandValidationStartupCheckTest {
     assertTrue(message.contains(ConstrainedCommand.class.getName()), message);
     assertFalse(message.contains(PlainCommand.class.getName()), message);
     assertTrue(message.contains("quarkus.index-dependency.<name>.group-id"), message);
+    assertTrue(message.contains("each supertype that declares their constraints"), message);
     assertTrue(message.contains("META-INF/beans.xml"), message);
     assertTrue(message.contains("streamrune.validation-enabled=false"), message);
   }
 
+  /** The interceptor's own validator is asked, not the {@code Validator} bean beside it. */
   @Test
-  void theApplicationsInterceptorBesideAValidatorIsNotCrossChecked() {
-    var check =
+  void theValidatorTheInterceptorHoldsIsAsked() {
+    var refused =
+        check(
+            Map.of(),
+            producing(knowing(ConstrainedCommand.class)),
+            producing(new BeanValidationInterceptor(knowing())),
+            ConstrainedCommand.class);
+    var started =
         check(
             Map.of(),
             producing(knowing()),
-            producing(new BeanValidationInterceptor(null), Object.class),
+            producing(new BeanValidationInterceptor(knowing(ConstrainedCommand.class))),
             ConstrainedCommand.class);
 
-    assertDoesNotThrow(() -> check.validate(new StartupEvent()));
+    assertThrows(IllegalStateException.class, () -> refused.validate(new StartupEvent()));
+    assertDoesNotThrow(() -> started.validate(new StartupEvent()));
   }
 
+  /** An interceptor without a validator, or no single interceptor, has nothing to cross-check. */
   @Test
-  void anAmbiguousValidatorOrInterceptorIsNotCrossChecked() {
-    Instance<jakarta.validation.Validator> ambiguous = producing(knowing());
-    when(ambiguous.isResolvable()).thenReturn(false);
-    var ambiguousValidator =
+  void anInterceptorWithoutAValidatorOrAnAmbiguousOneIsNotCrossChecked() {
+    var withoutValidator =
         check(
             Map.of(),
-            ambiguous,
+            producing(knowing()),
             producing(new BeanValidationInterceptor(null)),
             ConstrainedCommand.class);
     Instance<BeanValidationInterceptor> ambiguousInterceptors =
-        producing(new BeanValidationInterceptor(null));
+        producing(new BeanValidationInterceptor(knowing()));
     when(ambiguousInterceptors.isResolvable()).thenReturn(false);
     var ambiguousInterceptor =
         check(Map.of(), producing(knowing()), ambiguousInterceptors, ConstrainedCommand.class);
 
-    assertDoesNotThrow(() -> ambiguousValidator.validate(new StartupEvent()));
+    assertDoesNotThrow(() -> withoutValidator.validate(new StartupEvent()));
     assertDoesNotThrow(() -> ambiguousInterceptor.validate(new StartupEvent()));
   }
 
