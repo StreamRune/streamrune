@@ -913,19 +913,18 @@ public final class PostgresOutboxStore implements OutboxStore {
     try {
       return RetentionBatches.deleteUntilDrainedOrStopped(
           stop,
-          () -> {
-            return PostgresTransactions.onBorrowed(
-                dataSource,
-                LOG,
-                "outbox delivered retention",
-                conn -> {
-                  try (PreparedStatement ps = conn.prepareStatement(DELETE_DELIVERED_BATCH)) {
-                    ps.setObject(1, Timestamp.from(olderThan));
-                    ps.setInt(2, retentionBatchSize);
-                    return ps.executeUpdate();
-                  }
-                });
-          });
+          () ->
+              PostgresTransactions.onBorrowed(
+                  dataSource,
+                  LOG,
+                  "outbox delivered retention",
+                  conn -> {
+                    try (PreparedStatement ps = conn.prepareStatement(DELETE_DELIVERED_BATCH)) {
+                      ps.setObject(1, Timestamp.from(olderThan));
+                      ps.setInt(2, retentionBatchSize);
+                      return ps.executeUpdate();
+                    }
+                  }));
     } catch (java.sql.SQLException e) {
       throw new EventStoreException("Failed to delete delivered outbox entries", e);
     }
@@ -1073,19 +1072,18 @@ public final class PostgresOutboxStore implements OutboxStore {
     try {
       return RetentionBatches.deleteUntilDrainedOrStopped(
           stop,
-          () -> {
-            return PostgresTransactions.onBorrowed(
-                dataSource,
-                LOG,
-                "outbox skipped retention",
-                conn -> {
-                  try (PreparedStatement ps = conn.prepareStatement(DELETE_SKIPPED_BATCH)) {
-                    ps.setObject(1, Timestamp.from(cutoff));
-                    ps.setInt(2, retentionBatchSize);
-                    return ps.executeUpdate();
-                  }
-                });
-          });
+          () ->
+              PostgresTransactions.onBorrowed(
+                  dataSource,
+                  LOG,
+                  "outbox skipped retention",
+                  conn -> {
+                    try (PreparedStatement ps = conn.prepareStatement(DELETE_SKIPPED_BATCH)) {
+                      ps.setObject(1, Timestamp.from(cutoff));
+                      ps.setInt(2, retentionBatchSize);
+                      return ps.executeUpdate();
+                    }
+                  }));
     } catch (java.sql.SQLException e) {
       throw new EventStoreException("Failed to delete skipped outbox entries", e);
     }

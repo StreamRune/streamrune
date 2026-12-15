@@ -516,7 +516,7 @@ public final class EventReadPath {
           LogSanitizer.sanitizeForLog(streamId.value()),
           e.toString(),
           e);
-      recordSnapshotDiscarded("deserialize_failure", streamId);
+      recordSnapshotDiscarded("deserialize_failure");
       return DISCARDED_SNAPSHOT;
     }
     if (snapshot.migrateFromVersion() < 0) {
@@ -543,7 +543,7 @@ public final class EventReadPath {
           LogSanitizer.sanitizeForLog(streamId.value()),
           e.toString(),
           e);
-      recordSnapshotDiscarded("migration_failure", streamId);
+      recordSnapshotDiscarded("migration_failure");
       return DISCARDED_SNAPSHOT;
     }
     // canReach held when the row was read; a chain that then fails to apply is a bug of the chain
@@ -560,7 +560,7 @@ public final class EventReadPath {
   }
 
   /** Records a discarded snapshot; a failing metrics backend must not wedge the load. */
-  private void recordSnapshotDiscarded(String reason, StreamId streamId) {
+  private void recordSnapshotDiscarded(String reason) {
     metrics.recordSnapshotDiscarded(reason);
   }
 

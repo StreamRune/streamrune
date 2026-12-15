@@ -410,7 +410,7 @@ class SagaSystemPrincipalScopeTest {
   private String status(String order) {
     try {
       return String.valueOf(w.row(order).status());
-    } catch (RuntimeException e) {
+    } catch (RuntimeException _) {
       return "no row";
     }
   }
@@ -602,7 +602,7 @@ class SagaSystemPrincipalScopeTest {
             .start(() -> p.timeouts().pollCycle(w.clock.instant().minus(Duration.ofMinutes(5))));
     try {
       runner.join();
-    } catch (InterruptedException e) {
+    } catch (InterruptedException _) {
       Thread.currentThread().interrupt();
     }
     report("s08 timeout, nested SYNC in RefundPayment", "a");
@@ -704,7 +704,7 @@ class SagaSystemPrincipalScopeTest {
       public <C extends Command> CommandResult execute(C command, IdempotencyKey key) {
         try {
           return delegate.execute(command, key);
-        } catch (IllegalStateException blip) {
+        } catch (IllegalStateException _) {
           seen.add("decorator retries " + command.getClass().getSimpleName());
           return delegate.execute(command, key);
         }

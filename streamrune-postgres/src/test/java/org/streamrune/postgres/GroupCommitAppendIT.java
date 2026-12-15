@@ -412,7 +412,7 @@ class GroupCommitAppendIT {
                       append(mine, hot, head(hot));
                       stored.incrementAndGet();
                       break;
-                    } catch (OptimisticLockException conflict) {
+                    } catch (OptimisticLockException _) {
                       // Read the head again and send again.
                     }
                   }

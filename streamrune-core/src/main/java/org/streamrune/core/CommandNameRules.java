@@ -333,7 +333,7 @@ final class CommandNameRules {
     try {
       requireValid(candidate, Object.class);
       return true;
-    } catch (IllegalArgumentException e) {
+    } catch (IllegalArgumentException _) {
       return false;
     }
   }

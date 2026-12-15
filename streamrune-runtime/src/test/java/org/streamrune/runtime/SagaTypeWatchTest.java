@@ -190,7 +190,7 @@ class SagaTypeWatchTest {
               entered.countDown();
               try {
                 release.await();
-              } catch (InterruptedException e) {
+              } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
               }
               return Map.of("refund", "RUNNING=1; saga dead letters: 0");

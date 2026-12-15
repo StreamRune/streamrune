@@ -497,7 +497,7 @@ final class RecordingDataSource implements DataSource {
     private boolean inAutoCommit() {
       try {
         return owner.real.getAutoCommit();
-      } catch (SQLException e) {
+      } catch (SQLException _) {
         return false;
       }
     }

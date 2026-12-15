@@ -1595,7 +1595,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   private String threadNameOf(Class<?> commandClass) {
     try {
       return commandTypes.commandTypeOf(commandClass);
-    } catch (RuntimeException unnamed) {
+    } catch (RuntimeException _) {
       return commandClass.getSimpleName();
     }
   }
@@ -2991,13 +2991,6 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   }
 
   /**
-   * Resolves the registration for a command deterministically: a registration for the command's
-   * exact concrete class always wins; otherwise the registry is scanned in registration order and
-   * the first registered type the command is an instance of wins. The registry preserves builder
-   * insertion order, so overlapping registrations (e.g. a sealed command interface plus one of its
-   * subtypes) never route nondeterministically between JVM runs.
-   */
-  /**
    * Whether a decider of this bus answers to {@code commandClass}, by the rule the dispatch routes
    * with ({@link #findRegistration}): its exact class, or a registered type it is an instance of.
    * Package-private: the dead-letter runner reads it to answer an entry this bus does not route
@@ -3015,6 +3008,13 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     return false;
   }
 
+  /**
+   * Resolves the registration for a command deterministically: a registration for the command's
+   * exact concrete class always wins; otherwise the registry is scanned in registration order and
+   * the first registered type the command is an instance of wins. The registry preserves builder
+   * insertion order, so overlapping registrations (e.g. a sealed command interface plus one of its
+   * subtypes) never route nondeterministically between JVM runs.
+   */
   private DeciderRegistration<?, ? extends AggregateState, ? extends DomainEvent> findRegistration(
       Command command) {
     var exact = registry.get(command.getClass());

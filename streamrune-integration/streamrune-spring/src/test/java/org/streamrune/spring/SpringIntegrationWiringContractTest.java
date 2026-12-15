@@ -282,7 +282,7 @@ class SpringIntegrationWiringContractTest extends IntegrationWiringContract {
   protected boolean checksConstraintsOfAPlainCommand() {
     try (var factory = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
       return factory.getValidator() != null;
-    } catch (jakarta.validation.NoProviderFoundException noProvider) {
+    } catch (jakarta.validation.NoProviderFoundException _) {
       return false;
     }
   }

@@ -66,7 +66,7 @@ final class CommandValidationStartupCheck
     for (VirtualThreadCommandBus bus : commandBuses) {
       for (CommandInterceptor interceptor : bus.interceptors()) {
         if (interceptor instanceof IntrospectingBeanValidationInterceptor validating) {
-          IntrospectionSafeValidator validator = validating.validator();
+          IntrospectionSafeValidator validator = validating.safeValidator();
           unintrospected.addAll(validator.uncheckedConstrainedTypes(bus.registeredCommandTypes()));
           needingTheProcessor.addAll(
               validator.typesNeedingTheValidationProcessor(bus.registeredCommandTypes()));

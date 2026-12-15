@@ -673,13 +673,6 @@ class SqliteBackendTest {
         .isEqualTo(fixed.getEpochSecond() * 1_000_000L);
   }
 
-  // ---------------------------------------------------------------- close
-
-  /**
-   * After close() every store accessor refuses, built before or not, and so does the create() of a
-   * factory obtained before: a store handed out after the guard is released would write without it.
-   * close() is idempotent; the name still answers.
-   */
   /**
    * releaseConnections() returns the bundle's write connection: the pool is full again, a later
    * write borrows a connection for itself and returns it, the stores stay available, and close()
@@ -716,6 +709,13 @@ class SqliteBackendTest {
     assertThatThrownBy(stores::offsetStore).isExactlyInstanceOf(IllegalStateException.class);
   }
 
+  // ---------------------------------------------------------------- close
+
+  /**
+   * After close() every store accessor refuses, built before or not, and so does the create() of a
+   * factory obtained before: a store handed out after the guard is released would write without it.
+   * close() is idempotent; the name still answers.
+   */
   @Test
   void afterCloseEveryStoreAccessorRefuses() {
     BackendStores stores = new SqliteBackend().open(context(dataSource("closed.db"), null));

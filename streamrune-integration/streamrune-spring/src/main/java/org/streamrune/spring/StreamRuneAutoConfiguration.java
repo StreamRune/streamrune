@@ -1273,7 +1273,7 @@ public class StreamRuneAutoConfiguration {
       try {
         validator.getConstraintsForClass(Object.class);
         return true;
-      } catch (IllegalStateException noTargetValidator) {
+      } catch (IllegalStateException _) {
         return false;
       }
     }
@@ -1283,7 +1283,7 @@ public class StreamRuneAutoConfiguration {
      * CommandValidationStartupCheck}: the provider's own message.
      */
     static String bootstrapFailure() {
-      try (var factory = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
+      try (var _ = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
         return "the application's Validator bean has no Bean Validation provider behind it";
       } catch (jakarta.validation.ValidationException e) {
         return e.getMessage();

@@ -721,7 +721,7 @@ class StorableJsonTest {
       }
       try {
         StorableJson.Checker.class.getDeclaredMethod(method.getName(), method.getParameterTypes());
-      } catch (NoSuchMethodException e) {
+      } catch (NoSuchMethodException _) {
         missing.add(signature);
       }
     }

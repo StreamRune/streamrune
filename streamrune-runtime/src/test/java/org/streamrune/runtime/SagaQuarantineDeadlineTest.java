@@ -179,7 +179,7 @@ class SagaQuarantineDeadlineTest {
     stopped.place("a", true);
     try {
       stopped.deliver();
-    } catch (SagaNamingQuarantineCrashPointTest.Crash expected) {
+    } catch (SagaNamingQuarantineCrashPointTest.Crash _) {
       // the process stopped before the step's first command: the genesis-pending row, RUNNING
     }
     assertThat(w.row("a").status()).isEqualTo(SagaStatus.RUNNING);
@@ -232,7 +232,7 @@ class SagaQuarantineDeadlineTest {
     stopped.place("a", true);
     try {
       stopped.deliver();
-    } catch (SagaNamingQuarantineCrashPointTest.Crash expected) {
+    } catch (SagaNamingQuarantineCrashPointTest.Crash _) {
       // the genesis-pending row, RUNNING
     }
     w.clock.advance(Duration.ofMinutes(10));

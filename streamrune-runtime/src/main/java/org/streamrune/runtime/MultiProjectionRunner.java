@@ -100,8 +100,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
     this.deadLetterStore = deadLetterStore;
     this.stopTimeoutMs = stopTimeout.toMillis();
     this.metrics =
-        GuardedMetrics.of(
-            Objects.requireNonNull(metrics, "metrics is required"), "MultiProjectionRunner");
+        GuardedMetrics.of(Objects.requireNonNull(metrics, "metrics is required"), RUNNER_NAME);
     this.leadership = Objects.requireNonNull(leadership, "leadership is required");
     this.classifier =
         classifier != null

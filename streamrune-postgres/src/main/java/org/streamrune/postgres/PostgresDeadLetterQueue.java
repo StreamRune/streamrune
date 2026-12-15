@@ -420,19 +420,18 @@ public final class PostgresDeadLetterQueue implements DeadLetterQueue {
     try {
       return RetentionBatches.deleteUntilDrainedOrStopped(
           stop,
-          () -> {
-            return PostgresTransactions.onBorrowed(
-                dataSource,
-                log,
-                "dead letter retention",
-                conn -> {
-                  try (PreparedStatement ps = conn.prepareStatement(DELETE_OLDER_THAN)) {
-                    ps.setTimestamp(1, Timestamp.from(cutoff));
-                    ps.setInt(2, retentionBatchSize);
-                    return ps.executeUpdate();
-                  }
-                });
-          });
+          () ->
+              PostgresTransactions.onBorrowed(
+                  dataSource,
+                  log,
+                  "dead letter retention",
+                  conn -> {
+                    try (PreparedStatement ps = conn.prepareStatement(DELETE_OLDER_THAN)) {
+                      ps.setTimestamp(1, Timestamp.from(cutoff));
+                      ps.setInt(2, retentionBatchSize);
+                      return ps.executeUpdate();
+                    }
+                  }));
     } catch (SQLException e) {
       throw new EventStoreException("Failed to delete old dead letter queue entries", e);
     }

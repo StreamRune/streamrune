@@ -165,7 +165,7 @@ public final class InProcessCryptoForgetSignal implements CryptoForgetSignal {
         // Error exemption (fan-out: a VirtualMachineError is remembered and rethrown after the
         // loop).
         fatal = firstOf(fatal, e);
-      } catch (Exception | Error reportFailure) {
+      } catch (Exception | Error _) {
         // Error exemption (swallow of a failed report: the report of this subscriber's failure
         // threw; the loop goes on).
         // Reporting this subscriber's failure failed: a log call threw, for one on a throwable

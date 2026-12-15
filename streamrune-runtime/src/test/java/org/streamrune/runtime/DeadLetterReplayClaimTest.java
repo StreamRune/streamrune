@@ -254,7 +254,7 @@ class DeadLetterReplayClaimTest {
             if (ctx.command() instanceof FailingNote note && done.compareAndSet(false, true)) {
               try {
                 bus[0].execute(new FailingNote(note.orderId(), note.note()));
-              } catch (RuntimeException e) {
+              } catch (RuntimeException _) {
                 // the copy's own failure, recorded in its own entry
               }
             }

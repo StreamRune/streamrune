@@ -523,7 +523,7 @@ class SqliteCryptoErasedKeyRemanenceTest {
             new SecretKeySpec(candidate, "AES"),
             new GCMParameterSpec(128, value, 2, 12));
         return new String(cipher.doFinal(value, 14, value.length - 14), UTF_8);
-      } catch (java.security.GeneralSecurityException wrongKey) {
+      } catch (java.security.GeneralSecurityException _) {
         // not this window
       }
     }

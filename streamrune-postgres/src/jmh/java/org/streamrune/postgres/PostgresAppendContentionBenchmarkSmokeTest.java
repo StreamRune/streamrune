@@ -117,7 +117,7 @@ class PostgresAppendContentionBenchmarkSmokeTest {
   @ParameterizedTest(name = "maxConcurrentAppends {0}")
   @ValueSource(ints = {1, 2, 4, 8})
   @DisplayName("the store admits the appends the parameter names, on a pool that never limits them")
-  void storeAdmitsTheConfiguredAppends(int limit) throws Exception {
+  void storeAdmitsTheConfiguredAppends(int limit) {
     var state = new AppendState();
     state.appendMode = "single-flight";
     state.synchronousCommit = "off";
@@ -145,7 +145,7 @@ class PostgresAppendContentionBenchmarkSmokeTest {
   @ParameterizedTest(name = "synchronous_commit {0}")
   @ValueSource(strings = {"on", "off"})
   @DisplayName("every append method appends on a pool that sets synchronous_commit")
-  void everyAppendMethodAppends(String synchronousCommit) throws Exception {
+  void everyAppendMethodAppends(String synchronousCommit) {
     var state = new AppendState();
     state.appendMode = "single-flight";
     state.synchronousCommit = synchronousCommit;

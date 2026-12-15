@@ -286,7 +286,7 @@ class GroupCommitCrashPointIT {
               .append(stream, events(stream, expected, count, marker), new Version(expected))
               .globalOffsets();
       attempt = stored(marker, count, null, hot, offsets);
-    } catch (OptimisticLockException e) {
+    } catch (OptimisticLockException _) {
       attempt = new Attempt(marker, count, null, hot, Kind.CONFLICT, List.of());
     } catch (EventStoreException e) {
       attempt = failed(e, marker, count, null, hot);

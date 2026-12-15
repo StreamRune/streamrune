@@ -104,7 +104,7 @@ class ProjectionRunnerReadFailureHealthTest {
               readBlocked.countDown();
               try {
                 release.await();
-              } catch (InterruptedException e) {
+              } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
               }
               return super.readGlobalStream(afterOffset, maxCount);
@@ -209,7 +209,7 @@ class ProjectionRunnerReadFailureHealthTest {
             () -> {
               try {
                 runner.run(ORDERS, projection, AT_LEAST_ONCE_IDEMPOTENT);
-              } catch (RuntimeException halted) {
+              } catch (RuntimeException _) {
                 // A halted run rethrows its cause; the test reads the outcome from the runner.
               }
             });
@@ -276,7 +276,7 @@ class ProjectionRunnerReadFailureHealthTest {
               batchEntered.countDown();
               try {
                 batchReleased.await();
-              } catch (InterruptedException e) {
+              } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
               }
             });

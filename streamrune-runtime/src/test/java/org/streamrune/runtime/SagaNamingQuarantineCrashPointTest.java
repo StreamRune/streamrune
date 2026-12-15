@@ -18,7 +18,6 @@ import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
-import org.streamrune.core.saga.SagaStore.AppliedEvent;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.runtime.NamingQuarantineFixtures.Node;

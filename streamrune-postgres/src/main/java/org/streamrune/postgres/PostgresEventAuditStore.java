@@ -129,7 +129,7 @@ public final class PostgresEventAuditStore implements EventAuditStore {
             return null;
           });
     } catch (SQLException e) {
-      throw new EventStoreException("Failed to save event audit entries", e);
+      throw new EventStoreException(FAILED, e);
     }
   }
 

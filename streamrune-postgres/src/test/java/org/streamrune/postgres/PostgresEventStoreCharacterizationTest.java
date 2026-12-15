@@ -2239,12 +2239,6 @@ class PostgresEventStoreCharacterizationTest {
         + " decision. Logged once per stream per process.";
   }
 
-  private static void assertNothingLogged(LogCapture logs) {
-    for (Level level : List.of(Level.TRACE, Level.DEBUG, Level.INFO, Level.WARN, Level.ERROR)) {
-      assertThat(logs.events(level)).as("%s lines", level).isEmpty();
-    }
-  }
-
   private static List<String> messages(LogCapture logs, Level level) {
     return logs.events(level).stream().map(ILoggingEvent::getFormattedMessage).toList();
   }

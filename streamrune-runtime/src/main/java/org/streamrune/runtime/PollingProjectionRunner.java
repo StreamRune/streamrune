@@ -137,8 +137,7 @@ public final class PollingProjectionRunner implements ProjectionRunner {
     this.fetchSize = fetchSize;
     this.batchSize = batchSize;
     this.metrics =
-        GuardedMetrics.of(
-            Objects.requireNonNull(metrics, "metrics is required"), "PollingProjectionRunner");
+        GuardedMetrics.of(Objects.requireNonNull(metrics, "metrics is required"), RUNNER_NAME);
   }
 
   @Override

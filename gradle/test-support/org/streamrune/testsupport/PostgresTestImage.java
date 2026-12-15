@@ -102,7 +102,7 @@ public final class PostgresTestImage {
       InetAddress host =
           InetAddress.getByName(DockerClientFactory.instance().dockerHostIpAddress());
       return host.isLoopbackAddress() ? Optional.of(host.getHostAddress()) : Optional.empty();
-    } catch (UnknownHostException e) {
+    } catch (UnknownHostException _) {
       return Optional.empty();
     }
   }

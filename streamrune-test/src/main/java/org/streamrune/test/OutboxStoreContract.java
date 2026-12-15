@@ -818,7 +818,7 @@ public abstract class OutboxStoreContract {
         "skipFailed",
         () -> failing.skipFailed(OutboxEntryId.of("outage-1"), "operator", "outage"));
     assertStoreFailure(kind, "countByStatus", () -> failing.countByStatus(OutboxStatus.PENDING));
-    assertStoreFailure(kind, "sampleBlockage", () -> failing.sampleBlockage());
+    assertStoreFailure(kind, "sampleBlockage", failing::sampleBlockage);
     assertStoreFailure(kind, "delete", () -> failing.delete(OutboxEntryId.of("outage-1")));
     assertStoreFailure(
         kind,

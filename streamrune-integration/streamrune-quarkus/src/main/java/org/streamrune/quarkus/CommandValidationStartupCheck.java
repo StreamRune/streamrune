@@ -156,7 +156,7 @@ public class CommandValidationStartupCheck {
 
   /** The default provider's bootstrap failure, or {@code null} when it bootstraps. */
   private static String bootstrapFailure() {
-    try (var factory = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
+    try (var _ = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
       return null;
     } catch (jakarta.validation.ValidationException e) {
       return e.getMessage();

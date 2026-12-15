@@ -186,7 +186,7 @@ public final class DerivedCommandNaming {
             });
     var builder = SimpleCommandTypeRegistry.builder();
     named.forEach((type, candidate) -> builder.registerCommand(candidate.name, type));
-    names.aliases().forEach((alias, type) -> builder.registerCommandAlias(alias, type));
+    names.aliases().forEach(builder::registerCommandAlias);
     var origins = new LinkedHashMap<Class<?>, Origin>();
     named.forEach((type, candidate) -> origins.put(type, candidate.origin));
     return new Derived(builder.build(), origins, new ArrayList<>(unenumerable));

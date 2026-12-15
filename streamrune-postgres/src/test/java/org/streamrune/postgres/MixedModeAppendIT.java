@@ -263,7 +263,7 @@ class MixedModeAppendIT {
         AppendResult result = replica.store().append(stream, events, new Version(head));
         attempts.add(stored(replica, stream, head, events, result.globalOffsets(), null));
         i++;
-      } catch (OptimisticLockException conflict) {
+      } catch (OptimisticLockException _) {
         attempts.add(attempt(Kind.CONFLICT, replica, stream, head, events, null));
       } catch (RuntimeException failure) {
         failed(failure, replica, stream, head, events, null, kill);
@@ -279,7 +279,7 @@ class MixedModeAppendIT {
       StreamId stream = stream("keyed-" + pair + "-" + i % 7);
       try {
         together.await(20, TimeUnit.SECONDS);
-      } catch (InterruptedException | BrokenBarrierException | TimeoutException e) {
+      } catch (InterruptedException | BrokenBarrierException | TimeoutException _) {
         together.reset();
       }
       for (int tries = 0; tries < 200; tries++) {
@@ -303,7 +303,7 @@ class MixedModeAppendIT {
                   result.finalVersion().value(),
                   key));
           break;
-        } catch (OptimisticLockException conflict) {
+        } catch (OptimisticLockException _) {
           attempts.add(attempt(Kind.CONFLICT, replica, stream, head, events, key));
         } catch (RuntimeException failure) {
           failed(failure, replica, stream, head, events, key, kill);
@@ -428,7 +428,7 @@ class MixedModeAppendIT {
       }
     } catch (SQLException e) {
       unexpected.add(e);
-    } catch (InterruptedException e) {
+    } catch (InterruptedException _) {
       Thread.currentThread().interrupt();
     }
     System.out.println("mixed modes: killed backends: " + killed);

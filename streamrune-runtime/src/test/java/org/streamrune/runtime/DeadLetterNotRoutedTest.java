@@ -155,7 +155,7 @@ class DeadLetterNotRoutedTest {
       failing.set(true);
       try {
         stock.execute(new Reserve("sku-1"), IdempotencyKey.of("k-reserve"));
-      } catch (RuntimeException expected) {
+      } catch (RuntimeException _) {
         // dead-lettered by the stock bus
       }
       failing.set(false);
@@ -193,7 +193,7 @@ class DeadLetterNotRoutedTest {
       failing.set(true);
       try {
         stock.execute(new Reserve("sku-2"), IdempotencyKey.of("k-reserve-2"));
-      } catch (RuntimeException expected) {
+      } catch (RuntimeException _) {
         // dead-lettered by the stock bus
       }
       failing.set(false);
@@ -221,7 +221,7 @@ class DeadLetterNotRoutedTest {
       failing.set(true);
       try {
         stock.execute(new Reserve("sku-3"), IdempotencyKey.of("k-reserve-3"));
-      } catch (RuntimeException expected) {
+      } catch (RuntimeException _) {
         // dead-lettered by the stock bus
       }
       failing.set(false);
