@@ -17,7 +17,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.saga.SagaStore;
-import org.streamrune.core.types.SagaType;
 import org.streamrune.runtime.SagaTimeoutRunnerTest.CapturingCommandBus;
 import org.streamrune.runtime.SagaTimeoutRunnerTest.OrderState;
 import org.streamrune.runtime.SagaTimeoutRunnerTest.TimeoutDecider;
@@ -29,8 +28,6 @@ import org.streamrune.test.InMemorySagaStore;
  * polled is refused when the runner is built.
  */
 class SagaTimeoutRunnerPollLoopTest {
-
-  private static final SagaType ORDER = SagaType.of("order-state");
 
   /** A decider that declares no timeout: the runner has nothing to compare a saga's age against. */
   static class NoTimeoutDecider extends TimeoutDecider {

@@ -88,7 +88,6 @@ class UnreadableEventSubscriptionIT {
   record Flow(SagaStatus status, String id) implements SagaState {}
 
   private static final AggregateType SOURCE = AggregateType.of("order");
-  private static final SagaType SAGA_TYPE = SagaType.of("flow");
   private static final SubscriptionName SAGA_SUB = SubscriptionName.of("order-fulfillment-saga");
   private static final SubscriptionName PM_SUB = SubscriptionName.of("payment-process-manager");
 

@@ -116,11 +116,6 @@ class SqliteInstantCodecTest {
     return read(reader);
   }
 
-  private long micros() throws SQLException {
-    RowReader<Long> reader = rs -> rs.getLong("at");
-    return read(reader);
-  }
-
   private <T> T read(RowReader<T> reader) throws SQLException {
     try (Connection c = dataSource.getConnection();
         Statement st = c.createStatement();
