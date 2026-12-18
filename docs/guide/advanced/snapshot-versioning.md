@@ -8,7 +8,7 @@ Use `snapshotVersion` (the second `SnapshotPolicy` parameter) when your aggregat
 
 Use `SnapshotMigration` instead of ignoring old snapshots when you want to migrate them without full replay. Register your migrations at startup and a version-mismatched snapshot is upgraded on load rather than discarded.
 
-> **`SnapshotMigration` is wired into both shipped stores.** `org.streamrune.core.SnapshotMigration` is a core interface, applied on load by `PostgresEventStore` and `InMemoryEventStore`. The core `EventStore` interface itself defines no registration method (the registration point is store-specific); register migrations through the store's factory/builder — `PostgresEventStoreFactory.snapshotMigrations(...)` (or `PostgresEventStore.Builder.migrations(...)`), and `InMemoryEventStore.withMigrations(...)` for tests. When a stored snapshot's schema version differs from the version the command bus expects, a **complete** migration chain upgrades it in place (only events after the snapshot then replay); when no complete chain exists the snapshot is discarded and all events are replayed (see [How it works](#how-it-works)) — the same safe fallback as a plain version bump.
+> **`SnapshotMigration` is wired into every shipped store.** `org.streamrune.core.SnapshotMigration` is a core interface, applied on load by `PostgresEventStore`, `SqliteEventStore` and `InMemoryEventStore`. The core `EventStore` interface itself defines no registration method (the registration point is store-specific); register migrations through the store's factory/builder — `PostgresEventStoreFactory.snapshotMigrations(...)` (or `PostgresEventStore.Builder.migrations(...)`), `SqliteEventStoreFactory.snapshotMigrations(...)`, and the instance method `withMigrations(...)` on an `InMemoryEventStore` for tests. On the framework integrations (Spring, Quarkus, Micronaut) declare each migration as a bean: the auto-configured event store collects every `SnapshotMigration` bean and registers them all. When a stored snapshot's schema version differs from the version the command bus expects, a **complete** migration chain upgrades it in place (only events after the snapshot then replay); when no complete chain exists the snapshot is discarded and all events are replayed (see [How it works](#how-it-works)) — the same safe fallback as a plain version bump.
 
 Do **not** use snapshots for aggregates with fewer than ~50 events.
 
@@ -96,7 +96,12 @@ On load, a stored v1 `UserState` snapshot is deserialized against `UserState`, r
 
 For multi-step upgrades (v1 → v2 → v3), register one migration per step (`1→2` and `2→3`); the store applies them in ascending order. Every step in the chain from the stored version to the expected version must be present — a gap (e.g. `2→3` missing when going from v1 to v3) makes the whole snapshot unmigratable and it is discarded, never partially migrated.
 
-The in-memory test double takes the same migrations via `InMemoryEventStore.withMigrations(List.of(new AddAgeFieldMigration()))`, so migration behavior can be unit-tested without a database.
+The in-memory test double takes the same migrations through its instance method `withMigrations`, which returns the store for chaining, so migration behavior can be unit-tested without a database:
+
+```java
+InMemoryEventStore store =
+    new InMemoryEventStore(typeRegistry).withMigrations(List.of(new AddAgeFieldMigration()));
+```
 
 ## Configuration
 
@@ -125,7 +130,7 @@ Flyway: `snapshot_store`, with its `snapshot_version` column (default 1), is par
 ## Caveats
 
 - When you increment `snapshotVersion` **without** a registered migration chain that reaches the new version, old snapshots are silently discarded and all events are replayed. Safe but may be slow for large aggregates. Register a `SnapshotMigration` chain to avoid the replay.
-- Register migrations at startup — before the application begins serving commands — through the store's registration point: `PostgresEventStoreFactory.snapshotMigrations(...)` / `PostgresEventStore.Builder.migrations(...)`, or `InMemoryEventStore.withMigrations(...)` in tests. The core `EventStore` interface deliberately defines no registration method; it is store-specific. Registration validates the chain eagerly — a duplicate `fromVersion`, or a step whose `toVersion` is not greater than its `fromVersion`, throws at construction.
+- Register migrations at startup — before the application begins serving commands — through the store's registration point: `PostgresEventStoreFactory.snapshotMigrations(...)` / `PostgresEventStore.Builder.migrations(...)`, `SqliteEventStoreFactory.snapshotMigrations(...)`, `SnapshotMigration` beans on the framework integrations, or `withMigrations(...)` on an `InMemoryEventStore` in tests. The core `EventStore` interface deliberately defines no registration method; it is store-specific. Registration validates the chain eagerly — a duplicate `fromVersion`, or a step whose `toVersion` is not greater than its `fromVersion`, throws at construction.
 - A gapped chain is never applied partially. If the steps from the stored version to the expected version are incomplete (a missing step, or a step that overshoots the expected version), the snapshot is discarded and replayed from events — exactly as if no migration existed. This keeps a half-migrated state from ever being loaded.
 - Keep old state classes registered in the `EventTypeRegistry` while snapshots at their version may still exist. The stored snapshot is deserialized against its **stored** (old) type before migration; if that type is not registered, the snapshot is undeserializable and is discarded (full replay) rather than raising an error.
 - `SnapshotPolicy` is applied globally across all aggregates managed by a `VirtualThreadCommandBus`. Different aggregate types needing different intervals require separate command bus instances.
