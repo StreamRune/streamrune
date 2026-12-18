@@ -32,7 +32,6 @@ import org.streamrune.core.NoDeciderException;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.crypto.Encrypted;
-import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.Projection;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.types.AggregateId;
@@ -251,23 +250,25 @@ class QuickstartSamplesTest {
           }
         };
 
-    var offsetStore = new PostgresOffsetStore(dataSource); // tracks each projection's progress
+    // the event store's subscription checkpoint
+    var offsetStore = new PostgresOffsetStore(dataSource);
 
     return StreamRune.builder()
         .eventStore(eventStore)
         .eventTypeRegistry(typeRegistry)
         .register(
             ORDER, OrderCommand.class, cmd -> AggregateId.of(cmd.orderId()), new OrderDecider())
+        // The registration names where its checkpoint lives: an at-least-once projection that
+        // writes to its own store keeps its position in the event store's subscription checkpoint.
         .registerProjection(
             ProjectionName.of("order_summary"),
             orderSummary,
-            ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT)
+            ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT,
+            offsetStore.subscriptionCheckpoint())
         .projectionRunnerFactory(
             (store, subscriptionConfig) ->
                 ContinuousProjectionRunner.builder()
                     .eventStore(store)
-                    .offsetStore(offsetStore)
-                    .atomicProcessor(AtomicBatchProcessor.nonAtomicAtLeastOnce())
                     .subscriptionConfig(subscriptionConfig)
                     .build());
   }
