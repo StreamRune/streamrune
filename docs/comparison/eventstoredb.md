@@ -1,10 +1,10 @@
-# StreamRune vs EventStoreDB / Kurrent
+# StreamRune vs EventStoreDB / KurrentDB
 
-> EventStoreDB rebranded to Kurrent in 2024. This guide uses "EventStoreDB" for brevity after the first mention.
+> KurrentDB is the current name of EventStoreDB; its vendor renamed itself Kurrent in 2024. This guide uses "EventStoreDB" for brevity after the first mention.
 
 ## At a Glance
 
-- EventStoreDB / Kurrent is a purpose-built event store database; StreamRune is a Java framework that uses PostgreSQL as its event store. They operate at different layers of the stack.
+- EventStoreDB / KurrentDB is a purpose-built event store database; StreamRune is a Java framework that uses PostgreSQL as its event store (or, for a single-instance service, one SQLite file through `streamrune-sqlite`). They operate at different layers of the stack.
 - EventStoreDB has a built-in server-side projection engine (JavaScript); StreamRune runs projections in-process using plain Java.
 - EventStoreDB provides competing consumers and persistent subscriptions natively; StreamRune has polling-based subscriptions (`PollingEventSubscription`) and hybrid subscriptions, but no competing consumer protocol.
 - EventStoreDB uses its own wire protocol (gRPC); StreamRune uses JDBC/SQL — any Java application that can reach PostgreSQL can use StreamRune without a new network protocol.
@@ -18,7 +18,7 @@
 | Global `$all` stream | `EventStore.readGlobalStream(afterOffset, maxCount)` | StreamRune uses a monotonic `global_offset` column in PostgreSQL |
 | Persistent subscriptions | Not available | StreamRune has no competing-consumer subscriptions |
 | Catchup subscriptions | `PollingEventSubscription` | StreamRune polls `readGlobalStream()` on a virtual thread |
-| Push subscriptions | `HybridEventSubscription` | Hybrid uses PostgreSQL LISTEN/NOTIFY then falls back to polling |
+| Live phase of a catch-up subscription (the server pushes new events) | `HybridEventSubscription` | Hybrid uses PostgreSQL LISTEN/NOTIFY then falls back to polling |
 | Server-side projections (JavaScript) | `BaseProjection` (Java, in-process) | StreamRune projections run in the same JVM, not the database |
 | EventStoreDB cluster | PostgreSQL (primary + replicas) | StreamRune inherits PostgreSQL's HA story |
 | `@json` content type | Jackson-serialized JSON in `payload` column | Both store events as JSON; StreamRune uses Jackson |
@@ -74,7 +74,7 @@ var result = commandBus.execute(new PlaceOrder("order-1", "customer-1"));
 ```java
 var result = client.readAll(
     ReadAllOptions.get()
-        .fromPosition(Position.END)
+        .fromPosition(Position.START)
         .direction(Direction.Forwards)
         .maxCount(100)
 ).get();
