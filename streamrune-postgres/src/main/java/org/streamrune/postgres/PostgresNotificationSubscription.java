@@ -2,9 +2,13 @@ package org.streamrune.postgres;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Properties;
@@ -975,6 +979,17 @@ public final class PostgresNotificationSubscription implements EventSubscription
    * PgNotificationListener} closes it itself, and the tests of this package read its settings.
    */
   static HikariDataSource createListenPool(DataSource dataSource) {
+    return createListenPool(dataSource, null, "streamrune-listen");
+  }
+
+  /**
+   * The pool of {@link #createListenPool(DataSource)} under {@code poolName}, whose sessions carry
+   * {@code applicationName} when it is not {@code null} and the pool connects through the
+   * PostgreSQL driver: appended to the application name the driver properties set, so that {@code
+   * pg_stat_activity} tells the LISTEN session from the application's.
+   */
+  static HikariDataSource createListenPool(
+      DataSource dataSource, String applicationName, String poolName) {
     String jdbcUrl;
     String dataSourceClassName = null;
     String username = null;
@@ -1019,6 +1034,22 @@ public final class PostgresNotificationSubscription implements EventSubscription
     if (viaPostgresDriver && !driverProperties.containsKey("tcpKeepAlive")) {
       config.addDataSourceProperty("tcpKeepAlive", "true");
     }
+    if (viaPostgresDriver && applicationName != null) {
+      String own = driverProperties.getProperty("ApplicationName");
+      if (own == null && jdbcUrl != null) {
+        own = urlParameter(jdbcUrl, "ApplicationName");
+      }
+      String name =
+          own == null || own.isBlank() || own.equals(DRIVER_APPLICATION_NAME)
+              ? applicationName
+              : own + "-" + applicationName;
+      config.addDataSourceProperty("ApplicationName", name);
+      if (jdbcUrl != null) {
+        // A parameter of the URL wins over a driver property, and a PGSimpleDataSource writes its
+        // every setting, the application name included, into the URL it reports.
+        config.setJdbcUrl(withUrlParameter(jdbcUrl, "ApplicationName", name));
+      }
+    }
     if (username != null) {
       config.setUsername(username);
     }
@@ -1027,7 +1058,7 @@ public final class PostgresNotificationSubscription implements EventSubscription
     }
     config.setMaximumPoolSize(1);
     config.setMinimumIdle(1);
-    config.setPoolName("streamrune-listen");
+    config.setPoolName(poolName);
     config.setConnectionTimeout(5000);
     config.setIdleTimeout(0); // Never idle-close the LISTEN connection
     config.setMaxLifetime(0); // Never recycle the LISTEN connection
@@ -1037,6 +1068,41 @@ public final class PostgresNotificationSubscription implements EventSubscription
     // handles the very same failure a moment later.
     config.setInitializationFailTimeout(-1);
     return new HikariDataSource(config);
+  }
+
+  /** The application name the PostgreSQL driver gives a session that sets none. */
+  private static final String DRIVER_APPLICATION_NAME = "PostgreSQL JDBC Driver";
+
+  /** The decoded value of the query parameter {@code name} of {@code url}, or null. */
+  static String urlParameter(String url, String name) {
+    int query = url.indexOf('?');
+    if (query < 0) {
+      return null;
+    }
+    for (String pair : url.substring(query + 1).split("&")) {
+      int eq = pair.indexOf('=');
+      if (eq > 0 && pair.substring(0, eq).equals(name)) {
+        return URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8);
+      }
+    }
+    return null;
+  }
+
+  /** {@code url} with the query parameter {@code name} set to {@code value}, replacing its own. */
+  static String withUrlParameter(String url, String name, String value) {
+    String encoded = name + "=" + URLEncoder.encode(value, StandardCharsets.UTF_8);
+    int query = url.indexOf('?');
+    if (query < 0) {
+      return url + "?" + encoded;
+    }
+    var kept = new ArrayList<String>();
+    for (String pair : url.substring(query + 1).split("&")) {
+      if (!pair.isEmpty() && !pair.startsWith(name + "=")) {
+        kept.add(pair);
+      }
+    }
+    kept.add(encoded);
+    return url.substring(0, query + 1) + String.join("&", kept);
   }
 
   /** The first non-null String returned by a public no-arg getter of {@code ds}, or null. */

@@ -7,16 +7,22 @@ import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.util.Objects;
 import java.util.logging.Logger;
+import javax.sql.DataSource;
 
 /**
  * The {@link ListenDataSource} {@link PostgresNotificationSubscription#createListenDataSource}
- * returns: every call goes to the HikariCP pool behind it, and {@link #unwrap} hands that pool out.
+ * returns, and the one {@link PostgresAppendSignal} listens on: every call goes to the pool behind
+ * it, and {@link #unwrap} hands that pool out. {@link #close()} closes the pool: a HikariCP pool,
+ * or any other pool that is {@link AutoCloseable}.
  */
 final class PooledListenDataSource implements ListenDataSource {
 
-  private final HikariDataSource pool;
+  private static final org.slf4j.Logger log =
+      org.slf4j.LoggerFactory.getLogger(PooledListenDataSource.class);
 
-  PooledListenDataSource(HikariDataSource pool) {
+  private final DataSource pool;
+
+  PooledListenDataSource(DataSource pool) {
     this.pool = Objects.requireNonNull(pool, "pool is required");
   }
 
@@ -73,11 +79,23 @@ final class PooledListenDataSource implements ListenDataSource {
 
   @Override
   public void close() {
-    pool.close();
+    if (pool instanceof HikariDataSource hikari) {
+      hikari.close();
+    } else if (pool instanceof AutoCloseable closeable) {
+      try {
+        closeable.close();
+      } catch (Exception e) {
+        log.warn("Could not close the LISTEN pool", e);
+      }
+    }
   }
 
   @Override
   public String toString() {
-    return "ListenDataSource[" + pool.getPoolName() + "]";
+    return "ListenDataSource["
+        + (pool instanceof HikariDataSource hikari
+            ? hikari.getPoolName()
+            : pool.getClass().getName())
+        + "]";
   }
 }

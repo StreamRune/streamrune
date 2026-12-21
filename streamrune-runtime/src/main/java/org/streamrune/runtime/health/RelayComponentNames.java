@@ -62,6 +62,12 @@ public final class RelayComponentNames {
    */
   public static final String CRYPTO_PLAINTEXT_CACHE = "crypto-plaintext-cache";
 
+  /**
+   * The {@code LISTEN} connection that wakes the poll loops of the process on PostgreSQL's {@code
+   * NOTIFY}, a {@link org.streamrune.runtime.PushListenerAware}: {@code PostgresAppendSignal}.
+   */
+  public static final String EVENT_NOTIFY_LISTEN = "event-notify-listen";
+
   /** The feed of the Server-Sent Events endpoint, {@link org.streamrune.runtime.SseEventFeed}. */
   public static final String SSE_EVENT_FEED = "sse-event-feed";
 

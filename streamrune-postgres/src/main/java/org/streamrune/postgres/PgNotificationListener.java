@@ -96,6 +96,11 @@ public final class PgNotificationListener implements AutoCloseable {
   private final StreamRuneMetrics metrics;
 
   /**
+   * Runs on the listen thread each time a LISTEN takes effect: the first one and each reconnect.
+   */
+  private final Runnable onListening;
+
+  /**
    * Listener lifecycle. A single flag cannot be both the start-guard and the loop condition: {@link
    * #close()} must unset the loop condition <em>before</em> joining the thread, which with a plain
    * boolean left a window where a racing {@link #start()} CAS'd it back to true and resurrected a
@@ -164,7 +169,8 @@ public final class PgNotificationListener implements AutoCloseable {
         DEFAULT_MAX_BACKOFF_MS,
         DEFAULT_LIVENESS_PROBE_INTERVAL_MS,
         DEFAULT_LIVENESS_PROBE_TIMEOUT_MS,
-        DEFAULT_RECONNECT_GRACE_MS);
+        DEFAULT_RECONNECT_GRACE_MS,
+        () -> {});
   }
 
   private PgNotificationListener(
@@ -177,7 +183,8 @@ public final class PgNotificationListener implements AutoCloseable {
       long maxBackoffMs,
       long livenessProbeIntervalMs,
       long livenessProbeTimeoutMs,
-      long reconnectGraceMs) {
+      long reconnectGraceMs,
+      Runnable onListening) {
     if (dataSource == null) {
       throw new IllegalArgumentException("dataSource is required");
     }
@@ -218,6 +225,7 @@ public final class PgNotificationListener implements AutoCloseable {
     this.maxBackoffMs = maxBackoffMs;
     this.probe = new ListenConnectionProbe(livenessProbeIntervalMs, livenessProbeTimeoutMs);
     this.reconnectGraceNanos = reconnectGraceMs * 1_000_000L;
+    this.onListening = Objects.requireNonNull(onListening, "onListening is required");
     this.metrics =
         GuardedMetrics.of(
             Objects.requireNonNull(metrics, "metrics is required"),
@@ -373,6 +381,8 @@ public final class PgNotificationListener implements AutoCloseable {
         consecutiveFailures = 0;
         backoffMs = initialBackoffMs;
         listening = true;
+        // Notifications sent while no LISTEN was registered are gone: whoever listens reads now.
+        onListening.run();
 
         while (state.get() == State.RUNNING) {
           PGNotification[] notifications = pgConn.getNotifications(NOTIFICATION_WAIT_MS);
@@ -491,6 +501,7 @@ public final class PgNotificationListener implements AutoCloseable {
     private long livenessProbeIntervalMs = DEFAULT_LIVENESS_PROBE_INTERVAL_MS;
     private long livenessProbeTimeoutMs = DEFAULT_LIVENESS_PROBE_TIMEOUT_MS;
     private long reconnectGraceMs = DEFAULT_RECONNECT_GRACE_MS;
+    private Runnable onListening = () -> {};
 
     public Builder dataSource(DataSource ds) {
       this.dataSource = ds;
@@ -559,6 +570,17 @@ public final class PgNotificationListener implements AutoCloseable {
       return this;
     }
 
+    /**
+     * Runs {@code callback} on the listen thread each time a LISTEN takes effect, the first one and
+     * every one after a reconnect: the notifications sent while none was registered are lost, so
+     * the callback is where a listener that needs them reads instead. Package-private; the default
+     * does nothing.
+     */
+    Builder onListening(Runnable callback) {
+      this.onListening = callback;
+      return this;
+    }
+
     public PgNotificationListener build() {
       return new PgNotificationListener(
           dataSource,
@@ -570,7 +592,8 @@ public final class PgNotificationListener implements AutoCloseable {
           maxBackoffMs,
           livenessProbeIntervalMs,
           livenessProbeTimeoutMs,
-          reconnectGraceMs);
+          reconnectGraceMs,
+          onListening);
     }
   }
 }
