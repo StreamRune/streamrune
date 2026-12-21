@@ -107,11 +107,13 @@ public static final class org.streamrune.postgres.PgNotificationListener$Builder
   public org.streamrune.postgres.PgNotificationListener$Builder metrics(org.streamrune.core.StreamRuneMetrics)
   public org.streamrune.postgres.PgNotificationListener$Builder onNotification(java.lang.Runnable)
 
-public final class org.streamrune.postgres.PostgresAppendSignal implements org.streamrune.core.subscription.AppendSignal, org.streamrune.runtime.PushListenerAware, java.lang.AutoCloseable
+public final class org.streamrune.postgres.PostgresAppendSignal implements org.streamrune.core.subscription.AppendSignal, org.streamrune.runtime.PacedWakeSignal, org.streamrune.runtime.PushListenerAware, java.lang.AutoCloseable
   public boolean awaitChange(long, java.time.Duration) throws java.lang.InterruptedException
+  public java.time.Duration minWakeInterval()
   public long current()
   public org.streamrune.runtime.PushListenerAware$PushListenerState pushListenerState()
   public static final java.lang.String LISTEN_APPLICATION_NAME = "streamrune-events-listen"
+  public static final java.time.Duration DEFAULT_MIN_WAKE_INTERVAL
   public static org.streamrune.postgres.PostgresAppendSignal$Builder builder()
   public void close()
   public void start()
@@ -119,8 +121,10 @@ public final class org.streamrune.postgres.PostgresAppendSignal implements org.s
 public static final class org.streamrune.postgres.PostgresAppendSignal$Builder
   public org.streamrune.postgres.PostgresAppendSignal build()
   public org.streamrune.postgres.PostgresAppendSignal$Builder dataSource(javax.sql.DataSource)
+  public org.streamrune.postgres.PostgresAppendSignal$Builder listenDataSource(java.util.function.Supplier<? extends javax.sql.DataSource>)
   public org.streamrune.postgres.PostgresAppendSignal$Builder listenDataSource(javax.sql.DataSource)
   public org.streamrune.postgres.PostgresAppendSignal$Builder metrics(org.streamrune.core.StreamRuneMetrics)
+  public org.streamrune.postgres.PostgresAppendSignal$Builder minWakeInterval(java.time.Duration)
 
 public final class org.streamrune.postgres.PostgresAuditStore implements org.streamrune.core.audit.AuditStore
   public <init>(javax.sql.DataSource)

@@ -132,6 +132,7 @@ class PostgresAppendSignalTest {
   @Test
   void opensAPoolOfOneConnectionOfItsOwnFromReadableSettings() {
     try (var signal = PostgresAppendSignal.builder().dataSource(unreachable()).build()) {
+      signal.start();
       assertThat(signal.borrowsApplicationConnection()).isFalse();
     }
     var listenPool =
@@ -171,6 +172,7 @@ class PostgresAppendSignalTest {
     when(wrapper.isWrapperFor(HikariDataSource.class)).thenReturn(true);
     when(wrapper.unwrap(HikariDataSource.class)).thenReturn(hikari);
     try (var signal = PostgresAppendSignal.builder().dataSource(wrapper).build()) {
+      signal.start();
       assertThat(signal.borrowsApplicationConnection()).isFalse();
     }
   }
@@ -181,6 +183,7 @@ class PostgresAppendSignalTest {
     when(wrapper.isWrapperFor(PGSimpleDataSource.class)).thenReturn(true);
     when(wrapper.unwrap(PGSimpleDataSource.class)).thenReturn(unreachable());
     try (var signal = PostgresAppendSignal.builder().dataSource(wrapper).build()) {
+      signal.start();
       assertThat(signal.borrowsApplicationConnection()).isFalse();
     }
   }
@@ -190,8 +193,12 @@ class PostgresAppendSignalTest {
     DataSource opaque = mock(DataSource.class);
     when(opaque.isWrapperFor(HikariDataSource.class)).thenThrow(new SQLException("no"));
     try (var signal = PostgresAppendSignal.builder().dataSource(opaque).build()) {
+      signal.start();
       assertThat(signal.borrowsApplicationConnection()).isTrue();
+      // Lent as it is, never wrapped in a pool or closed by the listener.
+      assertThat(signal.listener().isRunning()).isTrue();
     }
+    verify(opaque, org.mockito.Mockito.never()).unwrap(HikariDataSource.class);
   }
 
   @Test
@@ -201,7 +208,6 @@ class PostgresAppendSignalTest {
             DataSource.class,
             org.mockito.Mockito.withSettings().extraInterfaces(AutoCloseable.class));
     var signal = PostgresAppendSignal.builder().listenDataSource(pool).build();
-    assertThat(signal.borrowsApplicationConnection()).isFalse();
     signal.close();
     verify((AutoCloseable) pool).close();
   }
@@ -247,5 +253,219 @@ class PostgresAppendSignalTest {
             PostgresNotificationSubscription.withUrlParameter(
                 "jdbc:postgresql://h/db?a=old&&b=1", "a", "n w"))
         .isEqualTo("jdbc:postgresql://h/db?b=1&a=n+w");
+  }
+
+  /** Accepts and counts TCP connections on a local port, closing each at once. */
+  private static final class CountingPort implements AutoCloseable {
+    private final java.net.ServerSocket socket;
+    private final java.util.concurrent.atomic.AtomicInteger accepted =
+        new java.util.concurrent.atomic.AtomicInteger();
+    private final Thread acceptor;
+
+    CountingPort() throws java.io.IOException {
+      socket = new java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress());
+      acceptor =
+          Thread.ofVirtual()
+              .start(
+                  () -> {
+                    while (!socket.isClosed()) {
+                      try (var ignored = socket.accept()) {
+                        accepted.incrementAndGet();
+                      } catch (java.io.IOException closed) {
+                        return;
+                      }
+                    }
+                  });
+    }
+
+    PGSimpleDataSource dataSource() {
+      var dataSource = new PGSimpleDataSource();
+      dataSource.setUrl("jdbc:postgresql://127.0.0.1:" + socket.getLocalPort() + "/none");
+      dataSource.setUser("nobody");
+      return dataSource;
+    }
+
+    int accepted() {
+      return accepted.get();
+    }
+
+    @Override
+    public void close() throws java.io.IOException {
+      socket.close();
+      acceptor.interrupt();
+    }
+  }
+
+  private static long listenThreads() {
+    return Thread.getAllStackTraces().keySet().stream()
+        .filter(Thread::isAlive)
+        .map(Thread::getName)
+        .filter(
+            name ->
+                name.startsWith(PostgresAppendSignal.LISTEN_POOL_NAME)
+                    || name.equals("streamrune-pg-listener"))
+        .count();
+  }
+
+  @Test
+  void buildOpensNoConnectionAndNoThreadUntilStart() throws Exception {
+    long threadsBefore = listenThreads();
+    try (var port = new CountingPort()) {
+      var signal = PostgresAppendSignal.builder().dataSource(port.dataSource()).build();
+      Thread.sleep(600);
+      assertThat(port.accepted()).isZero();
+      assertThat(listenThreads()).isEqualTo(threadsBefore);
+      assertThat(signal.listener()).isNull();
+
+      signal.start();
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (port.accepted() == 0 && System.nanoTime() < deadline) {
+        Thread.sleep(10);
+      }
+      assertThat(port.accepted()).isPositive();
+      signal.close();
+      assertThat(listenThreads()).isEqualTo(threadsBefore);
+    }
+  }
+
+  @Test
+  void aSignalThatIsNeverStartedLeavesNothingToClose() throws Exception {
+    long threadsBefore = listenThreads();
+    try (var port = new CountingPort()) {
+      var opened = new java.util.concurrent.atomic.AtomicInteger();
+      var supplied =
+          PostgresAppendSignal.builder()
+              .listenDataSource(
+                  () -> {
+                    opened.incrementAndGet();
+                    return port.dataSource();
+                  })
+              .build();
+      PostgresAppendSignal.builder().dataSource(port.dataSource()).build();
+      Thread.sleep(300);
+      supplied.close();
+      assertThat(opened).hasValue(0);
+      assertThat(port.accepted()).isZero();
+      assertThat(listenThreads()).isEqualTo(threadsBefore);
+    }
+  }
+
+  @Test
+  void aSuppliedListenPoolIsOpenedByStartAndClosedWithTheSignal() throws Exception {
+    DataSource pool =
+        mock(
+            DataSource.class,
+            org.mockito.Mockito.withSettings().extraInterfaces(AutoCloseable.class));
+    var opened = new java.util.concurrent.atomic.AtomicInteger();
+    var signal =
+        PostgresAppendSignal.builder()
+            .listenDataSource(
+                () -> {
+                  opened.incrementAndGet();
+                  return pool;
+                })
+            .listenerTuning(b -> b.backoff(10, 20))
+            .build();
+    assertThat(opened).hasValue(0);
+    signal.start();
+    assertThat(opened).hasValue(1);
+    signal.close();
+    verify((AutoCloseable) pool, org.mockito.Mockito.atLeastOnce()).close();
+    assertThat(signal.pushListenerState()).isEqualTo(PushListenerState.STOPPED);
+  }
+
+  @Test
+  void aListenPoolThatCannotBeOpenedLeavesTheSignalStoppedWithoutFailingTheStart() {
+    try (var signal =
+        PostgresAppendSignal.builder()
+            .listenDataSource(
+                () -> {
+                  throw new IllegalStateException("Agroal refuses");
+                })
+            .build()) {
+      signal.start();
+      assertThat(signal.pushListenerState()).isEqualTo(PushListenerState.STOPPED);
+      assertThat(signal.listener()).isNull();
+    }
+    var noDriver = new HikariDataSource();
+    noDriver.setJdbcUrl("jdbc:nosuchdriver://127.0.0.1:1/none");
+    try (var signal = PostgresAppendSignal.builder().dataSource(noDriver).build()) {
+      signal.start();
+      assertThat(signal.pushListenerState()).isEqualTo(PushListenerState.STOPPED);
+      assertThat(signal.borrowsApplicationConnection()).isFalse();
+    }
+    try (var signal = PostgresAppendSignal.builder().listenDataSource(() -> null).build()) {
+      signal.start();
+      assertThat(signal.pushListenerState()).isEqualTo(PushListenerState.STOPPED);
+    }
+  }
+
+  @Test
+  void opensItsPoolOverTheDataSourceOfAHikariPoolConfiguredWithOne() throws Exception {
+    var underlying = unreachable();
+    var hikari = new HikariDataSource();
+    hikari.setDataSource(underlying);
+    hikari.setUsername("nobody");
+    try (var listenPool =
+        PostgresNotificationSubscription.createListenPool(
+            hikari,
+            PostgresAppendSignal.LISTEN_APPLICATION_NAME,
+            PostgresAppendSignal.LISTEN_POOL_NAME)) {
+      assertThat(listenPool.getDataSource()).isSameAs(underlying);
+      assertThat(listenPool.getMaximumPoolSize()).isEqualTo(1);
+      assertThat(listenPool.getMinimumIdle()).isZero();
+      assertThat(listenPool.getUsername()).isEqualTo("nobody");
+    }
+    try (var signal = PostgresAppendSignal.builder().dataSource(hikari).build()) {
+      signal.start();
+      assertThat(signal.borrowsApplicationConnection()).isFalse();
+      assertThat(signal.pushListenerState()).isNotEqualTo(PushListenerState.STOPPED);
+    }
+  }
+
+  @Test
+  void aHikariPoolWhoseSettingsCannotBeReadIsBorrowedFromThroughAView() {
+    // Neither URL, class name, DataSource nor JNDI name: HikariCP refuses to open a pool from it.
+    var hikari = new HikariDataSource();
+    try (var signal =
+        PostgresAppendSignal.builder()
+            .dataSource(hikari)
+            .listenerTuning(b -> b.backoff(10, 20))
+            .build()) {
+      signal.start();
+      assertThat(signal.borrowsApplicationConnection()).isTrue();
+      assertThat(signal.listener().isRunning()).isTrue();
+    }
+    assertThat(hikari.isClosed()).isFalse();
+  }
+
+  @Test
+  void asksTheLoopsItWakesForItsMinimumWakeInterval() {
+    try (var signal = PostgresAppendSignal.builder().dataSource(unreachable()).build()) {
+      assertThat(signal.minWakeInterval())
+          .isEqualTo(PostgresAppendSignal.DEFAULT_MIN_WAKE_INTERVAL)
+          .isEqualTo(Duration.ofMillis(250));
+    }
+    try (var signal =
+        PostgresAppendSignal.builder()
+            .dataSource(unreachable())
+            .minWakeInterval(Duration.ofSeconds(1))
+            .build()) {
+      assertThat(signal.minWakeInterval()).isEqualTo(Duration.ofSeconds(1));
+      // A notification wakes the waiters at once: the loop applies the interval, not the signal.
+      long before = signal.current();
+      signal.notified();
+      signal.notified();
+      assertThat(signal.current()).isNotEqualTo(before);
+    }
+    try (var signal =
+        PostgresAppendSignal.builder()
+            .dataSource(unreachable())
+            .minWakeInterval(Duration.ofMillis(-5))
+            .build()) {
+      assertThat(signal.minWakeInterval()).isZero();
+    }
+    assertThatThrownBy(() -> PostgresAppendSignal.builder().minWakeInterval(null))
+        .isInstanceOf(NullPointerException.class);
   }
 }

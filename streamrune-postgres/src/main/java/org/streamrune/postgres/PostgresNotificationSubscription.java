@@ -948,14 +948,15 @@ public final class PostgresNotificationSubscription implements EventSubscription
    * connect and every reconnect, so a server that is unreachable at that moment is a retried
    * failure there, not a failed construction here.
    *
-   * <p>For a HikariCP {@code dataSource} the LISTEN pool inherits its JDBC URL — or, for a pool
-   * configured by data source class, its {@code dataSourceClassName} — its credentials and its
-   * driver properties ({@code dataSourceProperties}: TLS settings, application name, timeouts), so
-   * the LISTEN connection reaches the database the way every other connection does. It also sets
-   * the driver property {@code tcpKeepAlive=true}, unless the main pool sets {@code tcpKeepAlive}
-   * itself, so the operating system probes the peer of a connection that is idle most of the time.
-   * Fast detection of a peer that vanished does not depend on it: the listen loop probes the
-   * connection itself.
+   * <p>For a HikariCP {@code dataSource} the LISTEN pool inherits its JDBC URL and driver class —
+   * or, for a pool configured by data source class, its {@code dataSourceClassName}; for one
+   * configured over a {@code DataSource} instance or a JNDI name, that instance or name — its
+   * credentials and its driver properties ({@code dataSourceProperties}: TLS settings, application
+   * name, timeouts), so the LISTEN connection reaches the database the way every other connection
+   * does. It also sets the driver property {@code tcpKeepAlive=true}, unless the main pool sets
+   * {@code tcpKeepAlive} itself, so the operating system probes the peer of a connection that is
+   * idle most of the time. Fast detection of a peer that vanished does not depend on it: the listen
+   * loop probes the connection itself.
    *
    * <p>Any other {@code dataSource} must expose {@code getJdbcUrl()}, {@code getUrl()} or {@code
    * getURL()}; its {@code getUsername()} / {@code getUser()} and {@code getPassword()} are read
@@ -992,6 +993,9 @@ public final class PostgresNotificationSubscription implements EventSubscription
       DataSource dataSource, String applicationName, String poolName) {
     String jdbcUrl;
     String dataSourceClassName = null;
+    DataSource underlying = null;
+    String dataSourceJndi = null;
+    String driverClassName = null;
     String username = null;
     String password = null;
     var driverProperties = new Properties();
@@ -1001,6 +1005,13 @@ public final class PostgresNotificationSubscription implements EventSubscription
       if (jdbcUrl == null) {
         dataSourceClassName = hds.getDataSourceClassName();
       }
+      if (jdbcUrl == null && dataSourceClassName == null) {
+        // A pool configured over a DataSource instance or a JNDI name: the pool of one connects
+        // through the same one, as the application's connections do.
+        underlying = hds.getDataSource();
+        dataSourceJndi = underlying == null ? hds.getDataSourceJNDI() : null;
+      }
+      driverClassName = jdbcUrl == null ? null : hds.getDriverClassName();
       username = hds.getUsername();
       password = hds.getPassword();
       driverProperties.putAll(hds.getDataSourceProperties());
@@ -1024,6 +1035,15 @@ public final class PostgresNotificationSubscription implements EventSubscription
     config.setJdbcUrl(jdbcUrl);
     if (dataSourceClassName != null) {
       config.setDataSourceClassName(dataSourceClassName);
+    }
+    if (driverClassName != null) {
+      config.setDriverClassName(driverClassName);
+    }
+    if (underlying != null) {
+      config.setDataSource(underlying);
+    }
+    if (dataSourceJndi != null) {
+      config.setDataSourceJNDI(dataSourceJndi);
     }
     config.setDataSourceProperties(driverProperties);
     // The PostgreSQL driver understands tcpKeepAlive; another data source class may have no such
@@ -1057,7 +1077,9 @@ public final class PostgresNotificationSubscription implements EventSubscription
       config.setPassword(password);
     }
     config.setMaximumPoolSize(1);
-    config.setMinimumIdle(1);
+    // The listener's request is the only thing that connects: a pool that kept one idle connection
+    // would connect on its own, behind the listener's back and before anything listens.
+    config.setMinimumIdle(0);
     config.setPoolName(poolName);
     config.setConnectionTimeout(5000);
     config.setIdleTimeout(0); // Never idle-close the LISTEN connection

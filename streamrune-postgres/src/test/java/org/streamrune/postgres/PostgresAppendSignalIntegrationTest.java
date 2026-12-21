@@ -131,4 +131,22 @@ class PostgresAppendSignalIntegrationTest {
       assertThat(signal.awaitChange(afterReconnect, Duration.ofSeconds(10))).isTrue();
     }
   }
+
+  @Test
+  void listensThroughAHikariPoolConfiguredOverADataSourceInstance() throws Exception {
+    var config = new com.zaxxer.hikari.HikariConfig();
+    config.setDataSource(dataSource);
+    config.setMaximumPoolSize(1);
+    try (var application = new com.zaxxer.hikari.HikariDataSource(config);
+        var signal = PostgresAppendSignal.builder().dataSource(application).build()) {
+      signal.start();
+      await(() -> signal.pushListenerState() == PushListenerState.LISTENING, "listening");
+      try (Connection only = application.getConnection()) {
+        assertThat(only.isValid(2)).as("the application's only connection is still free").isTrue();
+      }
+      long seen = signal.current();
+      notifyEvents();
+      assertThat(signal.awaitChange(seen, Duration.ofSeconds(10))).isTrue();
+    }
+  }
 }

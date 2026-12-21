@@ -435,13 +435,24 @@ public final class PgNotificationListener implements AutoCloseable {
           state.set(State.CLOSED);
           break;
         }
-        log.warn(
-            "LISTEN connection on channel '{}' lost (attempt {}{}); reconnecting in {} ms",
-            channel,
-            consecutiveFailures,
-            maxReconnectAttempts == UNBOUNDED_RECONNECTS ? "" : "/" + maxReconnectAttempts,
-            backoffMs,
-            e);
+        // The stack trace once per outage; the attempts after it repeat the same cause.
+        if (consecutiveFailures == 1) {
+          log.warn(
+              "LISTEN connection on channel '{}' lost (attempt {}{}); reconnecting in {} ms",
+              channel,
+              consecutiveFailures,
+              maxReconnectAttempts == UNBOUNDED_RECONNECTS ? "" : "/" + maxReconnectAttempts,
+              backoffMs,
+              e);
+        } else {
+          log.warn(
+              "LISTEN connection on channel '{}' lost (attempt {}{}); reconnecting in {} ms: {}",
+              channel,
+              consecutiveFailures,
+              maxReconnectAttempts == UNBOUNDED_RECONNECTS ? "" : "/" + maxReconnectAttempts,
+              backoffMs,
+              e.toString());
+        }
         if (!sleep(backoffMs)) {
           break;
         }

@@ -493,7 +493,8 @@ class PostgresNotificationSubscriptionTest {
       assertEquals(eventDataSource.getJdbcUrl(), listen.getJdbcUrl());
       assertEquals(eventDataSource.getUsername(), listen.getUsername());
       assertEquals(1, listen.getMaximumPoolSize());
-      assertEquals(1, listen.getMinimumIdle());
+      // Only the listener's request connects.
+      assertEquals(0, listen.getMinimumIdle());
       assertEquals("streamrune-listen", listen.getPoolName());
     }
   }

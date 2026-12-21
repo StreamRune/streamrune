@@ -5,7 +5,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import javax.sql.DataSource;
 import org.postgresql.ds.PGSimpleDataSource;
@@ -13,6 +13,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.subscription.AppendSignal;
+import org.streamrune.runtime.PacedWakeSignal;
 import org.streamrune.runtime.PushListenerAware;
 
 /**
@@ -38,44 +39,59 @@ import org.streamrune.runtime.PushListenerAware;
  * made up by one read of every waiting loop.
  *
  * <p><b>Where the connection comes from.</b> The {@code LISTEN} connection is held for the life of
- * the signal, so it does not come from the application's pool:
+ * the signal, so it does not come from the application's pool. {@link Builder#build()} opens
+ * nothing: {@link #start()} opens the {@code LISTEN} pool and {@link #close()} closes it.
  *
  * <ul>
  *   <li>a {@link ListenDataSource} handed to {@link Builder#listenDataSource(DataSource)}, or any
- *       other pool handed there, is listened on and closed with the signal;
- *   <li>otherwise a pool of one connection is opened from the settings of {@link
+ *       other pool handed there, is listened on and closed with the signal, started or not; one
+ *       {@link Builder#listenDataSource(Supplier) supplied} is opened by {@link #start()};
+ *   <li>otherwise {@link #start()} opens a pool of one connection from the settings of {@link
  *       Builder#dataSource(DataSource)}, as {@link
  *       PostgresNotificationSubscription#createListenDataSource(DataSource)} opens one: from a
- *       {@code HikariDataSource}, or from a {@code DataSource} exposing its JDBC URL ({@code
- *       PGSimpleDataSource}), also one behind a wrapper that {@code unwrap}s to it. Its sessions
- *       carry the application name {@code streamrune-events-listen} (after the pool's own, when its
- *       driver properties set one), so {@code pg_stat_activity} tells them apart;
+ *       {@code HikariDataSource} (also one configured over a {@code DataSource} instance or a JNDI
+ *       name, whose connections it then makes the same way), or from a {@code DataSource} exposing
+ *       its JDBC URL ({@code PGSimpleDataSource}), also one behind a wrapper that {@code unwrap}s
+ *       to it. The pool connects only when the listener asks it to. Its sessions carry the
+ *       application name {@code streamrune-events-listen} (after the pool's own, when its driver
+ *       properties set one), so {@code pg_stat_activity} tells them apart;
  *   <li>a {@code DataSource} that offers neither (a proxy that hides its pool) lends one of its own
  *       connections for the life of the signal, with a {@code WARN} at {@link #start()}: size that
  *       pool one connection larger.
  * </ul>
  *
+ * <p>A {@code LISTEN} pool that cannot be opened at {@link #start()} (no driver for its URL, a
+ * supplier that throws) leaves the signal without a listener, with a {@code WARN}: the poll loops
+ * read on their interval and {@link #pushListenerState()} reads {@code STOPPED}.
+ *
  * <p><b>Failures.</b> A connection that breaks, a server that restarts and a server that vanishes
  * without closing the connection (found by a {@code SELECT 1} probe after 10 s without a
- * notification) are each followed by a reconnect after a capped exponential backoff, 500 ms
- * doubling to 10 s: one connection attempt at a time per process, however many subscriptions wait.
- * Each attempt counts in {@code streamrune.subscriptions.listener.reconnects}. A
- * transaction-pooling proxy (PgBouncer in transaction or statement mode) accepts the {@code LISTEN}
- * and delivers no notification: there, switch push off and let the subscriptions poll.
+ * notification) are each followed by a new attempt after a capped exponential backoff, 500 ms
+ * doubling to 10 s: one listener per process, however many subscriptions wait. Each failed attempt
+ * counts in {@code streamrune.subscriptions.listener.reconnects}; an attempt waits up to the pool's
+ * 5 s connection timeout for its connection. A transaction-pooling proxy (PgBouncer in transaction
+ * or statement mode) accepts the {@code LISTEN} and delivers no notification: there, switch push
+ * off and let the subscriptions poll.
  *
  * <p>{@link #pushListenerState()} reports the listener: {@code BackgroundRelayHealthContributor}
  * reads it as the {@code event-notify-listen} component.
  *
- * <p>Thread-safe. {@link #start()} starts the listener once; {@link #close()} stops it, joins its
- * thread and closes the {@code LISTEN} pool. A waiter is unaffected by the close: it waits its
- * interval out.
+ * <p>Thread-safe. {@link #start()} opens the {@code LISTEN} pool and starts the listener once;
+ * {@link #close()} stops it, joins its thread and closes the pool. A signal that is built and never
+ * started holds nothing but a {@code DataSource} handed to {@link
+ * Builder#listenDataSource(DataSource)}, which {@link #close()} closes. A waiter is unaffected by
+ * the close: it waits its interval out.
  */
-public final class PostgresAppendSignal implements AppendSignal, PushListenerAware, AutoCloseable {
+public final class PostgresAppendSignal
+    implements AppendSignal, PacedWakeSignal, PushListenerAware, AutoCloseable {
 
   private static final Logger log = LoggerFactory.getLogger(PostgresAppendSignal.class);
 
   /** The application name of the {@code LISTEN} sessions this signal opens. */
   public static final String LISTEN_APPLICATION_NAME = "streamrune-events-listen";
+
+  /** The shortest time between two wake-ups unless the builder sets another; see the builder. */
+  public static final Duration DEFAULT_MIN_WAKE_INTERVAL = Duration.ofMillis(250);
 
   /** The name of the HikariCP pool this signal opens for its {@code LISTEN} connection. */
   static final String LISTEN_POOL_NAME = "streamrune-events-listen";
@@ -87,54 +103,116 @@ public final class PostgresAppendSignal implements AppendSignal, PushListenerAwa
   }
 
   private final NotificationSignal notifications = new NotificationSignal();
-  private final PgNotificationListener listener;
+
+  private final DataSource dataSource;
+  private final DataSource listenDataSource;
+  private final Supplier<? extends DataSource> listenDataSourceOpener;
+  private final StreamRuneMetrics metrics;
+  private final UnaryOperator<PgNotificationListener.Builder> listenerTuning;
+
+  /** The shortest idle wait of a loop woken by this signal; see {@link #minWakeInterval()}. */
+  private final Duration minWakeInterval;
+
+  /** Guards {@link #lifecycle} transitions together with {@link #listener}. */
+  private final Object lifecycleLock = new Object();
+
+  private volatile Lifecycle lifecycle = Lifecycle.NEW;
+
+  /** The listener {@link #start()} built; {@code null} before it and when it could build none. */
+  private volatile PgNotificationListener listener;
 
   /** Whether the listener borrows one connection of the application's pool for its whole life. */
-  private final boolean borrowsApplicationConnection;
-
-  private final AtomicReference<Lifecycle> lifecycle = new AtomicReference<>(Lifecycle.NEW);
+  private volatile boolean borrowsApplicationConnection;
 
   private PostgresAppendSignal(Builder builder) {
-    DataSource listenSource;
-    boolean borrows = false;
-    if (builder.listenDataSource != null) {
-      listenSource =
-          builder.listenDataSource instanceof ListenDataSource handed
-              ? handed
-              : new PooledListenDataSource(builder.listenDataSource);
-    } else {
-      if (builder.dataSource == null) {
-        throw new IllegalArgumentException("dataSource or listenDataSource is required");
-      }
-      DataSource own = ownListenPool(builder.dataSource);
-      borrows = own == null;
-      listenSource = own != null ? own : builder.dataSource;
+    if (builder.listenDataSource == null
+        && builder.listenDataSourceOpener == null
+        && builder.dataSource == null) {
+      throw new IllegalArgumentException("dataSource or listenDataSource is required");
     }
-    this.borrowsApplicationConnection = borrows;
-    this.listener =
-        builder
-            .listenerTuning
-            .apply(
-                PgNotificationListener.builder()
-                    .dataSource(listenSource)
-                    .onNotification(this::notified)
-                    .onListening(this::notified)
-                    .metrics(builder.metrics))
-            .build();
+    this.dataSource = builder.dataSource;
+    this.listenDataSource = builder.listenDataSource;
+    this.listenDataSourceOpener = builder.listenDataSourceOpener;
+    this.metrics = builder.metrics;
+    this.listenerTuning = builder.listenerTuning;
+    this.minWakeInterval = builder.minWakeInterval;
   }
 
   /**
-   * A pool of one connection opened from the settings of {@code dataSource}, or {@code null} when
-   * they cannot be read off it. Opens no connection.
+   * Starts the listener on its own daemon thread, which connects and registers the {@code LISTEN}:
+   * opens the {@code LISTEN} pool first (see the class documentation). A database that cannot be
+   * reached now is retried with backoff, and nothing waits for it here.
+   *
+   * @throws IllegalStateException if the signal was started or closed before
    */
-  private static ListenDataSource ownListenPool(DataSource dataSource) {
-    DataSource settings = settingsBehind(dataSource);
+  public void start() {
+    synchronized (lifecycleLock) {
+      if (lifecycle != Lifecycle.NEW) {
+        throw new IllegalStateException(
+            lifecycle == Lifecycle.CLOSED
+                ? "PostgresAppendSignal is closed and cannot be started again"
+                : "PostgresAppendSignal is already started");
+      }
+      lifecycle = Lifecycle.STARTED;
+      DataSource listenSource;
+      try {
+        listenSource = openListenSource();
+      } catch (RuntimeException unopenable) {
+        log.warn(
+            "The LISTEN connection that wakes the subscriptions on NOTIFY cannot be opened; the"
+                + " subscriptions read on their polling interval alone",
+            unopenable);
+        return;
+      }
+      if (borrowsApplicationConnection) {
+        log.warn(
+            "The LISTEN connection that wakes the subscriptions on NOTIFY is borrowed from the"
+                + " application's DataSource for the life of the application: its settings cannot"
+                + " be read to open a pool of its own. Size that pool one connection larger, or"
+                + " hand a pool of one connection to PostgresAppendSignal.Builder.listenDataSource.");
+      }
+      var built =
+          listenerTuning
+              .apply(
+                  PgNotificationListener.builder()
+                      .dataSource(listenSource)
+                      .onNotification(this::notified)
+                      .onListening(this::notified)
+                      .metrics(metrics))
+              .build();
+      listener = built;
+      built.start();
+    }
+  }
+
+  /**
+   * The {@code DataSource} the listener draws its connection from: the one handed or supplied to
+   * the builder, else a pool of one opened from the application's settings, else a view of the
+   * application's {@code DataSource} that lends one of its connections.
+   */
+  private DataSource openListenSource() {
+    if (listenDataSource != null) {
+      return listenDataSource instanceof ListenDataSource handed
+          ? handed
+          : new PooledListenDataSource(listenDataSource);
+    }
+    if (listenDataSourceOpener != null) {
+      DataSource opened =
+          Objects.requireNonNull(
+              listenDataSourceOpener.get(), "the listenDataSource supplier returned null");
+      return opened instanceof ListenDataSource handed
+          ? handed
+          : new PooledListenDataSource(opened);
+    }
     try {
       return new PooledListenDataSource(
           PostgresNotificationSubscription.createListenPool(
-              settings, LISTEN_APPLICATION_NAME, LISTEN_POOL_NAME));
+              settingsBehind(dataSource), LISTEN_APPLICATION_NAME, LISTEN_POOL_NAME));
     } catch (IllegalArgumentException unreadable) {
-      return null;
+      borrowsApplicationConnection = true;
+      // Not the HikariDataSource itself: the listener would try to open a pool from its settings
+      // again, and stop when it cannot.
+      return new BorrowedDataSource(dataSource);
     }
   }
 
@@ -161,34 +239,25 @@ public final class PostgresAppendSignal implements AppendSignal, PushListenerAwa
   }
 
   /**
-   * Starts the listener on its own daemon thread, which connects and registers the {@code LISTEN};
-   * a database that cannot be reached now is retried with backoff, and nothing waits for it here.
-   *
-   * @throws IllegalStateException if the signal was started or closed before
+   * Stops the listener, joins its thread and closes its {@code LISTEN} pool; a signal that was
+   * never started closes the {@code DataSource} handed to {@link
+   * Builder#listenDataSource(DataSource)}. Idempotent.
    */
-  public void start() {
-    Lifecycle previous = lifecycle.compareAndExchange(Lifecycle.NEW, Lifecycle.STARTED);
-    if (previous != Lifecycle.NEW) {
-      throw new IllegalStateException(
-          previous == Lifecycle.CLOSED
-              ? "PostgresAppendSignal is closed and cannot be started again"
-              : "PostgresAppendSignal is already started");
-    }
-    if (borrowsApplicationConnection) {
-      log.warn(
-          "The LISTEN connection that wakes the subscriptions on NOTIFY is borrowed from the"
-              + " application's DataSource for the life of the application: its settings cannot be"
-              + " read to open a pool of its own. Size that pool one connection larger, or hand a"
-              + " pool of one connection to PostgresAppendSignal.Builder.listenDataSource.");
-    }
-    listener.start();
-  }
-
-  /** Stops the listener, joins its thread and closes its {@code LISTEN} pool. Idempotent. */
   @Override
   public void close() {
-    lifecycle.set(Lifecycle.CLOSED);
-    listener.close();
+    synchronized (lifecycleLock) {
+      Lifecycle previous = lifecycle;
+      lifecycle = Lifecycle.CLOSED;
+      PgNotificationListener built = listener;
+      if (built != null) {
+        built.close();
+      } else if (previous == Lifecycle.NEW && listenDataSource != null) {
+        (listenDataSource instanceof ListenDataSource handed
+                ? handed
+                : new PooledListenDataSource(listenDataSource))
+            .close();
+      }
+    }
   }
 
   @Override
@@ -204,22 +273,31 @@ public final class PostgresAppendSignal implements AppendSignal, PushListenerAwa
   /**
    * {@inheritDoc}
    *
-   * <p>{@code STOPPED} before {@link #start()}, after {@link #close()} and once the listen thread
-   * has ended; else {@code LISTENING} while the listener holds its {@code LISTEN} connection,
-   * {@code CONNECTING} while it has been without one for less than its 30 s reconnect grace, and
-   * {@code RECONNECTING} after that.
+   * <p>{@code STOPPED} before {@link #start()}, after {@link #close()}, when {@link #start()} could
+   * open no {@code LISTEN} pool and once the listen thread has ended; else {@code LISTENING} while
+   * the listener holds its {@code LISTEN} connection, {@code CONNECTING} while it has been without
+   * one for less than its 30 s reconnect grace, and {@code RECONNECTING} after that.
    */
   @Override
   public PushListenerState pushListenerState() {
-    if (lifecycle.get() != Lifecycle.STARTED || !listener.isRunning()) {
+    PgNotificationListener built = listener;
+    if (lifecycle != Lifecycle.STARTED || built == null || !built.isRunning()) {
       return PushListenerState.STOPPED;
     }
-    if (listener.isListening()) {
+    if (built.isListening()) {
       return PushListenerState.LISTENING;
     }
-    return listener.isPushPathLive()
-        ? PushListenerState.CONNECTING
-        : PushListenerState.RECONNECTING;
+    return built.isPushPathLive() ? PushListenerState.CONNECTING : PushListenerState.RECONNECTING;
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>The {@link Builder#minWakeInterval minimum wake interval} of the builder.
+   */
+  @Override
+  public Duration minWakeInterval() {
+    return minWakeInterval;
   }
 
   /**
@@ -230,7 +308,7 @@ public final class PostgresAppendSignal implements AppendSignal, PushListenerAwa
     notifications.signal();
   }
 
-  /** The listener; for tests. */
+  /** The listener {@link #start()} built, or {@code null}; for tests. */
   PgNotificationListener listener() {
     return listener;
   }
@@ -248,8 +326,10 @@ public final class PostgresAppendSignal implements AppendSignal, PushListenerAwa
   public static final class Builder {
     private DataSource dataSource;
     private DataSource listenDataSource;
+    private Supplier<? extends DataSource> listenDataSourceOpener;
     private StreamRuneMetrics metrics = StreamRuneMetrics.NOOP;
     private UnaryOperator<PgNotificationListener.Builder> listenerTuning = UnaryOperator.identity();
+    private Duration minWakeInterval = DEFAULT_MIN_WAKE_INTERVAL;
 
     private Builder() {}
 
@@ -269,14 +349,30 @@ public final class PostgresAppendSignal implements AppendSignal, PushListenerAwa
      * The pool to hold the {@code LISTEN} connection from, instead of one opened from {@link
      * #dataSource}: a {@link ListenDataSource}, or a pool of one connection of the application's
      * own making (on Quarkus, the integration opens one from {@code quarkus.datasource.*}). The
-     * signal owns it and closes it with itself when it is {@link AutoCloseable}; never hand it the
-     * application's own pool.
+     * signal owns it and closes it with itself when it is {@link AutoCloseable}, started or not;
+     * never hand it the application's own pool.
      *
      * @param listenDataSource the pool
      * @return this builder
      */
     public Builder listenDataSource(DataSource listenDataSource) {
       this.listenDataSource = listenDataSource;
+      this.listenDataSourceOpener = null;
+      return this;
+    }
+
+    /**
+     * Opens the pool to hold the {@code LISTEN} connection from at {@link
+     * PostgresAppendSignal#start()}, instead of one opened from {@link #dataSource}: as {@link
+     * #listenDataSource(DataSource)}, but a signal that is never started never opens it. A supplier
+     * that throws leaves the signal without a listener, with a {@code WARN}.
+     *
+     * @param opener opens the pool; called once, by {@code start()}
+     * @return this builder
+     */
+    public Builder listenDataSource(Supplier<? extends DataSource> opener) {
+      this.listenDataSourceOpener = Objects.requireNonNull(opener, "opener is required");
+      this.listenDataSource = null;
       return this;
     }
 
@@ -293,6 +389,27 @@ public final class PostgresAppendSignal implements AppendSignal, PushListenerAwa
       return this;
     }
 
+    /**
+     * The shortest idle wait of a poll loop woken by the signal, {@link #DEFAULT_MIN_WAKE_INTERVAL}
+     * by default: after a read that found everything delivered, a loop reads again on a
+     * notification no sooner than this. Every notification wakes every waiting loop of the process,
+     * and each woken loop runs its read statements (a projection its checkpoint read, its stream
+     * read and its batch transaction): on a busy channel the interval bounds that load, at the
+     * price of up to that much latency. A notification within the interval is not lost: the loop
+     * reads at its end. The loop's polling interval caps it. Zero or negative leaves the 10 ms
+     * every append signal leaves.
+     *
+     * @param minWakeInterval the interval; not {@code null}
+     * @return this builder
+     */
+    public Builder minWakeInterval(Duration minWakeInterval) {
+      this.minWakeInterval = Objects.requireNonNull(minWakeInterval, "minWakeInterval is required");
+      if (this.minWakeInterval.isNegative()) {
+        this.minWakeInterval = Duration.ZERO;
+      }
+      return this;
+    }
+
     /** Applied to the listener's builder, so tests can shorten its backoff, probe and grace. */
     Builder listenerTuning(UnaryOperator<PgNotificationListener.Builder> tuning) {
       this.listenerTuning = tuning;
@@ -300,7 +417,8 @@ public final class PostgresAppendSignal implements AppendSignal, PushListenerAwa
     }
 
     /**
-     * Builds the signal, not started. Opens no connection.
+     * Builds the signal, not started. Opens no pool, no connection and no thread: {@link
+     * PostgresAppendSignal#start()} does.
      *
      * @return the signal
      * @throws IllegalArgumentException when neither data source is set
