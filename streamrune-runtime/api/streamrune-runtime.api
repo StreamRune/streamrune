@@ -394,6 +394,9 @@ public final class org.streamrune.runtime.OutboxRetentionSweeper implements org.
   public void close()
   public void start()
 
+public interface org.streamrune.runtime.PacedWakeSignal extends org.streamrune.core.subscription.AppendSignal
+  public abstract java.time.Duration minWakeInterval()
+
 public final class org.streamrune.runtime.PollingEventSubscription implements org.streamrune.core.subscription.SubscriptionLifecycle, org.streamrune.runtime.ReadPoisonAware, org.streamrune.runtime.LeaseRoleAware, org.streamrune.runtime.ReadFailureAware
   public boolean isRunning()
   public int consecutiveFailures()

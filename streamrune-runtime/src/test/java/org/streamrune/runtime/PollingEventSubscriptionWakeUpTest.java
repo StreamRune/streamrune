@@ -245,6 +245,45 @@ class PollingEventSubscriptionWakeUpTest {
     }
   }
 
+  /**
+   * A paced signal (PostgreSQL's, which wakes every loop of the process on each NOTIFY) sets the
+   * floor of the idle wait to its own minimum wake interval: a loop reads again on a change no
+   * sooner than that after its last read, and the interval caps it.
+   */
+  @Test
+  void aPacedSignalLeavesItsOwnMinimumBetweenTwoWakeDrivenReads() throws Exception {
+    PacedWakeSignal paced = paced(Duration.ofMillis(200));
+    assertThat(AppendWait.floorOf(paced, HOUR)).isEqualTo(Duration.ofMillis(200));
+    assertThat(AppendWait.floorOf(paced, Duration.ofMillis(50))).isEqualTo(Duration.ofMillis(50));
+    assertThat(AppendWait.floorOf(paced(Duration.ZERO), HOUR))
+        .isEqualTo(Duration.ofMillis(AppendWait.MIN_IDLE_MS));
+
+    long seen = paced.current();
+    signal.signal();
+    long started = System.nanoTime();
+    assertThat(AppendWait.await(paced, seen, HOUR)).isTrue();
+    assertThat(System.nanoTime() - started).isGreaterThanOrEqualTo(150_000_000L);
+  }
+
+  private PacedWakeSignal paced(Duration minWakeInterval) {
+    return new PacedWakeSignal() {
+      @Override
+      public Duration minWakeInterval() {
+        return minWakeInterval;
+      }
+
+      @Override
+      public long current() {
+        return signal.current();
+      }
+
+      @Override
+      public boolean awaitChange(long seen, Duration timeout) throws InterruptedException {
+        return signal.awaitChange(seen, timeout);
+      }
+    };
+  }
+
   @Test
   void aPollingIntervalBelowTheMinimumIdleTimeStaysTheInterval() {
     started(b -> b.config(new SubscriptionConfig(false, Duration.ofMillis(2), Duration.ZERO)));
