@@ -105,19 +105,14 @@ class SingleInstanceIntegrationWiringContractTest extends IntegrationWiringContr
   @Test
   void anApplicationThatWiresNoAppendSignalFailsTheWakeUpTest() {
     broken = Set.of(ReferenceApplication.Rule.APPENDS_WAKE_SUBSCRIPTIONS);
-    var failure =
-        assertThrows(
-            AssertionFailedError.class,
-            this::anAppendWakesTheSubscriptionsOfASingleInstanceBackend);
+    var failure = assertThrows(AssertionFailedError.class, this::anAppendWakesTheSubscriptions);
     assertTrue(failure.getMessage().contains("must wake"), failure.getMessage());
   }
 
   @Test
   void anApplicationThatWiresNoAppendSignalIntoTheRelayFailsTheRelayTest() {
     broken = Set.of(ReferenceApplication.Rule.APPENDS_WAKE_THE_RELAY);
-    var failure =
-        assertThrows(
-            AssertionFailedError.class, this::anAppendWakesTheOutboxRelayOfASingleInstanceBackend);
+    var failure = assertThrows(AssertionFailedError.class, this::anAppendWakesTheOutboxRelay);
     assertTrue(failure.getMessage().contains("must wake"), failure.getMessage());
   }
 

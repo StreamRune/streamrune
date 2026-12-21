@@ -50,23 +50,49 @@ final class AgroalForgetListenPool {
 
   private AgroalForgetListenPool() {}
 
+  /** The end of the application name of the crypto-forget LISTEN sessions. */
+  private static final String CRYPTO_FORGET_LISTEN = "streamrune-crypto-forget-listen";
+
   /**
-   * Opens a pool of one connection with the connection settings of {@code dataSource}.
+   * Opens a pool of one connection with the connection settings of {@code dataSource}, for the
+   * crypto-forget channel: its sessions are named {@code ...-streamrune-crypto-forget-listen}.
    *
    * @param dataSource an {@code AgroalDataSource} (or a client proxy of one)
    * @return the dedicated pool; the forget signal closes it when it is closed
    * @throws IllegalStateException if Agroal refuses to create the pool
    */
   static DataSource open(DataSource dataSource) {
+    return open(dataSource, CRYPTO_FORGET_LISTEN, "crypto-forget");
+  }
+
+  /**
+   * Opens a pool of one connection with the connection settings of {@code dataSource}, for the
+   * {@code LISTEN} of {@link org.streamrune.postgres.PostgresAppendSignal}: its sessions are named
+   * {@code ...-streamrune-events-listen}.
+   *
+   * @param dataSource an {@code AgroalDataSource} (or a client proxy of one)
+   * @return the dedicated pool; the append signal closes it when it is closed
+   * @throws IllegalStateException if Agroal refuses to create the pool
+   */
+  static DataSource openEventsListen(DataSource dataSource) {
+    return open(
+        dataSource, org.streamrune.postgres.PostgresAppendSignal.LISTEN_APPLICATION_NAME, "events");
+  }
+
+  private static DataSource open(DataSource dataSource, String listenSuffix, String purpose) {
     AgroalConnectionFactoryConfiguration connectionSettings =
         ((AgroalDataSource) dataSource)
             .getConfiguration()
             .connectionPoolConfiguration()
             .connectionFactoryConfiguration();
     String jdbcUrl = connectionSettings.jdbcUrl();
-    String listenName =
+    // The crypto channel's naming, which keeps the name within PostgreSQL's 63 bytes, with this
+    // pool's own suffix in place of its: no suffix is longer than the crypto one.
+    String cryptoName =
         PostgresCryptoForgetSignal.listenApplicationName(
             jdbcUrl, connectionSettings.jdbcProperties().getProperty("ApplicationName"));
+    String listenName =
+        cryptoName.substring(0, cryptoName.length() - CRYPTO_FORGET_LISTEN.length()) + listenSuffix;
     // The name goes into the URL, which the driver lets win over a property when Agroal connects
     // through the driver, and into the properties, which Agroal sets after the URL when its
     // connection provider is a DataSource class (an XA datasource): the application's own
@@ -107,8 +133,9 @@ final class AgroalForgetListenPool {
       return AgroalDataSource.from(config.get());
     } catch (SQLException e) {
       throw new IllegalStateException(
-          "Cannot create the crypto-forget LISTEN pool from the Agroal datasource's connection"
-              + " settings",
+          "Cannot create the "
+              + purpose
+              + " LISTEN pool from the Agroal datasource's connection settings",
           e);
     }
   }

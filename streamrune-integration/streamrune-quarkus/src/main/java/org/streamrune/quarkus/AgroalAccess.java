@@ -41,4 +41,14 @@ final class AgroalAccess {
   static DataSource openForgetListenPool(DataSource dataSource) {
     return AgroalForgetListenPool.open(dataSource);
   }
+
+  /**
+   * Opens the LISTEN pool of the append signal from an Agroal datasource's connection settings.
+   *
+   * @param dataSource an {@code AgroalDataSource} (or a client proxy of one)
+   * @return the dedicated pool
+   */
+  static DataSource openEventsListenPool(DataSource dataSource) {
+    return AgroalForgetListenPool.openEventsListen(dataSource);
+  }
 }

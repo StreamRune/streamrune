@@ -1,5 +1,9 @@
 # The public API of :streamrune-integration:streamrune-micronaut. verifyApiSurface (part of check) compares the build with this file;
 # after a deliberate change to the public API, ./gradlew apiDump rewrites it.
+public class org.streamrune.micronaut.AppendSignalCloser
+  public <init>()
+  public void close()
+
 public class org.streamrune.micronaut.CryptoForgetListenHealthRegistrar implements io.micronaut.context.event.ApplicationEventListener<io.micronaut.context.event.StartupEvent>
   public <init>(java.util.List<org.streamrune.core.crypto.CryptoEngine>, org.streamrune.runtime.BackgroundRelayHealthContributor)
   public void onApplicationEvent(io.micronaut.context.event.StartupEvent)
@@ -173,7 +177,7 @@ public class org.streamrune.micronaut.StreamRuneMicronautModule
   public org.streamrune.core.projection.ReadModelStore postgresReadModelStore(org.streamrune.core.backend.BackendStores)
   public org.streamrune.core.saga.SagaDeadLetterStore sagaDeadLetterStore(org.streamrune.core.backend.BackendStores)
   public org.streamrune.core.saga.SagaStore sagaStore(org.streamrune.core.backend.BackendStores)
-  public org.streamrune.core.subscription.AppendSignal appendSignal(org.streamrune.core.backend.BackendStores)
+  public org.streamrune.core.subscription.AppendSignal appendSignal(org.streamrune.core.backend.BackendStores, javax.sql.DataSource, io.micronaut.context.env.Environment, org.streamrune.core.StreamRuneMetrics, org.streamrune.runtime.BackgroundRelayHealthContributor, org.streamrune.micronaut.AppendSignalCloser)
   public org.streamrune.core.subscription.SubscriptionLeadership subscriptionLeadership(org.streamrune.core.backend.BackendStores, org.streamrune.micronaut.StreamRuneMicronautProperties)
   public org.streamrune.core.tracing.StreamRuneTracing streamRuneTracing(io.micronaut.context.BeanContext, org.streamrune.micronaut.StreamRuneMicronautProperties, io.micronaut.context.env.Environment, org.streamrune.core.StreamRuneMetrics)
   public org.streamrune.integration.MicrometerStreamRuneMetrics micrometerStreamRuneMetrics(io.micrometer.core.instrument.MeterRegistry, org.streamrune.micronaut.StreamRuneMicronautProperties)

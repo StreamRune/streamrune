@@ -544,6 +544,24 @@ public interface StreamRuneQuarkusProperties {
     /** Subscription health section, {@code streamrune.subscription.health.*}. */
     HealthConfig health();
 
+    /** Push delivery section, {@code streamrune.subscription.listen-notify.*}. */
+    ListenNotifyConfig listenNotify();
+
+    /** Push delivery section, {@code streamrune.subscription.listen-notify.*}. */
+    interface ListenNotifyConfig {
+
+      /**
+       * Whether, on PostgreSQL, the produced {@code AppendSignal} listens for the event store's
+       * {@code NOTIFY} on one connection and wakes the projection runners, the saga subscriptions,
+       * the outbox relay and the SSE feed with it; {@code false} leaves them to their polling
+       * interval. Text, read only through {@link
+       * org.streamrune.integration.ListenNotifySetting#enabled}, with the spellings Spring and
+       * Micronaut accept; an unknown spelling fails startup naming the property. Default true.
+       */
+      @WithDefault("true")
+      String enabled();
+    }
+
     /** Subscription health section, {@code streamrune.subscription.health.*}. */
     interface HealthConfig {
 

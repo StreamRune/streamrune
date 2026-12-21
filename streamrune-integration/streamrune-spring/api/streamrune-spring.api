@@ -120,7 +120,7 @@ public class org.streamrune.spring.StreamRuneAutoConfiguration
   public org.streamrune.core.projection.ReadModelStore postgresReadModelStore(org.streamrune.core.backend.BackendStores)
   public org.streamrune.core.saga.SagaDeadLetterStore sagaDeadLetterStore(org.streamrune.core.backend.BackendStores)
   public org.streamrune.core.saga.SagaStore sagaStore(org.streamrune.core.backend.BackendStores)
-  public org.streamrune.core.subscription.AppendSignal streamRuneAppendSignal(org.streamrune.core.backend.BackendStores)
+  public org.streamrune.core.subscription.AppendSignal streamRuneAppendSignal(org.streamrune.core.backend.BackendStores, javax.sql.DataSource, org.springframework.core.env.Environment, org.springframework.beans.factory.ObjectProvider<org.streamrune.core.StreamRuneMetrics>, org.springframework.beans.factory.ObjectProvider<org.streamrune.runtime.BackgroundRelayHealthContributor>)
   public org.streamrune.core.subscription.SubscriptionLeadership streamRuneSubscriptionLeadership(org.streamrune.core.backend.BackendStores, org.streamrune.spring.StreamRuneProperties)
   public org.streamrune.core.tracing.StreamRuneTracing noopStreamRuneTracing()
   public org.streamrune.integration.MicrometerStreamRuneMetrics micrometerStreamRuneMetrics(io.micrometer.core.instrument.MeterRegistry, org.streamrune.spring.StreamRuneProperties)

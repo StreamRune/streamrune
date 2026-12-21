@@ -40,4 +40,9 @@ final class Target_AgroalAccess {
   static DataSource openForgetListenPool(DataSource dataSource) {
     throw AgroalAbsent.unreachable();
   }
+
+  @Substitute
+  static DataSource openEventsListenPool(DataSource dataSource) {
+    throw AgroalAbsent.unreachable();
+  }
 }

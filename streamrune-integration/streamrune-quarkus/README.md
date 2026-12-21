@@ -122,6 +122,9 @@ streamrune.subscription.health.lag-threshold=1000
 # unset: true on streamrune.backend=postgres, false on sqlite (true fails the start there)
 # streamrune.subscription.single-active-consumer.enabled=
 streamrune.subscription.single-active-consumer.lease-ttl=PT15S
+# PostgreSQL: wake the subscriptions on the event store's NOTIFY through one LISTEN connection;
+# false (behind PgBouncer in transaction or statement mode) leaves them to their polling interval
+streamrune.subscription.listen-notify.enabled=true
 streamrune.event-audit-enabled=false
 # build-time flag: decides whether the CachingQueryBus bean exists
 streamrune.query-cache.enabled=false
@@ -376,6 +379,13 @@ A `.properties` comment must start its own line — text after a value is part o
 
 The Vault and AWS KMS engines record GDPR tombstones in a `JdbcForgottenSubjectStore` on the
 application `DataSource`; without a `DataSource` their engine refuses to build.
+
+On PostgreSQL the produced `AppendSignal` listens for the event store's `NOTIFY` on one more
+connection per replica, opened the same way from the Agroal datasource's connection configuration
+(sessions named `<application name>-streamrune-events-listen`), and wakes the projection runners,
+the saga subscriptions, the outbox relay and the SSE feed with it;
+`streamrune.subscription.listen-notify.enabled=false` turns it off (see
+[Push delivery](../../docs/guide/production.md#push-delivery-listennotify)).
 
 With the crypto cache on (`streamrune.crypto.cache.enabled`, the default) and a `DataSource`
 present, a subject forgotten on one replica is evicted from every other replica's cache through

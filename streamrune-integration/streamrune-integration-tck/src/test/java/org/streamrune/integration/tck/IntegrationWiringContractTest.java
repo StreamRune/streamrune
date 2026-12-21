@@ -43,6 +43,12 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
     return checkName;
   }
 
+  /** The stub stands in for PostgreSQL: no server sends a NOTIFY or lists a session. */
+  @Override
+  protected boolean runsOnPostgresServer() {
+    return false;
+  }
+
   @Override
   protected Map<String, String> configurationDefaults(Application application) {
     return ((ReferenceApplication) application).configurationDefaults();
@@ -161,9 +167,8 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
           this::theStartupLineLeavesOutTheModeTheApplicationReplaced;
       case INLINE_PROJECTION_NEEDING_THE_BUS_REFUSED ->
           this::anInlineProjectionThatNeedsTheCommandBusRefusesStart;
-      case APPENDS_WAKE_SUBSCRIPTIONS ->
-          this::anAppendWakesTheSubscriptionsOfASingleInstanceBackend;
-      case APPENDS_WAKE_THE_RELAY -> this::anAppendWakesTheOutboxRelayOfASingleInstanceBackend;
+      case APPENDS_WAKE_SUBSCRIPTIONS -> this::anAppendWakesTheSubscriptions;
+      case APPENDS_WAKE_THE_RELAY -> this::anAppendWakesTheOutboxRelay;
       case APPLICATION_APPEND_SIGNAL_WINS -> this::anApplicationsAppendSignalReplacesTheBackends;
       case EVENT_TYPE_REGISTRY_DECLARED -> this::decidersWithoutAnEventTypeRegistryRefuseStart;
       case COMMAND_BUS_BUILT_AT_START -> this::decidersWithARegistryThatCannotNameEventsRefuseStart;
