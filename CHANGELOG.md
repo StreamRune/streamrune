@@ -14,6 +14,25 @@ migration; a migration that no release has shipped yet can still change between 
 database created by an earlier snapshot can fail Flyway's checksum validation: recreate it (with
 Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
+## [Unreleased]
+
+### Added
+
+- **Push delivery on PostgreSQL in the integrations.** The Spring Boot, Quarkus and Micronaut
+  integrations wake the projection runners, the saga subscriptions, the outbox relay and the
+  Server-Sent Events feed on the event store's `NOTIFY`: a projection catches up within
+  milliseconds of an append instead of at its next poll (`streamrune.polling-interval`, `5s`), and
+  the interval stays the safety net. Their `AppendSignal` bean on PostgreSQL is the new
+  `PostgresAppendSignal`, which holds one `LISTEN` connection per application instance, from a
+  pool of one opened from the `DataSource`'s settings (sessions named `streamrune-events-listen`),
+  however many subscriptions it wakes. A wake-up ends a poll loop's idle wait and nothing else, so a
+  standby for a single-active-consumer lease reads nothing it does not lead. The listener reconnects
+  with backoff and, once its `LISTEN` takes effect again, wakes every loop once. The relay health
+  component `event-notify-listen` reports it (`BackgroundRelayHealthContributor.registerPushListener`,
+  `PushListenerAware`). `streamrune.subscription.listen-notify.enabled=false` (default `true`) turns
+  it off, behind PgBouncer in transaction or statement mode for example; SQLite is unchanged. See
+  [Push delivery](docs/guide/production.md#push-delivery-listennotify).
+
 ## [1.0.0] — 2026-12-15
 
 The first release of StreamRune, a CQRS / Event Sourcing framework for Java 25: PostgreSQL-native,

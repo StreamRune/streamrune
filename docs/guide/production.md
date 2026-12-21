@@ -924,6 +924,71 @@ Use `SubscriptionConfig.DEFAULT` for production (LISTEN/NOTIFY enabled). Use `po
 > `HybridEventSubscription` needs none of this: on a pool that is not HikariCP it borrows its LISTEN
 > connection from the pool itself (see the pool budget above).
 
+### Push delivery (LISTEN/NOTIFY)
+
+On PostgreSQL the three integrations wake their subscriptions on the event store's `NOTIFY`. Their
+`AppendSignal` bean is a `PostgresAppendSignal`: one `LISTEN streamrune_events` connection per
+application instance, whose notifications wake every poll loop that waits on the bean. A projection
+then catches up within milliseconds of the append instead of at its next poll
+(`streamrune.polling-interval`, `5s` by default), and the interval stays the safety net.
+
+| Woken by `NOTIFY` | Why |
+|---|---|
+| The runners of the `CONTINUOUS` projections | They read the global stream: an append is what they wait for |
+| A saga's subscription built with `.sagaRunner(runner)` (the runner hands it the bean) | The same; a standby for the saga's lease is not woken, see below |
+| The outbox relay | Its entries commit in the transaction of the append that notifies |
+| The Server-Sent Events feed | It reads the global stream |
+
+The `SCHEDULED` projections, the dead-letter retry runner, the saga timeout runners and
+compensation-retry sweepers and the retention sweepers keep their own schedules: none of them waits
+for an append. A subscription you build yourself is woken when you pass the bean to its builder
+(`PollingEventSubscription.Builder.appendSignal(signal)`).
+
+**Connections.** The `LISTEN` connection does not come from your pool. It is the one connection of
+a pool opened from your `DataSource`'s settings: a HikariCP pool (also one behind a wrapper that
+`unwrap`s to it) and a `DataSource` that exposes its JDBC URL (`PGSimpleDataSource`) are read the
+way `PostgresNotificationSubscription.createListenDataSource` reads them, and on Quarkus the
+integration opens it from the Agroal datasource's connection configuration. Its sessions carry the
+application name `streamrune-events-listen` (after your own, when your driver properties set one),
+so `pg_stat_activity` tells them apart. A `DataSource` whose settings cannot be read lends one of
+its own connections for the life of the application instead, with a `WARN` at startup: size that
+pool one connection larger. However many projections and sagas an instance runs, it holds one
+`LISTEN` connection, so count one server connection per instance in `max_connections` (one more
+with the crypto forget channel). A `HybridEventSubscription` you build yourself holds a `LISTEN`
+connection of its own; prefer the bean for many subscriptions.
+
+**What a wake-up does, and what it never does.** A notification ends the idle wait of a poll loop
+and nothing else: the loop reads on its own thread from its checkpoint, so a duplicate or spurious
+wake-up costs one read that finds nothing new, and a lost one costs latency up to the interval. It
+does not shorten the backoff after a failed poll, does not wake a paused subscription, and does not
+wake a standby: a subscription under the single-active-consumer lease asks for the lease before
+every read, so a replica that does not hold it reads nothing however many notifications it hears.
+Two reads of one loop are at least 10 ms apart, so a steady stream of appends is read in batches.
+
+**Failures.** Correctness never depends on the `NOTIFY`:
+
+| What happens | What follows |
+|---|---|
+| A `NOTIFY` is lost (best effort, the sender's connection failed) | The loops read at the end of their interval |
+| The `LISTEN` connection breaks, or PostgreSQL restarts | The listener reconnects after a backoff of 500 ms doubling to 10 s, one attempt at a time per instance, each counted in `streamrune.subscriptions.listener.reconnects`; the loops poll meanwhile. When its `LISTEN` takes effect again it wakes every loop once, so what was appended while it was away is read at once |
+| The server vanishes without closing the connection | Found by a `SELECT 1` after 10 s without a notification, answered within 5 s or replaced as above |
+| A burst of notifications | The listener only counts them; each loop reads once per wait, at most every 10 ms |
+| The application shuts down | The bean is closed with the context: the listener's thread is joined and its pool closed |
+
+**Health.** The relay component `event-notify-listen` reports the listener (`state`: `listening`,
+`connecting`, `reconnecting`, `stopped` or `disabled`). It reads `DEGRADED` after 30 s without a
+`LISTEN` connection, never `DOWN`: delivery goes on by polling.
+
+**PgBouncer.** Behind a proxy in transaction or statement mode the `LISTEN` returns and no
+notification ever arrives, while the component reads `listening`. Set
+`streamrune.subscription.listen-notify.enabled=false` there: the bean is `AppendSignal.NOOP`, no
+`LISTEN` connection is opened, and the subscriptions read on their interval, which you may then
+shorten. To keep push delivery behind such a proxy, declare an `AppendSignal` bean of your own:
+`PostgresAppendSignal.builder().listenDataSource(pool).build()` over a pool of one connection that
+reaches PostgreSQL directly or through a session pooler, started after it is built and closed with
+the application; the integrations then use it, and `BackgroundRelayHealthContributor.registerPushListener(signal)`
+reports it.
+
 ## Duration properties: what zero and a negative value mean
 
 Every `Duration` knob accepts the compact form (`30s`, `30d`) or ISO-8601 (`PT30S`, `PT720H`), on

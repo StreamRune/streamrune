@@ -179,6 +179,7 @@ up to 372 characters; every other event holds the caller's own, which the reques
 | `PgAdvisoryLocker` | Distributed locking via `pg_advisory_xact_lock` |
 | `PostgresNotificationSubscription` | Live events via LISTEN/NOTIFY |
 | `HybridEventSubscription` | Combines polling + notifications |
+| `PostgresAppendSignal` | The `AppendSignal` that one `LISTEN` connection drives: every polling subscription, outbox relay or feed built with it reads within milliseconds of a `NOTIFY`; the integrations' bean on PostgreSQL |
 | `PostgresDeadLetterQueue` | Dead letter queue for failed commands |
 | `LeaseBasedLeadership` | Single-active-consumer leadership: a database-clocked lease with a fencing epoch |
 | `SchemaValidator` | Checks required tables, columns, the global write lane (row, privileges, `streamrune_take_offsets`), the `streamrune_raise` function, checkpoints against the highest offset and the schema history version |
@@ -205,6 +206,7 @@ up to 372 characters; every other event holds the caller's own, which the reques
   the locker alone with any pool library; the locker closes it when it is `AutoCloseable`.
 - **Let the factory own the schema** — keep `autoInitializeSchema` on unless you apply `db/streamrune-migration` yourself; keep `validateSchema` on either way.
 - **Use `HybridEventSubscription` for live delivery** — LISTEN/NOTIFY push plus a polling fallback; its javadoc names it the recommended subscription for production.
+- **Share one `LISTEN` connection among many subscriptions** — build one started `PostgresAppendSignal` per application and pass it to each `PollingEventSubscription.Builder.appendSignal(...)`: a `HybridEventSubscription` holds a `LISTEN` connection of its own, the signal one for all of them. The integrations do this on PostgreSQL (see [Push delivery](../docs/guide/production.md#push-delivery-listennotify)).
 - **Combine with `PgAdvisoryLocker`** — for distributed deployments, use advisory locks instead of `LocalStripedLocker`.
 
 ## Known Limitations

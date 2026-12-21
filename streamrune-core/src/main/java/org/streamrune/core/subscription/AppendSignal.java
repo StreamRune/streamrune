@@ -19,7 +19,9 @@ import java.time.Duration;
  *
  * <p>{@code BackendStores.appendSignal()} hands out the signal of a backend's event stores: on
  * SQLite the one of the database file, on PostgreSQL {@link #NOOP} (another process may append
- * there; {@code HybridEventSubscription} is PostgreSQL's push).
+ * there). PostgreSQL's push is its {@code NOTIFY}: {@code PostgresAppendSignal} listens for it on
+ * one connection and is the signal the integrations hand out on PostgreSQL, and {@code
+ * HybridEventSubscription} listens for it on a connection of its own.
  *
  * <p>Implementations are thread-safe.
  */
