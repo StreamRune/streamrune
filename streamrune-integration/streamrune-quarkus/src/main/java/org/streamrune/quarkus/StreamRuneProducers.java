@@ -103,6 +103,12 @@ import org.streamrune.runtime.gdpr.ForgetSubjectService;
 @ApplicationScoped
 public class StreamRuneProducers {
 
+  /** The append signals {@link #appendSignal} produced, started by {@link #startAppendSignals}. */
+  private final List<org.streamrune.postgres.PostgresAppendSignal> appendSignals =
+      new ArrayList<>();
+
+  private boolean appendSignalsStarted;
+
   private static final org.slf4j.Logger LOG =
       org.slf4j.LoggerFactory.getLogger(StreamRuneProducers.class);
 
@@ -226,7 +232,9 @@ public class StreamRuneProducers {
    * LIBRARY_BEFORE + 100}). It does not keep every database access behind the validators: an
    * observer at {@code LIBRARY_BEFORE} that resolves a store (the request-identity validator builds
    * the command buses, the projection index declarer writes through the repositories) opens the
-   * stores itself, and CDI leaves the order within {@code LIBRARY_BEFORE} unspecified.
+   * stores itself, and CDI leaves the order within {@code LIBRARY_BEFORE} unspecified. At the same
+   * point the append signals {@link #appendSignal} produced so far open their {@code LISTEN} pool
+   * and start their listener, so a start a validator refuses leaves no {@code LISTEN} session.
    *
    * @param event the startup event
    * @param stores the stores, resolvable when a {@code DataSource} is
@@ -240,6 +248,7 @@ public class StreamRuneProducers {
     if (stores.isResolvable()) {
       stores.get().backendName();
     }
+    startAppendSignals();
   }
 
   /**
@@ -1972,17 +1981,17 @@ public class StreamRuneProducers {
 
   /**
    * Produces the signal that wakes the polling subscriptions of the projections, the sagas, the
-   * outbox relay and the SSE feed after a committed append. On PostgreSQL it is a started {@link
+   * outbox relay and the SSE feed after a committed append. On PostgreSQL it is a {@link
    * org.streamrune.postgres.PostgresAppendSignal}: one {@code LISTEN} connection whose {@code
    * NOTIFY} wake-ups reach every one of them, held from a pool of one connection opened from the
    * datasource's settings (for the datasource quarkus-agroal injects, from its connection
-   * configuration), registered with the relay health as {@code event-notify-listen} and closed with
-   * the container ({@link #closeAppendSignal}); with {@code
-   * streamrune.subscription.listen-notify.enabled=false} it is {@link
-   * org.streamrune.core.subscription.AppendSignal#NOOP} and they read on their polling interval
-   * alone. On SQLite it is the backend's ({@link BackendStores#appendSignal}), the signal of the
-   * database file; without a resolvable {@link BackendStores}, {@code NOOP}. Inject it into a
-   * {@code PollingEventSubscription} the application builds itself. An application bean replaces
+   * configuration), registered with the relay health as {@code event-notify-listen}, started with
+   * the runners ({@link #openBackendStoresAtStartup}) and closed with the container ({@link
+   * #closeAppendSignal}); with {@code streamrune.subscription.listen-notify.enabled=false} it is
+   * {@link org.streamrune.core.subscription.AppendSignal#NOOP} and they read on their polling
+   * interval alone. On SQLite it is the backend's ({@link BackendStores#appendSignal}), the signal
+   * of the database file; without a resolvable {@link BackendStores}, {@code NOOP}. Inject it into
+   * a {@code PollingEventSubscription} the application builds itself. An application bean replaces
    * it: one that is {@code NOOP} leaves the subscriptions to their polling interval.
    *
    * @param stores the backend's stores, resolvable when a {@link DataSource} is
@@ -2017,9 +2026,10 @@ public class StreamRuneProducers {
       return org.streamrune.core.subscription.AppendSignal.NOOP;
     }
     var signal = appendSignalBuilder(dataSource.get());
+    signal.minWakeInterval(properties.subscription().listenNotify().minInterval());
     signal.metrics(resolveMetricsOrDefault(metricsInstance));
     var built = signal.build();
-    built.start();
+    startWithTheRunners(built);
     if (relayHealthInstance.isResolvable()) {
       relayHealthInstance.get().registerPushListener(built);
     }
@@ -2027,16 +2037,42 @@ public class StreamRuneProducers {
   }
 
   /**
+   * Starts {@code signal} at startup ({@link #openBackendStoresAtStartup}), or at once when the
+   * application has started already. Package-private for direct testing.
+   */
+  synchronized void startWithTheRunners(org.streamrune.postgres.PostgresAppendSignal signal) {
+    appendSignals.add(signal);
+    if (appendSignalsStarted) {
+      signal.start();
+    }
+  }
+
+  /**
+   * Starts the append signals {@link #appendSignal} produced so far, from {@link
+   * #openBackendStoresAtStartup}: each opens its {@code LISTEN} pool and starts its listener after
+   * every fail-closed validator and before the runners, so a start a validator refuses leaves no
+   * listener and no {@code LISTEN} session behind. A signal produced later starts when it is
+   * produced.
+   */
+  private synchronized void startAppendSignals() {
+    if (appendSignalsStarted) {
+      return;
+    }
+    appendSignalsStarted = true;
+    appendSignals.forEach(org.streamrune.postgres.PostgresAppendSignal::start);
+  }
+
+  /**
    * The builder of the append signal over {@code dataSource}: an Agroal datasource keeps its URL
    * and credentials in its configuration, so its LISTEN pool is opened from that configuration
-   * ({@link AgroalForgetListenPool#openEventsListen}); any other datasource goes through the
-   * signal's own reading of its settings. Package-private for direct testing.
+   * ({@link AgroalForgetListenPool#openEventsListen}) when the signal starts; any other datasource
+   * goes through the signal's own reading of its settings. Package-private for direct testing.
    */
   static org.streamrune.postgres.PostgresAppendSignal.Builder appendSignalBuilder(
       DataSource dataSource) {
     var builder = org.streamrune.postgres.PostgresAppendSignal.builder();
     return AgroalTypes.isAgroal(dataSource.getClass())
-        ? builder.listenDataSource(AgroalAccess.openEventsListenPool(dataSource))
+        ? builder.listenDataSource(() -> AgroalAccess.openEventsListenPool(dataSource))
         : builder.dataSource(dataSource);
   }
 

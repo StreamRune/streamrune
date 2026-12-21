@@ -72,6 +72,35 @@ class QuarkusAppendSignalAgroalTest {
   }
 
   @Test
+  void theSignalOpensItsAgroalPoolWhenItStartsNotWhenItIsBuilt() throws Exception {
+    String app = "shop-" + UUID.randomUUID().toString().substring(0, 8);
+    try (AgroalDataSource pool = agroalPool(app)) {
+      var signal = StreamRuneProducers.appendSignalBuilder(pool).build();
+      var producers = new StreamRuneProducers();
+      producers.startWithTheRunners(signal);
+      Thread.sleep(500);
+      assertEquals(0, sessions(app + "-" + PostgresAppendSignal.LISTEN_APPLICATION_NAME));
+      assertEquals(PushListenerState.STOPPED, signal.pushListenerState());
+
+      producers.openBackendStoresAtStartup(null, unsatisfied());
+      await(() -> signal.pushListenerState() == PushListenerState.LISTENING, "the signal listens");
+      // A signal handed over after the start starts at once.
+      var late = StreamRuneProducers.appendSignalBuilder(pool).build();
+      producers.startWithTheRunners(late);
+      await(() -> late.pushListenerState() == PushListenerState.LISTENING, "the late one listens");
+      producers.openBackendStoresAtStartup(null, unsatisfied()); // once
+
+      producers.closeAppendSignal(signal);
+      producers.closeAppendSignal(late);
+      assertEquals(PushListenerState.STOPPED, signal.pushListenerState());
+      assertEquals(PushListenerState.STOPPED, late.pushListenerState());
+      await(
+          () -> sessions(app + "-" + PostgresAppendSignal.LISTEN_APPLICATION_NAME) == 0,
+          "the disposer closes the LISTEN pools");
+    }
+  }
+
+  @Test
   void theDisposerClosesTheSignalItProduced() {
     var signal = StreamRuneProducers.appendSignalBuilder(plain).build();
     signal.start();
@@ -79,6 +108,14 @@ class QuarkusAppendSignalAgroalTest {
     assertEquals(PushListenerState.STOPPED, signal.pushListenerState());
     // Any other signal is not the producer's to close.
     new StreamRuneProducers().closeAppendSignal(org.streamrune.core.subscription.AppendSignal.NOOP);
+  }
+
+  @SuppressWarnings("unchecked")
+  private static jakarta.enterprise.inject.Instance<org.streamrune.core.backend.BackendStores>
+      unsatisfied() {
+    var instance = org.mockito.Mockito.mock(jakarta.enterprise.inject.Instance.class);
+    org.mockito.Mockito.when(instance.isResolvable()).thenReturn(false);
+    return instance;
   }
 
   private static AgroalDataSource agroalPool(String applicationName) throws SQLException {

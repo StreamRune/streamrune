@@ -10,7 +10,9 @@ public final class org.streamrune.integration.DeadLetterUnkeyedReplaySetting
 public final class org.streamrune.integration.ListenNotifySetting
   public static boolean appliesTo(java.lang.String)
   public static boolean enabled(java.lang.String)
+  public static final java.lang.String MIN_INTERVAL_PROPERTY = "streamrune.subscription.listen-notify.min-interval"
   public static final java.lang.String PROPERTY = "streamrune.subscription.listen-notify.enabled"
+  public static final java.time.Duration DEFAULT_MIN_INTERVAL
 
 public final class org.streamrune.integration.MicrometerStreamRuneMetrics implements org.streamrune.core.StreamRuneMetrics
   public static final java.lang.String DEFAULT_PREFIX = "streamrune"

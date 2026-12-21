@@ -1918,11 +1918,13 @@ public class StreamRuneAutoConfiguration {
 
   /**
    * The signal that wakes the polling subscriptions of the projections, the sagas, the outbox relay
-   * and the SSE feed after a committed append. On PostgreSQL it is a started {@link
+   * and the SSE feed after a committed append. On PostgreSQL it is a {@link
    * org.streamrune.postgres.PostgresAppendSignal}: one {@code LISTEN} connection, from a pool of
    * one opened from the {@code DataSource}'s settings, whose {@code NOTIFY} wake-ups reach every
-   * one of them, registered with the relay health as {@code event-notify-listen} and closed with
-   * the context; with {@code streamrune.subscription.listen-notify.enabled=false} it is {@link
+   * one of them, registered with the relay health as {@code event-notify-listen}, started with the
+   * runners and closed with the context ({@link AppendSignalLifecycle}). The bean is lazy: an
+   * application with nothing that waits on it opens no {@code LISTEN} connection. With {@code
+   * streamrune.subscription.listen-notify.enabled=false} it is {@link
    * org.streamrune.core.subscription.AppendSignal#NOOP} and they read on their polling interval
    * alone. On SQLite it is the backend's ({@link
    * org.streamrune.core.backend.BackendStores#appendSignal}), the signal of the database file.
@@ -1931,12 +1933,15 @@ public class StreamRuneAutoConfiguration {
    *
    * @param stores the backend's stores
    * @param dataSource the application's data source
-   * @param environment where {@code streamrune.subscription.listen-notify.enabled} is read
+   * @param environment where {@code streamrune.subscription.listen-notify.enabled} and {@code
+   *     .min-interval} are read
    * @param metricsProvider the metrics the listener counts its reconnects in
    * @param relayHealthProvider the relay health the listener is reported in
+   * @param lifecycle starts the signal with the runners and closes it with the context
    * @return the signal
    */
   @Bean
+  @org.springframework.context.annotation.Lazy
   @ConditionalOnBean(DataSource.class)
   @ConditionalOnMissingBean(org.streamrune.core.subscription.AppendSignal.class)
   public org.streamrune.core.subscription.AppendSignal streamRuneAppendSignal(
@@ -1944,7 +1949,8 @@ public class StreamRuneAutoConfiguration {
       DataSource dataSource,
       org.springframework.core.env.Environment environment,
       ObjectProvider<org.streamrune.core.StreamRuneMetrics> metricsProvider,
-      ObjectProvider<org.streamrune.runtime.BackgroundRelayHealthContributor> relayHealthProvider) {
+      ObjectProvider<org.streamrune.runtime.BackgroundRelayHealthContributor> relayHealthProvider,
+      AppendSignalLifecycle lifecycle) {
     if (!org.streamrune.integration.ListenNotifySetting.appliesTo(stores.backendName())) {
       return stores.appendSignal();
     }
@@ -1957,12 +1963,29 @@ public class StreamRuneAutoConfiguration {
     var signal =
         org.streamrune.postgres.PostgresAppendSignal.builder()
             .dataSource(dataSource)
+            .minWakeInterval(
+                org.springframework.boot.context.properties.bind.Binder.get(environment)
+                    .bind(
+                        org.streamrune.integration.ListenNotifySetting.MIN_INTERVAL_PROPERTY,
+                        java.time.Duration.class)
+                    .orElse(org.streamrune.integration.ListenNotifySetting.DEFAULT_MIN_INTERVAL))
             .metrics(
                 metricsProvider.getIfAvailable(() -> org.streamrune.core.StreamRuneMetrics.NOOP))
             .build();
-    signal.start();
+    lifecycle.manage(signal);
     relayHealthProvider.ifAvailable(health -> health.registerPushListener(signal));
     return signal;
+  }
+
+  /**
+   * Starts the framework's {@link org.streamrune.postgres.PostgresAppendSignal} just before the
+   * runners and closes it after them; see {@link #streamRuneAppendSignal}.
+   *
+   * @return the lifecycle
+   */
+  @Bean
+  public AppendSignalLifecycle streamRuneAppendSignalLifecycle() {
+    return new AppendSignalLifecycle();
   }
 
   /**

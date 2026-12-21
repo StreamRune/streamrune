@@ -141,6 +141,17 @@ and the HikariCP pool for the load and the append alone; the two pools of every 
 stay below PostgreSQL's `max_connections` (see
 [the aggregate lock across replicas](../../docs/guide/production.md#the-aggregate-lock-across-replicas)).
 
+**Push delivery on PostgreSQL.** The `AppendSignal` bean listens for the event store's `NOTIFY` on
+one more connection per instance, the one connection of a pool opened from the `DataSource`'s
+settings when the runners start (sessions named `<application name>-streamrune-events-listen`), and
+wakes the projection runners, the saga subscriptions, the outbox relay and the SSE feed with it;
+`streamrune.polling-interval` stays the safety net. A woken loop reads again no sooner than
+`streamrune.subscription.listen-notify.min-interval` (default `250ms`) after its last read, which
+bounds the load of the wake-ups. An application with nothing that waits on the bean opens no such
+connection. `streamrune.subscription.listen-notify.enabled=false` turns it off,
+as behind a transaction-pooling proxy (see
+[Push delivery](../../docs/guide/production.md#push-delivery-listennotify)).
+
 ## Server-Sent Events
 
 With `streamrune.sse.enabled=true` on a servlet + Spring MVC application the integration serves
@@ -167,10 +178,12 @@ streamrune:
 - **Who feeds it** — the integration. It runs one `SseEventFeed` per application instance: a
   polling subscription that starts at the head of the global stream when the application starts
   and publishes every event stored from then on to the clients of the event's own stream, every
-  `streamrune.sse.polling-interval` (default `1s`, at least `1ms`). No stored offset, no replay of
-  history. The feed reads events only while a client is subscribed to this instance. With none, a
-  poll is one read of the head of the global stream (`SELECT max(global_offset)` on PostgreSQL):
-  no event is read or decrypted. With at least one, on any stream, the instance reads and decrypts
+  `streamrune.sse.polling-interval` (default `1s`, at least `1ms`), or at once when an append
+  wakes it: on PostgreSQL through the event store's `NOTIFY` (unless
+  `streamrune.subscription.listen-notify.enabled=false`), on SQLite through the database file's
+  signal. No stored offset, no replay of history. The feed reads events only while a client is
+  subscribed to this instance. With none, a poll, woken or not, is one read of the head of the
+  global stream (`SELECT max(global_offset)` on PostgreSQL): no event is read or decrypted. With at least one, on any stream, the instance reads and decrypts
   every event of the global stream. A client that connects to an idle feed misses nothing: every
   event stored after its opening frame reaches it. Do not call `SseEventPublisher.publish`
   yourself for this endpoint — every frame would be written twice. To run a feed of your own,

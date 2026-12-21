@@ -542,9 +542,7 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
    * context whose start threw ({@code stop()} acts on a running context only), so a start refused
    * by a late startup listener would leave the runners an earlier listener started running in the
    * test JVM: every startup listener that has been created and is {@code AutoCloseable} is closed,
-   * as the context's shutdown closes it. The {@link AppendSignalCloser} is closed too: the append
-   * signal a refused start created would go on listening, and reconnecting once its database is
-   * gone, for the rest of the test JVM.
+   * as the context's shutdown closes it, {@link AppendSignalLifecycle} among them.
    */
   static void stopStartedListeners(ApplicationContext context) {
     for (var registration : context.getActiveBeanRegistrations(ApplicationEventListener.class)) {
@@ -555,9 +553,6 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
           throw new IllegalStateException("cannot stop " + started.getClass().getName(), e);
         }
       }
-    }
-    for (var registration : context.getActiveBeanRegistrations(AppendSignalCloser.class)) {
-      registration.bean().close();
     }
   }
 

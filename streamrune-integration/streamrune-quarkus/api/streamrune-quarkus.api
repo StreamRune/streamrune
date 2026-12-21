@@ -364,6 +364,7 @@ public static interface org.streamrune.quarkus.StreamRuneQuarkusProperties$Subsc
 
 public static interface org.streamrune.quarkus.StreamRuneQuarkusProperties$SubscriptionConfig$ListenNotifyConfig
   public abstract java.lang.String enabled()
+  public abstract java.time.Duration minInterval()
 
 public static interface org.streamrune.quarkus.StreamRuneQuarkusProperties$SubscriptionConfig$SingleActiveConsumerConfig
   public abstract java.time.Duration leaseTtl()

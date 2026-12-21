@@ -560,6 +560,17 @@ public interface StreamRuneQuarkusProperties {
        */
       @WithDefault("true")
       String enabled();
+
+      /**
+       * The shortest time a woken loop leaves between the end of a read and the next read a {@code
+       * NOTIFY} brings forward: every notification wakes every waiting loop, so this bounds the
+       * reads the wake-ups cost, at the price of up to that much latency. A notification within the
+       * interval is not lost: the loop reads at its end. Zero (or negative) leaves 10 ms. Default
+       * 250ms.
+       */
+      @WithDefault("250ms")
+      @WithConverter(StrictDurationConverter.class)
+      Duration minInterval();
     }
 
     /** Subscription health section, {@code streamrune.subscription.health.*}. */

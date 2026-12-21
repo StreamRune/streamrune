@@ -66,7 +66,11 @@ class ConfigurationDocLintTest {
           new ReadElsewhere("streamrune.saga.subscriptions.<name>.parallelism", null, "lookup"),
           new ReadElsewhere(GraalJitGuard.ALLOW_PROPERTY, "false", "lookup"),
           new ReadElsewhere(
-              org.streamrune.integration.ListenNotifySetting.PROPERTY, "true", "lookup"));
+              org.streamrune.integration.ListenNotifySetting.PROPERTY, "true", "lookup"),
+          new ReadElsewhere(
+              org.streamrune.integration.ListenNotifySetting.MIN_INTERVAL_PROPERTY,
+              "250ms",
+              "lookup"));
 
   /**
    * An explicit {@code @Property} name, else the group of a nested {@code @ConfigurationProperties}

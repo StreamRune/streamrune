@@ -16,6 +16,17 @@ public final class ListenNotifySetting {
   /** The property name, {@value}. */
   public static final String PROPERTY = "streamrune.subscription.listen-notify.enabled";
 
+  /**
+   * The property of the shortest time a woken loop leaves between the end of a read and the next
+   * read a {@code NOTIFY} brings forward, {@value}: a duration, {@link #DEFAULT_MIN_INTERVAL} when
+   * unset; zero (or negative) leaves the 10 ms every append signal leaves.
+   */
+  public static final String MIN_INTERVAL_PROPERTY =
+      "streamrune.subscription.listen-notify.min-interval";
+
+  /** The minimum wake interval when {@link #MIN_INTERVAL_PROPERTY} is unset: 250 ms. */
+  public static final java.time.Duration DEFAULT_MIN_INTERVAL = java.time.Duration.ofMillis(250);
+
   private ListenNotifySetting() {}
 
   /**

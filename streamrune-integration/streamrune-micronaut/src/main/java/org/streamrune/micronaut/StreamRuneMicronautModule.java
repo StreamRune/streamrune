@@ -675,8 +675,8 @@ public class StreamRuneMicronautModule {
    * @param publisher the fan-out the SSE controller subscribes its clients to
    * @param properties supplies {@code streamrune.sse.polling-interval}
    * @param relayHealth the health contributor the feed is registered with, when present
-   * @param appendSignal the signal that wakes the feed on a backend that signals its appends
-   *     (SQLite), when present
+   * @param appendSignal the signal that wakes the feed after an append (SQLite's file signal,
+   *     PostgreSQL's NOTIFY), when present
    * @return a stopped {@link SseEventFeed}
    * @throws IllegalArgumentException if the polling interval is below one millisecond
    */
@@ -1772,8 +1772,8 @@ public class StreamRuneMicronautModule {
    * @param properties the StreamRune configuration properties
    * @param metrics the optional metrics collector
    * @param tracing the tracing it starts its spans through
-   * @param appendSignal the signal that wakes the relay on a backend that signals its appends
-   *     (SQLite), when present
+   * @param appendSignal the signal that wakes the relay after an append (SQLite's file signal,
+   *     PostgreSQL's NOTIFY), when present
    * @return a new {@link OutboxPoller}
    */
   @Singleton
@@ -1900,11 +1900,11 @@ public class StreamRuneMicronautModule {
 
   /**
    * The signal that wakes the polling subscriptions of the projections, the sagas, the outbox relay
-   * and the SSE feed after a committed append. On PostgreSQL it is a started {@link
+   * and the SSE feed after a committed append. On PostgreSQL it is a {@link
    * org.streamrune.postgres.PostgresAppendSignal}: one {@code LISTEN} connection, from a pool of
    * one opened from the {@code DataSource}'s settings, whose {@code NOTIFY} wake-ups reach every
-   * one of them, registered with the relay health as {@code event-notify-listen} and closed with
-   * the context ({@link AppendSignalCloser}); with {@code
+   * one of them, registered with the relay health as {@code event-notify-listen}, started with the
+   * runners and closed with the context ({@link AppendSignalLifecycle}); with {@code
    * streamrune.subscription.listen-notify.enabled=false} it is {@link
    * org.streamrune.core.subscription.AppendSignal#NOOP} and they read on their polling interval
    * alone. On SQLite it is the backend's ({@link BackendStores#appendSignal}), the signal of the
@@ -1914,10 +1914,11 @@ public class StreamRuneMicronautModule {
    *
    * @param stores the backend's stores
    * @param dataSource the application's data source
-   * @param environment where {@code streamrune.subscription.listen-notify.enabled} is read
+   * @param environment where {@code streamrune.subscription.listen-notify.enabled} and {@code
+   *     .min-interval} are read
    * @param metrics the metrics the listener counts its reconnects in, if any
    * @param relayHealth the relay health the listener is reported in, if any
-   * @param closer closes the signal with the context
+   * @param lifecycle starts the signal with the runners and closes it with the context
    * @return the signal
    */
   @Singleton
@@ -1931,7 +1932,7 @@ public class StreamRuneMicronautModule {
       @jakarta.annotation.Nullable org.streamrune.core.StreamRuneMetrics metrics,
       @jakarta.annotation.Nullable
           org.streamrune.runtime.BackgroundRelayHealthContributor relayHealth,
-      AppendSignalCloser closer) {
+      AppendSignalLifecycle lifecycle) {
     if (!org.streamrune.integration.ListenNotifySetting.appliesTo(stores.backendName())) {
       return stores.appendSignal();
     }
@@ -1947,10 +1948,15 @@ public class StreamRuneMicronautModule {
     var signal =
         org.streamrune.postgres.PostgresAppendSignal.builder()
             .dataSource(dataSource)
+            .minWakeInterval(
+                environment
+                    .getProperty(
+                        org.streamrune.integration.ListenNotifySetting.MIN_INTERVAL_PROPERTY,
+                        java.time.Duration.class)
+                    .orElse(org.streamrune.integration.ListenNotifySetting.DEFAULT_MIN_INTERVAL))
             .metrics(metrics != null ? metrics : org.streamrune.core.StreamRuneMetrics.NOOP)
             .build();
-    closer.closeWithTheContext(signal);
-    signal.start();
+    lifecycle.manage(signal);
     if (relayHealth != null) {
       relayHealth.registerPushListener(signal);
     }
