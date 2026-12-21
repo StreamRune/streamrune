@@ -127,6 +127,13 @@ public final class PgNotificationListener implements AutoCloseable {
 
   private final Object connectionLock = new Object();
 
+  /**
+   * Set, under {@link #connectionLock}, once the listen thread has left its loop for good: from
+   * then on {@link #close()} does not interrupt it, so the dedicated pool it closes on its way out
+   * is not interrupted while it shuts down.
+   */
+  private boolean windingDown;
+
   /** {@code true} while the listen thread holds a connection on which LISTEN is registered. */
   private volatile boolean listening;
 
@@ -299,7 +306,11 @@ public final class PgNotificationListener implements AutoCloseable {
     Thread t = listenerThread;
     listenerThread = null;
     if (t != null) {
-      t.interrupt();
+      synchronized (connectionLock) {
+        if (!windingDown) {
+          t.interrupt();
+        }
+      }
       // Join the listener thread before returning so this instance does not leave a live
       // thread behind. Resurrection is already prevented by the terminal CLOSED state above (a
       // post-close start() throws), but the join still bounds the wind-down so close() does not
@@ -333,6 +344,12 @@ public final class PgNotificationListener implements AutoCloseable {
       // behind it, and releases the dedicated pool. This also covers the race where close() ran
       // before the dedicated data source was assigned.
       state.set(State.CLOSED);
+      synchronized (connectionLock) {
+        windingDown = true;
+        // An interrupt from close() has done its work; HikariCP's shutdown below waits for its
+        // threads and logs an interrupt there as a warning.
+        Thread.interrupted();
+      }
       closeDedicatedListenDataSource();
     }
   }
@@ -360,10 +377,11 @@ public final class PgNotificationListener implements AutoCloseable {
     while (state.get() == State.RUNNING) {
       Connection conn = null;
       try {
-        conn = listenSource.getConnection();
+        conn = connectionFrom(listenSource);
         synchronized (connectionLock) {
           connection = conn;
         }
+        PGConnection pgConn = notificationsOf(conn);
         probe.connected();
         try (var stmt = conn.createStatement()) {
           stmt.execute("LISTEN \"" + channel + "\"");
@@ -374,7 +392,6 @@ public final class PgNotificationListener implements AutoCloseable {
           // never register the channel.
           conn.commit();
         }
-        var pgConn = conn.unwrap(PGConnection.class);
         if (consecutiveFailures > 0) {
           log.info("Reconnected to PostgreSQL, listening on channel '{}'", channel);
         }
@@ -449,6 +466,32 @@ public final class PgNotificationListener implements AutoCloseable {
         }
       }
     }
+  }
+
+  /**
+   * Draws a connection from {@code listenSource}; a data source that answers {@code null} fails the
+   * attempt as a lost connection would, and the loop retries after its backoff.
+   */
+  private static Connection connectionFrom(DataSource listenSource) throws SQLException {
+    Connection conn = listenSource.getConnection();
+    if (conn == null) {
+      throw new SQLException(
+          "The LISTEN data source " + listenSource + " returned no connection", "08003");
+    }
+    return conn;
+  }
+
+  /**
+   * The PostgreSQL connection behind {@code conn}, which delivers the notifications; a connection
+   * that unwraps to {@code null} fails the attempt as a lost connection would.
+   */
+  private static PGConnection notificationsOf(Connection conn) throws SQLException {
+    PGConnection pgConn = conn.unwrap(PGConnection.class);
+    if (pgConn == null) {
+      throw new SQLException(
+          "The LISTEN connection " + conn + " unwraps to no PostgreSQL connection", "08003");
+    }
+    return pgConn;
   }
 
   /**

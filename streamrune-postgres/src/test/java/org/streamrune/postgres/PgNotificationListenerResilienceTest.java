@@ -178,6 +178,40 @@ class PgNotificationListenerResilienceTest {
     listener.close();
   }
 
+  /**
+   * A data source that answers no connection, and a connection that unwraps to no PostgreSQL
+   * connection, each fail the attempt as a lost connection does: counted, backed off, and stopped
+   * by a finite cap. The cap is reached: a connection that cannot deliver notifications never
+   * counts as listening.
+   */
+  @Test
+  void aMissingConnectionOrPostgresConnectionFailsTheAttempt() throws Exception {
+    DataSource noConnection = mock(DataSource.class);
+    DataSource noPostgresConnection = mock(DataSource.class);
+    when(noPostgresConnection.getConnection()).thenAnswer(inv -> mock(Connection.class));
+    for (DataSource ds : new DataSource[] {noConnection, noPostgresConnection}) {
+      var metrics = new CountingMetrics();
+      var listener =
+          PgNotificationListener.builder()
+              .dataSource(ds)
+              .onNotification(() -> {})
+              .metrics(metrics)
+              .maxReconnectAttempts(3)
+              .backoff(5, 20)
+              .build();
+      listener.start();
+      try (listener) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (listener.isRunning() && System.nanoTime() < deadline) {
+          Thread.sleep(20);
+        }
+        assertFalse(listener.isRunning(), "the finite cap closes the listener");
+        assertFalse(listener.isListening(), "nothing was ever listening");
+        assertEquals(3, metrics.reconnects.get(), "each failed attempt is counted");
+      }
+    }
+  }
+
   @Test
   void errorFromTheCallbackClosesTheListenerInsteadOfLeavingItLiveWithNoThread() throws Exception {
     // The working mock connection reports a notification on every poll, so the callback fires at
