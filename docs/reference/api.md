@@ -793,7 +793,7 @@ public class SseEventPublisher implements AutoCloseable {
 public final class SseEventFeed implements AutoCloseable {
     SseEventFeed(EventStore eventStore, SseEventPublisher publisher, Duration pollingInterval);
     SseEventFeed(EventStore eventStore, SseEventPublisher publisher, Duration pollingInterval,
-        AppendSignal appendSignal);   // woken by the event store's appends (SQLite)
+        AppendSignal appendSignal);   // woken by the event store's appends (SQLite, PostgreSQL NOTIFY)
     void start();              // begins at EventStore.lastGlobalOffset(); replaces a subscription whose thread has died
     boolean isRunning();       // started, and the polling thread is alive
     boolean isStarted();       // between start() and close(), whatever became of the thread
@@ -834,7 +834,7 @@ public class BackgroundRelayHealthContributor {
 | Delivery | live, best-effort, at-most-once: only to clients connected at that moment, nothing is redelivered, `Last-Event-ID` is not honoured |
 | Order | version order within a stream |
 | Latency | normally within `streamrune.sse.polling-interval` (default `1s`, at least `1ms`) of the commit, on SQLite within milliseconds (an append wakes the feed); longer while a failed read is retried with backoff |
-| Cost | an instance with no client connected reads the head of the global stream once per polling interval (on SQLite after an append too, at most every 10 ms) and no event; an instance with at least one client, on any stream, reads and decrypts every event of the global stream |
+| Cost | an instance with no client connected reads the head of the global stream once per polling interval (after an append too: on SQLite at most every 10 ms, on PostgreSQL with push on at most every `streamrune.subscription.listen-notify.min-interval`) and no event; an instance with at least one client, on any stream, reads and decrypts every event of the global stream |
 | Health | the feed is the `sse-event-feed` component of the health indicator: `DOWN` when its polling thread has died, `DEGRADED` while its reads fail |
 | Properties | `streamrune.sse.enabled`, `.polling-interval`, `.timeout`, `.keep-alive-interval` |
 

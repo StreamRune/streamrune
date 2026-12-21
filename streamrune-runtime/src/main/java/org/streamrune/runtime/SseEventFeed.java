@@ -120,8 +120,9 @@ import org.streamrune.core.types.Version;
  *
  * <p><b>Latency.</b> A frame is normally written within one polling interval of the commit, for the
  * first client of an idle feed as for any other; with an {@link AppendSignal} (the SQLite
- * backend's) the read follows the append at once. That is the usual delay, not a bound: a failed
- * read is retried with backoff, up to 60 seconds between attempts.
+ * backend's, or PostgreSQL's {@code PostgresAppendSignal}) the read follows the append at once.
+ * That is the usual delay, not a bound: a failed read is retried with backoff, up to 60 seconds
+ * between attempts.
  *
  * <p><b>Cost.</b> With no client subscribed, a poll is one read of the head of the global stream:
  * no event is read, deserialized or decrypted, however many are stored. A signalled append brings

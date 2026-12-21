@@ -32,6 +32,23 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   `PushListenerAware`). `streamrune.subscription.listen-notify.enabled=false` (default `true`) turns
   it off, behind PgBouncer in transaction or statement mode for example; SQLite is unchanged. See
   [Push delivery](docs/guide/production.md#push-delivery-listennotify).
+- **`streamrune.subscription.listen-notify.min-interval`** (default `250ms`): the shortest time a
+  woken loop leaves between the end of a read and the next read a `NOTIFY` brings forward. Every
+  notification wakes every waiting loop of an instance, so this bounds the reads push delivery
+  costs; the guide lists the measured statements per second for several values
+  (`PostgresAppendSignal.Builder.minWakeInterval`, `PacedWakeSignal`).
+- **Upgrading on PostgreSQL.** Each application instance opens one more server connection, the
+  `LISTEN` connection (`streamrune-events-listen`), when its runners start: count it in
+  `max_connections`. Behind a transaction- or statement-pooling proxy set
+  `streamrune.subscription.listen-notify.enabled=false`.
+
+### Changed
+
+- The bean methods that produce the `AppendSignal` take more parameters:
+  `StreamRuneAutoConfiguration.streamRuneAppendSignal` (Spring, a lazy bean started by the new
+  `AppendSignalLifecycle` bean), `StreamRuneProducers.appendSignal` (Quarkus) and
+  `StreamRuneMicronautModule.appendSignal` (Micronaut, with the new `AppendSignalLifecycle`). These
+  are wiring, not API.
 
 ## [1.0.0] — 2026-12-15
 
