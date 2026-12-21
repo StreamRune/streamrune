@@ -176,6 +176,16 @@ class PostgresAppendSignalTest {
   }
 
   @Test
+  void readsTheSettingsOfADriverDataSourceBehindAWrapper() throws SQLException {
+    DataSource wrapper = mock(DataSource.class);
+    when(wrapper.isWrapperFor(PGSimpleDataSource.class)).thenReturn(true);
+    when(wrapper.unwrap(PGSimpleDataSource.class)).thenReturn(unreachable());
+    try (var signal = PostgresAppendSignal.builder().dataSource(wrapper).build()) {
+      assertThat(signal.borrowsApplicationConnection()).isFalse();
+    }
+  }
+
+  @Test
   void borrowsAConnectionOfADataSourceWhoseSettingsCannotBeRead() throws SQLException {
     DataSource opaque = mock(DataSource.class);
     when(opaque.isWrapperFor(HikariDataSource.class)).thenThrow(new SQLException("no"));

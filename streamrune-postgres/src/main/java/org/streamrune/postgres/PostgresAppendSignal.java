@@ -3,10 +3,12 @@ package org.streamrune.postgres;
 import com.zaxxer.hikari.HikariDataSource;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
 import javax.sql.DataSource;
+import org.postgresql.ds.PGSimpleDataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.StreamRuneMetrics;
@@ -44,9 +46,9 @@ import org.streamrune.runtime.PushListenerAware;
  *   <li>otherwise a pool of one connection is opened from the settings of {@link
  *       Builder#dataSource(DataSource)}, as {@link
  *       PostgresNotificationSubscription#createListenDataSource(DataSource)} opens one: from a
- *       {@code HikariDataSource} (also one behind a wrapper that {@code unwrap}s to it), or from a
- *       {@code DataSource} exposing its JDBC URL ({@code PGSimpleDataSource}). Its sessions carry
- *       the application name {@code streamrune-events-listen} (after the pool's own, when its
+ *       {@code HikariDataSource}, or from a {@code DataSource} exposing its JDBC URL ({@code
+ *       PGSimpleDataSource}), also one behind a wrapper that {@code unwrap}s to it. Its sessions
+ *       carry the application name {@code streamrune-events-listen} (after the pool's own, when its
  *       driver properties set one), so {@code pg_stat_activity} tells them apart;
  *   <li>a {@code DataSource} that offers neither (a proxy that hides its pool) lends one of its own
  *       connections for the life of the signal, with a {@code WARN} at {@link #start()}: size that
@@ -126,7 +128,7 @@ public final class PostgresAppendSignal implements AppendSignal, PushListenerAwa
    * they cannot be read off it. Opens no connection.
    */
   private static ListenDataSource ownListenPool(DataSource dataSource) {
-    DataSource settings = hikariBehind(dataSource);
+    DataSource settings = settingsBehind(dataSource);
     try {
       return new PooledListenDataSource(
           PostgresNotificationSubscription.createListenPool(
@@ -136,17 +138,24 @@ public final class PostgresAppendSignal implements AppendSignal, PushListenerAwa
     }
   }
 
-  /** The HikariCP pool {@code dataSource} is or wraps, else {@code dataSource} itself. */
-  private static DataSource hikariBehind(DataSource dataSource) {
+  /**
+   * The {@code DataSource} whose settings a pool can be opened from: {@code dataSource} itself when
+   * it is a HikariCP pool, else the HikariCP pool or the PostgreSQL driver's {@code DataSource} it
+   * wraps ({@code unwrap}), else {@code dataSource} itself.
+   */
+  private static DataSource settingsBehind(DataSource dataSource) {
     if (dataSource instanceof HikariDataSource) {
       return dataSource;
     }
-    try {
-      if (dataSource.isWrapperFor(HikariDataSource.class)) {
-        return dataSource.unwrap(HikariDataSource.class);
+    for (Class<? extends DataSource> readable :
+        List.of(HikariDataSource.class, PGSimpleDataSource.class)) {
+      try {
+        if (dataSource.isWrapperFor(readable)) {
+          return dataSource.unwrap(readable);
+        }
+      } catch (SQLException | RuntimeException notAWrapper) {
+        // Try the next kind, then read the settings off the DataSource itself.
       }
-    } catch (SQLException | RuntimeException notAWrapper) {
-      // Read its settings off the DataSource itself.
     }
     return dataSource;
   }
