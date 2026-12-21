@@ -1891,7 +1891,7 @@ public class StreamRuneProducers {
                     properties.outbox().retryBackoffMultiplier()))
             .metrics(resolveMetricsOrDefault(metrics))
             .tracing(tracing)
-            // A backend that signals its appends (SQLite) wakes an idle relay.
+            // The append signal (SQLite's file signal, PostgreSQL's NOTIFY) wakes an idle relay.
             .appendSignal(AppendSignalInstances.resolve(appendSignal))
             .build();
     // Register for relay liveness health so /q/health/ready degrades if the thread dies.

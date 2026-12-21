@@ -140,10 +140,10 @@ public class ProjectionProducer {
     }
 
     // streamrune.polling-interval / polling-jitter drive the catch-up polling cadence of each
-    // projection's event subscription. listenNotifyEnabled=true only takes effect if a
-    // HybridEventSubscription is wired via a subscription factory; the default
-    // MultiProjectionRunner path builds a PollingEventSubscription, which has no LISTEN/NOTIFY
-    // push, so the flag is dormant there. Same wiring as the Spring and Micronaut integrations.
+    // projection's event subscription, the safety net. The push is the AppendSignal bean below: on
+    // PostgreSQL a PostgresAppendSignal, whose one LISTEN connection wakes every projection's
+    // PollingEventSubscription on NOTIFY; the listenNotifyEnabled flag of the config is not read by
+    // a PollingEventSubscription. Same wiring as the Spring and Micronaut integrations.
     var subscriptionConfig =
         new SubscriptionConfig(true, properties.pollingInterval(), properties.pollingJitter());
 
@@ -151,7 +151,8 @@ public class ProjectionProducer {
         MultiProjectionRunner.builder()
             .eventStore(eventStore)
             .subscriptionConfig(subscriptionConfig)
-            // A backend that signals its appends (SQLite) wakes each projection's subscription.
+            // The append signal (SQLite's file signal, PostgreSQL's NOTIFY) wakes each
+            // subscription.
             .appendSignal(AppendSignalInstances.resolve(appendSignalInstance))
             // Each projection's batches start projection/{name}/process.
             .tracing(tracing);

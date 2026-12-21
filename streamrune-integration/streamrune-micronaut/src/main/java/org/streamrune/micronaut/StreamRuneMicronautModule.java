@@ -1811,7 +1811,7 @@ public class StreamRuneMicronautModule {
                     properties.outboxRetryBackoffMultiplier()))
             .metrics(metrics != null ? metrics : org.streamrune.core.StreamRuneMetrics.NOOP)
             .tracing(tracing)
-            // A backend that signals its appends (SQLite) wakes an idle relay.
+            // The append signal (SQLite's file signal, PostgreSQL's NOTIFY) wakes an idle relay.
             .appendSignal(
                 appendSignal != null
                     ? appendSignal

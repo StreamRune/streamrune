@@ -937,11 +937,11 @@ public class StreamRuneAutoConfiguration {
     /**
      * The feed of the endpoint: a polling subscription that starts at the head of the global stream
      * and publishes every event stored from then on to the subscribers of the event's own stream,
-     * every {@code streamrune.sse.polling-interval}, or at once on a backend that signals its
-     * appends (SQLite). Live, best-effort and at-most-once — see {@link SseEventFeed}. Started and
-     * stopped by {@link #streamRuneSseEventFeedLifecycle}, and reported by the {@link
-     * org.streamrune.runtime.BackgroundRelayHealthContributor} as {@code sse-event-feed}: {@code
-     * DOWN} once its polling thread has died.
+     * every {@code streamrune.sse.polling-interval}, or at once when the append signal wakes it
+     * (SQLite's file signal, PostgreSQL's NOTIFY). Live, best-effort and at-most-once — see {@link
+     * SseEventFeed}. Started and stopped by {@link #streamRuneSseEventFeedLifecycle}, and reported
+     * by the {@link org.streamrune.runtime.BackgroundRelayHealthContributor} as {@code
+     * sse-event-feed}: {@code DOWN} once its polling thread has died.
      *
      * <p>An application that declares its own {@link SseEventFeed} bean replaces this one and
      * starts and stops its feed itself: the lifecycle below belongs to the auto-configured bean
@@ -1825,7 +1825,7 @@ public class StreamRuneAutoConfiguration {
             .metrics(
                 metricsProvider.getIfAvailable(() -> org.streamrune.core.StreamRuneMetrics.NOOP))
             .tracing(tracingOf(tracingProvider))
-            // A backend that signals its appends (SQLite) wakes an idle relay.
+            // The append signal (SQLite's file signal, PostgreSQL's NOTIFY) wakes an idle relay.
             .appendSignal(AppendSignalBeans.resolve(appendSignalProvider))
             .build();
     // Register for relay liveness health so /health degrades if the relay thread dies.
