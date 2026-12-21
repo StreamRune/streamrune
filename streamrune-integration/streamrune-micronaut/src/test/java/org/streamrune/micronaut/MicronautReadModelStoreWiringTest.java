@@ -687,8 +687,15 @@ class MicronautReadModelStoreWiringTest {
   @Test
   void duplicateStoreNamesFailStartup() throws Exception {
     applicationDataSource = freshDatabase();
-    assertThatThrownBy(() -> ApplicationContext.run(storesProperties(DUPLICATE)).close())
-        .hasStackTraceContaining("Two read-model stores are named 'search'");
+    ApplicationContext ctx =
+        ApplicationContext.builder().properties(storesProperties(DUPLICATE)).build();
+    try {
+      assertThatThrownBy(ctx::start)
+          .hasStackTraceContaining("Two read-model stores are named 'search'");
+    } finally {
+      // A context whose start threw is not stopped: close what it started.
+      MicronautIntegrationWiringContractTest.stopStartedListeners(ctx);
+    }
     assertThat(tableExists("readmodel_checkpoint"))
         .as("the default store is not created for an invalid store set")
         .isFalse();
