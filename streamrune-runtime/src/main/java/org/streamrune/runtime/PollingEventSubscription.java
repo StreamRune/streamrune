@@ -40,11 +40,13 @@ import org.streamrune.core.types.SubscriptionName;
  * polling thread: the appending thread only wakes it. The interval stays as the safety net. A
  * signal ends nothing but the idle wait: it does not shorten the backoff after a failed poll, and a
  * subscription that is paused, closed or standing by for its lease is not woken. Two polls are at
- * least {@value AppendWait#MIN_IDLE_MS} ms apart however many appends are signalled, so a steady
- * stream of appends is read, and its checkpoint saved, in batches. {@code HybridEventSubscription}
- * hands its LISTEN/NOTIFY notifications to the polling subscription inside it the same way, as an
- * {@link ImmediateWakeSignal}, which leaves no minimum idle time (the notifications pace
- * themselves); a notification never delivers a failed page again before its backoff is over.
+ * least {@value AppendWait#MIN_IDLE_MS} ms apart however many appends are signalled, or the longer
+ * {@link PacedWakeSignal#minWakeInterval()} of a signal that names one, as PostgreSQL's {@code
+ * PostgresAppendSignal} does, so a steady stream of appends is read, and its checkpoint saved, in
+ * batches. {@code HybridEventSubscription} hands its LISTEN/NOTIFY notifications to the polling
+ * subscription inside it the same way, as an {@link ImmediateWakeSignal}, which leaves no minimum
+ * idle time (the notifications pace themselves); a notification never delivers a failed page again
+ * before its backoff is over.
  *
  * <p><b>A read that fails.</b> A read of the event stream that fails is retried by the poll loop
  * with capped exponential backoff, like a page whose listener throws, and the subscription stays

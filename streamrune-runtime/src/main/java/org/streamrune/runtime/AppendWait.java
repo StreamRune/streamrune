@@ -54,8 +54,9 @@ final class AppendWait {
       return Duration.ZERO;
     }
     Duration floor = MIN_IDLE;
-    if (signal instanceof PacedWakeSignal paced && paced.minWakeInterval().compareTo(floor) > 0) {
-      floor = paced.minWakeInterval();
+    if (signal instanceof PacedWakeSignal paced) {
+      Duration own = paced.minWakeInterval();
+      floor = own.compareTo(floor) > 0 ? own : floor;
     }
     return interval.compareTo(floor) < 0 ? interval : floor;
   }

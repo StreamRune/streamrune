@@ -13,13 +13,13 @@ import org.streamrune.core.subscription.AppendSignal;
  *
  * <p>{@code streamrune-runtime} cannot depend on {@code streamrune-postgres}, so the signal
  * implements this runtime-owned interface, as it implements {@link PushListenerAware}. The poll
- * loops read it: {@link PollingEventSubscription} and {@link OutboxPoller}.
+ * loops read it: {@link PollingEventSubscription} and {@link OutboxPoller}. A decorator put around
+ * such a signal implements it too, or the loops leave 10 ms.
  */
 public interface PacedWakeSignal extends AppendSignal {
 
   /**
-   * The shortest idle wait of a loop woken by this signal; {@link AppendWait#MIN_IDLE_MS} applies
-   * when this is shorter.
+   * The shortest idle wait of a loop woken by this signal; 10 ms applies when this is shorter.
    *
    * @return the interval; not {@code null}
    */

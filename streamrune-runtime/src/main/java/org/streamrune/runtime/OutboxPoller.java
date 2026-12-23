@@ -92,17 +92,18 @@ import org.streamrune.core.types.StreamId;
  *
  * <p><b>Woken by an append.</b> Built with an {@link Builder#appendSignal}, a relay that delivered
  * everything it could claim starts its next cycle when the event store signals a committed append
- * instead of at the end of {@code pollInterval}, at least {@value AppendWait#MIN_IDLE_MS} ms after
- * the last one ended and on its own thread: the appending thread only wakes it. The interval stays
- * as the safety net. A signal ends nothing but that idle wait: it does not shorten the backoff
- * after a failed cycle, a retry delay of an entry, or the pause after a cycle that used its drain
- * budget. After a cycle that ended on a failure (a transport failure, an in-flight or interrupted
- * hand-off, a publish cut short by its deadline, a batch that delivered nothing, a retry due at
- * once, a batch whose publish or outcome threw) the relay waits whole intervals until a cycle
- * delivers again, so appends never drive it against a failing transport. A claim that threw is
- * followed by the poll loop's backoff; it says nothing about the transport, so the first cycle
- * after it that ends empty lets appends wake the relay again unless a failure of delivery came
- * before it. The gauges of a woken relay are sampled at most once per {@code pollInterval}.
+ * instead of at the end of {@code pollInterval}, at least {@value AppendWait#MIN_IDLE_MS} ms (or
+ * the longer {@link PacedWakeSignal#minWakeInterval()} of a signal that names one) after the last
+ * one ended and on its own thread: the appending thread only wakes it. The interval stays as the
+ * safety net. A signal ends nothing but that idle wait: it does not shorten the backoff after a
+ * failed cycle, a retry delay of an entry, or the pause after a cycle that used its drain budget.
+ * After a cycle that ended on a failure (a transport failure, an in-flight or interrupted hand-off,
+ * a publish cut short by its deadline, a batch that delivered nothing, a retry due at once, a batch
+ * whose publish or outcome threw) the relay waits whole intervals until a cycle delivers again, so
+ * appends never drive it against a failing transport. A claim that threw is followed by the poll
+ * loop's backoff; it says nothing about the transport, so the first cycle after it that ends empty
+ * lets appends wake the relay again unless a failure of delivery came before it. The gauges of a
+ * woken relay are sampled at most once per {@code pollInterval}.
  *
  * <p><b>Testing:</b> {@link #pollCycle()} is package-private to allow tests to invoke one poll
  * cycle synchronously without starting a background thread.
