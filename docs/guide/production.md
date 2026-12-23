@@ -918,8 +918,9 @@ Use `SubscriptionConfig.DEFAULT` for production (LISTEN/NOTIFY enabled). Use `po
 > `tcpKeepAlive` unless the main pool sets it — nothing to configure for the LISTEN connection
 > separately. A main pool configured over a `DataSource` instance or a JNDI name is followed there,
 > and that object is only read, never changed: a `PGSimpleDataSource` connects through a copy of its
-> settings with `tcpKeepAlive` on, any other class makes the connection itself, so set
-> `tcpKeepAlive` on it yourself. From any other DataSource it reads the URL and credentials through `getJdbcUrl()`,
+> settings, with `tcpKeepAlive` on when it was configured with its property setters; one configured
+> with `setUrl` keeps its own value, off by default. Any other class makes the connection itself. In
+> both of these cases set `tcpKeepAlive` yourself if you want it. From any other DataSource it reads the URL and credentials through `getJdbcUrl()`,
 > `getUrl()` or `getURL()` (and `getUsername()`/`getUser()`, `getPassword()`). Agroal on Quarkus and
 > DataSource proxies expose none of these, so `createListenDataSource` refuses them with an
 > `IllegalArgumentException`: build a dedicated single-connection pool from the same settings

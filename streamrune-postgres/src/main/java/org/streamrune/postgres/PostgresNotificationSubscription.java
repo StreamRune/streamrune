@@ -961,11 +961,12 @@ public final class PostgresNotificationSubscription implements EventSubscription
    *
    * <p>A {@code DataSource} instance the main pool is configured over, or finds under its JNDI
    * name, is only read: no setting of it changes. A {@code PGSimpleDataSource} connects through a
-   * copy of its settings, with {@code tcpKeepAlive} on unless they set it; any other instance makes
-   * the connection itself, with the keepalive it was configured with. When it is a pool, the LISTEN
-   * connection is one of that pool's, held for as long as the subscription runs, with a {@code
-   * WARN}. Fast detection of a peer that vanished does not depend on it: the listen loop probes the
-   * connection itself.
+   * copy of its settings, with {@code tcpKeepAlive} on when it was configured with its property
+   * setters and they left it unset; one configured with {@code setUrl} keeps its own value, off by
+   * default. Any other instance makes the connection itself, with the keepalive it was configured
+   * with. When it is a pool, the LISTEN connection is one of that pool's, held for as long as the
+   * subscription runs, with a {@code WARN}. Fast detection of a peer that vanished does not depend
+   * on it: the listen loop probes the connection itself.
    *
    * <p>Any other {@code dataSource} must expose {@code getJdbcUrl()}, {@code getUrl()} or {@code
    * getURL()}; its {@code getUsername()} / {@code getUser()} and {@code getPassword()} are read

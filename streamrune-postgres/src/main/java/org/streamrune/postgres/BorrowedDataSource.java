@@ -59,8 +59,11 @@ final class BorrowedDataSource implements DataSource {
    * The view a {@code LISTEN} pool of one connects through. A driver connection it hands out is new
    * and belongs to that pool, so its session is named {@code applicationName}, after the
    * application name it connected with; and a {@code PGSimpleDataSource} connects through a copy of
-   * its settings with {@code tcpKeepAlive} on, unless they set it. A connection that is not the
-   * driver's own may be the handle of another pool, which gets it back later: it is used as it is.
+   * its settings, with {@code tcpKeepAlive} on when it was configured with its property setters and
+   * they left it unset. After {@code setUrl} the copy keeps the instance's own value, off by
+   * default: the driver then reports every property with a value, so an unset one cannot be told
+   * from one set to {@code false}. A connection that is not the driver's own may be the handle of
+   * another pool, which gets it back later: it is used as it is.
    */
   static BorrowedDataSource underAListenPool(DataSource application, String applicationName) {
     return new BorrowedDataSource(application, true, applicationName);
