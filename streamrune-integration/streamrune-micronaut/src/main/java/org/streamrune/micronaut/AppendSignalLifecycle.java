@@ -15,9 +15,10 @@ import org.streamrune.postgres.PostgresAppendSignal;
  * because the factory method's signature names it.
  *
  * <p>The factory method builds the signal, which opens nothing, and hands it here. On the {@link
- * StartupEvent}, in the tier of the runners (after every fail-closed startup validator), the signal
- * opens its {@code LISTEN} pool and starts its listener; a signal built after that event starts
- * when it is handed over. A start that a validator refuses thus leaves no listener and no {@code
+ * StartupEvent}, in the tier of the runners, the signal opens its {@code LISTEN} pool and starts
+ * its listener; a signal built after that event starts when it is handed over. Every startup check
+ * except {@link SagaParallelismStartupCheck}, which reads the built saga runners and comes last,
+ * runs before that tier. A start that one of them refuses thus leaves no listener and no {@code
  * LISTEN} session behind, although Micronaut destroys no bean of a context whose start threw.
  * Micronaut closes no bean a {@code @Factory} method produces, and {@code @Bean(preDestroy =
  * "close")} names a method of the declared type, which {@code AppendSignal} has none of: this bean,
@@ -48,7 +49,8 @@ public class AppendSignalLifecycle
     return List.copyOf(signals);
   }
 
-  // The tier of StreamRuneLifecycle: after every fail-closed validator (1000).
+  // The tier of StreamRuneLifecycle: after the startup checks (900-1050), before
+  // SagaParallelismStartupCheck, which comes last.
   @Override
   public int getOrder() {
     return 1100;
