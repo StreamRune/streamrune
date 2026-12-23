@@ -386,10 +386,11 @@ application `DataSource`; without a `DataSource` their engine refuses to build.
 
 On PostgreSQL the produced `AppendSignal` listens for the event store's `NOTIFY` on one more
 connection per replica, opened the same way from the Agroal datasource's connection configuration
-when the runners start (sessions named `<application name>-streamrune-events-listen`), and wakes the projection runners,
-the saga subscriptions, the outbox relay and the SSE feed with it;
-`streamrune.subscription.listen-notify.enabled=false` turns it off (see
-[Push delivery](../../docs/guide/production.md#push-delivery-listennotify)).
+when the runners start (sessions named `streamrune-events-listen`, after the application name when
+the datasource sets one, cut to fit PostgreSQL's 63 bytes), and wakes the projection runners, the
+saga subscriptions, the outbox relay and the SSE feed with it;
+`streamrune.subscription.listen-notify.enabled=false` turns it off (see [Push
+delivery](../../docs/guide/production.md#push-delivery-listennotify)).
 
 With the crypto cache on (`streamrune.crypto.cache.enabled`, the default) and a `DataSource`
 present, a subject forgotten on one replica is evicted from every other replica's cache through

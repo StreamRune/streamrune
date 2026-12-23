@@ -138,14 +138,15 @@ comes from — see [Request identity](#request-identity).
 
 **Push delivery on PostgreSQL.** The `AppendSignal` bean listens for the event store's `NOTIFY` on
 one more connection per instance, the one connection of a pool opened from the `DataSource`'s
-settings when the runners start (sessions named `<application name>-streamrune-events-listen`), and
-wakes the projection runners, the saga subscriptions, the outbox relay and the SSE feed with it;
-`streamrune.polling-interval` stays the safety net. A woken loop reads again no sooner than
-`streamrune.subscription.listen-notify.min-interval` (default `250ms`) after its last read, which
-bounds the load of the wake-ups. An application with nothing that waits on the bean opens no such
-connection. `streamrune.subscription.listen-notify.enabled=false` turns it off,
-as behind a transaction-pooling proxy (see
-[Push delivery](../../docs/guide/production.md#push-delivery-listennotify)).
+settings when the runners start, and wakes the projection runners, the saga subscriptions, the
+outbox relay and the SSE feed with it; `streamrune.polling-interval` stays the safety net. A woken
+loop reads again no sooner than `streamrune.subscription.listen-notify.min-interval` (default
+`250ms`) after its last read, which bounds the load of the wake-ups. An application with nothing
+that waits on the bean opens no such connection. The session is named `streamrune-events-listen`,
+after your application name when you set one (cut to fit PostgreSQL's 63 bytes), unless the
+connection comes from a `DataSource` that does not hand out the driver's own connections.
+`streamrune.subscription.listen-notify.enabled=false` turns it off, as behind a transaction-pooling
+proxy (see [Push delivery](../../docs/guide/production.md#push-delivery-listennotify)).
 
 ## Key Components
 
