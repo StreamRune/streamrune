@@ -118,6 +118,7 @@ import org.streamrune.runtime.CommandConstraints;
 import org.streamrune.runtime.DeadLetterRetryRunner;
 import org.streamrune.runtime.GraalJitGuard;
 import org.streamrune.runtime.MultiProjectionRunner;
+import org.streamrune.runtime.PacedWakeSignal;
 import org.streamrune.runtime.PollingEventSubscription;
 import org.streamrune.runtime.PushListenerAware;
 import org.streamrune.runtime.SagaRunner;
@@ -631,7 +632,8 @@ public abstract class IntegrationWiringContract {
   /**
    * A value the integration cannot read as the type of its property refuses the start, and the
    * refusal names the property and the value: no integration binds the property's default in its
-   * place. Durations, numbers and a duration bound outside the properties types alike.
+   * place. Durations, numbers, a duration bound outside the properties types and the switch of push
+   * delivery, whose reader is built only when something waits on it, alike.
    */
   @Test
   public void anUnreadableValueRefusesStartNamingThePropertyAndTheValue() {
@@ -640,6 +642,8 @@ public abstract class IntegrationWiringContract {
             Map.entry("streamrune.outbox.flush-interval", "soon"),
             Map.entry("streamrune.inbox.retention-max-age", "a week"),
             Map.entry("streamrune.saga.compensation-retry-interval", "often"),
+            Map.entry("streamrune.subscription.listen-notify.min-interval", "shortly"),
+            Map.entry("streamrune.subscription.listen-notify.enabled", "maybe"),
             Map.entry("streamrune.stripe-count", "many"))) {
       try (Application application =
           start(null, Map.of(unreadable.getKey(), unreadable.getValue()), Set.of())) {
@@ -689,6 +693,8 @@ public abstract class IntegrationWiringContract {
             Map.entry("streamrune.outbox.flush-interval", "5000"),
             Map.entry("streamrune.inbox.retention-max-age", "0"),
             Map.entry("streamrune.polling-jitter", "0"),
+            Map.entry("streamrune.subscription.listen-notify.min-interval", "0"),
+            Map.entry("streamrune.subscription.listen-notify.min-interval", "250"),
             Map.entry("streamrune.saga.compensation-retry-interval", "60"))) {
       try (Application application =
           start(null, Map.of(bare.getKey(), bare.getValue()), Set.of())) {
@@ -1871,6 +1877,60 @@ public abstract class IntegrationWiringContract {
           String.valueOf(details(health).get("relay.event-notify-listen.state")),
           () -> "the health check must report the push listener disabled: " + health);
       assertEquals("UP", String.valueOf(details(health).get("relay.event-notify-listen.status")));
+    }
+  }
+
+  /**
+   * On PostgreSQL, {@code streamrune.subscription.listen-notify.min-interval} reaches the {@code
+   * AppendSignal} bean, which asks every loop it wakes for it ({@link PacedWakeSignal}): 250 ms
+   * when unset. On SQLite the property changes nothing, so the rule is left out.
+   */
+  @Test
+  public void theMinimumWakeIntervalReachesTheAppendSignal() {
+    if (!runsOnPostgresServer()) {
+      return;
+    }
+    DataSource database = database();
+    for (Map.Entry<Map<String, String>, Duration> configured :
+        List.of(
+            Map.entry(Map.<String, String>of(), Duration.ofMillis(250)),
+            Map.entry(
+                Map.of("streamrune.subscription.listen-notify.min-interval", "1s"),
+                Duration.ofSeconds(1)))) {
+      try (Application application =
+          start(database, configured.getKey(), Set.of(ContractEventTypes.class))) {
+        assertStarted(application);
+        PacedWakeSignal signal =
+            assertInstanceOf(PacedWakeSignal.class, application.bean(AppendSignal.class));
+        assertEquals(configured.getValue(), signal.minWakeInterval());
+      }
+    }
+  }
+
+  /**
+   * On PostgreSQL, an application with nothing that waits on the {@code AppendSignal} bean — no
+   * continuous projection, no saga, no outbox relay, no Server-Sent Events feed — opens no {@code
+   * LISTEN} session, and its health check carries no {@code event-notify-listen} component. On
+   * SQLite there is no session to open, so the rule is left out.
+   */
+  @Test
+  public void withoutAWaitingSubscriptionNothingListens() throws Exception {
+    if (!runsOnPostgresServer()) {
+      return;
+    }
+    DataSource database = database();
+    try (Application application =
+        start(
+            database,
+            Map.of("streamrune.sse.enabled", "false"),
+            Set.of(ContractEventTypes.class))) {
+      assertStarted(application);
+      Thread.sleep(500);
+      assertEquals(0, listenSessions(database), "nothing waits, so nothing listens");
+      Map<String, Object> health = awaitHealth(application, details -> true);
+      assertFalse(
+          details(health).containsKey("relay.event-notify-listen.state"),
+          () -> "the health check must not carry a push listener: " + health);
     }
   }
 

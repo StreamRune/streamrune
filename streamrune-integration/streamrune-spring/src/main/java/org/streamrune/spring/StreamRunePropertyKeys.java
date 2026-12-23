@@ -17,7 +17,10 @@ final class StreamRunePropertyKeys {
 
   private StreamRunePropertyKeys() {}
 
-  /** Every {@code Duration} component of the properties types, as Spring names its key. */
+  /**
+   * Every {@code Duration} component of the properties types, as Spring names its key, and the
+   * duration {@link ListenNotifyProperties} reads by name.
+   */
   static final Set<String> DURATIONS =
       Set.of(
           "streamrune.circuit-breaker-cooldown",
@@ -42,6 +45,7 @@ final class StreamRunePropertyKeys {
           "streamrune.sse.keep-alive-interval",
           "streamrune.sse.polling-interval",
           "streamrune.sse.timeout",
+          "streamrune.subscription.listen-notify.min-interval",
           "streamrune.subscription.single-active-consumer.lease-ttl");
 
   /**

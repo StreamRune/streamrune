@@ -4,7 +4,6 @@ public final class org.streamrune.spring.AppendSignalLifecycle implements org.sp
   public <init>()
   public boolean isRunning()
   public int getPhase()
-  public static final int PHASE = 2147481598
   public void start()
   public void stop()
 

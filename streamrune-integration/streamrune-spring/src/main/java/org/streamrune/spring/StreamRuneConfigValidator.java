@@ -66,8 +66,9 @@ public class StreamRuneConfigValidator implements SmartInitializingSingleton {
     } catch (IllegalArgumentException e) {
       throw new IllegalStateException(e.getMessage(), e);
     }
-    // streamrune.subscription.listen-notify.enabled, parsed here as on Quarkus and Micronaut: the
-    // append signal that reads it is a lazy bean, built only when something waits on it.
+    // streamrune.subscription.listen-notify.*, read here as on Quarkus and Micronaut: the append
+    // signal that reads both keys is a lazy bean, built only when something waits on it.
+    ListenNotifyProperties.minInterval(env);
     try {
       org.streamrune.integration.ListenNotifySetting.enabled(
           env.getProperty(org.streamrune.integration.ListenNotifySetting.PROPERTY));

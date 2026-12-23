@@ -1960,18 +1960,13 @@ public class StreamRuneAutoConfiguration {
           health -> health.registerPushListener(org.streamrune.runtime.PushListenerAware.DISABLED));
       return org.streamrune.core.subscription.AppendSignal.NOOP;
     }
-    var signal =
+    var builder =
         org.streamrune.postgres.PostgresAppendSignal.builder()
             .dataSource(dataSource)
-            .minWakeInterval(
-                org.springframework.boot.context.properties.bind.Binder.get(environment)
-                    .bind(
-                        org.streamrune.integration.ListenNotifySetting.MIN_INTERVAL_PROPERTY,
-                        java.time.Duration.class)
-                    .orElse(org.streamrune.integration.ListenNotifySetting.DEFAULT_MIN_INTERVAL))
             .metrics(
-                metricsProvider.getIfAvailable(() -> org.streamrune.core.StreamRuneMetrics.NOOP))
-            .build();
+                metricsProvider.getIfAvailable(() -> org.streamrune.core.StreamRuneMetrics.NOOP));
+    ListenNotifyProperties.minInterval(environment).ifPresent(builder::minWakeInterval);
+    var signal = builder.build();
     lifecycle.manage(signal);
     relayHealthProvider.ifAvailable(health -> health.registerPushListener(signal));
     return signal;

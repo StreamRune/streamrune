@@ -1914,8 +1914,9 @@ public class StreamRuneMicronautModule {
    *
    * @param stores the backend's stores
    * @param dataSource the application's data source
-   * @param environment where {@code streamrune.subscription.listen-notify.enabled} and {@code
-   *     .min-interval} are read
+   * @param environment where {@code streamrune.subscription.listen-notify.enabled} is read
+   * @param minInterval {@code streamrune.subscription.listen-notify.min-interval}, the shortest
+   *     time a woken loop leaves after a read
    * @param metrics the metrics the listener counts its reconnects in, if any
    * @param relayHealth the relay health the listener is reported in, if any
    * @param lifecycle starts the signal with the runners and closes it with the context
@@ -1929,6 +1930,10 @@ public class StreamRuneMicronautModule {
       BackendStores stores,
       DataSource dataSource,
       io.micronaut.context.env.Environment environment,
+      @io.micronaut.context.annotation.Property(
+              name = org.streamrune.integration.ListenNotifySetting.MIN_INTERVAL_PROPERTY,
+              defaultValue = "250ms")
+          java.time.Duration minInterval,
       @jakarta.annotation.Nullable org.streamrune.core.StreamRuneMetrics metrics,
       @jakarta.annotation.Nullable
           org.streamrune.runtime.BackgroundRelayHealthContributor relayHealth,
@@ -1948,12 +1953,7 @@ public class StreamRuneMicronautModule {
     var signal =
         org.streamrune.postgres.PostgresAppendSignal.builder()
             .dataSource(dataSource)
-            .minWakeInterval(
-                environment
-                    .getProperty(
-                        org.streamrune.integration.ListenNotifySetting.MIN_INTERVAL_PROPERTY,
-                        java.time.Duration.class)
-                    .orElse(org.streamrune.integration.ListenNotifySetting.DEFAULT_MIN_INTERVAL))
+            .minWakeInterval(minInterval)
             .metrics(metrics != null ? metrics : org.streamrune.core.StreamRuneMetrics.NOOP)
             .build();
     lifecycle.manage(signal);

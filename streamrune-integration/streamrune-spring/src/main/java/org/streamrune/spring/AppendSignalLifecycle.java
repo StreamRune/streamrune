@@ -19,7 +19,7 @@ import org.streamrune.postgres.PostgresAppendSignal;
 public final class AppendSignalLifecycle implements SmartLifecycle {
 
   /** One below {@link RunnerLifecycle#PHASE}: starts before the runners and stops after them. */
-  public static final int PHASE = RunnerLifecycle.PHASE - 1;
+  static final int PHASE = RunnerLifecycle.PHASE - 1;
 
   private final List<PostgresAppendSignal> signals = new ArrayList<>();
   private boolean running;
