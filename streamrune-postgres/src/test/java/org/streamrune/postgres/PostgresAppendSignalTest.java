@@ -296,6 +296,15 @@ class PostgresAppendSignalTest {
     }
   }
 
+  /** HikariCP does not join the threads it stops, so the count settles a moment after a close. */
+  private static void awaitNoListenThreads() throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (listenThreads() > 0 && System.nanoTime() < deadline) {
+      Thread.sleep(10);
+    }
+    assertThat(listenThreads()).isZero();
+  }
+
   private static long listenThreads() {
     return Thread.getAllStackTraces().keySet().stream()
         .filter(Thread::isAlive)
@@ -309,12 +318,12 @@ class PostgresAppendSignalTest {
 
   @Test
   void buildOpensNoConnectionAndNoThreadUntilStart() throws Exception {
-    long threadsBefore = listenThreads();
+    awaitNoListenThreads();
     try (var port = new CountingPort()) {
       var signal = PostgresAppendSignal.builder().dataSource(port.dataSource()).build();
       Thread.sleep(600);
       assertThat(port.accepted()).isZero();
-      assertThat(listenThreads()).isEqualTo(threadsBefore);
+      assertThat(listenThreads()).isZero();
       assertThat(signal.listener()).isNull();
 
       signal.start();
@@ -324,13 +333,13 @@ class PostgresAppendSignalTest {
       }
       assertThat(port.accepted()).isPositive();
       signal.close();
-      assertThat(listenThreads()).isEqualTo(threadsBefore);
+      awaitNoListenThreads();
     }
   }
 
   @Test
   void aSignalThatIsNeverStartedLeavesNothingToClose() throws Exception {
-    long threadsBefore = listenThreads();
+    awaitNoListenThreads();
     try (var port = new CountingPort()) {
       var opened = new java.util.concurrent.atomic.AtomicInteger();
       var supplied =
@@ -346,7 +355,7 @@ class PostgresAppendSignalTest {
       supplied.close();
       assertThat(opened).hasValue(0);
       assertThat(port.accepted()).isZero();
-      assertThat(listenThreads()).isEqualTo(threadsBefore);
+      assertThat(listenThreads()).isZero();
     }
   }
 
@@ -411,7 +420,7 @@ class PostgresAppendSignalTest {
             hikari,
             PostgresAppendSignal.LISTEN_APPLICATION_NAME,
             PostgresAppendSignal.LISTEN_POOL_NAME)) {
-      assertThat(listenPool.getDataSource()).isSameAs(underlying);
+      assertThat(listenPool.getDataSource().unwrap(PGSimpleDataSource.class)).isSameAs(underlying);
       assertThat(listenPool.getMaximumPoolSize()).isEqualTo(1);
       assertThat(listenPool.getMinimumIdle()).isZero();
       assertThat(listenPool.getUsername()).isEqualTo("nobody");
@@ -420,6 +429,86 @@ class PostgresAppendSignalTest {
       signal.start();
       assertThat(signal.borrowsApplicationConnection()).isFalse();
       assertThat(signal.pushListenerState()).isNotEqualTo(PushListenerState.STOPPED);
+    }
+  }
+
+  @Test
+  void aListenPoolOverTheApplicationsInstanceLeavesItsSettingsAlone() throws Exception {
+    var underlying = unreachable();
+    underlying.setLoginTimeout(30);
+    String url = underlying.getUrl();
+    var hikari = new HikariDataSource();
+    hikari.setDataSource(underlying);
+    try (var listenPool = PostgresNotificationSubscription.createListenPool(hikari)) {
+      assertThat(listenPool.getDataSource().getLoginTimeout()).isEqualTo(5);
+      assertThat(underlying.getLoginTimeout()).isEqualTo(30);
+      assertThat(underlying.getUrl()).isEqualTo(url);
+    }
+    try (var listen = PostgresNotificationSubscription.createListenDataSource(hikari)) {
+      assertThat(underlying.getUrl()).isEqualTo(url);
+    }
+    assertThat(underlying.getUrl()).isEqualTo(url);
+  }
+
+  @Test
+  void aConnectionThatIsNotTheDriversOwnIsUsedAsItIs() throws SQLException {
+    DataSource pool = mock(DataSource.class);
+    var handle = mock(java.sql.Connection.class);
+    when(pool.getConnection()).thenReturn(handle);
+    var view = BorrowedDataSource.underAListenPool(pool, "listen");
+    view.setLoginTimeout(5);
+    view.setLogWriter(null);
+    verify(pool, org.mockito.Mockito.never())
+        .setLoginTimeout(org.mockito.ArgumentMatchers.anyInt());
+    verify(pool, org.mockito.Mockito.never()).setLogWriter(org.mockito.ArgumentMatchers.any());
+    assertThat(view.getConnection()).isSameAs(handle);
+    assertThat(view.getConnection()).isSameAs(handle);
+    org.mockito.Mockito.verifyNoInteractions(handle);
+  }
+
+  @Test
+  void theApplicationNameKeepsItsEndWithinWhatPostgresKeeps() {
+    String suffix = PostgresAppendSignal.LISTEN_APPLICATION_NAME;
+    assertThat(PostgresNotificationSubscription.listenApplicationName(null, suffix))
+        .isEqualTo(suffix);
+    assertThat(
+            PostgresNotificationSubscription.listenApplicationName(
+                "PostgreSQL JDBC Driver", suffix))
+        .isEqualTo(suffix);
+    assertThat(PostgresNotificationSubscription.listenApplicationName("a".repeat(80), suffix))
+        .hasSize(63)
+        .endsWith("a-" + suffix);
+    // PostgreSQL stores each of the two bytes of this letter as a four-character escape.
+    assertThat(PostgresNotificationSubscription.listenApplicationName("č".repeat(80), suffix))
+        .isEqualTo("č".repeat(4) + "-" + suffix);
+  }
+
+  @Test
+  void aUrlOfAnotherDriverIsLeftAsItIs() {
+    var settings = new HikariDataSource();
+    settings.setJdbcUrl("jdbc:tc:postgresql:17:///db");
+    settings.setDriverClassName("org.postgresql.Driver");
+    // HikariCP asks the driver whether it accepts the URL, so read what the pool is given.
+    assertThatThrownBy(
+            () ->
+                PostgresNotificationSubscription.createListenPool(
+                    settings,
+                    PostgresAppendSignal.LISTEN_APPLICATION_NAME,
+                    PostgresAppendSignal.LISTEN_POOL_NAME))
+        .hasStackTraceContaining("jdbc:tc:postgresql:17:///db")
+        .satisfies(
+            refused ->
+                assertThat(String.valueOf(refused.getMessage())).doesNotContain("ApplicationName"));
+  }
+
+  @Test
+  void aJndiNameWithoutADataSourceLeavesTheSignalStopped() {
+    var hikari = new HikariDataSource();
+    hikari.setDataSourceJNDI("java:comp/env/jdbc/none");
+    try (var signal = PostgresAppendSignal.builder().dataSource(hikari).build()) {
+      signal.start();
+      assertThat(signal.pushListenerState()).isEqualTo(PushListenerState.STOPPED);
+      assertThat(signal.borrowsApplicationConnection()).isFalse();
     }
   }
 

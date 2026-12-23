@@ -23,10 +23,11 @@ import org.streamrune.runtime.PushListenerAware;
  * <p>{@link PostgresEventStore} sends a {@code NOTIFY streamrune_events} after the appends it
  * commits, at most one every 20 ms per store. This signal's listener hears them on its own thread
  * and changes {@link #current()}: each {@code PollingEventSubscription}, outbox relay or feed built
- * with this signal ({@code appendSignal(signal)}) and idle in its wait between two polls reads at
- * once, on its own thread, instead of at the end of its polling interval. The listener reads
- * nothing and delivers nothing. Many subscriptions share it: a process with fifty projections holds
- * one {@code LISTEN} connection, not fifty.
+ * with this signal ({@code appendSignal(signal)}) and idle in its wait between two polls reads on
+ * its own thread, at once or when {@link #minWakeInterval()} has passed since its last read,
+ * instead of at the end of its polling interval. The listener reads nothing and delivers nothing.
+ * Many subscriptions share it: a process with fifty projections holds one {@code LISTEN}
+ * connection, not fifty.
  *
  * <p><b>Correctness never depends on it.</b> {@code NOTIFY} is best effort, and the listener may be
  * without its connection. A poll loop that is not woken reads on its interval, as it does with
@@ -50,11 +51,15 @@ import org.streamrune.runtime.PushListenerAware;
  *       Builder#dataSource(DataSource)}, as {@link
  *       PostgresNotificationSubscription#createListenDataSource(DataSource)} opens one: from a
  *       {@code HikariDataSource} (also one configured over a {@code DataSource} instance or a JNDI
- *       name, whose connections it then makes the same way), or from a {@code DataSource} exposing
- *       its JDBC URL ({@code PGSimpleDataSource}), also one behind a wrapper that {@code unwrap}s
- *       to it. The pool connects only when the listener asks it to. Its sessions carry the
- *       application name {@code streamrune-events-listen} (after the pool's own, when its driver
- *       properties set one), so {@code pg_stat_activity} tells them apart;
+ *       name, whose connections it then makes the same way without changing a setting of that
+ *       object), or from a {@code DataSource} exposing its JDBC URL ({@code PGSimpleDataSource}),
+ *       also one behind a wrapper that {@code unwrap}s to it. The pool connects only when the
+ *       listener asks it to. Its session carries the application name {@code
+ *       streamrune-events-listen} (after the application's own, when it sets one, cut to fit
+ *       PostgreSQL's 63 bytes), so {@code pg_stat_activity} tells it apart. An instance or a JNDI
+ *       object that does not hand out the driver's own connections names the session itself, and
+ *       when it is a pool, the {@code LISTEN} connection is one of its own, held for the life of
+ *       the signal, with a {@code WARN};
  *   <li>a {@code DataSource} that offers neither (a proxy that hides its pool) lends one of its own
  *       connections for the life of the signal, with a {@code WARN} at {@link #start()}: size that
  *       pool one connection larger.
@@ -141,7 +146,7 @@ public final class PostgresAppendSignal
   /**
    * Starts the listener on its own daemon thread, which connects and registers the {@code LISTEN}:
    * opens the {@code LISTEN} pool first (see the class documentation). A database that cannot be
-   * reached now is retried with backoff, and nothing waits for it here.
+   * reached is retried with backoff, and nothing waits for it here.
    *
    * @throws IllegalStateException if the signal was started or closed before
    */

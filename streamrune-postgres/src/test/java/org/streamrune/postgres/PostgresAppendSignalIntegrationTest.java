@@ -49,12 +49,16 @@ class PostgresAppendSignalIntegrationTest {
 
   /** The {@code LISTEN} sessions the signals of this test hold, by their application name. */
   private static int listenSessions() throws SQLException {
+    return sessionsNamed(PostgresAppendSignal.LISTEN_APPLICATION_NAME);
+  }
+
+  private static int sessionsNamed(String applicationName) throws SQLException {
     try (Connection conn = dataSource.getConnection();
         var stmt = conn.createStatement();
         var rows =
             stmt.executeQuery(
                 "SELECT count(*) FROM pg_stat_activity WHERE application_name = '"
-                    + PostgresAppendSignal.LISTEN_APPLICATION_NAME
+                    + applicationName
                     + "'")) {
       rows.next();
       return rows.getInt(1);
@@ -135,18 +139,105 @@ class PostgresAppendSignalIntegrationTest {
   @Test
   void listensThroughAHikariPoolConfiguredOverADataSourceInstance() throws Exception {
     var config = new com.zaxxer.hikari.HikariConfig();
-    config.setDataSource(dataSource);
+    var instance = instance();
+    config.setDataSource(instance);
     config.setMaximumPoolSize(1);
     try (var application = new com.zaxxer.hikari.HikariDataSource(config);
         var signal = PostgresAppendSignal.builder().dataSource(application).build()) {
+      String url = instance.getUrl();
+      assertThat(instance.getLoginTimeout()).isEqualTo(30);
       signal.start();
       await(() -> signal.pushListenerState() == PushListenerState.LISTENING, "listening");
+      assertThat(listenSessions()).as("the session names itself").isEqualTo(1);
+      assertThat(instance.getUrl()).as("while the signal listens").isEqualTo(url);
       try (Connection only = application.getConnection()) {
         assertThat(only.isValid(2)).as("the application's only connection is still free").isTrue();
       }
       long seen = signal.current();
       notifyEvents();
       assertThat(signal.awaitChange(seen, Duration.ofSeconds(10))).isTrue();
+      signal.close();
+      assertThat(instance.getLoginTimeout()).isEqualTo(30);
+      assertThat(instance.getUrl()).as("after the signal is closed").isEqualTo(url);
+    }
+  }
+
+  @Test
+  void listensThroughAHikariPoolThatFindsItsDataSourceByAJndiName() throws Exception {
+    // A subclass is not the driver's plain DataSource: it makes the LISTEN connection itself.
+    var instance = new PGSimpleDataSource() {};
+    configure(instance);
+    instance.setApplicationName("shop");
+    JndiNames.BOUND.put("jdbc/shop", instance);
+    System.setProperty(javax.naming.Context.INITIAL_CONTEXT_FACTORY, JndiNames.class.getName());
+    try {
+      var config = new com.zaxxer.hikari.HikariConfig();
+      config.setDataSourceJNDI("jdbc/shop");
+      config.setMaximumPoolSize(1);
+      try (var application = new com.zaxxer.hikari.HikariDataSource(config);
+          var signal = PostgresAppendSignal.builder().dataSource(application).build()) {
+        String url = instance.getUrl();
+        signal.start();
+        await(() -> signal.pushListenerState() == PushListenerState.LISTENING, "listening");
+        assertThat(sessionsNamed("shop-" + PostgresAppendSignal.LISTEN_APPLICATION_NAME))
+            .isEqualTo(1);
+        assertThat(instance.getUrl()).isEqualTo(url);
+        assertThat(instance.getLoginTimeout()).isEqualTo(30);
+      }
+    } finally {
+      System.clearProperty(javax.naming.Context.INITIAL_CONTEXT_FACTORY);
+      JndiNames.BOUND.clear();
+    }
+  }
+
+  @Test
+  void theListenerOfAHybridSubscriptionLeavesTheInstanceAlone() throws Exception {
+    var instance = instance();
+    var config = new com.zaxxer.hikari.HikariConfig();
+    config.setDataSource(instance);
+    config.setMaximumPoolSize(1);
+    try (var application = new com.zaxxer.hikari.HikariDataSource(config);
+        var listener =
+            PgNotificationListener.builder()
+                .dataSource(application)
+                .onNotification(() -> {})
+                .build()) {
+      String url = instance.getUrl();
+      listener.start();
+      await(listener::isListening, "listening");
+      assertThat(instance.getUrl()).isEqualTo(url);
+      listener.close();
+      assertThat(instance.getUrl()).isEqualTo(url);
+      assertThat(instance.getLoginTimeout()).isEqualTo(30);
+    }
+  }
+
+  private static PGSimpleDataSource instance() {
+    var instance = new PGSimpleDataSource();
+    configure(instance);
+    return instance;
+  }
+
+  private static void configure(PGSimpleDataSource instance) {
+    instance.setUrl(PG.getJdbcUrl());
+    instance.setUser(PG.getUsername());
+    instance.setPassword(PG.getPassword());
+  }
+
+  /** A naming service of the names a test binds. */
+  public static final class JndiNames implements javax.naming.spi.InitialContextFactory {
+    static final java.util.Map<String, Object> BOUND =
+        new java.util.concurrent.ConcurrentHashMap<>();
+
+    @Override
+    public javax.naming.Context getInitialContext(java.util.Hashtable<?, ?> environment)
+        throws javax.naming.NamingException {
+      return new javax.naming.InitialContext(true) {
+        @Override
+        public Object lookup(String name) {
+          return BOUND.get(name);
+        }
+      };
     }
   }
 }

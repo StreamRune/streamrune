@@ -153,6 +153,41 @@ class PgNotificationListenerResilienceTest {
   }
 
   @Test
+  void anOutageLogsItsStackTraceOnce() throws Exception {
+    var ds = new FlakyDataSource(4);
+    var logger =
+        (ch.qos.logback.classic.Logger)
+            org.slf4j.LoggerFactory.getLogger(PgNotificationListener.class);
+    var lines =
+        new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+    lines.start();
+    logger.addAppender(lines);
+    try (var listener =
+        PgNotificationListener.builder()
+            .dataSource(ds)
+            .onNotification(() -> {})
+            .backoff(5, 20)
+            .build()) {
+      listener.start();
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+      while (ds.notificationsFired.get() == 0 && System.nanoTime() < deadline) {
+        Thread.sleep(10);
+      }
+    } finally {
+      logger.detachAppender(lines);
+    }
+    var lost =
+        java.util.List.copyOf(lines.list).stream()
+            .filter(
+                line ->
+                    line.getFormattedMessage().contains("simulated")
+                        || line.getThrowableProxy() != null)
+            .toList();
+    assertEquals(4, lost.size(), "one line per failed attempt");
+    assertEquals(1, lost.stream().filter(line -> line.getThrowableProxy() != null).count());
+  }
+
+  @Test
   void finiteCapStopsListenerAfterExhaustion() throws Exception {
     // Never succeeds; with a finite cap of 3 the listener must stop and report not-running.
     var ds = new FlakyDataSource(Integer.MAX_VALUE);
