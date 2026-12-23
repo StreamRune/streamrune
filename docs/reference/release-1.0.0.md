@@ -1618,8 +1618,9 @@ suffix, naming the key to set, and Quarkus every name its mapping does not decla
     `events.append.permit.wait`, `events.append.retries{reason}`, `events.append.batch.size`,
     `events.append.batch.deferred`, `events.append.batch.redecided`, `events.append.batch.split`,
     `events.append.outcome.unknown`,
-    `snapshots.created`, `snapshots.loaded`, `snapshots.discarded{reason}`
-  - command DLQ and inbox: `dlq.published`, `dlq.exhausted`, `dlq.pending`, `dlq.swept_rows`,
+    `snapshots.created`, `snapshots.loaded`, `snapshots.refused`, `snapshots.discarded{reason}`
+  - command DLQ and inbox: `dlq.published`, `dlq.exhausted`, `dlq.pending`, `dlq.awaiting_operator`,
+    `dlq.stale_replay_blocked`, `dlq.reader_behind`, `dlq.unknown_command_type`, `dlq.swept_rows`,
     `dlq.retry.consecutive_failures`, `inbox.replay_hits`, `inbox.swept_rows`
   - projections and subscriptions: `projections.processed`, `projections.failed`,
     `projections.dead_lettered`, `projections.dead_letter_backlog`, `projections.duration`,
@@ -1633,7 +1634,8 @@ suffix, naming the key to set, and Quarkus every name its mapping does not decla
     `saga.forward_commands_fenced`, `saga.delivery_retried`,
     `saga.compensating`, `saga.timed_out`, `saga.timeout_claims_deferred`, `saga.faulted_backlog`, `saga.faulted_rows`, `saga.replayed{outcome}`,
     `saga.forced_stale_resume`, `saga.resume_faulted{outcome}`, `saga.compensate_faulted`,
-    `saga.dead_letters_swept`
+    `saga.dead_letters_swept`, `saga.steps.in_flight`, `saga.page.pending`,
+    `saga.page.effective_parallelism`, `saga.page.failed`
   - outbox: `outbox.pending`, `outbox.in_flight`, `outbox.in_flight_horizon_violation`,
     `outbox.delivery_failed`, `outbox.blocked_aggregates`, `outbox.blockage_age_seconds`,
     `outbox.skipped`, `outbox.skipped_swept`, `outbox.replayed`, `outbox.swept_rows`,

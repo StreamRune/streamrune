@@ -31,13 +31,13 @@ import org.streamrune.core.types.Version;
  * StreamId cart = StreamId.of(AggregateType.of("cart"), AggregateId.of("cart-1"));
  * ProjectionFixture.given(projection, projection::state)
  *     .when()
- *     .receive(event(cart, "ItemAdded", new ItemAdded("SKU-1")))
+ *     .receive(event(cart, EventType.of("ItemAdded"), new ItemAdded("SKU-1")))
  *     .state(state -> assertEquals(1, state.size()));
  *
  * ProjectionFixture.given(projection, projection::state)
- *     .givenEvents(List.of(event(cart, "ItemAdded", new ItemAdded("SKU-1"))))
+ *     .givenEvents(List.of(event(cart, EventType.of("ItemAdded"), new ItemAdded("SKU-1"))))
  *     .when()
- *     .receive(event(cart, "ItemAdded", new ItemAdded("SKU-2")))
+ *     .receive(event(cart, EventType.of("ItemAdded"), new ItemAdded("SKU-2")))
  *     .expectEventCount(2);
  * }</pre>
  *

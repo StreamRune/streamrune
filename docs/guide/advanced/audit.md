@@ -20,7 +20,7 @@ In `after(ctx)`: writes `AuditEntry` with `AuditOutcome.SUCCESS` and `eventCount
 
 In `onError(ctx, error)`: writes `AuditEntry` with `AuditOutcome.FAILURE`, `errorMessage = LogSanitizer.sanitizeFreeText(error.getMessage())`, and `eventCount = 0`. The veto text is sanitized the same way (see the notes below).
 
-`AuditEntry` fields: `commandId` (`CommandId`), `commandType` (the command's registered name, see below), `aggregateType` (`AggregateType`, nullable — `null` for query-origin and subject entries), `aggregateId` (`AggregateId`), `userId` (`UserId`, nullable), `occurredAt` (`Instant`), `outcome` (`AuditOutcome`), `errorMessage` (nullable), `eventCount` (int), `correlationId` (`CorrelationId`, nullable — ties the row to the originating request flow).
+`AuditEntry` fields: `commandId` (`CommandId`, nullable — `null` for query-origin entries), `commandType` (the command's registered name, see below), `aggregateType` (`AggregateType`, nullable — `null` for query-origin entries and for the GDPR services' subject entries), `aggregateId` (`AggregateId`, nullable — `null` for query-origin entries; on a GDPR subject entry it holds the SHA-256 hash of the subject id, never the raw id), `userId` (`UserId`, nullable), `occurredAt` (`Instant`), `outcome` (`AuditOutcome`), `errorMessage` (nullable), `eventCount` (int), `correlationId` (`CorrelationId`, nullable — ties the row to the originating request flow).
 
 `commandType` is the name the command is stored under everywhere, as in the command inbox and the dead-letter queue: its simple class name unless the application names the command otherwise (see [Event, command and saga names](type-names.md)). The rows of the GDPR services carry `GDPR_<action>`. The row of an `@Auditable` query carries the query's simple class name, under none of the command rules: a renamed query class splits its history, a query class may start with `GDPR_` (so `LIKE 'GDPR\_%'` does not tell the GDPR rows apart from such a query's; `command_id IS NULL` marks a query's row), and `CommandAuditQuery#findByCommandType` returns a command and a query of one name together.
 
@@ -32,7 +32,9 @@ In `onError(ctx, error)`: writes `AuditEntry` with `AuditOutcome.FAILURE`, `erro
 
 **What `causationId` states, and who sets it.** `EventMetadata.causationId` names the direct predecessor of an event: the event the command behind it reacted to. The command bus alone writes it, in exactly two situations — under a saga's dispatch, where it is the event that triggered the forward command (for a compensation command, the event that opened the compensation episode, or none when a timeout or an operator opened it), and inside `StreamRuneContext.continuing(event)`, where it is the event your listener reacts to. Every other event is a causation root with a `null` `causationId`: the events of a command a request, a background job or a dead-letter replay dispatched. No request header and no baggage entry sets it, so a chain you read back through `EventAuditQuery.findByCausationId` or `traceFullCausationChain` is the framework's own statement: start event, the saga's reply events, the events of the listeners that continued them.
 
-**Auto-registration:** in all three frameworks, if a `DataSource` bean is present, a `PostgresAuditStore` is auto-registered. If an `AuditStore` bean is present, `AuditCommandInterceptor` is auto-registered.
+**Auto-registration:** in all three frameworks, if a `DataSource` bean is present, the backend's `AuditStore` (`PostgresAuditStore`, or `SqliteAuditStore` on SQLite) is auto-registered, together with the backend's `CommandAuditQuery` and `ComplianceReportQuery` for reading `audit_log`. If an `AuditStore` bean is present, `AuditCommandInterceptor` is auto-registered and the framework's primary `QueryBus` is wrapped in `AuditingQueryBus`, which writes a row for every dispatch of a query annotated with `@Auditable` (`org.streamrune.core.audit.Auditable`); other queries pass through unaudited. Each of these beans backs off when the application declares its own bean of the same type.
+
+The event audit trail (`event_audit_log`, read through `EventAuditQuery`) is separate and off by default: with `streamrune.event-audit-enabled=true` and a `DataSource`, the backend's `EventAuditStore` and `EventAuditQuery` are registered, and the event store writes one row per appended event in the transaction of the append.
 
 ## Quick example
 
@@ -130,14 +132,18 @@ stored, so a history across a name change is read under both names.
 
 ## Configuration
 
-No configuration properties — audit behavior is always-on when an `AuditStore` bean is present.
+The command and query audit (`audit_log`) has no configuration property: it is on whenever an `AuditStore` bean is present.
+
+| Property | Default | Effect |
+|---|---|---|
+| `streamrune.event-audit-enabled` | `false` | Creates the event audit store and its query (with a `DataSource`), so every appended event gets an `event_audit_log` row. |
 
 | Framework | DataSource present? | AuditStore created | AuditCommandInterceptor registered |
 |---|---|---|---|
-| Spring | Yes | `PostgresAuditStore` (auto) | Yes |
+| Spring | Yes | the backend's (auto) | Yes |
 | Spring | No | None | No |
-| Quarkus | Yes | `PostgresAuditStore` (auto) | Yes |
-| Micronaut | Yes | `PostgresAuditStore` (auto) | Yes |
+| Quarkus | Yes | the backend's (auto) | Yes |
+| Micronaut | Yes | the backend's (auto) | Yes |
 
 To disable while keeping `DataSource`:
 
