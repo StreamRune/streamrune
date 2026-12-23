@@ -103,6 +103,12 @@ import org.streamrune.runtime.gdpr.ForgetSubjectService;
 @ApplicationScoped
 public class StreamRuneProducers {
 
+  /** The append signals {@link #appendSignal} produced, started by {@link #startAppendSignals}. */
+  private final List<org.streamrune.postgres.PostgresAppendSignal> appendSignals =
+      new ArrayList<>();
+
+  private boolean appendSignalsStarted;
+
   private static final org.slf4j.Logger LOG =
       org.slf4j.LoggerFactory.getLogger(StreamRuneProducers.class);
 
@@ -226,7 +232,9 @@ public class StreamRuneProducers {
    * LIBRARY_BEFORE + 100}). It does not keep every database access behind the validators: an
    * observer at {@code LIBRARY_BEFORE} that resolves a store (the request-identity validator builds
    * the command buses, the projection index declarer writes through the repositories) opens the
-   * stores itself, and CDI leaves the order within {@code LIBRARY_BEFORE} unspecified.
+   * stores itself, and CDI leaves the order within {@code LIBRARY_BEFORE} unspecified. At the same
+   * point the append signals {@link #appendSignal} produced so far open their {@code LISTEN} pool
+   * and start their listener, so a start a validator refuses leaves no {@code LISTEN} session.
    *
    * @param event the startup event
    * @param stores the stores, resolvable when a {@code DataSource} is
@@ -240,6 +248,7 @@ public class StreamRuneProducers {
     if (stores.isResolvable()) {
       stores.get().backendName();
     }
+    startAppendSignals();
   }
 
   /**
@@ -1891,7 +1900,7 @@ public class StreamRuneProducers {
                     properties.outbox().retryBackoffMultiplier()))
             .metrics(resolveMetricsOrDefault(metrics))
             .tracing(tracing)
-            // A backend that signals its appends (SQLite) wakes an idle relay.
+            // The append signal (SQLite's file signal, PostgreSQL's NOTIFY) wakes an idle relay.
             .appendSignal(AppendSignalInstances.resolve(appendSignal))
             .build();
     // Register for relay liveness health so /q/health/ready degrades if the thread dies.
@@ -1971,25 +1980,113 @@ public class StreamRuneProducers {
   }
 
   /**
-   * Produces the signal the backend's event stores give after each committed append ({@link
-   * BackendStores#appendSignal}), which wakes the polling subscriptions of the projections, the
-   * sagas and the SSE feed. On SQLite it is the signal of the database file; on PostgreSQL, and
-   * without a resolvable {@link BackendStores}, {@link
-   * org.streamrune.core.subscription.AppendSignal#NOOP}. Inject it into a {@code
-   * PollingEventSubscription} the application builds itself. An application bean replaces it: one
-   * that is {@code NOOP} leaves the subscriptions to their polling interval.
+   * Produces the signal that wakes the polling subscriptions of the projections, the sagas, the
+   * outbox relay and the SSE feed after a committed append. On PostgreSQL it is a {@link
+   * org.streamrune.postgres.PostgresAppendSignal}: one {@code LISTEN} connection whose {@code
+   * NOTIFY} wake-ups reach every one of them, held from a pool of one connection opened from the
+   * datasource's settings (for the datasource quarkus-agroal injects, from its connection
+   * configuration), registered with the relay health as {@code event-notify-listen}, started with
+   * the runners ({@link #openBackendStoresAtStartup}) and closed with the container ({@link
+   * #closeAppendSignal}); with {@code streamrune.subscription.listen-notify.enabled=false} it is
+   * {@link org.streamrune.core.subscription.AppendSignal#NOOP} and they read on their polling
+   * interval alone. On SQLite it is the backend's ({@link BackendStores#appendSignal}), the signal
+   * of the database file; without a resolvable {@link BackendStores}, {@code NOOP}. Inject it into
+   * a {@code PollingEventSubscription} the application builds itself. An application bean replaces
+   * it: one that is {@code NOOP} leaves the subscriptions to their polling interval.
    *
    * @param stores the backend's stores, resolvable when a {@link DataSource} is
+   * @param dataSource the application's data source
+   * @param properties where {@code streamrune.subscription.listen-notify.enabled} is read
+   * @param metricsInstance the metrics the listener counts its reconnects in
+   * @param relayHealthInstance the relay health the listener is reported in
    * @return the signal
    */
   @Produces
   @Singleton
   @DefaultBean
   public org.streamrune.core.subscription.AppendSignal appendSignal(
-      Instance<BackendStores> stores) {
-    return stores.isUnsatisfied()
-        ? org.streamrune.core.subscription.AppendSignal.NOOP
-        : stores.get().appendSignal();
+      Instance<BackendStores> stores,
+      Instance<DataSource> dataSource,
+      StreamRuneQuarkusProperties properties,
+      Instance<org.streamrune.core.StreamRuneMetrics> metricsInstance,
+      Instance<org.streamrune.runtime.BackgroundRelayHealthContributor> relayHealthInstance) {
+    if (stores.isUnsatisfied()) {
+      return org.streamrune.core.subscription.AppendSignal.NOOP;
+    }
+    if (!org.streamrune.integration.ListenNotifySetting.appliesTo(stores.get().backendName())) {
+      return stores.get().appendSignal();
+    }
+    if (!org.streamrune.integration.ListenNotifySetting.enabled(
+        properties.subscription().listenNotify().enabled())) {
+      if (relayHealthInstance.isResolvable()) {
+        relayHealthInstance
+            .get()
+            .registerPushListener(org.streamrune.runtime.PushListenerAware.DISABLED);
+      }
+      return org.streamrune.core.subscription.AppendSignal.NOOP;
+    }
+    var signal = appendSignalBuilder(dataSource.get());
+    signal.minWakeInterval(properties.subscription().listenNotify().minInterval());
+    signal.metrics(resolveMetricsOrDefault(metricsInstance));
+    var built = signal.build();
+    startWithTheRunners(built);
+    if (relayHealthInstance.isResolvable()) {
+      relayHealthInstance.get().registerPushListener(built);
+    }
+    return built;
+  }
+
+  /**
+   * Starts {@code signal} at startup ({@link #openBackendStoresAtStartup}), or at once when the
+   * application has started already. Package-private for direct testing.
+   */
+  synchronized void startWithTheRunners(org.streamrune.postgres.PostgresAppendSignal signal) {
+    appendSignals.add(signal);
+    if (appendSignalsStarted) {
+      signal.start();
+    }
+  }
+
+  /**
+   * Starts the append signals {@link #appendSignal} produced so far, from {@link
+   * #openBackendStoresAtStartup}: each opens its {@code LISTEN} pool and starts its listener after
+   * every fail-closed validator and before the runners, so a start a validator refuses leaves no
+   * listener and no {@code LISTEN} session behind. A signal produced later starts when it is
+   * produced.
+   */
+  private synchronized void startAppendSignals() {
+    if (appendSignalsStarted) {
+      return;
+    }
+    appendSignalsStarted = true;
+    appendSignals.forEach(org.streamrune.postgres.PostgresAppendSignal::start);
+  }
+
+  /**
+   * The builder of the append signal over {@code dataSource}: an Agroal datasource keeps its URL
+   * and credentials in its configuration, so its LISTEN pool is opened from that configuration
+   * ({@link AgroalForgetListenPool#openEventsListen}) when the signal starts; any other datasource
+   * goes through the signal's own reading of its settings. Package-private for direct testing.
+   */
+  static org.streamrune.postgres.PostgresAppendSignal.Builder appendSignalBuilder(
+      DataSource dataSource) {
+    var builder = org.streamrune.postgres.PostgresAppendSignal.builder();
+    return AgroalTypes.isAgroal(dataSource.getClass())
+        ? builder.listenDataSource(() -> AgroalAccess.openEventsListenPool(dataSource))
+        : builder.dataSource(dataSource);
+  }
+
+  /**
+   * Closes the {@link #appendSignal} this class produced when the container shuts down: a {@link
+   * org.streamrune.postgres.PostgresAppendSignal} stops its listener and closes its LISTEN pool.
+   * CDI destroys a producer-method product only through a matching {@code @Disposes} method.
+   *
+   * @param signal the signal
+   */
+  public void closeAppendSignal(@Disposes org.streamrune.core.subscription.AppendSignal signal) {
+    if (signal instanceof org.streamrune.postgres.PostgresAppendSignal listening) {
+      listening.close();
+    }
   }
 
   /**

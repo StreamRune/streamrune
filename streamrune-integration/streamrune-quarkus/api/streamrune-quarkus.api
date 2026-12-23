@@ -174,7 +174,7 @@ public class org.streamrune.quarkus.StreamRuneProducers
   public org.streamrune.core.projection.ReadModelStore postgresReadModelStore(javax.sql.DataSource, org.streamrune.core.backend.BackendStores)
   public org.streamrune.core.saga.SagaDeadLetterStore sagaDeadLetterStore(org.streamrune.core.backend.BackendStores, org.streamrune.quarkus.StreamRuneQuarkusProperties)
   public org.streamrune.core.saga.SagaStore sagaStore(org.streamrune.core.backend.BackendStores, org.streamrune.quarkus.StreamRuneQuarkusProperties)
-  public org.streamrune.core.subscription.AppendSignal appendSignal(jakarta.enterprise.inject.Instance<org.streamrune.core.backend.BackendStores>)
+  public org.streamrune.core.subscription.AppendSignal appendSignal(jakarta.enterprise.inject.Instance<org.streamrune.core.backend.BackendStores>, jakarta.enterprise.inject.Instance<javax.sql.DataSource>, org.streamrune.quarkus.StreamRuneQuarkusProperties, jakarta.enterprise.inject.Instance<org.streamrune.core.StreamRuneMetrics>, jakarta.enterprise.inject.Instance<org.streamrune.runtime.BackgroundRelayHealthContributor>)
   public org.streamrune.core.subscription.SubscriptionLeadership subscriptionLeadership(jakarta.enterprise.inject.Instance<org.streamrune.core.backend.BackendStores>, org.streamrune.quarkus.StreamRuneQuarkusProperties)
   public org.streamrune.core.tracing.StreamRuneTracing streamRuneTracing(jakarta.enterprise.inject.Instance<io.opentelemetry.api.OpenTelemetry>, org.streamrune.quarkus.StreamRuneQuarkusProperties, jakarta.enterprise.inject.Instance<org.eclipse.microprofile.config.Config>, jakarta.enterprise.inject.Instance<org.streamrune.core.StreamRuneMetrics>)
   public org.streamrune.integration.AuthenticatedUserResolver quarkusAuthenticatedUserResolver(jakarta.enterprise.inject.Instance<io.quarkus.security.identity.SecurityIdentity>)
@@ -202,6 +202,7 @@ public class org.streamrune.quarkus.StreamRuneProducers
   public org.streamrune.runtime.VirtualThreadCommandBus virtualThreadCommandBus(org.streamrune.core.EventStore, jakarta.enterprise.inject.Instance<org.streamrune.core.EventTypeRegistry>, org.streamrune.core.AggregateLocker, org.streamrune.quarkus.StreamRuneQuarkusProperties, jakarta.enterprise.inject.Instance<org.streamrune.core.SnapshotPolicy>, jakarta.enterprise.inject.spi.BeanManager, jakarta.enterprise.inject.Instance<org.streamrune.core.CommandInterceptor>, java.util.List<org.streamrune.runtime.DeciderRegistration<?, ?, ?>>, jakarta.enterprise.inject.Instance<org.streamrune.core.crypto.CryptoEngine>, jakarta.enterprise.inject.Instance<org.streamrune.core.CommandInbox>, jakarta.enterprise.inject.Instance<org.streamrune.core.DeadLetterQueue>, jakarta.enterprise.inject.Instance<org.streamrune.core.StreamRuneMetrics>, org.streamrune.core.tracing.StreamRuneTracing, jakarta.enterprise.inject.Instance<org.streamrune.core.CommandNames>, jakarta.enterprise.inject.Instance<org.streamrune.core.CommandTypeRegistry>)
   public org.streamrune.runtime.gdpr.ExportSubjectDataService exportSubjectDataService(java.util.List<org.streamrune.core.gdpr.SubjectDataCollector>, jakarta.enterprise.inject.Instance<org.streamrune.core.audit.AuditStore>)
   public org.streamrune.runtime.gdpr.ForgetSubjectService forgetSubjectService(jakarta.enterprise.inject.Instance<org.streamrune.core.crypto.CryptoEngine>, jakarta.enterprise.inject.Instance<org.streamrune.core.audit.AuditStore>, java.util.List<org.streamrune.core.gdpr.SubjectDataPurger>, jakarta.enterprise.inject.Instance<org.streamrune.core.StreamRuneMetrics>, jakarta.enterprise.inject.Instance<org.streamrune.runtime.CachingQueryBus>, org.streamrune.quarkus.StreamRuneQuarkusProperties)
+  public void closeAppendSignal(org.streamrune.core.subscription.AppendSignal)
   public void closeBackendStores(org.streamrune.core.backend.BackendStores)
   public void closeSsePublisher(org.streamrune.runtime.SseEventPublisher)
   public void openBackendStoresAtStartup(io.quarkus.runtime.StartupEvent, jakarta.enterprise.inject.Instance<org.streamrune.core.backend.BackendStores>)
@@ -355,10 +356,15 @@ public static interface org.streamrune.quarkus.StreamRuneQuarkusProperties$SseCo
 
 public static interface org.streamrune.quarkus.StreamRuneQuarkusProperties$SubscriptionConfig
   public abstract org.streamrune.quarkus.StreamRuneQuarkusProperties$SubscriptionConfig$HealthConfig health()
+  public abstract org.streamrune.quarkus.StreamRuneQuarkusProperties$SubscriptionConfig$ListenNotifyConfig listenNotify()
   public abstract org.streamrune.quarkus.StreamRuneQuarkusProperties$SubscriptionConfig$SingleActiveConsumerConfig singleActiveConsumer()
 
 public static interface org.streamrune.quarkus.StreamRuneQuarkusProperties$SubscriptionConfig$HealthConfig
   public abstract long lagThreshold()
+
+public static interface org.streamrune.quarkus.StreamRuneQuarkusProperties$SubscriptionConfig$ListenNotifyConfig
+  public abstract java.lang.String enabled()
+  public abstract java.time.Duration minInterval()
 
 public static interface org.streamrune.quarkus.StreamRuneQuarkusProperties$SubscriptionConfig$SingleActiveConsumerConfig
   public abstract java.time.Duration leaseTtl()

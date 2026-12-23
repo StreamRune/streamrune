@@ -227,6 +227,7 @@ class SseUnwritableEventTest {
                       .isEqualTo(unwritable.equals("NotIntrospected")));
       assertThat(logs.atLeast(Level.WARN))
           .as("the exception that ends a stream has no stack trace to log")
+          .filteredOn(event -> event.getLoggerName().contains(".Sse"))
           .filteredOn(event -> event.getThrowableProxy() != null)
           .allSatisfy(
               event ->
@@ -254,7 +255,9 @@ class SseUnwritableEventTest {
     try (var logs = new CapturedLogs()) {
       subscribed.getFirst().send(envelope(1, new OrderEvent.NotIntrospected(SECRET)));
 
-      assertThat(logs.atLeast(Level.WARN)).isEmpty();
+      assertThat(logs.atLeast(Level.WARN))
+          .filteredOn(event -> event.getLoggerName().contains(".Sse"))
+          .isEmpty();
     }
   }
 
@@ -284,7 +287,9 @@ class SseUnwritableEventTest {
       client.dispose();
 
       assertThat(encoding.join(Duration.ofSeconds(10))).isTrue();
-      assertThat(logs.atLeast(Level.WARN)).isEmpty();
+      assertThat(logs.atLeast(Level.WARN))
+          .filteredOn(event -> event.getLoggerName().contains(".Sse"))
+          .isEmpty();
     }
   }
 

@@ -7,6 +7,12 @@ public final class org.streamrune.integration.DeadLetterUnkeyedReplaySetting
   public static final java.lang.String PROPERTY = "streamrune.dead-letter.unkeyed-replay"
   public static org.streamrune.core.DeadLetterRetryPolicy$UnkeyedReplay parse(java.lang.String)
 
+public final class org.streamrune.integration.ListenNotifySetting
+  public static boolean appliesTo(java.lang.String)
+  public static boolean enabled(java.lang.String)
+  public static final java.lang.String MIN_INTERVAL_PROPERTY = "streamrune.subscription.listen-notify.min-interval"
+  public static final java.lang.String PROPERTY = "streamrune.subscription.listen-notify.enabled"
+
 public final class org.streamrune.integration.MicrometerStreamRuneMetrics implements org.streamrune.core.StreamRuneMetrics
   public static final java.lang.String DEFAULT_PREFIX = "streamrune"
   public static final java.lang.String UNKNOWN_TAG_VALUE = "unknown"

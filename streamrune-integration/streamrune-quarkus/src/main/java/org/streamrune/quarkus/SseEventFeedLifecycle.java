@@ -72,8 +72,8 @@ public class SseEventFeedLifecycle {
    *     application has one
    * @param applicationFeedInstance the feed the application declares, if any; this lifecycle then
    *     starts none
-   * @param appendSignalInstance the signal that wakes the feed on a backend that signals its
-   *     appends (SQLite)
+   * @param appendSignalInstance the signal that wakes the feed after an append (SQLite's file
+   *     signal, PostgreSQL's NOTIFY)
    */
   @Inject
   public SseEventFeedLifecycle(

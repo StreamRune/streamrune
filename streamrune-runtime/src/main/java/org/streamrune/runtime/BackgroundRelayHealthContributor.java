@@ -14,9 +14,10 @@ import org.streamrune.runtime.health.RelayComponentNames;
  * Aggregates the liveness/degradation of the background relay threads — the outbox relay ({@link
  * OutboxPoller}), the command dead-letter retry runner ({@link DeadLetterRetryRunner}), the saga
  * drivers, the four retention sweepers ({@link RetentionSweeper}), the feed of the Server-Sent
- * Events endpoint ({@link SseEventFeed}), the listening side of the crypto-shredding forget channel
- * ({@link CryptoForgetSignal}) and the plaintext cache that channel evicts ({@link
- * CachedCryptoEngine}) — into a single health signal.
+ * Events endpoint ({@link SseEventFeed}), the {@code LISTEN} connection that wakes the poll loops
+ * ({@link PushListenerAware}), the listening side of the crypto-shredding forget channel ({@link
+ * CryptoForgetSignal}) and the plaintext cache that channel evicts ({@link CachedCryptoEngine}) —
+ * into a single health signal.
  *
  * <p>Each relay keeps its own thread alive, logs a failed cycle at ERROR and exposes {@code
  * consecutiveFailures()}/{@code isRunning()}; this contributor is what reads them. The framework
@@ -39,7 +40,9 @@ import org.streamrune.runtime.health.RelayComponentNames;
  *       past the anchor grace in a process where no subscription ever anchored that lease; or, for
  *       the crypto forget channel, subscribed while this replica does not hear peers' forgets; or,
  *       for the watch over the stored saga types ({@code saga-types}), while sagas that are not
- *       over wait under a saga type nothing drives.
+ *       over wait under a saga type nothing drives; or, for the push listener ({@code
+ *       event-notify-listen}), while it is without its {@code LISTEN} connection past its reconnect
+ *       grace or has stopped.
  *   <li><b>UP</b> — running with no consecutive failures, or not started (nothing to be unhealthy
  *       about).
  * </ul>
@@ -131,6 +134,9 @@ public class BackgroundRelayHealthContributor {
 
   /** The forget channels registered so far, in order; guarded by itself. */
   private final List<CryptoForgetSignal> cryptoForgetSignals = new ArrayList<>();
+
+  /** The push listeners registered so far; guarded by itself. */
+  private final List<PushListenerAware> pushListeners = new ArrayList<>();
 
   /** The engines whose plaintext cache is registered so far, in order; guarded by itself. */
   private final List<CachedCryptoEngine> cachedCryptoEngines = new ArrayList<>();
@@ -554,6 +560,73 @@ public class BackgroundRelayHealthContributor {
               return Status.UP;
             }
             return signal.isListeningTerminated() ? Status.DOWN : Status.DEGRADED;
+          }
+        });
+  }
+
+  /** The detail of the {@code event-notify-listen} component that names the listener's state. */
+  public static final String PUSH_LISTENER_STATE = "state";
+
+  /**
+   * Registers the listener that wakes the poll loops of the process ({@link PushListenerAware}) to
+   * be reported on as {@code event-notify-listen}. A {@code null} is ignored, and so is a listener
+   * registered before: the same instance is reported once. The detail {@code state} names its
+   * {@link PushListenerAware.PushListenerState} in lower case ({@code listening}, {@code
+   * connecting}, {@code reconnecting}, {@code stopped}, {@code disabled}).
+   *
+   * <p>The component reads {@code UP} while the listener listens, connects within its reconnect
+   * grace, or is {@code disabled} (push switched off: nothing is expected to listen). It reads
+   * {@code DEGRADED} while it is {@code reconnecting} past that grace, or {@code stopped}: the poll
+   * loops then deliver on their interval alone, so the component never reads {@code DOWN}. {@code
+   * started} is {@code false} for {@code disabled} only; {@code alive} reads whether it listens or
+   * connects; {@code consecutiveFailures} is always {@code 0}.
+   */
+  public void registerPushListener(PushListenerAware listener) {
+    if (listener == null) {
+      return;
+    }
+    synchronized (pushListeners) {
+      for (PushListenerAware registered : pushListeners) {
+        if (registered == listener) {
+          return;
+        }
+      }
+      pushListeners.add(listener);
+    }
+    register(
+        new RelayStatusSource() {
+          @Override
+          public String name() {
+            return RelayComponentNames.EVENT_NOTIFY_LISTEN;
+          }
+
+          @Override
+          public boolean started() {
+            return listener.pushListenerState() != PushListenerAware.PushListenerState.DISABLED;
+          }
+
+          @Override
+          public boolean alive() {
+            PushListenerAware.PushListenerState state = listener.pushListenerState();
+            return state == PushListenerAware.PushListenerState.LISTENING
+                || state == PushListenerAware.PushListenerState.CONNECTING;
+          }
+
+          @Override
+          public int consecutiveFailures() {
+            return 0;
+          }
+
+          @Override
+          public Map<String, String> details() {
+            return Map.of(
+                PUSH_LISTENER_STATE,
+                listener.pushListenerState().name().toLowerCase(java.util.Locale.ROOT));
+          }
+
+          @Override
+          public Status status(boolean started, boolean alive, int consecutiveFailures) {
+            return !started || alive ? Status.UP : Status.DEGRADED;
           }
         });
   }

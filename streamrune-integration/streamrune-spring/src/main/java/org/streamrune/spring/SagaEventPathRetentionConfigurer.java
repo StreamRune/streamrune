@@ -55,7 +55,8 @@ import org.streamrune.runtime.SagaTypeOwnership;
  *
  * <p><b>Append signal.</b> The same hook hands the {@link AppendSignal} bean to every runner
  * ({@link SagaAppendSignal}), so a saga's polling subscription that names no signal itself is woken
- * by an append on a backend that signals one (SQLite).
+ * by an append: on SQLite through the database file's signal, on PostgreSQL through the event
+ * store's {@code NOTIFY} unless {@code streamrune.subscription.listen-notify.enabled=false}.
  *
  * <p><b>Leadership.</b> With a real {@link SubscriptionLeadership} bean (not the always-leading
  * {@code NOOP}), the same hook logs one WARN per {@link SagaRunner} that carries no lease: its saga

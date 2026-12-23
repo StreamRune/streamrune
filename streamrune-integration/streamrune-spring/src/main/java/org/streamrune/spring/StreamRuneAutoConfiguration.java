@@ -937,11 +937,11 @@ public class StreamRuneAutoConfiguration {
     /**
      * The feed of the endpoint: a polling subscription that starts at the head of the global stream
      * and publishes every event stored from then on to the subscribers of the event's own stream,
-     * every {@code streamrune.sse.polling-interval}, or at once on a backend that signals its
-     * appends (SQLite). Live, best-effort and at-most-once — see {@link SseEventFeed}. Started and
-     * stopped by {@link #streamRuneSseEventFeedLifecycle}, and reported by the {@link
-     * org.streamrune.runtime.BackgroundRelayHealthContributor} as {@code sse-event-feed}: {@code
-     * DOWN} once its polling thread has died.
+     * every {@code streamrune.sse.polling-interval}, or at once when the append signal wakes it
+     * (SQLite's file signal, PostgreSQL's NOTIFY). Live, best-effort and at-most-once — see {@link
+     * SseEventFeed}. Started and stopped by {@link #streamRuneSseEventFeedLifecycle}, and reported
+     * by the {@link org.streamrune.runtime.BackgroundRelayHealthContributor} as {@code
+     * sse-event-feed}: {@code DOWN} once its polling thread has died.
      *
      * <p>An application that declares its own {@link SseEventFeed} bean replaces this one and
      * starts and stops its feed itself: the lifecycle below belongs to the auto-configured bean
@@ -1825,7 +1825,7 @@ public class StreamRuneAutoConfiguration {
             .metrics(
                 metricsProvider.getIfAvailable(() -> org.streamrune.core.StreamRuneMetrics.NOOP))
             .tracing(tracingOf(tracingProvider))
-            // A backend that signals its appends (SQLite) wakes an idle relay.
+            // The append signal (SQLite's file signal, PostgreSQL's NOTIFY) wakes an idle relay.
             .appendSignal(AppendSignalBeans.resolve(appendSignalProvider))
             .build();
     // Register for relay liveness health so /health degrades if the relay thread dies.
@@ -1917,22 +1917,70 @@ public class StreamRuneAutoConfiguration {
   }
 
   /**
-   * The signal the backend's event stores give after each committed append ({@link
-   * org.streamrune.core.backend.BackendStores#appendSignal}), which wakes the polling subscriptions
-   * of the projections, the sagas and the SSE feed. On SQLite it is the signal of the database
-   * file; on PostgreSQL {@link org.streamrune.core.subscription.AppendSignal#NOOP}. Inject it into
-   * a {@code PollingEventSubscription} the application builds itself. An application bean replaces
-   * it: one that is {@code NOOP} leaves the subscriptions to their polling interval.
+   * The signal that wakes the polling subscriptions of the projections, the sagas, the outbox relay
+   * and the SSE feed after a committed append. On PostgreSQL it is a {@link
+   * org.streamrune.postgres.PostgresAppendSignal}: one {@code LISTEN} connection, from a pool of
+   * one opened from the {@code DataSource}'s settings, whose {@code NOTIFY} wake-ups reach every
+   * one of them, registered with the relay health as {@code event-notify-listen}, started with the
+   * runners and closed with the context ({@link AppendSignalLifecycle}). The bean is lazy: an
+   * application with nothing that waits on it opens no {@code LISTEN} connection. With {@code
+   * streamrune.subscription.listen-notify.enabled=false} it is {@link
+   * org.streamrune.core.subscription.AppendSignal#NOOP} and they read on their polling interval
+   * alone. On SQLite it is the backend's ({@link
+   * org.streamrune.core.backend.BackendStores#appendSignal}), the signal of the database file.
+   * Inject it into a {@code PollingEventSubscription} the application builds itself. An application
+   * bean replaces it: one that is {@code NOOP} leaves the subscriptions to their polling interval.
    *
    * @param stores the backend's stores
+   * @param dataSource the application's data source
+   * @param environment where {@code streamrune.subscription.listen-notify.enabled} and {@code
+   *     .min-interval} are read
+   * @param metricsProvider the metrics the listener counts its reconnects in
+   * @param relayHealthProvider the relay health the listener is reported in
+   * @param lifecycle starts the signal with the runners and closes it with the context
    * @return the signal
    */
   @Bean
+  @org.springframework.context.annotation.Lazy
   @ConditionalOnBean(DataSource.class)
   @ConditionalOnMissingBean(org.streamrune.core.subscription.AppendSignal.class)
   public org.streamrune.core.subscription.AppendSignal streamRuneAppendSignal(
-      org.streamrune.core.backend.BackendStores stores) {
-    return stores.appendSignal();
+      org.streamrune.core.backend.BackendStores stores,
+      DataSource dataSource,
+      org.springframework.core.env.Environment environment,
+      ObjectProvider<org.streamrune.core.StreamRuneMetrics> metricsProvider,
+      ObjectProvider<org.streamrune.runtime.BackgroundRelayHealthContributor> relayHealthProvider,
+      AppendSignalLifecycle lifecycle) {
+    if (!org.streamrune.integration.ListenNotifySetting.appliesTo(stores.backendName())) {
+      return stores.appendSignal();
+    }
+    if (!org.streamrune.integration.ListenNotifySetting.enabled(
+        environment.getProperty(org.streamrune.integration.ListenNotifySetting.PROPERTY))) {
+      relayHealthProvider.ifAvailable(
+          health -> health.registerPushListener(org.streamrune.runtime.PushListenerAware.DISABLED));
+      return org.streamrune.core.subscription.AppendSignal.NOOP;
+    }
+    var builder =
+        org.streamrune.postgres.PostgresAppendSignal.builder()
+            .dataSource(dataSource)
+            .metrics(
+                metricsProvider.getIfAvailable(() -> org.streamrune.core.StreamRuneMetrics.NOOP));
+    ListenNotifyProperties.minInterval(environment).ifPresent(builder::minWakeInterval);
+    var signal = builder.build();
+    lifecycle.manage(signal);
+    relayHealthProvider.ifAvailable(health -> health.registerPushListener(signal));
+    return signal;
+  }
+
+  /**
+   * Starts the framework's {@link org.streamrune.postgres.PostgresAppendSignal} just before the
+   * runners and closes it after them; see {@link #streamRuneAppendSignal}.
+   *
+   * @return the lifecycle
+   */
+  @Bean
+  public AppendSignalLifecycle streamRuneAppendSignalLifecycle() {
+    return new AppendSignalLifecycle();
   }
 
   /**

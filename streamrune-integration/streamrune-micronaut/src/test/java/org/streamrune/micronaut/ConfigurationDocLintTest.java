@@ -64,7 +64,9 @@ class ConfigurationDocLintTest {
           new ReadElsewhere("streamrune.projections.<name>.enabled", "true", "lookup"),
           new ReadElsewhere("streamrune.projections.<name>.error-strategy", null, "lookup"),
           new ReadElsewhere("streamrune.saga.subscriptions.<name>.parallelism", null, "lookup"),
-          new ReadElsewhere(GraalJitGuard.ALLOW_PROPERTY, "false", "lookup"));
+          new ReadElsewhere(GraalJitGuard.ALLOW_PROPERTY, "false", "lookup"),
+          new ReadElsewhere(
+              org.streamrune.integration.ListenNotifySetting.PROPERTY, "true", "lookup"));
 
   /**
    * An explicit {@code @Property} name, else the group of a nested {@code @ConfigurationProperties}

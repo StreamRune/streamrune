@@ -3,6 +3,7 @@ package org.streamrune.integration.tck;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -117,7 +118,9 @@ import org.streamrune.runtime.CommandConstraints;
 import org.streamrune.runtime.DeadLetterRetryRunner;
 import org.streamrune.runtime.GraalJitGuard;
 import org.streamrune.runtime.MultiProjectionRunner;
+import org.streamrune.runtime.PacedWakeSignal;
 import org.streamrune.runtime.PollingEventSubscription;
+import org.streamrune.runtime.PushListenerAware;
 import org.streamrune.runtime.SagaRunner;
 import org.streamrune.runtime.SseEventFeed;
 import org.streamrune.runtime.SseEventPublisher;
@@ -212,6 +215,19 @@ public abstract class IntegrationWiringContract {
    */
   protected boolean supportsMultiInstance() {
     return true;
+  }
+
+  /**
+   * Whether the applications started on {@link #database()} run on a PostgreSQL server: one whose
+   * event store sends {@code NOTIFY}, whose sessions {@code pg_stat_activity} lists, and on which a
+   * test may terminate a session. The push-delivery tests read the server; where this answers
+   * {@code false} on a backend that serves several instances, they leave their rule out.
+   *
+   * @return {@link #supportsMultiInstance()}, unless a subclass runs on a database that only stands
+   *     in for PostgreSQL
+   */
+  protected boolean runsOnPostgresServer() {
+    return supportsMultiInstance();
   }
 
   /**
@@ -616,7 +632,8 @@ public abstract class IntegrationWiringContract {
   /**
    * A value the integration cannot read as the type of its property refuses the start, and the
    * refusal names the property and the value: no integration binds the property's default in its
-   * place. Durations, numbers and a duration bound outside the properties types alike.
+   * place. Durations, numbers, a duration bound outside the properties types and the switch of push
+   * delivery, whose reader is built only when something waits on it, alike.
    */
   @Test
   public void anUnreadableValueRefusesStartNamingThePropertyAndTheValue() {
@@ -625,6 +642,8 @@ public abstract class IntegrationWiringContract {
             Map.entry("streamrune.outbox.flush-interval", "soon"),
             Map.entry("streamrune.inbox.retention-max-age", "a week"),
             Map.entry("streamrune.saga.compensation-retry-interval", "often"),
+            Map.entry("streamrune.subscription.listen-notify.min-interval", "shortly"),
+            Map.entry("streamrune.subscription.listen-notify.enabled", "maybe"),
             Map.entry("streamrune.stripe-count", "many"))) {
       try (Application application =
           start(null, Map.of(unreadable.getKey(), unreadable.getValue()), Set.of())) {
@@ -674,6 +693,8 @@ public abstract class IntegrationWiringContract {
             Map.entry("streamrune.outbox.flush-interval", "5000"),
             Map.entry("streamrune.inbox.retention-max-age", "0"),
             Map.entry("streamrune.polling-jitter", "0"),
+            Map.entry("streamrune.subscription.listen-notify.min-interval", "0"),
+            Map.entry("streamrune.subscription.listen-notify.min-interval", "250"),
             Map.entry("streamrune.saga.compensation-retry-interval", "60"))) {
       try (Application application =
           start(null, Map.of(bare.getKey(), bare.getValue()), Set.of())) {
@@ -1689,20 +1710,26 @@ public abstract class IntegrationWiringContract {
           "streamrune.sse.polling-interval", "1h");
 
   /**
-   * The application's {@code AppendSignal} bean is the backend's ({@code
-   * BackendStores.appendSignal()}). On SQLite a committed append wakes the projection runner, a
-   * saga subscription built on a {@code SagaRunner} bean, and the SSE feed: all three poll once an
-   * hour here, and each receives every event of a series, of which its first poll can have read the
-   * first one only.
-   *
-   * <p>On a backend that serves several instances the signal is {@code NOOP}, since another process
-   * may append: the subscriptions read on their interval, and the rest of the rule is left out.
+   * The application's {@code AppendSignal} bean wakes the projection runner, a saga subscription
+   * built on a {@code SagaRunner} bean, and the SSE feed after a committed append: all three poll
+   * once an hour here, and each receives every event of a series, of which its first poll can have
+   * read the first one only. On SQLite the bean is the backend's ({@code
+   * BackendStores.appendSignal()}), the signal of the database file. On PostgreSQL it is the push
+   * listener ({@code PostgresAppendSignal}, a {@link PushListenerAware}), which hears the event
+   * store's {@code NOTIFY} on one {@code LISTEN} connection for the whole application, however many
+   * subscriptions wait on it, and which the health check reports as {@code event-notify-listen}.
+   * The projection's catch-up after each command is measured and printed, and must take well under
+   * a second; it is asserted below two.
    */
   @Test
-  public void anAppendWakesTheSubscriptionsOfASingleInstanceBackend() throws InterruptedException {
+  public void anAppendWakesTheSubscriptions() throws Exception {
+    if (supportsMultiInstance() && !runsOnPostgresServer()) {
+      return;
+    }
+    DataSource database = database();
     try (Application application =
         start(
-            database(),
+            database,
             WOKEN_ONLY,
             Set.of(
                 ContractEventTypes.class,
@@ -1713,17 +1740,23 @@ public abstract class IntegrationWiringContract {
       assertStarted(application);
       AppendSignal signal = application.bean(AppendSignal.class);
       BackendStores stores = application.bean(BackendStores.class);
-      assertSame(stores.appendSignal(), signal, "the append signal is the backend's");
-      if (supportsMultiInstance()) {
-        assertSame(AppendSignal.NOOP, signal, "another process may append: nothing signals here");
-        return;
-      }
       assertNotSame(AppendSignal.NOOP, signal, "the backend signals its appends");
+      if (runsOnPostgresServer()) {
+        PushListenerAware listener =
+            assertInstanceOf(
+                PushListenerAware.class, signal, "on PostgreSQL the signal is the push listener");
+        await(
+            () -> listener.pushListenerState() == PushListenerAware.PushListenerState.LISTENING,
+            "the push listener must listen");
+      } else {
+        assertSame(stores.appendSignal(), signal, "the append signal is the backend's");
+      }
 
       EventStore events = application.bean(EventStore.class);
       OffsetStore projected = stores.defaultReadModelStore().checkpoints();
       InMemoryOffsetStore handled = new InMemoryOffsetStore();
       List<Long> sent = new CopyOnWriteArrayList<>();
+      List<Long> catchUpMillis = new ArrayList<>();
       application
           .bean(SseEventPublisher.class)
           .subscribe(
@@ -1738,14 +1771,19 @@ public abstract class IntegrationWiringContract {
               .sagaRunner(sagaRunner)
               .build()) {
         saga.start();
-        for (int append = 1; append <= 3; append++) {
+        for (int append = 1; append <= 5; append++) {
           application.bean(VirtualThreadCommandBus.class).execute(new ContractCommand("wake-1"));
+          long executed = System.nanoTime();
           long offset = events.lastGlobalOffset().value();
-          await(
-              () ->
-                  projected.getLastOffset(ProjectionName.of(DefaultAliasProjection.NAME)).value()
-                      >= offset,
-              "append " + append + " must wake the projection runner");
+          catchUpMillis.add(
+              millisUntil(
+                  () ->
+                      projected
+                              .getLastOffset(ProjectionName.of(DefaultAliasProjection.NAME))
+                              .value()
+                          >= offset,
+                  executed,
+                  "append " + append + " must wake the projection runner"));
           await(
               () ->
                   handled.getLastOffset(ProjectionName.of("contract-woken-saga")).value() >= offset,
@@ -1753,19 +1791,272 @@ public abstract class IntegrationWiringContract {
           await(() -> sent.contains(offset), "append " + append + " must wake the SSE feed");
         }
       }
+      System.out.println(
+          "[push-latency] "
+              + getClass().getSimpleName()
+              + " backend="
+              + stores.backendName()
+              + " projection catch-up after execute(), ms: "
+              + catchUpMillis);
+      for (long millis : catchUpMillis) {
+        assertTrue(
+            millis < 2_000,
+            () ->
+                "a projection woken by the append catches up well under a second: "
+                    + catchUpMillis);
+      }
+      if (runsOnPostgresServer()) {
+        assertEquals(
+            1,
+            listenSessions(database),
+            "the projection runner, the saga subscription and the SSE feed share one LISTEN"
+                + " connection");
+        Map<String, Object> health =
+            awaitHealth(
+                application,
+                details -> "listening".equals(details.get("relay.event-notify-listen.state")));
+        assertEquals(
+            "UP",
+            String.valueOf(details(health).get("relay.event-notify-listen.status")),
+            () -> "the health check must carry the push listener, UP: " + health);
+      }
+    }
+    if (runsOnPostgresServer()) {
+      await(
+          () -> listenSessions(database) == 0,
+          "the application's close must end its LISTEN session");
     }
   }
 
   /**
-   * On SQLite a committed append wakes the idle outbox relay: the integration hands its {@code
-   * AppendSignal} bean to the relay it builds. The flush interval is an hour here, and the relay
-   * delivers the entry of every command of a series, of which its first poll can have claimed the
-   * first one only. On a backend that serves several instances the signal is {@code NOOP} and the
-   * relay polls on its interval, so the rule is left out.
+   * On PostgreSQL, {@code streamrune.subscription.listen-notify.enabled=false} turns the push
+   * listener off: the {@code AppendSignal} bean is {@code NOOP}, no {@code LISTEN} session is
+   * opened, the health check reports the component {@code event-notify-listen} with the state
+   * {@code disabled}, and the projection still catches up, on its polling interval. On SQLite the
+   * property changes nothing, so the rule is left out.
    */
   @Test
-  public void anAppendWakesTheOutboxRelayOfASingleInstanceBackend() throws InterruptedException {
-    if (supportsMultiInstance()) {
+  public void withListenNotifyOffTheSubscriptionsPoll() throws Exception {
+    if (!runsOnPostgresServer()) {
+      return;
+    }
+    DataSource database = database();
+    try (Application application =
+        start(
+            database,
+            Map.of(
+                "streamrune.subscription.listen-notify.enabled", "false",
+                "streamrune.polling-interval", "200ms",
+                "streamrune.polling-jitter", "0ms"),
+            Set.of(
+                ContractEventTypes.class,
+                DefaultAliasProjection.class,
+                ContractCommandRegistration.class,
+                IdentifiedCallers.class))) {
+      assertStarted(application);
+      assertSame(
+          AppendSignal.NOOP,
+          application.bean(AppendSignal.class),
+          "with push off the subscriptions poll");
+      OffsetStore projected =
+          application.bean(BackendStores.class).defaultReadModelStore().checkpoints();
+      EventStore events = application.bean(EventStore.class);
+      application.bean(VirtualThreadCommandBus.class).execute(new ContractCommand("polled-1"));
+      long offset = events.lastGlobalOffset().value();
+      await(
+          () ->
+              projected.getLastOffset(ProjectionName.of(DefaultAliasProjection.NAME)).value()
+                  >= offset,
+          "the projection runner must catch up by polling");
+      assertEquals(0, listenSessions(database), "with push off nothing listens");
+      Map<String, Object> health =
+          awaitHealth(
+              application, details -> details.containsKey("relay.event-notify-listen.state"));
+      assertEquals(
+          "disabled",
+          String.valueOf(details(health).get("relay.event-notify-listen.state")),
+          () -> "the health check must report the push listener disabled: " + health);
+      assertEquals("UP", String.valueOf(details(health).get("relay.event-notify-listen.status")));
+    }
+  }
+
+  /**
+   * On PostgreSQL, {@code streamrune.subscription.listen-notify.min-interval} reaches the {@code
+   * AppendSignal} bean, which asks every loop it wakes for it ({@link PacedWakeSignal}): 250 ms
+   * when unset. On SQLite the property changes nothing, so the rule is left out.
+   */
+  @Test
+  public void theMinimumWakeIntervalReachesTheAppendSignal() {
+    if (!runsOnPostgresServer()) {
+      return;
+    }
+    DataSource database = database();
+    for (Map.Entry<Map<String, String>, Duration> configured :
+        List.of(
+            Map.entry(Map.<String, String>of(), Duration.ofMillis(250)),
+            Map.entry(
+                Map.of("streamrune.subscription.listen-notify.min-interval", "1s"),
+                Duration.ofSeconds(1)))) {
+      try (Application application =
+          start(database, configured.getKey(), Set.of(ContractEventTypes.class))) {
+        assertStarted(application);
+        PacedWakeSignal signal =
+            assertInstanceOf(PacedWakeSignal.class, application.bean(AppendSignal.class));
+        assertEquals(configured.getValue(), signal.minWakeInterval());
+      }
+    }
+  }
+
+  /**
+   * On PostgreSQL, an application with nothing that waits on the {@code AppendSignal} bean — no
+   * continuous projection, no saga, no outbox relay, no Server-Sent Events feed — opens no {@code
+   * LISTEN} session, and its health check carries no {@code event-notify-listen} component. On
+   * SQLite there is no session to open, so the rule is left out.
+   */
+  @Test
+  public void withoutAWaitingSubscriptionNothingListens() throws Exception {
+    if (!runsOnPostgresServer()) {
+      return;
+    }
+    DataSource database = database();
+    try (Application application =
+        start(
+            database,
+            Map.of("streamrune.sse.enabled", "false"),
+            Set.of(ContractEventTypes.class))) {
+      assertStarted(application);
+      Thread.sleep(500);
+      assertEquals(0, listenSessions(database), "nothing waits, so nothing listens");
+      Map<String, Object> health = awaitHealth(application, details -> true);
+      assertFalse(
+          details(health).containsKey("relay.event-notify-listen.state"),
+          () -> "the health check must not carry a push listener: " + health);
+    }
+  }
+
+  /**
+   * On PostgreSQL, a {@code LISTEN} session the server terminates ({@code pg_terminate_backend}) is
+   * replaced: the listener reconnects after its backoff, the waiting subscriptions are woken once
+   * when its new {@code LISTEN} takes effect, and the next append wakes the projection again, well
+   * under the polling interval of an hour. On SQLite there is no connection to lose, so the rule is
+   * left out.
+   */
+  @Test
+  public void aTerminatedListenSessionIsReplaced() throws Exception {
+    if (!runsOnPostgresServer()) {
+      return;
+    }
+    DataSource database = database();
+    try (Application application =
+        start(
+            database,
+            WOKEN_ONLY,
+            Set.of(
+                ContractEventTypes.class,
+                DefaultAliasProjection.class,
+                ContractCommandRegistration.class,
+                IdentifiedCallers.class))) {
+      assertStarted(application);
+      PushListenerAware listener =
+          assertInstanceOf(PushListenerAware.class, application.bean(AppendSignal.class));
+      await(
+          () -> listener.pushListenerState() == PushListenerAware.PushListenerState.LISTENING,
+          "the push listener must listen");
+      OffsetStore projected =
+          application.bean(BackendStores.class).defaultReadModelStore().checkpoints();
+      EventStore events = application.bean(EventStore.class);
+      VirtualThreadCommandBus bus = application.bean(VirtualThreadCommandBus.class);
+
+      bus.execute(new ContractCommand("before-loss"));
+      long beforeLoss = events.lastGlobalOffset().value();
+      await(
+          () ->
+              projected.getLastOffset(ProjectionName.of(DefaultAliasProjection.NAME)).value()
+                  >= beforeLoss,
+          "the append before the loss must wake the projection runner");
+
+      assertEquals(1, terminateListenSessions(database), "one LISTEN session to terminate");
+      await(
+          () -> listener.pushListenerState() != PushListenerAware.PushListenerState.LISTENING,
+          "the listener must notice the terminated session");
+      await(
+          () ->
+              listener.pushListenerState() == PushListenerAware.PushListenerState.LISTENING
+                  && listenSessions(database) == 1,
+          "the listener must listen again on a new session");
+
+      bus.execute(new ContractCommand("after-loss"));
+      long executed = System.nanoTime();
+      long afterLoss = events.lastGlobalOffset().value();
+      long millis =
+          millisUntil(
+              () ->
+                  projected.getLastOffset(ProjectionName.of(DefaultAliasProjection.NAME)).value()
+                      >= afterLoss,
+              executed,
+              "the append after the reconnect must wake the projection runner");
+      System.out.println(
+          "[push-latency] "
+              + getClass().getSimpleName()
+              + " after reconnect, projection catch-up ms: "
+              + millis);
+      assertTrue(millis < 2_000, () -> "woken after the reconnect, not polled: " + millis + " ms");
+    }
+  }
+
+  /**
+   * Milliseconds from {@code since} until {@code condition} holds, read every millisecond; fails
+   * after {@link #patience()}.
+   */
+  private long millisUntil(java.util.function.BooleanSupplier condition, long since, String what)
+      throws InterruptedException {
+    long deadline = System.nanoTime() + patience().toNanos();
+    while (!condition.getAsBoolean()) {
+      if (System.nanoTime() > deadline) {
+        fail(what + " (waited " + patience() + ")");
+      }
+      Thread.sleep(1);
+    }
+    return (System.nanoTime() - since) / 1_000_000;
+  }
+
+  /** The LISTEN sessions of the push listener on {@code database}'s database. */
+  private static int listenSessions(DataSource database) {
+    return countOrTerminateListenSessions(database, "count(*)");
+  }
+
+  /** Terminates the LISTEN sessions of the push listener on {@code database}'s database. */
+  private static int terminateListenSessions(DataSource database) {
+    return countOrTerminateListenSessions(database, "count(pg_terminate_backend(pid))");
+  }
+
+  private static int countOrTerminateListenSessions(DataSource database, String what) {
+    try (var connection = database.getConnection();
+        var statement = connection.createStatement();
+        var rows =
+            statement.executeQuery(
+                "SELECT "
+                    + what
+                    + " FROM pg_stat_activity WHERE datname = current_database()"
+                    + " AND application_name LIKE '%streamrune-events-listen'"
+                    + " AND pid <> pg_backend_pid()")) {
+      rows.next();
+      return rows.getInt(1);
+    } catch (java.sql.SQLException e) {
+      throw new IllegalStateException("cannot read pg_stat_activity", e);
+    }
+  }
+
+  /**
+   * A committed append wakes the idle outbox relay: the integration hands its {@code AppendSignal}
+   * bean to the relay it builds — on SQLite the database file's signal, on PostgreSQL the push
+   * listener, woken by the {@code NOTIFY} of the append whose transaction wrote the entry. The
+   * flush interval is an hour here, and the relay delivers the entry of every command of a series,
+   * of which its first poll can have claimed the first one only.
+   */
+  @Test
+  public void anAppendWakesTheOutboxRelay() throws InterruptedException {
+    if (supportsMultiInstance() && !runsOnPostgresServer()) {
       return;
     }
     try (Application application =

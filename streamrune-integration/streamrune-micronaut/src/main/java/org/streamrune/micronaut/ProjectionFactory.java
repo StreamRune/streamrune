@@ -204,9 +204,9 @@ public class ProjectionFactory {
   // NOT parity: @Secondary only demotes in ambiguous single-injection-point selection and never
   // removes the definition, and the named-bean ownership contract below governs only who STARTS a
   // given instance — it says nothing about two DIFFERENT instances covering the same projections.
-  // The user's documented path for a custom subscription (wiring a HybridEventSubscription for
-  // LISTEN/NOTIFY — see the comment below, since the default path only builds a
-  // PollingEventSubscription) is to define their own runner over the same @ProjectionConfig beans.
+  // The user's documented path for a custom subscription (a HybridEventSubscription, say, which
+  // listens on a LISTEN connection of its own) is to define their own runner over the same
+  // @ProjectionConfig beans.
   // The framework then still assembled its runner from ALL of them and the lifecycle started it by
   // name, so both processed projection "orders" concurrently IN ONE PROCESS. The single
   // SubscriptionLeadership bean cannot fence them apart (one LeaseBasedLeadership = one holder id,
@@ -243,10 +243,10 @@ public class ProjectionFactory {
     }
 
     // streamrune.polling-interval / polling-jitter drive the catch-up polling cadence of each
-    // projection's event subscription. listenNotifyEnabled=true only takes effect if a
-    // HybridEventSubscription is wired via a subscription factory; the default
-    // MultiProjectionRunner path builds a PollingEventSubscription, which has no LISTEN/NOTIFY
-    // push, so the flag is dormant there. Same wiring as the Spring and Quarkus integrations.
+    // projection's event subscription, the safety net. The push is the AppendSignal bean below: on
+    // PostgreSQL a PostgresAppendSignal, whose one LISTEN connection wakes every projection's
+    // PollingEventSubscription on NOTIFY; the listenNotifyEnabled flag of the config is not read by
+    // a PollingEventSubscription. Same wiring as the Spring and Quarkus integrations.
     var subscriptionConfig =
         new SubscriptionConfig(true, properties.pollingInterval(), properties.pollingJitter());
 
@@ -254,7 +254,8 @@ public class ProjectionFactory {
         MultiProjectionRunner.builder()
             .eventStore(eventStore)
             .subscriptionConfig(subscriptionConfig)
-            // A backend that signals its appends (SQLite) wakes each projection's subscription.
+            // The append signal (SQLite's file signal, PostgreSQL's NOTIFY) wakes each
+            // subscription.
             .appendSignal(appendSignal != null ? appendSignal : AppendSignal.NOOP)
             // Each projection's batches start projection/{name}/process.
             .tracing(tracing);

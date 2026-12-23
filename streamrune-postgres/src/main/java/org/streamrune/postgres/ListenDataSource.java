@@ -14,6 +14,8 @@ import javax.sql.DataSource;
  *       subscription closes it on {@code close()};
  *   <li>{@link PgNotificationListener.Builder#dataSource(DataSource)}: the listener closes it on
  *       {@code close()}, started or not, and does not wrap it in another pool;
+ *   <li>{@link PostgresAppendSignal.Builder#listenDataSource(DataSource)}: the signal closes it on
+ *       {@code close()}, started or not;
  *   <li>{@link HybridEventSubscription.Builder#dataSource(DataSource)}: its listener closes it, as
  *       above; with LISTEN/NOTIFY disabled ({@code SubscriptionConfig.pollingOnly}) no listener is
  *       built, and the subscription closes it on {@code close()}, started or not.

@@ -687,8 +687,30 @@ class MicronautReadModelStoreWiringTest {
   @Test
   void duplicateStoreNamesFailStartup() throws Exception {
     applicationDataSource = freshDatabase();
-    assertThatThrownBy(() -> ApplicationContext.run(storesProperties(DUPLICATE)).close())
-        .hasStackTraceContaining("Two read-model stores are named 'search'");
+    ApplicationContext ctx =
+        ApplicationContext.builder().properties(storesProperties(DUPLICATE)).build();
+    try {
+      assertThatThrownBy(ctx::start)
+          .hasStackTraceContaining("Two read-model stores are named 'search'");
+      // The append signal of a refused start was built and never started: no listener, no
+      // LISTEN session, with nothing closed yet.
+      var signals =
+          ctx.getActiveBeanRegistrations(AppendSignalLifecycle.class).stream()
+              .flatMap(registration -> registration.bean().signals().stream())
+              .toList();
+      Thread.sleep(500);
+      assertThat(signals)
+          .isNotEmpty()
+          .allSatisfy(
+              signal ->
+                  assertThat(signal.pushListenerState())
+                      .isEqualTo(
+                          org.streamrune.runtime.PushListenerAware.PushListenerState.STOPPED));
+      assertThat(listenSessions()).as("LISTEN sessions on the application's database").isZero();
+    } finally {
+      // A context whose start threw is not stopped: close what it started.
+      MicronautIntegrationWiringContractTest.stopStartedListeners(ctx);
+    }
     assertThat(tableExists("readmodel_checkpoint"))
         .as("the default store is not created for an invalid store set")
         .isFalse();
@@ -837,6 +859,21 @@ class MicronautReadModelStoreWiringTest {
                 "SELECT count(*) FROM pg_indexes WHERE tablename = ? AND indexname NOT LIKE"
                     + " '%_pkey'")) {
       ps.setString(1, table);
+      try (var rs = ps.executeQuery()) {
+        rs.next();
+        return rs.getInt(1);
+      }
+    }
+  }
+
+  /** The {@code LISTEN} sessions of the append signal on the application's database. */
+  private static int listenSessions() throws Exception {
+    try (var conn = applicationDataSource.getConnection();
+        var ps =
+            conn.prepareStatement(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+                    + " AND application_name LIKE ?")) {
+      ps.setString(1, "%" + org.streamrune.postgres.PostgresAppendSignal.LISTEN_APPLICATION_NAME);
       try (var rs = ps.executeQuery()) {
         rs.next();
         return rs.getInt(1);

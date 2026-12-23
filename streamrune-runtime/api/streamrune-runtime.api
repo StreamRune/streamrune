@@ -27,11 +27,13 @@ public class org.streamrune.runtime.BackgroundRelayHealthContributor
   public <init>()
   public java.util.List<org.streamrune.runtime.BackgroundRelayHealthContributor$ComponentHealth> components()
   public org.streamrune.runtime.BackgroundRelayHealthContributor$Status overallStatus()
+  public static final java.lang.String PUSH_LISTENER_STATE = "state"
   public static final java.lang.String STRANDED_SAGA_TYPES = "strandedSagaTypes"
   public void registerCryptoEngine(org.streamrune.core.crypto.CryptoEngine)
   public void registerCryptoForgetSignal(org.streamrune.crypto.CryptoForgetSignal)
   public void registerDlqRetryRunner(org.streamrune.runtime.DeadLetterRetryRunner)
   public void registerOutboxPoller(org.streamrune.runtime.OutboxPoller)
+  public void registerPushListener(org.streamrune.runtime.PushListenerAware)
   public void registerRetentionSweeper(org.streamrune.runtime.RetentionSweeper)
   public void registerSagaCompensationRetrySweeper(org.streamrune.runtime.SagaCompensationRetrySweeper<?>)
   public void registerSagaTimeoutRunner(org.streamrune.runtime.SagaTimeoutRunner<?>)
@@ -392,6 +394,9 @@ public final class org.streamrune.runtime.OutboxRetentionSweeper implements org.
   public void close()
   public void start()
 
+public interface org.streamrune.runtime.PacedWakeSignal extends org.streamrune.core.subscription.AppendSignal
+  public abstract java.time.Duration minWakeInterval()
+
 public final class org.streamrune.runtime.PollingEventSubscription implements org.streamrune.core.subscription.SubscriptionLifecycle, org.streamrune.runtime.ReadPoisonAware, org.streamrune.runtime.LeaseRoleAware, org.streamrune.runtime.ReadFailureAware
   public boolean isRunning()
   public int consecutiveFailures()
@@ -483,6 +488,20 @@ public static enum org.streamrune.runtime.PushHealthAware$PushPathStatus
   public static final org.streamrune.runtime.PushHealthAware$PushPathStatus NOT_CONFIGURED
   public static org.streamrune.runtime.PushHealthAware$PushPathStatus valueOf(java.lang.String)
   public static org.streamrune.runtime.PushHealthAware$PushPathStatus[] values()
+
+public interface org.streamrune.runtime.PushListenerAware
+  public abstract org.streamrune.runtime.PushListenerAware$PushListenerState pushListenerState()
+  public static final org.streamrune.runtime.PushListenerAware DISABLED
+
+public static enum org.streamrune.runtime.PushListenerAware$PushListenerState
+  constants LISTENING, CONNECTING, RECONNECTING, STOPPED, DISABLED
+  public static final org.streamrune.runtime.PushListenerAware$PushListenerState CONNECTING
+  public static final org.streamrune.runtime.PushListenerAware$PushListenerState DISABLED
+  public static final org.streamrune.runtime.PushListenerAware$PushListenerState LISTENING
+  public static final org.streamrune.runtime.PushListenerAware$PushListenerState RECONNECTING
+  public static final org.streamrune.runtime.PushListenerAware$PushListenerState STOPPED
+  public static org.streamrune.runtime.PushListenerAware$PushListenerState valueOf(java.lang.String)
+  public static org.streamrune.runtime.PushListenerAware$PushListenerState[] values()
 
 public interface org.streamrune.runtime.ReadFailureAware
   public abstract int consecutiveReadFailures()
@@ -1065,6 +1084,7 @@ public final class org.streamrune.runtime.health.RelayComponentNames
   public static final java.lang.String CRYPTO_PLAINTEXT_CACHE = "crypto-plaintext-cache"
   public static final java.lang.String DEAD_LETTER_RETENTION_SWEEPER = "dead-letter-retention-sweeper"
   public static final java.lang.String DEAD_LETTER_RETRY = "dead-letter-retry"
+  public static final java.lang.String EVENT_NOTIFY_LISTEN = "event-notify-listen"
   public static final java.lang.String INBOX_RETENTION_SWEEPER = "inbox-retention-sweeper"
   public static final java.lang.String OUTBOX_RELAY = "outbox-relay"
   public static final java.lang.String OUTBOX_RETENTION_SWEEPER = "outbox-retention-sweeper"

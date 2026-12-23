@@ -153,6 +153,41 @@ class PgNotificationListenerResilienceTest {
   }
 
   @Test
+  void anOutageLogsItsStackTraceOnce() throws Exception {
+    var ds = new FlakyDataSource(4);
+    var logger =
+        (ch.qos.logback.classic.Logger)
+            org.slf4j.LoggerFactory.getLogger(PgNotificationListener.class);
+    var lines =
+        new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+    lines.start();
+    logger.addAppender(lines);
+    try (var listener =
+        PgNotificationListener.builder()
+            .dataSource(ds)
+            .onNotification(() -> {})
+            .backoff(5, 20)
+            .build()) {
+      listener.start();
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+      while (ds.notificationsFired.get() == 0 && System.nanoTime() < deadline) {
+        Thread.sleep(10);
+      }
+    } finally {
+      logger.detachAppender(lines);
+    }
+    var lost =
+        java.util.List.copyOf(lines.list).stream()
+            .filter(
+                line ->
+                    line.getFormattedMessage().contains("simulated")
+                        || line.getThrowableProxy() != null)
+            .toList();
+    assertEquals(4, lost.size(), "one line per failed attempt");
+    assertEquals(1, lost.stream().filter(line -> line.getThrowableProxy() != null).count());
+  }
+
+  @Test
   void finiteCapStopsListenerAfterExhaustion() throws Exception {
     // Never succeeds; with a finite cap of 3 the listener must stop and report not-running.
     var ds = new FlakyDataSource(Integer.MAX_VALUE);
@@ -176,6 +211,40 @@ class PgNotificationListenerResilienceTest {
         listener.isRunning(), "finite cap exhausted → listener stops, push path observable");
     assertTrue(metrics.reconnects.get() >= 3, "each attempt emitted the reconnect metric");
     listener.close();
+  }
+
+  /**
+   * A data source that answers no connection, and a connection that unwraps to no PostgreSQL
+   * connection, each fail the attempt as a lost connection does: counted, backed off, and stopped
+   * by a finite cap. The cap is reached: a connection that cannot deliver notifications never
+   * counts as listening.
+   */
+  @Test
+  void aMissingConnectionOrPostgresConnectionFailsTheAttempt() throws Exception {
+    DataSource noConnection = mock(DataSource.class);
+    DataSource noPostgresConnection = mock(DataSource.class);
+    when(noPostgresConnection.getConnection()).thenAnswer(inv -> mock(Connection.class));
+    for (DataSource ds : new DataSource[] {noConnection, noPostgresConnection}) {
+      var metrics = new CountingMetrics();
+      var listener =
+          PgNotificationListener.builder()
+              .dataSource(ds)
+              .onNotification(() -> {})
+              .metrics(metrics)
+              .maxReconnectAttempts(3)
+              .backoff(5, 20)
+              .build();
+      listener.start();
+      try (listener) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (listener.isRunning() && System.nanoTime() < deadline) {
+          Thread.sleep(20);
+        }
+        assertFalse(listener.isRunning(), "the finite cap closes the listener");
+        assertFalse(listener.isListening(), "nothing was ever listening");
+        assertEquals(3, metrics.reconnects.get(), "each failed attempt is counted");
+      }
+    }
   }
 
   @Test

@@ -66,6 +66,7 @@ import org.streamrune.integration.CommandDeadLetterRetentionValidator;
 import org.streamrune.integration.CommandNamesWiring;
 import org.streamrune.integration.ConfigurationSpelling;
 import org.streamrune.integration.EventTypeRegistryWiringMessages;
+import org.streamrune.integration.ListenNotifySetting;
 import org.streamrune.integration.MisspelledPropertyNames;
 import org.streamrune.integration.OutboxWiringMessages;
 import org.streamrune.integration.ProjectionDiscoveryMessages;
@@ -212,7 +213,8 @@ final class ReferenceApplication implements Application {
           "streamrune.polling-jitter",
           "streamrune.retry-initial-delay",
           "streamrune.outbox.retry-initial-delay",
-          "streamrune.sse.polling-interval");
+          "streamrune.sse.polling-interval",
+          ListenNotifySetting.MIN_INTERVAL_PROPERTY);
 
   /** The whole numbers among the keys the contract sets. */
   private static final Set<String> INTEGER_KEYS =
@@ -449,6 +451,8 @@ final class ReferenceApplication implements Application {
             try {
               if (DURATION_KEYS.contains(key)) {
                 duration(value);
+              } else if (key.equals(ListenNotifySetting.PROPERTY)) {
+                ListenNotifySetting.enabled(value);
               } else if (INTEGER_KEYS.contains(key)) {
                 Integer.parseInt(value);
               }
@@ -627,6 +631,7 @@ final class ReferenceApplication implements Application {
   private static boolean isSwitch(String key) {
     return key.endsWith("enabled")
         && !key.equals("streamrune.subscription.single-active-consumer.enabled")
+        && !key.equals(ListenNotifySetting.PROPERTY)
         && !key.startsWith("streamrune.projections.");
   }
 

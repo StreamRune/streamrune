@@ -76,6 +76,15 @@ public class StreamRuneConfigValidator implements ApplicationEventListener<Start
     } catch (IllegalArgumentException e) {
       throw new IllegalStateException(e.getMessage(), e);
     }
+    // streamrune.subscription.listen-notify.enabled, parsed here as on Spring and Quarkus: the
+    // append signal that reads it is built only when something injects it.
+    try {
+      org.streamrune.integration.ListenNotifySetting.enabled(
+          ctx.getProperty(org.streamrune.integration.ListenNotifySetting.PROPERTY, String.class)
+              .orElse(null));
+    } catch (IllegalArgumentException e) {
+      throw new IllegalStateException(e.getMessage(), e);
+    }
     if (properties.outboxEnabled()) {
       if (!ctx.containsBean(org.streamrune.core.outbox.OutboxStore.class)) {
         throw new IllegalStateException(org.streamrune.integration.OutboxWiringMessages.noStore());

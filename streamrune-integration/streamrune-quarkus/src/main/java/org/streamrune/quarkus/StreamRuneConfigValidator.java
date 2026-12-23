@@ -187,6 +187,12 @@ public class StreamRuneConfigValidator {
             org.streamrune.integration.SingleActiveConsumerSetting.enabled(
                 properties.subscription().singleActiveConsumer().enabled().orElse(null),
                 org.streamrune.integration.BackendSelection.parse(properties.backend())));
+    // streamrune.subscription.listen-notify.enabled, parsed here for the same reason: the append
+    // signal that reads it is built only when something injects it, and never without a DataSource.
+    failStartupIfInvalid(
+        () ->
+            org.streamrune.integration.ListenNotifySetting.enabled(
+                properties.subscription().listenNotify().enabled()));
     // streamrune.gdpr.snapshot-purge, parsed here for the same reason: the forget service that
     // reads it is a dependent bean built only when injected.
     failStartupIfInvalid(

@@ -14,6 +14,45 @@ migration; a migration that no release has shipped yet can still change between 
 database created by an earlier snapshot can fail Flyway's checksum validation: recreate it (with
 Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
+## [Unreleased]
+
+### Added
+
+- **Push delivery on PostgreSQL in the integrations.** The Spring Boot, Quarkus and Micronaut
+  integrations wake the projection runners, the saga subscriptions, the outbox relay and the
+  Server-Sent Events feed on the event store's `NOTIFY`, instead of leaving them to their next poll
+  (`streamrune.polling-interval`, `5s`), which stays the safety net: a loop that has been idle for
+  250 ms reads within milliseconds of an append, any other once 250 ms have passed since its last
+  read (measured at the default: median 10–18 ms with appends 2 s apart, 10–126 ms at 50 to 200
+  appends/s, 99th percentile up to 266 ms). Their `AppendSignal` bean on PostgreSQL is the new
+  `PostgresAppendSignal`, which holds one `LISTEN` connection per application instance, from a pool
+  of one opened from the `DataSource`'s settings (session `streamrune-events-listen`), however many
+  subscriptions it wakes. A wake-up ends a poll loop's idle wait and nothing else, so a standby for
+  a single-active-consumer lease reads nothing it does not lead. The listener reconnects with
+  backoff and, once its `LISTEN` takes effect again, wakes every loop once. The relay health
+  component `event-notify-listen` reports it
+  (`BackgroundRelayHealthContributor.registerPushListener`, `PushListenerAware`).
+  `streamrune.subscription.listen-notify.enabled=false` (default `true`) turns it off, behind
+  PgBouncer in transaction or statement mode for example; SQLite is unchanged. See
+  [Push delivery](docs/guide/production.md#push-delivery-listennotify).
+- **`streamrune.subscription.listen-notify.min-interval`** (default `250ms`): the shortest time a
+  woken loop leaves between the end of a read and the next read a `NOTIFY` brings forward. Every
+  notification wakes every waiting loop of an instance, so this bounds the reads push delivery costs
+  and sets how late a busy loop reads; the guide lists the measured statements per second for
+  several values (`PostgresAppendSignal.Builder.minWakeInterval`, `PacedWakeSignal`).
+- **Upgrading on PostgreSQL.** Each application instance opens one more server connection, the
+  `LISTEN` connection (`streamrune-events-listen`), when its runners start: count it in
+  `max_connections`. Behind a transaction- or statement-pooling proxy set
+  `streamrune.subscription.listen-notify.enabled=false`.
+
+### Changed
+
+- The bean methods that produce the `AppendSignal` take more parameters:
+  `StreamRuneAutoConfiguration.streamRuneAppendSignal` (Spring, a lazy bean started by the new
+  `AppendSignalLifecycle` bean), `StreamRuneProducers.appendSignal` (Quarkus) and
+  `StreamRuneMicronautModule.appendSignal` (Micronaut, with the new `AppendSignalLifecycle`). These
+  are wiring, not API.
+
 ## [1.0.0] — 2026-12-15
 
 The first release of StreamRune, a CQRS / Event Sourcing framework for Java 25: PostgreSQL-native,

@@ -43,6 +43,10 @@ class LoggingFacadeRatchetTest {
           "a javax.sql.DataSource declares getParentLogger(), whose type is"
               + " java.util.logging.Logger; the LISTEN data source forwards it to its pool and logs"
               + " nothing",
+          "streamrune-postgres/src/main/java/org/streamrune/postgres/BorrowedDataSource.java",
+          "a javax.sql.DataSource declares getParentLogger(), whose type is"
+              + " java.util.logging.Logger; the application's data source as the LISTEN side"
+              + " uses it forwards it and logs through SLF4J",
           "streamrune-postgres/src/main/java/org/streamrune/postgres/ReadCommittedDataSource.java",
           "a javax.sql.DataSource declares getParentLogger(), whose type is"
               + " java.util.logging.Logger; the schema initialization's data source forwards it"

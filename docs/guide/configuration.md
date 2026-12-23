@@ -41,9 +41,10 @@ names the property and the value:
   `TRUE` as a YAML boolean before StreamRune sees it, so it arrives as `true` or `false` and is
   accepted; quoted (`'yes'`), it stays text and is refused. Spring and Micronaut refuse an empty switch
   too; Quarkus reads it as not set. The per-projection switches
-  (`streamrune.projections.<name>.enabled`, `streamrune.projections.auto-discovery.enabled`) and
-  `streamrune.subscription.single-active-consumer.enabled` are read by one parser on all three,
-  for the setting and the bean condition alike, which takes `true`/`false`, `on`/`off`, `yes`/`no`,
+  (`streamrune.projections.<name>.enabled`, `streamrune.projections.auto-discovery.enabled`),
+  `streamrune.subscription.single-active-consumer.enabled` and
+  `streamrune.subscription.listen-notify.enabled` are read by one parser on all three, for the
+  setting and the bean condition alike, which takes `true`/`false`, `on`/`off`, `yes`/`no`,
   `y`/`n`, `t`/`f` and `1`/`0` in any case.
 - **A name that reads like a property but is none.** Quarkus refuses every `streamrune.` name its
   configuration mapping does not declare. Under `streamrune.projections.` the names hold the names
@@ -142,7 +143,7 @@ The connection settings, the instance guard and everything else that differs are
 | `streamrune.event-store.statement-timeout` | `30s` | Bound on every statement of the event store, and on the waits of one append before it is sent; an append's transaction is bounded one second above it. `0s` sets none of its own. Ignored on `sqlite`, which has no statement timeout: a value set there logs one WARN at startup. |
 | `streamrune.event-store.max-concurrent-appends` | `4` | How many appends may be in flight at once on one event store of this instance; at least `1`, a lower value fails the start. Further appends wait without a connection, at most one `statement-timeout`. Size the connection pool for at least this value plus one (see [Write capacity](production.md#write-capacity-one-global-write-lane)). Ignored on `sqlite`, which runs one write at a time: a value set there logs one WARN at startup. |
 | `streamrune.event-store.append-mode` | `single-flight` | How appends reach the database: `single-flight`, or `group-commit`, which commits the appends that queued while the previous batch ran as one transaction. Case does not matter; any other value fails the start. PostgreSQL only: `group-commit` on `sqlite` fails the start. With `group-commit`, `max-concurrent-appends` does not apply and a value you set logs one WARN. When it pays off, what it costs (an unknown outcome covers a whole batch) and why it is not the default: [Group commit](production.md#group-commit-opt-in). |
-| `streamrune.polling-interval` | `5s` | Catch-up polling interval of the auto-configured projection subscriptions; at least `1ms`. On `sqlite` an append wakes them, and the interval is the safety net. |
+| `streamrune.polling-interval` | `5s` | Catch-up polling interval of the auto-configured projection subscriptions; at least `1ms`. On `sqlite`, and on `postgres` while `streamrune.subscription.listen-notify.enabled` is `true`, an append wakes them, and the interval is the safety net. |
 | `streamrune.polling-jitter` | `1s` | Random jitter added to that interval; `0s` disables it, a positive value below `1ms` fails the start. |
 | `streamrune.projections.auto-discovery.enabled` | `true` | Whether the integration builds and starts the runners of the `@ProjectionConfig` projections. |
 | `streamrune.projections.<name>.enabled` | `true` | Whether the projection of that name is discovered. |
@@ -151,6 +152,8 @@ The connection settings, the instance guard and everything else that differs are
 | `streamrune.subscription.health.lag-threshold` | `1000` | Lag, in events, at or above which a running subscription reads `DEGRADED`. |
 | `streamrune.subscription.single-active-consumer.enabled` | — | Whether a lease elects one replica per subscription (with a `DataSource`). Unset: on with `streamrune.backend=postgres`, off with `sqlite`, where `true` fails the start (SQLite is single-instance). |
 | `streamrune.subscription.single-active-consumer.lease-ttl` | `15s` | How long a lease outlives its last renewal: the bound on failover. |
+| `streamrune.subscription.listen-notify.enabled` | `true` | Whether, on `postgres`, the integration's `AppendSignal` bean is a `PostgresAppendSignal`: one `LISTEN` connection per application, from a pool of one connection opened from the `DataSource`'s settings, whose `NOTIFY` wake-ups make the projection runners, the saga subscriptions, the outbox relay and the SSE feed read after an append, within milliseconds when they have been idle for `streamrune.subscription.listen-notify.min-interval`, otherwise once it is over since their last read (measured at the default: median 10–18 ms with appends 2 s apart, 10–126 ms at 50 to 200 appends/s, 99th percentile up to 266 ms); their polling interval stays the safety net. `false` makes the bean `AppendSignal.NOOP`: they read on their interval alone. Set it `false` behind PgBouncer in transaction or statement mode, where `LISTEN` receives nothing (see [Push delivery](production.md#push-delivery-listennotify)). True/false, on/off, yes/no, y/n, t/f and 1/0, case-insensitive; any other value fails the start, on `sqlite` too, where the value is otherwise ignored: an append wakes them through the database file's own signal. `false` stops the listening side only: the event store sends its `NOTIFY` after each append either way. An application's own `AppendSignal` bean replaces the integration's whatever the value. |
+| `streamrune.subscription.listen-notify.min-interval` | `250ms` | On `postgres` with push on: the shortest time a woken loop (a projection runner, a saga subscription, the outbox relay, the SSE feed) leaves between the end of a read and the next read a `NOTIFY` brings forward. Every notification wakes every waiting loop of the application at once, and each runs its read statements, so this bounds the load of push delivery, at the price of up to this much latency; a notification within the interval is not lost, the loop reads at its end. A loop's polling interval caps it. `0s` or a negative value leaves 10 ms; a number without a unit is refused. See [Push delivery](production.md#push-delivery-listennotify) for its measured cost. |
 | `streamrune.event-audit-enabled` | `false` | Whether the event audit store and its query are created (with a `DataSource`). |
 | `streamrune.query-cache.enabled` | `false` | Whether the `CachingQueryBus` is created. |
 
@@ -193,7 +196,7 @@ bean fail the start.
 |---|---|---|
 | `streamrune.outbox.enabled` | `false` | Whether the outbox relay runs. |
 | `streamrune.outbox.batch-size` | `100` | Entries the relay claims per batch, at most one per stream. A poll claims the next batch at once while they come back full or deliver entries of streams, whose next entries the following claim finds. |
-| `streamrune.outbox.flush-interval` | `5s` | Interval between two polls of the relay: the wait after a poll that ended on an empty batch, a partial batch of entries without a stream or of entries written since the batch before it, a batch that delivered nothing, claimed again an entry the batch before it failed, or hit a transport or in-flight failure, or its drain budget of ten intervals. A poll that failed waits the relay's backoff instead. On `sqlite` an append ends the wait after a poll that delivered everything it claimed. |
+| `streamrune.outbox.flush-interval` | `5s` | Interval between two polls of the relay: the wait after a poll that ended on an empty batch, a partial batch of entries without a stream or of entries written since the batch before it, a batch that delivered nothing, claimed again an entry the batch before it failed, or hit a transport or in-flight failure, or its drain budget of ten intervals. A poll that failed waits the relay's backoff instead. On `sqlite`, and on `postgres` while `streamrune.subscription.listen-notify.enabled` is `true`, an append ends the wait after a poll that delivered everything it claimed. |
 | `streamrune.outbox.retry-max-attempts` | `10` | Delivery attempts a rejected entry may accrue before it is `FAILED`. |
 | `streamrune.outbox.retry-initial-delay` | `1s` | First retry delay; it grows by the multiplier, up to 60s. |
 | `streamrune.outbox.retry-backoff-multiplier` | `2.0` | Factor by which the retry delay grows with each attempt. |
@@ -207,7 +210,7 @@ bean fail the start.
 | `streamrune.sse.enabled` | `false` | Whether the Server-Sent Events endpoint and its feed exist. |
 | `streamrune.sse.timeout` | `5m` | How long a stream stays open; `0s` or negative sets no timeout. |
 | `streamrune.sse.keep-alive-interval` | `30s` | Interval of the keepalive comment frame; `0s` or negative writes none. |
-| `streamrune.sse.polling-interval` | `1s` | How often the feed reads the global stream; at least `1ms`. On `sqlite` an append wakes it, and the interval is the safety net. |
+| `streamrune.sse.polling-interval` | `1s` | How often the feed reads the global stream; at least `1ms`. On `sqlite`, and on `postgres` while `streamrune.subscription.listen-notify.enabled` is `true`, an append wakes it, and the interval is the safety net. |
 
 ## Metrics and startup
 

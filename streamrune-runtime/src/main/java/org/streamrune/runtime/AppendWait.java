@@ -24,7 +24,8 @@ final class AppendWait {
   /**
    * Waits for {@code interval}, or until {@code signal} differs from {@code seen} but at least
    * {@link #MIN_IDLE_MS} — no minimum for an {@link ImmediateWakeSignal}, whose source paces
-   * itself. With {@link AppendSignal#NOOP} it sleeps the interval.
+   * itself, and the signal's own for a {@link PacedWakeSignal}. With {@link AppendSignal#NOOP} it
+   * sleeps the interval.
    *
    * @param seen the signal's value before the last read that found everything delivered
    * @return whether an append ended the wait
@@ -43,11 +44,20 @@ final class AppendWait {
     return signal.awaitChange(seen, interval.minus(floor));
   }
 
-  /** The shortest idle wait {@code signal} leaves: none for an {@link ImmediateWakeSignal}. */
+  /**
+   * The shortest idle wait {@code signal} leaves: none for an {@link ImmediateWakeSignal}, the
+   * longer of {@link #MIN_IDLE_MS} and its own for a {@link PacedWakeSignal}; never more than
+   * {@code interval}.
+   */
   static Duration floorOf(AppendSignal signal, Duration interval) {
     if (signal instanceof ImmediateWakeSignal) {
       return Duration.ZERO;
     }
-    return interval.compareTo(MIN_IDLE) < 0 ? interval : MIN_IDLE;
+    Duration floor = MIN_IDLE;
+    if (signal instanceof PacedWakeSignal paced) {
+      Duration own = paced.minWakeInterval();
+      floor = own.compareTo(floor) > 0 ? own : floor;
+    }
+    return interval.compareTo(floor) < 0 ? interval : floor;
   }
 }

@@ -2,9 +2,13 @@ package org.streamrune.postgres;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Properties;
@@ -13,6 +17,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
+import javax.naming.InitialContext;
+import javax.naming.NamingException;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -944,13 +950,21 @@ public final class PostgresNotificationSubscription implements EventSubscription
    * connect and every reconnect, so a server that is unreachable at that moment is a retried
    * failure there, not a failed construction here.
    *
-   * <p>For a HikariCP {@code dataSource} the LISTEN pool inherits its JDBC URL — or, for a pool
-   * configured by data source class, its {@code dataSourceClassName} — its credentials and its
-   * driver properties ({@code dataSourceProperties}: TLS settings, application name, timeouts), so
-   * the LISTEN connection reaches the database the way every other connection does. It also sets
-   * the driver property {@code tcpKeepAlive=true}, unless the main pool sets {@code tcpKeepAlive}
-   * itself, so the operating system probes the peer of a connection that is idle most of the time.
-   * Fast detection of a peer that vanished does not depend on it: the listen loop probes the
+   * <p>For a HikariCP {@code dataSource} the LISTEN pool inherits its JDBC URL and driver class —
+   * or, for a pool configured by data source class, its {@code dataSourceClassName}; for one
+   * configured over a {@code DataSource} instance or a JNDI name, that instance or name — its
+   * credentials and its driver properties ({@code dataSourceProperties}: TLS settings, application
+   * name, timeouts), so the LISTEN connection reaches the database the way every other connection
+   * does. The pool reads them once, here. It also sets the driver property {@code
+   * tcpKeepAlive=true}, unless the main pool sets {@code tcpKeepAlive} itself, so the operating
+   * system probes the peer of a connection that is idle most of the time.
+   *
+   * <p>A {@code DataSource} instance the main pool is configured over, or finds under its JNDI
+   * name, is only read: no setting of it changes. A {@code PGSimpleDataSource} connects through a
+   * copy of its settings, with {@code tcpKeepAlive} on unless they set it; any other instance makes
+   * the connection itself, with the keepalive it was configured with. When it is a pool, the LISTEN
+   * connection is one of that pool's, held for as long as the subscription runs, with a {@code
+   * WARN}. Fast detection of a peer that vanished does not depend on it: the listen loop probes the
    * connection itself.
    *
    * <p>Any other {@code dataSource} must expose {@code getJdbcUrl()}, {@code getUrl()} or {@code
@@ -975,8 +989,22 @@ public final class PostgresNotificationSubscription implements EventSubscription
    * PgNotificationListener} closes it itself, and the tests of this package read its settings.
    */
   static HikariDataSource createListenPool(DataSource dataSource) {
+    return createListenPool(dataSource, null, "streamrune-listen");
+  }
+
+  /**
+   * The pool of {@link #createListenPool(DataSource)} under {@code poolName}, whose sessions carry
+   * {@code applicationName} when it is not {@code null} and the pool connects through the
+   * PostgreSQL driver: appended to the application name the application sets ({@link
+   * #listenApplicationName}), so that {@code pg_stat_activity} tells the LISTEN session from the
+   * application's.
+   */
+  static HikariDataSource createListenPool(
+      DataSource dataSource, String applicationName, String poolName) {
     String jdbcUrl;
     String dataSourceClassName = null;
+    DataSource underlying = null;
+    String driverClassName = null;
     String username = null;
     String password = null;
     var driverProperties = new Properties();
@@ -986,6 +1014,15 @@ public final class PostgresNotificationSubscription implements EventSubscription
       if (jdbcUrl == null) {
         dataSourceClassName = hds.getDataSourceClassName();
       }
+      if (jdbcUrl == null && dataSourceClassName == null) {
+        // A pool configured over a DataSource instance or a JNDI name: the pool of one connects
+        // through the same one, as the application's connections do, and changes nothing on it.
+        underlying = hds.getDataSource();
+        if (underlying == null && hds.getDataSourceJNDI() != null) {
+          underlying = lookUp(hds.getDataSourceJNDI());
+        }
+      }
+      driverClassName = jdbcUrl == null ? null : hds.getDriverClassName();
       username = hds.getUsername();
       password = hds.getPassword();
       driverProperties.putAll(hds.getDataSourceProperties());
@@ -1010,6 +1047,12 @@ public final class PostgresNotificationSubscription implements EventSubscription
     if (dataSourceClassName != null) {
       config.setDataSourceClassName(dataSourceClassName);
     }
+    if (driverClassName != null) {
+      config.setDriverClassName(driverClassName);
+    }
+    if (underlying != null) {
+      config.setDataSource(BorrowedDataSource.underAListenPool(underlying, applicationName));
+    }
     config.setDataSourceProperties(driverProperties);
     // The PostgreSQL driver understands tcpKeepAlive; another data source class may have no such
     // property and would reject it.
@@ -1019,6 +1062,19 @@ public final class PostgresNotificationSubscription implements EventSubscription
     if (viaPostgresDriver && !driverProperties.containsKey("tcpKeepAlive")) {
       config.addDataSourceProperty("tcpKeepAlive", "true");
     }
+    if (viaPostgresDriver && applicationName != null) {
+      String own = driverProperties.getProperty("ApplicationName");
+      if (own == null && jdbcUrl != null) {
+        own = urlParameter(jdbcUrl, "ApplicationName");
+      }
+      String name = listenApplicationName(own, applicationName);
+      config.addDataSourceProperty("ApplicationName", name);
+      if (jdbcUrl != null && jdbcUrl.startsWith("jdbc:postgresql:")) {
+        // A parameter of the URL wins over a driver property, and a PGSimpleDataSource writes its
+        // every setting, the application name included, into the URL it reports.
+        config.setJdbcUrl(withUrlParameter(jdbcUrl, "ApplicationName", name));
+      }
+    }
     if (username != null) {
       config.setUsername(username);
     }
@@ -1026,8 +1082,10 @@ public final class PostgresNotificationSubscription implements EventSubscription
       config.setPassword(password);
     }
     config.setMaximumPoolSize(1);
-    config.setMinimumIdle(1);
-    config.setPoolName("streamrune-listen");
+    // The listener's request is the only thing that connects: a pool that kept one idle connection
+    // would connect on its own, behind the listener's back and before anything listens.
+    config.setMinimumIdle(0);
+    config.setPoolName(poolName);
     config.setConnectionTimeout(5000);
     config.setIdleTimeout(0); // Never idle-close the LISTEN connection
     config.setMaxLifetime(0); // Never recycle the LISTEN connection
@@ -1037,6 +1095,82 @@ public final class PostgresNotificationSubscription implements EventSubscription
     // handles the very same failure a moment later.
     config.setInitializationFailTimeout(-1);
     return new HikariDataSource(config);
+  }
+
+  /** The application name the PostgreSQL driver gives a session that sets none. */
+  private static final String DRIVER_APPLICATION_NAME = "PostgreSQL JDBC Driver";
+
+  /** The bytes PostgreSQL keeps of an application name. */
+  private static final int MAX_APPLICATION_NAME_BYTES = 63;
+
+  /**
+   * The application name of a LISTEN session: {@code suffix}, after {@code own}, the application's
+   * name for its sessions, when it sets one. {@code own} is cut so that PostgreSQL, which keeps 63
+   * bytes, keeps the suffix; a character that is not printable ASCII counts four bytes for each of
+   * its own, the escape PostgreSQL stores in its place.
+   */
+  static String listenApplicationName(String own, String suffix) {
+    if (own == null || own.isBlank() || own.equals(DRIVER_APPLICATION_NAME)) {
+      return suffix;
+    }
+    int room = MAX_APPLICATION_NAME_BYTES - suffix.length() - 1;
+    int end = 0;
+    while (end < own.length()) {
+      int codePoint = own.codePointAt(end);
+      room -=
+          codePoint >= 0x20 && codePoint <= 0x7e
+              ? 1
+              : 4 * Character.toString(codePoint).getBytes(StandardCharsets.UTF_8).length;
+      if (room < 0) {
+        break;
+      }
+      end += Character.charCount(codePoint);
+    }
+    return end == 0 ? suffix : own.substring(0, end) + "-" + suffix;
+  }
+
+  /** The {@code DataSource} the application's HikariCP pool found under {@code jndiName}. */
+  private static DataSource lookUp(String jndiName) {
+    try {
+      return (DataSource) new InitialContext().lookup(jndiName);
+    } catch (NamingException | ClassCastException e) {
+      throw new IllegalStateException(
+          "Cannot open the dedicated LISTEN connection: no DataSource under the JNDI name "
+              + jndiName,
+          e);
+    }
+  }
+
+  /** The decoded value of the query parameter {@code name} of {@code url}, or null. */
+  static String urlParameter(String url, String name) {
+    int query = url.indexOf('?');
+    if (query < 0) {
+      return null;
+    }
+    for (String pair : url.substring(query + 1).split("&")) {
+      int eq = pair.indexOf('=');
+      if (eq > 0 && pair.substring(0, eq).equals(name)) {
+        return URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8);
+      }
+    }
+    return null;
+  }
+
+  /** {@code url} with the query parameter {@code name} set to {@code value}, replacing its own. */
+  static String withUrlParameter(String url, String name, String value) {
+    String encoded = name + "=" + URLEncoder.encode(value, StandardCharsets.UTF_8);
+    int query = url.indexOf('?');
+    if (query < 0) {
+      return url + "?" + encoded;
+    }
+    var kept = new ArrayList<String>();
+    for (String pair : url.substring(query + 1).split("&")) {
+      if (!pair.isEmpty() && !pair.startsWith(name + "=")) {
+        kept.add(pair);
+      }
+    }
+    kept.add(encoded);
+    return url.substring(0, query + 1) + String.join("&", kept);
   }
 
   /** The first non-null String returned by a public no-arg getter of {@code ds}, or null. */

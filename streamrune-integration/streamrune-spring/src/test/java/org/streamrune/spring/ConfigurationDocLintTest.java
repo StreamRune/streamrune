@@ -18,6 +18,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
+import org.streamrune.integration.ListenNotifySetting;
 import org.streamrune.integration.tck.ConfigurationDocs;
 import org.streamrune.integration.tck.ConfigurationOracle;
 import org.streamrune.integration.tck.ConfigurationOracle.ReadElsewhere;
@@ -48,17 +49,20 @@ class ConfigurationDocLintTest {
 
   /**
    * The keys looked up in the environment by name, neither bound nor a bean condition: the
-   * projection keys {@code ProjectionAutoConfig} reads, and the per-subscription saga parallelism
-   * {@code SagaParallelismProperties} reads. A projection's own keys have no default of their own
-   * beyond "enabled": an absent {@code error-strategy} keeps the one {@code @ProjectionConfig}
-   * names; a subscription without its own parallelism takes the runner's.
+   * projection keys {@code ProjectionAutoConfig} reads, the per-subscription saga parallelism
+   * {@code SagaParallelismProperties} reads, and the push switch the append signal bean reads. A
+   * projection's own keys have no default of their own beyond "enabled": an absent {@code
+   * error-strategy} keeps the one {@code @ProjectionConfig} names; a subscription without its own
+   * parallelism takes the runner's.
    */
   private static final List<ReadElsewhere> LOOKUPS =
       List.of(
           new ReadElsewhere("streamrune.projections.auto-discovery.enabled", "true", "lookup"),
           new ReadElsewhere("streamrune.projections.<name>.enabled", "true", "lookup"),
           new ReadElsewhere("streamrune.projections.<name>.error-strategy", null, "lookup"),
-          new ReadElsewhere("streamrune.saga.subscriptions.<name>.parallelism", null, "lookup"));
+          new ReadElsewhere("streamrune.saga.subscriptions.<name>.parallelism", null, "lookup"),
+          new ReadElsewhere(ListenNotifySetting.PROPERTY, "true", "lookup"),
+          new ReadElsewhere(ListenNotifySetting.MIN_INTERVAL_PROPERTY, "250ms", "lookup"));
 
   private static Map<String, String> oracle;
   private static List<String> conflicts;

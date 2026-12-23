@@ -240,6 +240,18 @@
       "defaultValue": "required"
     },
     {
+      "name": "streamrune.subscription.listen-notify.enabled",
+      "type": "java.lang.Boolean",
+      "description": "PostgreSQL only: whether the projection runners, the saga subscriptions, the outbox relay and the SSE feed are woken by the event store's NOTIFY, through one LISTEN connection per application opened from the DataSource's settings, instead of reading on their polling interval alone. The interval stays the safety net. Set false behind a transaction- or statement-pooling proxy (PgBouncer), where LISTEN receives nothing. true/false, on/off, yes/no, y/n, t/f and 1/0, case-insensitive; any other value fails startup.",
+      "defaultValue": true
+    },
+    {
+      "name": "streamrune.subscription.listen-notify.min-interval",
+      "type": "java.time.Duration",
+      "description": "PostgreSQL only: the shortest time a projection runner, saga subscription, outbox relay or SSE feed leaves between the end of a read and the next read a NOTIFY brings forward. Every notification wakes every waiting loop of the application at once, and each runs its read statements: this bounds that load, at the price of up to this much latency. A notification within the interval is not lost: the loop reads at its end. 0s leaves 10 ms.",
+      "defaultValue": "250ms"
+    },
+    {
       "name": "streamrune.subscription.single-active-consumer.enabled",
       "type": "java.lang.String",
       "description": "Enable single-active-consumer subscription leadership so at most one replica of each projection/subscription is the active consumer (requires a DataSource); when false, runners always lead (single-instance behavior). The leadership bean and the saga forward fence's auto read this value through one parser: true/false, on/off, yes/no, y/n, t/f and 1/0, case-insensitive; any other value fails startup. Unset: true on streamrune.backend=postgres, false on sqlite, where true fails startup (SQLite is single-instance)"
