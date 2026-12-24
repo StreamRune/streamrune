@@ -172,7 +172,7 @@ class CryptoShreddingModuleTest {
             com.fasterxml.jackson.databind.JsonMappingException.class,
             () -> writer.writeValueAsString(new MultipleEncryptedFields(" ", "a@b.c", null, "x")));
 
-    assertInstanceOf(IllegalArgumentException.class, failed.getCause());
+    assertInstanceOf(CryptoMappingException.class, failed.getCause());
   }
 
   /**

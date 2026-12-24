@@ -3,6 +3,7 @@ package org.streamrune.crypto;
 import com.fasterxml.jackson.core.JsonGenerator;
 import java.io.IOException;
 import org.streamrune.core.Internal;
+import org.streamrune.core.crypto.CryptoMappingException;
 
 /**
  * A check of the plaintext of every {@code @Encrypted} field, run in place of its encryption. An
@@ -40,9 +41,9 @@ public interface PlaintextCheck {
    * @param gen the generator the field is written to
    * @param reason why the subject is refused, without its value
    * @throws IOException if writing the value fails
-   * @throws IllegalArgumentException with {@code reason}, by default
+   * @throws CryptoMappingException with {@code reason}, by default
    */
   default void refusedSubject(JsonGenerator gen, String reason) throws IOException {
-    throw new IllegalArgumentException(reason);
+    throw new CryptoMappingException("Cannot encrypt a field: " + reason);
   }
 }
