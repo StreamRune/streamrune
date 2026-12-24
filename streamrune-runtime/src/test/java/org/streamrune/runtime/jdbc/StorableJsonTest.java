@@ -712,6 +712,18 @@ class StorableJsonTest {
     assertThat(StorableJson.escapeRefusal("\\ud8")).isNull();
   }
 
+  @Test
+  void jsonIsOneWholeDocumentWhateverItHolds() {
+    for (String json :
+        List.of("null", "1E+200000", "\"\\u0000\"", "{\"a\":[{},[]]}", " [\"\\ud83d\"] ")) {
+      assertThat(StorableJson.isJson(json)).as(json).isTrue();
+    }
+    for (String text :
+        List.of("", " ", "payload", "{", "[]]", "1 2", "{} {}", "NaN", "\"\\u0000\" and more")) {
+      assertThat(StorableJson.isJson(text)).as(text).isFalse();
+    }
+  }
+
   /** The rules of {@code jsonb} alone: no limit of a mapper applies. */
   @Test
   void textNoMapperReadsBackIsHeldToJsonbsRules() {

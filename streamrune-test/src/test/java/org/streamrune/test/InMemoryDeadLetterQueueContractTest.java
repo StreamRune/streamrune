@@ -23,12 +23,11 @@ class InMemoryDeadLetterQueueContractTest extends DeadLetterQueueContract {
     return InMemoryRetention.DELETE_BATCH_SIZE;
   }
 
-  /** What the {@code jsonb} column of the PostgreSQL queue refuses is refused here too. */
+  /** JSON the PostgreSQL and SQLite queues cannot store is refused here too. */
   @Test
-  void aPayloadJsonbRefusesIsRefusedAndNothingIsStored() {
+  void aJsonPayloadJsonbRefusesIsRefusedAndNothingIsStored() {
     var queue = new InMemoryDeadLetterQueue();
-    for (String payload :
-        List.of("payload", "", "{\"id\":\"\\u0000\"}", "[1E+200000]", "[\"\\ud83d\"]")) {
+    for (String payload : List.of("{\"id\":\"\\u0000\"}", "[1E+200000]", "[\"\\ud83d\"]")) {
       var refused =
           assertThrows(
               UnstorableValueException.class, () -> queue.publish(request(payload)), payload);
@@ -38,6 +37,16 @@ class InMemoryDeadLetterQueueContractTest extends DeadLetterQueueContract {
 
     queue.publish(request("null"));
     assertEquals(1, queue.all().size());
+  }
+
+  /** The databases refuse such text; a placeholder in a test says nothing about storage. */
+  @Test
+  void textThatIsNotJsonIsStoredAsItIs() {
+    for (String payload : List.of("payload", "", "{", "\"\\u0000\" and more")) {
+      var queue = new InMemoryDeadLetterQueue();
+      queue.publish(request(payload));
+      assertEquals(payload, queue.all().getFirst().commandPayload());
+    }
   }
 
   private static DeadLetterPublishRequest request(String payload) {

@@ -304,6 +304,27 @@ public final class StorableJson {
   }
 
   /**
+   * Whether {@code text} is one JSON document, storable or not: a test double that takes any text
+   * asks it before it asks for the rules.
+   *
+   * @param text the text
+   * @return whether it parses as one document
+   */
+  public static boolean isJson(String text) {
+    try (JsonParser parser = UNBOUNDED.createParser(text)) {
+      int documents = 0;
+      while (parser.nextToken() != null) {
+        if (parser.getParsingContext().inRoot()) {
+          documents++; // a scalar at the root, or the end of an object or an array there
+        }
+      }
+      return documents == 1;
+    } catch (IOException _) {
+      return false;
+    }
+  }
+
+  /**
    * Why PostgreSQL's {@code jsonb} refuses the surrogate escapes of {@code json}, or {@code null}
    * when each is half of an escaped pair. A mapper that escapes non-ASCII text and a serializer
    * that writes raw text can write such an escape. A text column would keep it, and it reads back

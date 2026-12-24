@@ -314,6 +314,9 @@ public final class SqliteSagaStore implements SagaStore {
    * CryptoShreddingModule} stores {@code @Encrypted} saga-state fields as plaintext, outside GDPR
    * forget scope. Build it with {@link #createObjectMapper(CryptoEngine)}, or supply your own.
    *
+   * <p>Configure the mapper before the store is built: the store takes how the mapper writes, and
+   * its read limits, at that moment, and a later change to the mapper does not reach its writes.
+   *
    * @param database the database whose {@code saga_state} table the store keeps
    * @param objectMapper the mapper for saga-state (de)serialization
    * @throws IllegalArgumentException if an argument is {@code null}
@@ -326,6 +329,9 @@ public final class SqliteSagaStore implements SagaStore {
    * Creates a store over {@code database} that serializes saga state with {@code objectMapper} and
    * stamps {@code created_at}, {@code deadline_from}, {@code updated_at} and {@code
    * episode_claimed_at} with {@code clock}.
+   *
+   * <p>Configure the mapper before the store is built: the store takes how the mapper writes, and
+   * its read limits, at that moment, and a later change to the mapper does not reach its writes.
    *
    * @param database the database whose {@code saga_state} table the store keeps
    * @param objectMapper the mapper for saga-state (de)serialization

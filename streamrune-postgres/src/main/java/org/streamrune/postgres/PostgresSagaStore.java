@@ -418,6 +418,9 @@ public final class PostgresSagaStore implements SagaStore {
    * call site: build it with {@link #createObjectMapper(CryptoEngine)} (crypto-aware when a {@link
    * CryptoEngine} is supplied, crypto-blind when it is {@code null}), or supply your own.
    *
+   * <p>Configure the mapper before the store is built: the store takes how the mapper writes, and
+   * its read limits, at that moment, and a later change to the mapper does not reach its writes.
+   *
    * @param dataSource the pool the store borrows connections from (required)
    * @param objectMapper the mapper used for saga-state (de)serialization (required)
    */

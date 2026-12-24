@@ -180,11 +180,10 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   WARN names the cause and the call of `SagaDeadLetterReplayer` that goes on after the repair:
   `compensateFaulted` after a timeout, `resumeFaulted` after a compensation. In `1.0.0` they try the
   same saga again in every cycle, and a batch full of such sagas holds up the others.
-- **`InMemoryDeadLetterQueue` refuses the payloads PostgreSQL's `jsonb` refuses,** with
-  `UnstorableValueException`: text that is not JSON, U+0000, a number `numeric` cannot hold, half of
-  a surrogate pair written as an escape. In `1.0.0` it keeps any text, so a test can pass on a
-  payload the PostgreSQL queue refuses. A test that publishes a placeholder needs JSON, such as
-  `"{}"`. `InMemorySagaStore` keeps the state objects and refuses none of these values.
+- **`InMemoryDeadLetterQueue` refuses JSON the PostgreSQL and SQLite queues cannot store,** with
+  `UnstorableValueException`: U+0000, a number `numeric` cannot hold, half of a surrogate pair
+  written as an escape. In `1.0.0` it keeps them, so a test can pass on a payload the PostgreSQL
+  queue refuses. `InMemorySagaStore` keeps the state objects and refuses none of these values.
 - **`InMemoryEventStore` stores half of a surrogate pair in a text as `?`,** as PostgreSQL and SQLite
   do. In `1.0.0` it keeps the half, so a test can pass on text production does not store. Do not
   compare, hash or sign such text before it is stored; the guide says
