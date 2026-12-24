@@ -37,8 +37,8 @@ Where each topic is written down:
 - `README.md`: the overview and the module table. `docs/QUICKSTART.md`: a first application.
 - `docs/guide/`: `concepts.md`, `getting-started.md`, `testing.md` (the test kit), `production.md`
   (PostgreSQL setup, health checks, the metrics table, duration properties, operations runbooks),
-  `configuration.md` (every configuration property and its default) and `advanced/`, one guide per
-  feature (outbox, sagas, GDPR erasure, idempotency and more).
+  `configuration.md` (every configuration property and its default), `migrating-from-axon.md` and
+  `advanced/`, one guide per feature (outbox, sagas, GDPR erasure, idempotency and more).
 - Each module's `README.md`: its API and, for an integration, the configuration keys most
   applications set. Every key and its default are in `docs/guide/configuration.md`; the Quarkus
   README also lists every key, in an `application.properties` listing.
