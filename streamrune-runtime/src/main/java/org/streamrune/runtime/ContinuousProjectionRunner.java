@@ -23,6 +23,7 @@ import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.CheckpointTarget;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.Projection;
+import org.streamrune.core.projection.ProjectionBatchSize;
 import org.streamrune.core.projection.ProjectionCheckpointSaveException;
 import org.streamrune.core.projection.ProjectionCommitFencedException;
 import org.streamrune.core.projection.ProjectionDeadLetterEntry;
@@ -2420,8 +2421,9 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
   public static final class Builder {
     private EventStore eventStore;
     private OffsetStore offsetStore;
-    private int fetchSize = 100;
-    private int batchSize = 50;
+    private int fetchSize = ProjectionBatchSize.DEFAULT.fetchSize();
+    private int batchSize = ProjectionBatchSize.DEFAULT.batchSize();
+    private boolean warnsOfBatchSize = true;
     private SubscriptionConfig subscriptionConfig = SubscriptionConfig.DEFAULT;
     private SubscriptionFactory subscriptionFactory;
     private Consumer<Throwable> errorHandler;
@@ -2503,13 +2505,34 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       return this;
     }
 
+    /**
+     * The most events read from the event store at a time while the projection catches up (100 by
+     * default). It limits the batch: see {@link #batchSize(int)}.
+     *
+     * @param size the fetch size, at least 1
+     * @return this builder
+     */
     public Builder fetchSize(int size) {
       this.fetchSize = size;
       return this;
     }
 
+    /**
+     * The most events handed to the projection at a time (50 by default). While the projection
+     * catches up, a batch holds at most {@link #fetchSize(int)} events: with a larger batch size
+     * {@link #build()} logs one WARN. Once it is live, only the batch size counts.
+     *
+     * @param size the batch size, at least 1
+     * @return this builder
+     */
     public Builder batchSize(int size) {
       this.batchSize = size;
+      return this;
+    }
+
+    /** For a runner that has compared the two sizes itself. */
+    Builder withoutBatchSizeWarning() {
+      this.warnsOfBatchSize = false;
       return this;
     }
 
@@ -2685,6 +2708,10 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       // that ignores its epoch. A run on a CheckpointTarget checks the target's processor at run().
       if (atomicProcessor != null) {
         ProjectionFencingPolicy.requireFencingCapable(leadership, atomicProcessor, RUNNER_NAME);
+      }
+      if (warnsOfBatchSize && batchSize > fetchSize && fetchSize > 0) {
+        ProjectionBatchSizeWarning.log(
+            logger, RUNNER_NAME, new ProjectionBatchSize(batchSize, fetchSize));
       }
       return new ContinuousProjectionRunner(
           eventStore,

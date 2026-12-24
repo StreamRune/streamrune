@@ -1240,6 +1240,115 @@ public final class ContractBeans {
     public void process(List<EventEnvelope> batch) {}
   }
 
+  /** A projection that keeps how many events each batch it is handed holds, and nothing else. */
+  public abstract static class BatchRecordingProjection implements Projection {
+
+    private final List<Integer> batches = new CopyOnWriteArrayList<>();
+
+    @Override
+    public void process(List<EventEnvelope> batch) {
+      batches.add(batch.size());
+    }
+
+    /**
+     * The sizes of the batches, in the order it was handed them.
+     *
+     * @return the sizes
+     */
+    public List<Integer> batches() {
+      return List.copyOf(batches);
+    }
+
+    /** Forgets the batches. */
+    public void forget() {
+      batches.clear();
+    }
+  }
+
+  /**
+   * A continuous projection, named {@value #NAME}, that declares batches of 3 events and pages of
+   * 4.
+   */
+  @ProjectionConfig(
+      name = SizedProjection.NAME,
+      deliveryMode = ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT,
+      batchSize = 3,
+      fetchSize = 4)
+  public static final class SizedProjection extends BatchRecordingProjection {
+
+    /** The projection's name. */
+    public static final String NAME = "contract_sized_projection";
+  }
+
+  /**
+   * A scheduled projection, named {@value #NAME}, that declares batches of 3 events and pages of 4.
+   * Its cron fires every second.
+   */
+  @ProjectionConfig(
+      name = SizedScheduledProjection.NAME,
+      mode = ProjectionConfig.Mode.SCHEDULED,
+      cron = "* * * * * *",
+      deliveryMode = ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT,
+      batchSize = 3,
+      fetchSize = 4)
+  public static final class SizedScheduledProjection extends BatchRecordingProjection {
+
+    /** The projection's name. */
+    public static final String NAME = "contract_sized_scheduled_projection";
+  }
+
+  /**
+   * An inline projection, named {@value #NAME}, that declares batches of 3 events and pages of 4,
+   * which an inline projection does not have: its batch is the events of one command.
+   */
+  @ProjectionConfig(
+      name = SizedInlineProjection.NAME,
+      mode = ProjectionConfig.Mode.INLINE,
+      deliveryMode = ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT,
+      batchSize = 3,
+      fetchSize = 4)
+  public static final class SizedInlineProjection extends BatchRecordingProjection {
+
+    /** The projection's name. */
+    public static final String NAME = "contract_sized_inline_projection";
+  }
+
+  /** A continuous projection, named {@value #NAME}, that declares no size. */
+  @ProjectionConfig(
+      name = UnsizedProjection.NAME,
+      deliveryMode = ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT)
+  public static final class UnsizedProjection extends BatchRecordingProjection {
+
+    /** The projection's name. */
+    public static final String NAME = "contract_unsized_projection";
+  }
+
+  /**
+   * A scheduled projection, named {@value #NAME}, that declares no size. Its cron fires every
+   * second.
+   */
+  @ProjectionConfig(
+      name = UnsizedScheduledProjection.NAME,
+      mode = ProjectionConfig.Mode.SCHEDULED,
+      cron = "* * * * * *",
+      deliveryMode = ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT)
+  public static final class UnsizedScheduledProjection extends BatchRecordingProjection {
+
+    /** The projection's name. */
+    public static final String NAME = "contract_unsized_scheduled_projection";
+  }
+
+  /** A continuous projection, named {@value #NAME}, that declares batches of no event. */
+  @ProjectionConfig(
+      name = ZeroSizedProjection.NAME,
+      deliveryMode = ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT,
+      batchSize = 0)
+  public static final class ZeroSizedProjection extends BatchRecordingProjection {
+
+    /** The projection's name. */
+    public static final String NAME = "contract_zero_sized_projection";
+  }
+
   /**
    * The application's own {@link CacheInvalidator}: it evicts nothing and records each batch it is
    * notified of.
