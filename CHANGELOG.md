@@ -34,7 +34,9 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   **Who cannot be hit:** an application that has not run `ProjectionDeadLetterReplayer`, whose
   projections do not use the `DLQ` error strategy, whose read models are in SQLite, whose replayed
   projections are all `AT_LEAST_ONCE_IDEMPOTENT`, or whose `process` methods catch no exception of
-  the repository.
+  the repository. An `AT_LEAST_ONCE_IDEMPOTENT` projection is outside this defect, not safe to catch
+  in: it writes outside the replay's transaction, so when it catches the exception of a failed
+  write, that row is left out and the entry is discarded, by design and in this version too.
 
   **How to find out:** look in the PostgreSQL server log at the time of each replay for an `ERROR`
   of a statement on the projection's `<name>_view` table, and for `current transaction is aborted,
@@ -43,7 +45,11 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   either, the range was not applied. The application's log shows it too if the projection's `catch`
   block writes to it. The database itself keeps no trace, because the entry is deleted. So rebuild
   the read model of a replayed projection unless the log shows neither. See
-  [Projection dead-letter replay](docs/guide/advanced/retry-and-resilience.md#projection-dead-letter-replay).
+  [Dead-letter replay](docs/guide/advanced/retry-and-resilience.md#projection-dead-letter-replay).
+
+### Build
+
+- **The javadoc jars bundle no web fonts.** The pages use the reader's system fonts.
 
 ### Known issue
 
@@ -53,6 +59,7 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   checkpoint under the running projection, which can leave a rebuilt read model without its history;
   `start()` runs the same projections a second time; `stop()` and `status()` do not reach the
   running instance. `1.0.0` behaves the same. Spring Boot and Micronaut are not affected.
+  The fix is planned for `1.1.0`.
 
   Inject `StreamRuneLifecycle` and call `multiProjectionRunner()` or `scheduledProjectionRunner()`:
   both return the started instance, which you can stop, reset and start again. They return `null`

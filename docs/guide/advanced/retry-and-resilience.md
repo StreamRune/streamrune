@@ -615,9 +615,11 @@ reports whether the projection applied anything, and an entry is discarded only 
 
 **Let the exception of a failed write propagate from `process`.** A failed statement ends the whole
 transaction, on PostgreSQL and on SQLite, so the projection cannot skip one row by catching the
-exception: the batch or the replay fails and is rolled back anyway. To skip an event, decide it
-before the write. An `AT_LEAST_ONCE_IDEMPOTENT` projection writes outside the replay's transaction:
-an exception it catches is not seen by the replayer, and the entry is discarded.
+exception: the batch or the replay fails and is rolled back anyway. A read model the mapper cannot
+write is different: no statement is sent, so catching that exception leaves the row out and commits
+the others. To skip an event, decide it before the write. An `AT_LEAST_ONCE_IDEMPOTENT` projection
+writes outside the replay's transaction: an exception it catches is not seen by the replayer, and
+the entry is discarded.
 
 The default `processDeadLetterReplay` calls `process(batch, repository)` and reports `true`. **A
 projection wrapper or decorator must override it and forward to its delegate's
