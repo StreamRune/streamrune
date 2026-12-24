@@ -45,7 +45,7 @@ The other modules in the [Modules](#modules) table use the same group and versio
 
 ## Preview builds
 
-`1.0.1-SNAPSHOT` is the unsigned preview of the next release, rebuilt from `main` each time
+`1.1.0-SNAPSHOT` is the unsigned preview of the next release, rebuilt from `main` each time
 the Build workflow passes on it. It is published only to the Maven Central snapshot repository, not
 to Maven Central itself, its artifacts are not signed, and it can change or break at any time. It is
 licensed under the Business Source License 1.1, like every StreamRune version (see
@@ -62,7 +62,7 @@ preview version: Maven and Gradle resolve a module that a build also reaches at 
 (through a starter, a BOM or a platform) to the higher of the two versions, which is the release
 whenever the preview version sorts below it.
 
-To try it, add the snapshot repository and depend on `org.streamrune:*:1.0.1-SNAPSHOT`.
+To try it, add the snapshot repository and depend on `org.streamrune:*:1.1.0-SNAPSHOT`.
 
 Gradle (Kotlin DSL):
 
@@ -76,9 +76,9 @@ repositories {
 }
 
 dependencies {
-    implementation("org.streamrune:streamrune-core:1.0.1-SNAPSHOT")
-    implementation("org.streamrune:streamrune-runtime:1.0.1-SNAPSHOT")
-    implementation("org.streamrune:streamrune-postgres:1.0.1-SNAPSHOT")
+    implementation("org.streamrune:streamrune-core:1.1.0-SNAPSHOT")
+    implementation("org.streamrune:streamrune-runtime:1.1.0-SNAPSHOT")
+    implementation("org.streamrune:streamrune-postgres:1.1.0-SNAPSHOT")
 }
 ```
 
@@ -98,7 +98,7 @@ Maven:
   <dependency>
     <groupId>org.streamrune</groupId>
     <artifactId>streamrune-core</artifactId>
-    <version>1.0.1-SNAPSHOT</version>
+    <version>1.1.0-SNAPSHOT</version>
   </dependency>
 </dependencies>
 ```
