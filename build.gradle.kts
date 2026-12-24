@@ -1991,7 +1991,8 @@ subprojects {
         //
         // A release commit is checked by build.yml (its `build` and `postgres-17` jobs, from the
         // commit's push to main) and by broker-e2e-test.yml (its nightly run on main, or one started
-        // by hand); the tag release.yml pushes starts neither, and a tag pushed by hand starts both.
+        // by hand); on a release/* branch both are started by hand. The tag release.yml pushes starts
+        // neither, and a tag pushed by hand starts both.
         // A run is not the same as enforcing: on its own, nothing makes a publish wait for or check
         // either workflow's result, so a release could be tagged and uploaded to the immutable
         // Central Portal from a commit whose test suite had never run at all, or had failed.
@@ -2153,8 +2154,9 @@ subprojects {
                                 "newest push, schedule or workflow_dispatch run of its workflow on the " +
                                 "commit. `build` and `postgres-17` come from the Build run of the " +
                                 "commit's push to main, `broker-e2e` from a Broker E2E Tests run on main " +
-                                "(nightly, or started by hand); a tag pushed by the Release workflow " +
-                                "starts neither. Re-run a failed run, or start a new one, and wait for " +
+                                "(nightly, or started by hand); on a release/* branch start both by hand; " +
+                                "a tag pushed by the Release workflow starts neither. Re-run a failed run, or " +
+                                "start a new one, and wait for " +
                                 "it; or pass -PskipCiVerification=true to deliberately bypass this gate.")
                     }
                     logger.lifecycle(
