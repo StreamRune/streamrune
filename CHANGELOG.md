@@ -14,6 +14,37 @@ migration; a migration that no release has shipped yet can still change between 
 database created by an earlier snapshot can fail Flyway's checksum validation: recreate it (with
 Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
+## [1.0.1] — unreleased
+
+### Fixed
+
+- **A dead-letter replay with a caught write failure keeps its entry (PostgreSQL).** When the
+  projection catches the exception of a failed statement on the repository the replay hands it
+  (`TRANSACTIONAL_LOCAL`, `EXTERNAL_EFFECT`), PostgreSQL discards the transaction, and
+  `JdbcProjectionRepository.executeReplay` throws an `EventStoreException`: the entry is kept and
+  counted in `ReplayResult.failed()`. In `1.0.0` the replay returns normally, so
+  `ProjectionDeadLetterReplayer` discards the entry and counts it as replayed although nothing of
+  the range is applied. The events are safe in the event store; the read model misses the range.
+  A live batch is not affected: it fails at its checkpoint write, on `1.0.0` too. That is also how
+  such a range comes to be dead-lettered and then replayed.
+
+  **What to do on `1.0.0`:** do not catch an exception of `save`, `findById` or `delete` in
+  `process`; let it propagate.
+
+  **Who cannot be hit:** an application that has not run `ProjectionDeadLetterReplayer`, whose
+  projections do not use the `DLQ` error strategy, whose read models are in SQLite, whose replayed
+  projections are all `AT_LEAST_ONCE_IDEMPOTENT`, or whose `process` methods catch no exception of
+  the repository.
+
+  **How to find out:** look in the PostgreSQL server log at the time of each replay for an `ERROR`
+  of a statement on the projection's `<name>_view` table, and for `current transaction is aborted,
+  commands ignored until end of transaction block` (SQLSTATE `25P02`), which follows when the
+  projection goes on after the first failure. PostgreSQL logs both with its default settings. With
+  either, the range was not applied. The application's log shows it too if the projection's `catch`
+  block writes to it. The database itself keeps no trace, because the entry is deleted. So rebuild
+  the read model of a replayed projection unless the log shows neither. See
+  [Projection dead-letter replay](docs/guide/advanced/retry-and-resilience.md#projection-dead-letter-replay).
+
 ## [1.0.0] — 2026-12-15
 
 The first release of StreamRune, a CQRS / Event Sourcing framework for Java 25: PostgreSQL-native,

@@ -304,7 +304,11 @@ public interface AtomicBatchProcessor {
    * epoch moves.
    *
    * <p>An exception from {@code projectionUpdater} propagates unchanged, the same instance; a
-   * transactional implementation rolls the range back first.
+   * transactional implementation rolls the range back first. The PostgreSQL and SQLite processors
+   * ({@code JdbcProjectionRepository}, {@code SqliteProjectionRepository}) also throw when a
+   * statement of the handed repository failed and the updater caught the exception, and roll the
+   * range back: when they return normally the whole range is committed, and the caller then
+   * discards the range's dead-letter entry.
    *
    * <p>The default refuses: a processor whose {@link #serializesReplay()} is {@code false} has no
    * lock to take, and running the range unlocked beside a live batch loses one of the two writes
