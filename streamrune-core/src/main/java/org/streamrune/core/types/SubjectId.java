@@ -11,6 +11,11 @@ import java.util.HexFormat;
  * Identifies the GDPR data subject whose personal data is being encrypted, exported, or erased.
  * Used as the per-subject key handle in {@link org.streamrune.core.crypto.CryptoEngine} and the
  * GDPR service SPIs.
+ *
+ * <p>A value that holds half of a surrogate pair is refused ({@link
+ * IdConstraints#requirePairedSurrogates}). The key stores name a subject's key by a hash of the
+ * id's UTF-8 bytes, and UTF-8 writes every such half as {@code ?}: two such subjects would share
+ * one key, and forgetting one would erase the other.
  */
 public record SubjectId(@JsonValue String value) {
 
@@ -19,6 +24,7 @@ public record SubjectId(@JsonValue String value) {
     if (value == null || value.isBlank()) {
       throw new IllegalArgumentException("subjectId is required");
     }
+    IdConstraints.requirePairedSurrogates(value, "subjectId");
   }
 
   public static SubjectId of(String value) {

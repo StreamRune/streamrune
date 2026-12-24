@@ -28,6 +28,7 @@ public record UserId(@JsonValue String value) {
     if (value == null || value.isBlank()) {
       throw new IllegalArgumentException("userId is required");
     }
+    IdConstraints.requirePairedSurrogates(value, "userId");
   }
 
   public static UserId of(String value) {

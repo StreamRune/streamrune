@@ -27,6 +27,7 @@ public record CommandId(@JsonValue String value) {
     if (value == null || value.isBlank()) {
       throw new IllegalArgumentException("commandId is required");
     }
+    IdConstraints.requirePairedSurrogates(value, "commandId");
     StoredLength.requireAtMost(value, MAX_LENGTH, "commandId");
   }
 

@@ -36,6 +36,7 @@ public record AggregateType(@JsonValue String value) {
     if (value == null || value.isBlank()) {
       throw new IllegalArgumentException("aggregateType is required");
     }
+    IdConstraints.requirePairedSurrogates(value, "aggregateType");
     if (value.indexOf(StreamId.SEPARATOR) >= 0) {
       throw new IllegalArgumentException(
           "aggregateType must not contain '"

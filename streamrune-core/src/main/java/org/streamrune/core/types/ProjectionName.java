@@ -30,6 +30,7 @@ public record ProjectionName(@JsonValue String value) {
     if (value == null || value.isBlank()) {
       throw new IllegalArgumentException("projectionName is required");
     }
+    IdConstraints.requirePairedSurrogates(value, "projectionName");
     StoredLength.requireAtMost(value, MAX_LENGTH, "projectionName");
   }
 

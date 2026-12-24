@@ -2,6 +2,7 @@ package org.streamrune.core.outbox;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonValue;
+import org.streamrune.core.types.IdConstraints;
 import org.streamrune.core.types.StoredLength;
 
 /**
@@ -27,6 +28,7 @@ public record OutboxEntryId(@JsonValue String value) {
     if (value == null || value.isBlank()) {
       throw new IllegalArgumentException("OutboxEntryId value must not be null or blank");
     }
+    IdConstraints.requirePairedSurrogates(value, "OutboxEntryId value");
     StoredLength.requireAtMost(value, MAX_LENGTH, "OutboxEntryId value");
   }
 

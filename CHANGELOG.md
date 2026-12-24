@@ -111,6 +111,23 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
 ### Fixed
 
+- **Two ids that differ only in half of a surrogate pair are not one id in storage.** A Java string
+  can hold half of a surrogate pair, from a JSON body with `"\ud83d"` in it or from text cut in the
+  middle of an emoji. PostgreSQL, SQLite and the key stores write that half as `?`. In `1.0.0` two
+  different ids of this kind therefore share one encryption key (forgetting one subject destroys the
+  key of the other), one idempotency record (the second command is answered as already applied), one
+  stream, one saga, one projection checkpoint or one outbox entry. Ids of well-formed text without
+  `?`, and UUIDs, are not affected.
+  - `SubjectId`, `IdempotencyKey`, `AggregateId`, `AggregateType`, `SagaId`, `OutboxEntryId`,
+    `CommandId`, `EventId`, `CorrelationId`, `CausationId`, `UserId`, `EventType`, `ProjectionName`
+    and `SubscriptionName` refuse such text with `IllegalArgumentException`, in the constructor too,
+    and so does `SimpleEventTypeRegistry.Builder.registerState`. An append with an `@Encrypted` field
+    of such a subject, or of a blank one, is refused with `UnstorableValueException` before any key
+    is created.
+  - **Data `1.0.0` stored under such an id** lies under the id with `?` in the place of each half,
+    and that form reads it: the stream of `"a\ud83d"` is the stream of `"a?"`.
+  - **To erase such a subject, forget the `?` form** (`SubjectId.of("a?")`): the original id is
+    refused. The key is shared by every subject whose id has that form, so the call erases them all.
 - **The keepalive of the Micronaut SSE endpoint is a comment on Micronaut 5.3 too.** On Micronaut 5.2
   and 5.3 `GET /api/sse/{aggregateType}/{aggregateId}` writes the opening frame and every keepalive as
   `: keepalive` alone, the frame the Spring and Quarkus integrations write, and a client dispatches no

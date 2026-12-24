@@ -1172,12 +1172,23 @@ public final class StorableJson {
         reason = encryptedLengthRefusal(maxStoredLength, reads.getMaxStringLength());
       }
       if (reason != null) {
-        // The crypto module writes the field's declared name; inside a buffer of this generator
-        // the names are not known to be declared.
-        IntPredicate declared = gen == this ? declaredNames::get : depth -> false;
-        record("string", place(gen.getOutputContext(), declared, false, true), reason);
+        recordEncrypted(gen, reason);
       }
       gen.writeString("");
+    }
+
+    @Override
+    public void refusedSubject(JsonGenerator gen, String reason) throws IOException {
+      encryptedLeftOut = true;
+      recordEncrypted(gen, "cannot be encrypted: " + reason);
+      gen.writeString("");
+    }
+
+    private void recordEncrypted(JsonGenerator gen, String reason) {
+      // The crypto module writes the field's declared name; inside a buffer of this generator the
+      // names are not known to be declared.
+      IntPredicate declared = gen == this ? declaredNames::get : depth -> false;
+      record("string", place(gen.getOutputContext(), declared, false, true), reason);
     }
 
     // ── Values a serializer hands on whole ──

@@ -32,6 +32,7 @@ public record EventType(@JsonValue String value) {
     if (value == null || value.isBlank()) {
       throw new IllegalArgumentException("EventType name must not be blank");
     }
+    IdConstraints.requirePairedSurrogates(value, "EventType name");
     StoredLength.requireAtMost(value, MAX_LENGTH, "EventType name");
   }
 

@@ -42,6 +42,7 @@ public record CorrelationId(@JsonValue String value) {
     if (value == null || value.isBlank()) {
       throw new IllegalArgumentException("correlationId is required");
     }
+    IdConstraints.requirePairedSurrogates(value, "correlationId");
   }
 
   public static CorrelationId of(String value) {

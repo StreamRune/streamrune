@@ -147,7 +147,11 @@ import org.streamrune.core.upcasting.EventUpcaster;
  *       characters, is stored, read, snapshotted and keyed like any other. So is an event type of
  *       {@value EventType#MAX_LENGTH} characters; a command type of {@value
  *       CommandInbox#MAX_COMMAND_TYPE_LENGTH} characters is recorded and replayed, and a longer one
- *       is refused with {@link IllegalArgumentException} before anything is written.
+ *       is refused with {@link IllegalArgumentException} before anything is written. Stream ids and
+ *       idempotency keys that differ in one supplementary-plane character, or that hold {@code ?}
+ *       or U+FFFD in its place, are streams and keys of their own. An id that holds half of a
+ *       surrogate pair, which UTF-8 cannot write, does not reach a store: {@link AggregateId} and
+ *       {@link IdempotencyKey} refuse it.
  *   <li><b>Event type names.</b> An append whose envelopes carry a type name the store's registry
  *       does not read back as the class of the envelope's event is refused as a whole before
  *       anything is written: no event is stored, the global head stays, a keyed append claims no
@@ -167,8 +171,10 @@ import org.streamrune.core.upcasting.EventUpcaster;
  *       no event is stored, the global head stays, a keyed append claims no key, and no
  *       {@code @Encrypted} field of the append creates a subject key, also when the refused value
  *       is the plaintext of such a field or the stored text of one (its ciphertext in Base64) would
- *       be longer than the mapper reads. A snapshot save of such a state is refused and the earlier
- *       snapshot kept. The six characters {@code \\u0000} are text and are stored.
+ *       be longer than the mapper reads. So is an append with an {@code @Encrypted} field whose
+ *       subject is no {@link SubjectId}: a blank one, or one that holds half of a surrogate pair. A
+ *       snapshot save of such a state is refused and the earlier snapshot kept. The six characters
+ *       {@code \\u0000} are text and are stored.
  *   <li><b>Null arguments.</b> {@code append}, {@code load}, {@code readStream}, {@code
  *       readGlobalStream} and {@code saveSnapshot} refuse a {@code null} stream, event list,
  *       version or offset with {@link NullPointerException}, and {@code saveSnapshot} a {@code
@@ -3854,6 +3860,10 @@ public abstract class EventStoreContract {
     return named(streamId, version, AMOUNT_EVENT, new AmountEvent(new BigDecimal(amount)));
   }
 
+  /** Texts one character apart: a supplementary one, or one an encoder writes for another. */
+  private static final List<String> NEARLY_EQUAL =
+      List.of("\uD83D\uDE00", "\uD83D\uDE01", "\uD83E\uDE00", "?", "??", "\uFFFD");
+
   /**
    * Asserts that {@code append} is refused as the caller's invalid input, an {@link
    * UnstorableValueException}, and that it stored nothing on {@link #A} and kept the global head.
@@ -4044,6 +4054,73 @@ public abstract class EventStoreContract {
         () -> store.saveSnapshot(A, new Version(2), new ContractState("a\u0000b")));
 
     assertEquals(new ContractState("at-1"), store.load(A).snapshotState());
+  }
+
+  /**
+   * A subject id UTF-8 cannot write is refused like a value no store holds: the key of another
+   * subject is stored under the same bytes.
+   */
+  @Test
+  public void anEncryptedFieldOfASubjectHoldingHalfASurrogatePairIsRefusedAndStoresNothing() {
+    var crypto = new InMemoryCryptoEngine();
+    store = newStore(secretTypes(crypto));
+    SubjectId first = SubjectId.of("subject-first");
+
+    assertRefusedStoringNothing(
+        () ->
+            store.append(
+                A,
+                List.of(
+                    EventStoreFixture.event(
+                        A,
+                        new Version(1),
+                        SECRET_EVENT,
+                        new SecretEvent(first.value(), "a@example.com")),
+                    EventStoreFixture.event(
+                        A,
+                        new Version(2),
+                        SECRET_EVENT,
+                        new SecretEvent("subject\uD83D", "b@example.com"))),
+                Version.initial()));
+
+    assertFalse(crypto.isKeyAvailable(first), "no event of a refused append creates a key");
+  }
+
+  // ── Identifiers outside ASCII ───────────────────────────────────────────────────────────────
+
+  /**
+   * Ids that differ only in a character UTF-16 writes as a surrogate pair, or that hold the {@code
+   * ?} an encoder writes for a character it cannot encode, name streams of their own.
+   */
+  @Test
+  public void idsThatDifferInOneSupplementaryCharacterAreStreamsOfTheirOwn() {
+    for (String id : NEARLY_EQUAL) {
+      StreamId stream = StreamId.of(ORDER, AggregateId.of("near-" + id));
+      store.append(
+          stream,
+          List.of(named(stream, 1, EVENT_TYPE, new ContractEvent("of " + id))),
+          Version.initial());
+    }
+
+    for (String id : NEARLY_EQUAL) {
+      List<EventEnvelope> stored = stored(StreamId.of(ORDER, AggregateId.of("near-" + id)));
+      assertEquals(List.of("of " + id), values(stored));
+      assertEquals("near-" + id, stored.getFirst().streamId().aggregateId().value());
+    }
+  }
+
+  /** The keys of such ids are keys of their own: none is answered with another one's result. */
+  @Test
+  public void keysThatDifferInOneSupplementaryCharacterAreRecordedApart() {
+    assumeTrue(supportsIdempotentAppend(), "the store does not implement appendWithKey");
+    long head = 0;
+    for (String id : NEARLY_EQUAL) {
+      IdempotencyKey key = IdempotencyKey.scopedTo("near", id);
+      assertFalse(appendWithKey(A, head, 1, key, COMMAND_TYPE).alreadyApplied(), id);
+      head++;
+      assertTrue(appendWithKey(A, head, 1, key, COMMAND_TYPE).alreadyApplied(), id);
+    }
+    assertEquals(NEARLY_EQUAL.size(), stored(A).size());
   }
 
   // ── Snapshot state type ────────────────────────────────────────────────────────────────────

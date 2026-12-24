@@ -35,21 +35,23 @@ import com.fasterxml.jackson.annotation.JsonValue;
  * even when the client value did not, so bound such a value at its own ingress with the headroom
  * the derivation needs.
  *
- * <p>The canonical constructor keeps only the blank rule, because it is the DECODE door: Jackson
- * rebuilds an id through it (inside a dead-lettered command's payload, an event, saga state), and
- * the dead-letter, command-audit and outbox row mappers rebuild a stored id through it. Use it, not
- * {@code of}, wherever the value comes from data already inside the system — a saga or process
- * manager deriving a command's target from its stored state included: a charset or length rule
- * there would stop no write (the value is already stored) and would only make that row unreadable
- * or that saga step poison, the failure {@link IdConstraints} records. A command built that way
- * still reaches the application's id extractor, which applies {@code of} again; a refusal there
- * fails that one dispatch with {@link IllegalArgumentException}, which a saga treats as a business
- * rejection and compensates. Don't declare {@code AggregateId} itself as a request-bound field:
- * Jackson binds it through the lenient constructor. Bind the client value as a {@code String} and
- * build the id with {@code of}. What an id built through the decode door can still carry is
- * neutralised at the sinks the framework owns: {@link LogSanitizer#sanitizeForLog} in every log
- * record it writes, {@link LogSanitizer#sanitizeFreeText} in every error text it persists. The id
- * columns themselves store it verbatim — it is the identity.
+ * <p>The canonical constructor keeps only the blank rule and the refusal of half a surrogate pair
+ * ({@link IdConstraints#requirePairedSurrogates}: UTF-8 writes the half as {@code ?}, so such an id
+ * would share the stream of another), because it is the DECODE door: Jackson rebuilds an id through
+ * it (inside a dead-lettered command's payload, an event, saga state), and the dead-letter,
+ * command-audit and outbox row mappers rebuild a stored id through it. Use it, not {@code of},
+ * wherever the value comes from data already inside the system — a saga or process manager deriving
+ * a command's target from its stored state included: a charset or length rule there would stop no
+ * write (the value is already stored) and would only make that row unreadable or that saga step
+ * poison, the failure {@link IdConstraints} records. A command built that way still reaches the
+ * application's id extractor, which applies {@code of} again; a refusal there fails that one
+ * dispatch with {@link IllegalArgumentException}, which a saga treats as a business rejection and
+ * compensates. Don't declare {@code AggregateId} itself as a request-bound field: Jackson binds it
+ * through the lenient constructor. Bind the client value as a {@code String} and build the id with
+ * {@code of}. What an id built through the decode door can still carry is neutralised at the sinks
+ * the framework owns: {@link LogSanitizer#sanitizeForLog} in every log record it writes, {@link
+ * LogSanitizer#sanitizeFreeText} in every error text it persists. The id columns themselves store
+ * it verbatim — it is the identity.
  */
 public record AggregateId(@JsonValue String value) {
 
@@ -58,6 +60,7 @@ public record AggregateId(@JsonValue String value) {
     if (value == null || value.isBlank()) {
       throw new IllegalArgumentException("aggregateId is required");
     }
+    IdConstraints.requirePairedSurrogates(value, "aggregateId");
   }
 
   /**
@@ -65,11 +68,11 @@ public record AggregateId(@JsonValue String value) {
    * extractor you register with the command bus.
    *
    * @param value the aggregate identifier; non-blank, at most {@value IdConstraints#MAX_LENGTH}
-   *     UTF-16 code units and free of control characters
+   *     UTF-16 code units, free of control characters and of unpaired surrogates
    * @return new AggregateId
    * @throws IllegalArgumentException if {@code value} is blank, is longer than {@value
-   *     IdConstraints#MAX_LENGTH} UTF-16 code units, or contains a C0, DEL or C1 control character
-   *     (the value is not echoed: it is untrusted input)
+   *     IdConstraints#MAX_LENGTH} UTF-16 code units, or contains an unpaired surrogate or a C0, DEL
+   *     or C1 control character (the value is not echoed: it is untrusted input)
    */
   public static AggregateId of(String value) {
     AggregateId id = new AggregateId(value);
