@@ -2263,6 +2263,9 @@ Then reset it there, with the projection stopped on every replica (a running bat
 ```java
 // A runner that holds the registration resets the registration's own pair, whatever it is routed to.
 // The integrations' MultiProjectionRunner / ScheduledProjectionRunner beans refuse while started.
+// On Quarkus, take the runner from StreamRuneLifecycle (multiProjectionRunner(),
+// scheduledProjectionRunner()), never by injection: an injected runner is a second, unstarted
+// instance, which does not refuse and rewinds the checkpoint under the running one.
 multiProjectionRunner.reset(ProjectionName.of("order_summary"));
 
 // Name the target: a ContinuousProjectionRunner or PollingProjectionRunner, whatever it has run...

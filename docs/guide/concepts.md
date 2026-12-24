@@ -619,7 +619,10 @@ only an at-least-once projection that writes outside every store checkpoints in 
 the runner that holds the registration (`runner.reset(name)`), on its target
 (`runner.reset(name, store.checkpointTarget())`), or through the store's checkpoints
 (`store.checkpoints().reset(name)`); the runner's startup line names each projection's
-`checkpoint target`, and its health entry the same `store`. See
+`checkpoint target`, and its health entry the same `store`. On Quarkus, take the framework's runner
+from `StreamRuneLifecycle` (`multiProjectionRunner()`, `scheduledProjectionRunner()`), never by
+injection: an injected runner is a second instance, whose reset rewinds the checkpoint under the
+running one. See
 [Offset reset / rebuild path](production.md#offset-reset--rebuild-path).
 
 Running more than one instance of the same projection is safe: single-active-consumer

@@ -45,6 +45,24 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   the read model of a replayed projection unless the log shows neither. See
   [Projection dead-letter replay](docs/guide/advanced/retry-and-resilience.md#projection-dead-letter-replay).
 
+### Known issue
+
+- **On Quarkus, take the runner from `StreamRuneLifecycle`, never by injection.** An injected
+  `MultiProjectionRunner` or `ScheduledProjectionRunner` is a second instance beside the one the
+  framework started. On the injected instance `reset(name)` is not refused and rewinds the
+  checkpoint under the running projection, which can leave a rebuilt read model without its history;
+  `start()` runs the same projections a second time; `stop()` and `status()` do not reach the
+  running instance. `1.0.0` behaves the same. Spring Boot and Micronaut are not affected.
+
+  Inject `StreamRuneLifecycle` and call `multiProjectionRunner()` or `scheduledProjectionRunner()`:
+  both return the started instance, which you can stop, reset and start again. They return `null`
+  before the framework has started its runners and after it has stopped them, when no projection
+  has that mode, with `streamrune.projections.auto-discovery.enabled=false`, and when the
+  application declares its own bean of the type: then use that bean, which you start and stop
+  yourself. For the other injected runner types (`OutboxPoller`, `DeadLetterRetryRunner` and the
+  retention sweepers) the same holds, and `StreamRuneLifecycle` has an accessor for each. See
+  [Lifecycle](streamrune-integration/streamrune-quarkus/README.md#lifecycle).
+
 ## [1.0.0] — 2026-12-15
 
 The first release of StreamRune, a CQRS / Event Sourcing framework for Java 25: PostgreSQL-native,

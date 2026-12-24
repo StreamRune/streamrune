@@ -407,7 +407,9 @@ projection. `store.checkpoints().reset(name)` does the same without a runner. In
 Micronaut application the `OffsetStore` bean is the event store's `subscription_checkpoint`: reset
 through it only a projection whose `checkpoint target` (startup INFO line) or `store` health detail
 is `subscription_checkpoint`; the framework's `MultiProjectionRunner` / `ScheduledProjectionRunner`
-beans reset each registration on its own target, once stopped. See
+beans reset each registration on its own target, once stopped. On Quarkus, take them from
+`StreamRuneLifecycle` (`multiProjectionRunner()`, `scheduledProjectionRunner()`), never by
+injection: an injected runner is a second instance, and stopping it does not stop the running one. See
 [Offset reset / rebuild path](production.md#offset-reset--rebuild-path).
 
 ## Dead-letter replay per store
