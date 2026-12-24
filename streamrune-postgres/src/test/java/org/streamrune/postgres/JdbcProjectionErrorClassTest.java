@@ -2,6 +2,8 @@ package org.streamrune.postgres;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.streamrune.core.projection.ProjectionErrorClass.POISON;
+import static org.streamrune.core.projection.ProjectionErrorClass.TRANSIENT;
 
 import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.exc.InvalidDefinitionException;
@@ -66,24 +68,18 @@ class JdbcProjectionErrorClassTest {
 
   @Test
   void aRowThatBreaksACheckIsPoison() {
-    assertClassified(
-        tx -> tx.save(P, "row", Map.of("v", "refused")), ProjectionErrorClass.POISON, "23514");
-    assertClassified(
-        tx -> tx.save(P, "row", Map.of("v", "refused"), 0), ProjectionErrorClass.POISON, "23514");
+    assertClassified(tx -> tx.save(P, "row", Map.of("v", "refused")), POISON, "23514");
+    assertClassified(tx -> tx.save(P, "row", Map.of("v", "refused"), 0), POISON, "23514");
   }
 
   @Test
   void aValueTheColumnCannotHoldIsPoison() {
-    assertClassified(tx -> tx.save(P, "x".repeat(256), ROW), ProjectionErrorClass.POISON, "22001");
+    assertClassified(tx -> tx.save(P, "x".repeat(256), ROW), POISON, "22001");
   }
 
   @Test
   void aReadModelTheMapperCannotWriteIsPoison() {
-    assertUnwritable(
-        repo,
-        Map.of("v", new Object()),
-        InvalidDefinitionException.class,
-        ProjectionErrorClass.POISON);
+    assertUnwritable(repo, Map.of("v", new Object()), InvalidDefinitionException.class, POISON);
   }
 
   /** The crypto layer's failure stays in the cause chain, so it decides. */
@@ -93,12 +89,12 @@ class JdbcProjectionErrorClassTest {
         encryptingWith(new CryptoOperationException("key store down")),
         new Secret("s", "a@example.com"),
         CryptoOperationException.class,
-        ProjectionErrorClass.TRANSIENT);
+        TRANSIENT);
     assertUnwritable(
         encryptingWith(new SubjectForgottenException("subject forgotten")),
         new Secret("s", "a@example.com"),
         SubjectForgottenException.class,
-        ProjectionErrorClass.POISON);
+        POISON);
   }
 
   private record Secret(String id, @Encrypted(subjectId = "id") String email) {}
@@ -163,10 +159,71 @@ class JdbcProjectionErrorClassTest {
       other.setAutoCommit(false);
       st.execute("SELECT 1 FROM classified_view WHERE id = 'row' FOR UPDATE");
 
-      assertClassified(tx -> tx.save(P, "row", ROW), ProjectionErrorClass.TRANSIENT, "55P03");
-      assertClassified(tx -> tx.delete(P, "row"), ProjectionErrorClass.TRANSIENT, "55P03");
+      assertClassified(tx -> tx.save(P, "row", ROW), TRANSIENT, "55P03");
+      assertClassified(tx -> tx.delete(P, "row"), TRANSIENT, "55P03");
 
       other.rollback();
+    }
+  }
+
+  /**
+   * The driver attaches the failure that aborted the transaction to each 25P02 after it, so a batch
+   * that caught the refusal of a row is poison like the refusal itself, however many statements
+   * failed in between.
+   */
+  @Test
+  void aBatchThatCaughtTheRefusalOfARowIsPoison() {
+    assertCaught(tx -> tx.save(P, "row", Map.of("v", "refused")), "23514", POISON);
+    assertCaught(tx -> tx.save(P, "nul", Map.of("v", "\u0000")), "22P05", POISON);
+  }
+
+  @Test
+  void aBatchThatCaughtALockNotGrantedIsTransient() throws SQLException {
+    try (Connection other = dataSource.getConnection();
+        Statement st = other.createStatement()) {
+      other.setAutoCommit(false);
+      st.execute("SELECT 1 FROM classified_view WHERE id = 'row' FOR UPDATE");
+
+      assertCaught(tx -> tx.save(P, "row", ROW), "55P03", TRANSIENT);
+
+      other.rollback();
+    }
+  }
+
+  private static void assertCaught(
+      Consumer<ProjectionRepository> firstFailure, String sqlState, ProjectionErrorClass expected) {
+    List<Consumer<ProjectionRepository>> laterOnes =
+        List.of(tx -> tx.findById(P, "row", Map.class), tx -> tx.save(P, "later", ROW));
+    for (var later : List.of(List.<Consumer<ProjectionRepository>>of(), laterOnes)) {
+      Throwable failure =
+          catchThrowable(
+              () ->
+                  repo.executeAtomically(
+                      P,
+                      List.of(),
+                      GlobalOffset.of(1),
+                      0L,
+                      tx -> {
+                        assertThat(catchThrowable(() -> firstFailure.accept(tx))).isNotNull();
+                        for (var statement : later) {
+                          assertThat(catchThrowable(() -> statement.accept(tx)))
+                              .cause()
+                              .isInstanceOfSatisfying(
+                                  SQLException.class,
+                                  e -> assertThat(e.getSQLState()).isEqualTo("25P02"));
+                        }
+                      },
+                      null));
+
+      assertThat(failure)
+          .cause()
+          .isInstanceOfSatisfying(
+              SQLException.class, e -> assertThat(e.getSQLState()).isEqualTo("25P02"));
+      assertThat(failure)
+          .rootCause()
+          .isInstanceOfSatisfying(
+              SQLException.class, e -> assertThat(e.getSQLState()).isEqualTo(sqlState));
+      assertThat(ProjectionErrorClassifier.DEFAULT.classify(failure)).isEqualTo(expected);
     }
   }
 

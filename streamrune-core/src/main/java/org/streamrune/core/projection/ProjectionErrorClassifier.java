@@ -71,9 +71,11 @@ public interface ProjectionErrorClassifier {
    *       chain that has an SQLSTATE, or is one of the two types, decides, and the {@code
    *       SQLException}s below it are not looked at; for one without an SQLSTATE its {@link
    *       java.sql.SQLException#getNextException()} chain is searched the same way, so a {@link
-   *       java.sql.BatchUpdateException} is judged by the statement that failed. A unique or
-   *       foreign key violation that a race with another writer caused is deterministic by this
-   *       rule too.
+   *       java.sql.BatchUpdateException} is judged by the statement that failed. {@code 25P02} does
+   *       not decide: PostgreSQL answers with it once a statement of the transaction has failed,
+   *       and its driver attaches that first failure as the cause, so a failure the projection
+   *       caught is judged as if it had propagated. A unique or foreign key violation that a race
+   *       with another writer caused is deterministic by this rule too.
    *   <li>a bare {@link org.streamrune.core.crypto.CryptoOperationException} (i.e. NOT its {@code
    *       CryptoMappingException} subtype) or a deciding {@link java.sql.SQLException} of any other
    *       SQLSTATE ⇒ <b>TRANSIENT</b> (short-circuit). Engine/JDBC evidence outranks every
@@ -89,9 +91,10 @@ public interface ProjectionErrorClassifier {
    *       deeper {@code SubjectForgottenException} must still be reachable.
    * </ul>
    *
-   * <p>After the walk: {@code SQLException}s of which none decided (no SQLSTATE) ⇒ TRANSIENT; a
-   * flagged deterministic frame wins over weak transient evidence ⇒ POISON; otherwise transient
-   * evidence ⇒ TRANSIENT; otherwise (projection logic bugs, such as an NPE) ⇒ POISON.
+   * <p>After the walk: {@code SQLException}s of which none decided (no SQLSTATE, or {@code 25P02}
+   * alone) ⇒ TRANSIENT; a flagged deterministic frame wins over weak transient evidence ⇒ POISON;
+   * otherwise transient evidence ⇒ TRANSIENT; otherwise (projection logic bugs, such as an NPE) ⇒
+   * POISON.
    */
   ProjectionErrorClassifier DEFAULT = ProjectionErrorClassifier::classifyDefault;
 
@@ -158,12 +161,16 @@ public interface ProjectionErrorClassifier {
    * What the first exception of {@code failure}'s {@code getNextException()} chain that has an
    * SQLSTATE, or one of JDBC's two types for refused data, says: POISON when it reports the data of
    * the statement, TRANSIENT otherwise, {@code null} when no exception of the chain says anything.
-   * At most 16 links are followed, so a cyclic chain ends.
+   * {@code 25P02} says nothing: it reports that an earlier statement failed, not why. At most 16
+   * links are followed, so a cyclic chain ends.
    */
   private static ProjectionErrorClass sqlVerdict(java.sql.SQLException failure) {
     java.sql.SQLException e = failure;
     for (int link = 0; e != null && link <= 16; link++, e = e.getNextException()) {
       String sqlState = e.getSQLState();
+      if ("25P02".equals(sqlState)) { // in_failed_sql_transaction: the failure before it decides
+        continue;
+      }
       if (isNotAboutTheRow(sqlState)) {
         return ProjectionErrorClass.TRANSIENT;
       }

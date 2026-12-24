@@ -587,12 +587,17 @@ default classifier separates a failure of the database from a row the database r
   `ObjectMapper` cannot write (`ReadModelSerializationException`) and any exception the classifier
   does not know, such as a `NullPointerException` of the projection, are `POISON`.
 
+A failed statement on the repository a `TRANSACTIONAL_LOCAL` or `EXTERNAL_EFFECT` projection is
+handed fails the batch even when the projection catches the exception, and it is classified as if it
+had propagated: the `25P02` that PostgreSQL answers afterwards is judged by the first failure of the
+transaction, which the driver attaches as its cause. A `25P02` without a cause is `TRANSIENT`.
+
 Some failures that a retry does not clear stay `TRANSIENT` and wait all of the retries out: the
-`25P02` of a PostgreSQL transaction whose first failure the projection swallowed, the `54000` of a
-document over a PostgreSQL limit, and the `P0001` a trigger raises. A violation of class `23` is `POISON` even when a race with another writer caused
-it and a retry would succeed. An application that knows better replaces the classifier, with a
-`ProjectionErrorClassifier` bean or `classifier(...)` on a runner's builder, and leaves the rest to
-the default. This one keeps a unique violation transient:
+`54000` of a document over a PostgreSQL limit, and the `P0001` a trigger raises. A violation of
+class `23` is `POISON` even when a race with another writer caused it and a retry would succeed. An
+application that knows better replaces the classifier, with a `ProjectionErrorClassifier` bean or
+`classifier(...)` on a runner's builder, and leaves the rest to the default. This one keeps a unique
+violation transient:
 
 ```java
 ProjectionErrorClassifier classifier =

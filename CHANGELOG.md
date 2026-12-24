@@ -92,9 +92,11 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   of range or malformed), `23` (a violated constraint) or `44` (a view's `WITH CHECK OPTION`)
   `POISON`; in `1.0.0` it is `TRANSIENT`, and the batch is dead-lettered after 50 attempts and about
   45 minutes. Every other `SQLException` stays `TRANSIENT`, as do `2200H` (a sequence at its limit)
-  and `22P07` (a stored composite value whose row type was altered). The SQLite and in-memory
-  read-model repositories report what they refuse so that the default calls it `POISON` too. What an
-  application with a `DLQ` projection notices:
+  and `22P07` (a stored composite value whose row type was altered). `25P02`, which PostgreSQL
+  answers once a statement of the transaction has failed, is judged by that first failure: a refusal
+  the projection caught is `POISON` too, a deadlock it caught stays `TRANSIENT`. The SQLite and
+  in-memory read-model repositories report what they refuse so that the default calls it `POISON`
+  too. What an application with a `DLQ` projection notices:
   - The dead-letter entry and `streamrune.projections.dead_lettered` appear at once, and the
     projection goes on with the next batch.
   - A unique or foreign key violation that a race with another writer caused is dead-lettered as

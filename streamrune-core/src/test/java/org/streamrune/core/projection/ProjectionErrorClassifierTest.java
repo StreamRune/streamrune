@@ -12,6 +12,7 @@ import java.sql.SQLIntegrityConstraintViolationException;
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EmptySource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -405,6 +406,66 @@ class ProjectionErrorClassifierTest {
         () ->
             assertThat(classifier.classify(new SelfLinked()))
                 .isEqualTo(ProjectionErrorClass.TRANSIENT));
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "22P05, POISON", "23505, POISON", "44000, POISON",
+    "40P01, TRANSIENT", "55P03, TRANSIENT", "2200H, TRANSIENT"
+  })
+  void anAbortedTransaction_isJudgedByTheFailureThatAbortedIt(
+      String sqlState, ProjectionErrorClass expected) {
+    var first = new SQLException("the first failure", sqlState);
+
+    assertThat(classifier.classify(new EventStoreException("commit failed", aborted(first))))
+        .isEqualTo(expected);
+    assertThat(classifier.classify(aborted(aborted(new EventStoreException("wrapped", first)))))
+        .isEqualTo(expected);
+    var batch = new BatchUpdateException("batch failed", "25P02", new int[0], first);
+    batch.setNextException(aborted(null));
+    assertThat(classifier.classify(batch)).isEqualTo(expected);
+  }
+
+  @Test
+  void anAbortedTransactionWithoutTheFailureThatAbortedIt_isTransient() {
+    assertThat(classifier.classify(aborted(null))).isEqualTo(ProjectionErrorClass.TRANSIENT);
+    assertThat(classifier.classify(aborted(new SQLException("no state"))))
+        .isEqualTo(ProjectionErrorClass.TRANSIENT);
+    assertThat(classifier.classify(new EventDeserializationException("wrapped", aborted(null))))
+        .isEqualTo(ProjectionErrorClass.TRANSIENT);
+  }
+
+  @Test
+  void anAbortedTransactionInACycle_terminates_andIsTransient() {
+    var a = aborted(null);
+    var b = aborted(a);
+    a.initCause(b);
+    class SelfLinked extends SQLException {
+      SelfLinked() {
+        super("aborted", "25P02");
+      }
+
+      @Override
+      public SQLException getNextException() {
+        return this;
+      }
+    }
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(2),
+        () -> {
+          assertThat(classifier.classify(a)).isEqualTo(ProjectionErrorClass.TRANSIENT);
+          assertThat(classifier.classify(new SelfLinked()))
+              .isEqualTo(ProjectionErrorClass.TRANSIENT);
+        });
+  }
+
+  /** What a statement of a failed PostgreSQL transaction throws; no cause for {@code null}. */
+  private static SQLException aborted(Throwable first) {
+    var aborted = new SQLException("current transaction is aborted", "25P02");
+    if (first != null) {
+      aborted.initCause(first);
+    }
+    return aborted;
   }
 
   private static SQLException uniqueViolation() {
