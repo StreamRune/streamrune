@@ -1672,33 +1672,48 @@ public abstract class IntegrationWiringContract {
   }
 
   /**
-   * An inline projection has neither size: its batch is the events of one command, whatever it
-   * declares. A value that is no size is refused for it as an unknown error strategy is, and none
-   * is read for a disabled projection.
+   * An inline projection has neither size: its batch is the events of one command. Sizes written
+   * for it, readable or not, are not read, and the start says so in one {@code WARN}.
    */
   @Test
-  public void theSizesOfAnInlineProjectionAreCheckedAndNotUsed() {
-    try (Application application =
-        start(
-            null,
-            promptly(Map.of()),
-            Set.of(SizedInlineProjection.class, ContractCommandRegistration.class))) {
-      assertStarted(application);
-      application.bean(VirtualThreadCommandBus.class).execute(new ContractCommand("sized-1"));
-      application.bean(VirtualThreadCommandBus.class).execute(new ContractCommand("sized-2"));
-      assertEquals(List.of(1, 1), application.bean(SizedInlineProjection.class).batches());
+  public void theSizesOfAnInlineProjectionAreNotReadAndTheStartSaysSo() {
+    for (Map<String, String> properties :
+        List.of(
+            Map.<String, String>of(),
+            sizes(SizedInlineProjection.NAME, "0", null),
+            sizes(SizedInlineProjection.NAME, "5", "many"))) {
+      try (Application application =
+          start(
+              null,
+              promptly(properties),
+              Set.of(SizedInlineProjection.class, ContractCommandRegistration.class))) {
+        assertStarted(application);
+        List<String> lines = application.startupLogLines();
+        assertEquals(
+            1,
+            lines.stream()
+                .filter(line -> line.startsWith("WARN") && line.contains(INLINE_SIZES))
+                .count(),
+            () -> "one WARN, with " + properties + "; it logged:\n  " + String.join("\n  ", lines));
+        application.bean(VirtualThreadCommandBus.class).execute(new ContractCommand("sized-1"));
+        application.bean(VirtualThreadCommandBus.class).execute(new ContractCommand("sized-2"));
+        assertEquals(List.of(1, 1), application.bean(SizedInlineProjection.class).batches());
+      }
     }
-    try (Application application =
-        start(
-            null,
-            promptly(sizes(SizedInlineProjection.NAME, "0", null)),
-            Set.of(SizedInlineProjection.class, ContractCommandRegistration.class))) {
-      assertRefused(application, SizedInlineProjection.NAME, "'0'");
-    }
-    Map<String, String> disabled =
+  }
+
+  private static final String INLINE_SIZES =
+      "Projection '"
+          + SizedInlineProjection.NAME
+          + "': batchSize and fetchSize do not apply to an INLINE projection";
+
+  /** The sizes of a disabled projection are not read, so no value of them refuses the start. */
+  @Test
+  public void theSizesOfADisabledProjectionAreNotRead() {
+    Map<String, String> properties =
         new LinkedHashMap<>(promptly(sizes(UnsizedProjection.NAME, "0", null)));
-    disabled.put(disabling(UnsizedProjection.NAME), "false");
-    try (Application application = start(null, disabled, Set.of(UnsizedProjection.class))) {
+    properties.put(disabling(UnsizedProjection.NAME), "false");
+    try (Application application = start(null, properties, Set.of(UnsizedProjection.class))) {
       assertStarted(application);
     }
   }

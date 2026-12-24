@@ -26,7 +26,7 @@ import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.CheckpointTarget;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.Projection;
-import org.streamrune.core.projection.ProjectionBatchSize;
+import org.streamrune.core.projection.ProjectionBatching;
 import org.streamrune.core.projection.ProjectionCheckpointSaveException;
 import org.streamrune.core.projection.ProjectionCommitFencedException;
 import org.streamrune.core.projection.ProjectionDeadLetterEntry;
@@ -649,7 +649,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
           checkpointsOf(reg.name()).checkpoints().getLastOffset(reg.name());
       List<EventEnvelope> events;
       try {
-        events = eventStore.readGlobalStream(currentOffset, reg.batchSize().fetchSize());
+        events = eventStore.readGlobalStream(currentOffset, reg.batching().fetchSize());
         // A successful read clears any accumulated read-poison streak and the run of failed reads.
         readPoisonFailures.remove(reg.name());
         failedReads.remove(reg.name());
@@ -693,7 +693,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
       }
 
       // Chunk by batchSize
-      int batchSize = reg.batchSize().batchSize();
+      int batchSize = reg.batching().batchSize();
       for (int i = 0; i < events.size(); i += batchSize) {
         var chunk = events.subList(i, Math.min(i + batchSize, events.size()));
         long start = time.nanoTime();
@@ -1418,8 +1418,8 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
   public static final class Builder {
     private EventStore eventStore;
     private OffsetStore offsetStore;
-    private int fetchSize = ProjectionBatchSize.DEFAULT.fetchSize();
-    private int batchSize = ProjectionBatchSize.DEFAULT.batchSize();
+    private int fetchSize = ProjectionBatching.DEFAULT.fetchSize();
+    private int batchSize = ProjectionBatching.DEFAULT.batchSize();
     private AtomicBatchProcessor atomicProcessor;
     private ProjectionDeadLetterStore deadLetterStore;
     private StreamRuneMetrics metrics = StreamRuneMetrics.NOOP;
@@ -1497,7 +1497,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
 
     /**
      * Maximum number of events fetched per read call (default: 100), for every registration without
-     * a {@link ProjectionBatchSize} of its own. It limits the batch: see {@link #batchSize(int)}.
+     * a {@link ProjectionBatching} of its own. It limits the batch: see {@link #batchSize(int)}.
      */
     public Builder fetchSize(int n) {
       this.fetchSize = n;
@@ -1506,8 +1506,8 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
 
     /**
      * Maximum number of events passed to the projection per {@code process()} call (default: 50),
-     * for every registration without a {@link ProjectionBatchSize} of its own. A batch holds at
-     * most {@link #fetchSize(int)} events: with a larger batch size {@link #build()} logs one WARN.
+     * for every registration without a {@link ProjectionBatching} of its own. A batch holds at most
+     * {@link #fetchSize(int)} events: with a larger batch size {@link #build()} logs one WARN.
      */
     public Builder batchSize(int n) {
       this.batchSize = n;
@@ -1714,7 +1714,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
      * @param mode the delivery guarantee this projection declares
      * @param target the pair this registration reads and commits through; {@code null} uses the
      *     runner's default pair
-     * @param batchSize the sizes of this registration; {@code null} uses the runner's {@link
+     * @param batching the sizes of this registration; {@code null} uses the runner's {@link
      *     #batchSize(int)} and {@link #fetchSize(int)}
      * @return this builder
      * @throws IllegalArgumentException if the cron is invalid
@@ -1726,18 +1726,16 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
         ProjectionErrorStrategy strategy,
         ProjectionDeliveryMode mode,
         CheckpointTarget target,
-        ProjectionBatchSize batchSize) {
+        ProjectionBatching batching) {
       var parsed = CronExpression.parse(cron, ZoneOffset.UTC);
       registrations.add(
-          new ScheduledProjectionRegistration(name, p, parsed, strategy, mode, target, batchSize));
+          new ScheduledProjectionRegistration(name, p, parsed, strategy, mode, target, batching));
       return this;
     }
 
     /** The registration's own sizes, or the runner's. */
-    private ProjectionBatchSize sizesOf(ScheduledProjectionRegistration reg) {
-      return reg.batchSize() != null
-          ? reg.batchSize()
-          : new ProjectionBatchSize(batchSize, fetchSize);
+    private ProjectionBatching sizesOf(ScheduledProjectionRegistration reg) {
+      return reg.batching() != null ? reg.batching() : new ProjectionBatching(batchSize, fetchSize);
     }
 
     /**
@@ -1794,11 +1792,11 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
             reg.name().value(),
             pair.targetName());
       }
-      var sizesByName = new LinkedHashMap<String, ProjectionBatchSize>();
+      var sizesByName = new LinkedHashMap<String, ProjectionBatching>();
       for (var reg : registrations) {
         sizesByName.put(reg.name().value(), sizesOf(reg));
       }
-      ProjectionBatchSizeWarning.logEach(logger, RUNNER_NAME, sizesByName);
+      ProjectionBatchingWarning.logEach(logger, RUNNER_NAME, sizesByName);
       resolvedCheckpoints.clear();
       resolvedCheckpoints.putAll(pairs);
       return new ScheduledProjectionRunner(this);

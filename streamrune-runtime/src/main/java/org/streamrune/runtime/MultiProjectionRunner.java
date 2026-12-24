@@ -18,7 +18,7 @@ import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.CheckpointTarget;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.Projection;
-import org.streamrune.core.projection.ProjectionBatchSize;
+import org.streamrune.core.projection.ProjectionBatching;
 import org.streamrune.core.projection.ProjectionDeadLetterStore;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
@@ -50,7 +50,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
   private final Map<ProjectionName, RegistrationCheckpoints> checkpoints;
   private final EventStore eventStore;
   // The sizes of every registration that brings none of its own.
-  private final ProjectionBatchSize batchSize;
+  private final ProjectionBatching batching;
   private final SubscriptionConfig subscriptionConfig;
   private final ProjectionDeadLetterStore deadLetterStore;
   private final long stopTimeoutMs;
@@ -80,7 +80,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
       List<ProjectionRegistration> registrations,
       Map<ProjectionName, RegistrationCheckpoints> checkpoints,
       EventStore eventStore,
-      ProjectionBatchSize batchSize,
+      ProjectionBatching batching,
       SubscriptionConfig subscriptionConfig,
       ProjectionDeadLetterStore deadLetterStore,
       Duration stopTimeout,
@@ -94,7 +94,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
     this.registrations = List.copyOf(registrations);
     this.checkpoints = Map.copyOf(checkpoints);
     this.eventStore = eventStore;
-    this.batchSize = batchSize;
+    this.batching = batching;
     this.subscriptionConfig = subscriptionConfig;
     this.deadLetterStore = deadLetterStore;
     this.stopTimeoutMs = stopTimeout.toMillis();
@@ -131,7 +131,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
       // The registration's own pair: the offset store it reads and the processor that commits it
       // always come from the same target (or both from the runner's default).
       RegistrationCheckpoints pair = checkpoints.get(reg.name());
-      ProjectionBatchSize sizes = reg.batchSize() != null ? reg.batchSize() : batchSize;
+      ProjectionBatching sizes = reg.batching() != null ? reg.batching() : batching;
       var builder =
           ContinuousProjectionRunner.builder()
               .eventStore(eventStore)
@@ -139,7 +139,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
               .fetchSize(sizes.fetchSize())
               .batchSize(sizes.batchSize())
               // build() has compared the sizes of every registration.
-              .withoutBatchSizeWarning()
+              .withoutBatchingWarning()
               .subscriptionConfig(subscriptionConfig)
               .appendSignal(appendSignal)
               .atomicProcessor(pair.processor())
@@ -302,8 +302,8 @@ public final class MultiProjectionRunner implements AutoCloseable {
   public static final class Builder {
     private EventStore eventStore;
     private OffsetStore offsetStore;
-    private int fetchSize = ProjectionBatchSize.DEFAULT.fetchSize();
-    private int batchSize = ProjectionBatchSize.DEFAULT.batchSize();
+    private int fetchSize = ProjectionBatching.DEFAULT.fetchSize();
+    private int batchSize = ProjectionBatching.DEFAULT.batchSize();
     private SubscriptionConfig subscriptionConfig = SubscriptionConfig.DEFAULT;
     private AtomicBatchProcessor atomicProcessor;
     private ProjectionDeadLetterStore deadLetterStore;
@@ -335,7 +335,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
 
     /**
      * The most events read from the event store at a time while a projection catches up (100 by
-     * default), for every registration without a {@link ProjectionBatchSize} of its own. It limits
+     * default), for every registration without a {@link ProjectionBatching} of its own. It limits
      * the batch: see {@link #batchSize(int)}.
      *
      * @param size the fetch size, at least 1
@@ -348,9 +348,9 @@ public final class MultiProjectionRunner implements AutoCloseable {
 
     /**
      * The most events handed to a projection at a time (50 by default), for every registration
-     * without a {@link ProjectionBatchSize} of its own. While a projection catches up, a batch
-     * holds at most {@link #fetchSize(int)} events: with a larger batch size {@link #build()} logs
-     * one WARN.
+     * without a {@link ProjectionBatching} of its own. While a projection catches up, a batch holds
+     * at most {@link #fetchSize(int)} events: with a larger batch size {@link #build()} logs one
+     * WARN.
      *
      * @param size the batch size, at least 1
      * @return this builder
@@ -548,7 +548,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
      * @param mode the delivery guarantee this projection declares
      * @param target the pair this registration reads and commits through; {@code null} uses the
      *     runner's default pair
-     * @param batchSize the sizes of this registration; {@code null} uses the runner's {@link
+     * @param batching the sizes of this registration; {@code null} uses the runner's {@link
      *     #batchSize(int)} and {@link #fetchSize(int)}
      * @return this builder
      */
@@ -558,9 +558,9 @@ public final class MultiProjectionRunner implements AutoCloseable {
         ProjectionErrorStrategy strategy,
         ProjectionDeliveryMode mode,
         CheckpointTarget target,
-        ProjectionBatchSize batchSize) {
+        ProjectionBatching batching) {
       registrations.add(
-          new ProjectionRegistration(name, projection, strategy, mode, target, batchSize));
+          new ProjectionRegistration(name, projection, strategy, mode, target, batching));
       return this;
     }
 
@@ -628,12 +628,12 @@ public final class MultiProjectionRunner implements AutoCloseable {
             pair.targetName());
       }
 
-      var sizes = new ProjectionBatchSize(batchSize, fetchSize);
-      var sizesByName = new LinkedHashMap<String, ProjectionBatchSize>();
+      var sizes = new ProjectionBatching(batchSize, fetchSize);
+      var sizesByName = new LinkedHashMap<String, ProjectionBatching>();
       for (var reg : registrations) {
-        sizesByName.put(reg.name().value(), reg.batchSize() != null ? reg.batchSize() : sizes);
+        sizesByName.put(reg.name().value(), reg.batching() != null ? reg.batching() : sizes);
       }
-      ProjectionBatchSizeWarning.logEach(logger, RUNNER_NAME, sizesByName);
+      ProjectionBatchingWarning.logEach(logger, RUNNER_NAME, sizesByName);
 
       return new MultiProjectionRunner(
           registrations,

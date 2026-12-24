@@ -3,7 +3,7 @@ package org.streamrune.runtime;
 import org.streamrune.core.Internal;
 import org.streamrune.core.projection.CheckpointTarget;
 import org.streamrune.core.projection.Projection;
-import org.streamrune.core.projection.ProjectionBatchSize;
+import org.streamrune.core.projection.ProjectionBatching;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.types.ProjectionName;
@@ -23,7 +23,7 @@ import org.streamrune.core.types.ProjectionName;
  *     null} to use its runner's default pair (the runner-wide {@code offsetStore} and {@code
  *     atomicProcessor}). A runner never mixes the two: a registration with a target reads and
  *     commits through the target alone.
- * @param batchSize the sizes this registration is read and processed with, or {@code null} for its
+ * @param batching the sizes this registration is read and processed with, or {@code null} for its
  *     runner's
  * @hidden
  */
@@ -34,7 +34,7 @@ public record ProjectionRegistration(
     ProjectionErrorStrategy errorStrategy,
     ProjectionDeliveryMode deliveryMode,
     CheckpointTarget target,
-    ProjectionBatchSize batchSize) {
+    ProjectionBatching batching) {
 
   /** Creates a registration with the default HALT error strategy on its runner's default pair. */
   public ProjectionRegistration(

@@ -13,17 +13,17 @@ package org.streamrune.core.projection;
  * @param batchSize the largest batch, at least 1
  * @param fetchSize the largest page, at least 1
  */
-public record ProjectionBatchSize(int batchSize, int fetchSize) {
+public record ProjectionBatching(int batchSize, int fetchSize) {
 
   /** The sizes of a runner that is given none: batches of 50 events, pages of 100. */
-  public static final ProjectionBatchSize DEFAULT = new ProjectionBatchSize(50, 100);
+  public static final ProjectionBatching DEFAULT = new ProjectionBatching(50, 100);
 
   /**
    * Checks the sizes.
    *
    * @throws IllegalArgumentException if a size is not positive
    */
-  public ProjectionBatchSize {
+  public ProjectionBatching {
     if (fetchSize <= 0) {
       throw new IllegalArgumentException("fetchSize must be positive");
     }
@@ -40,8 +40,8 @@ public record ProjectionBatchSize(int batchSize, int fetchSize) {
    * @return the sizes
    * @throws IllegalArgumentException if {@code batchSize} is not positive
    */
-  public static ProjectionBatchSize ofBatch(int batchSize) {
-    return new ProjectionBatchSize(batchSize, Math.max(DEFAULT.fetchSize, batchSize));
+  public static ProjectionBatching ofBatch(int batchSize) {
+    return new ProjectionBatching(batchSize, Math.max(DEFAULT.fetchSize, batchSize));
   }
 
   /**
@@ -52,16 +52,7 @@ public record ProjectionBatchSize(int batchSize, int fetchSize) {
    * @return the sizes
    * @throws IllegalArgumentException if {@code fetchSize} is not positive
    */
-  public static ProjectionBatchSize ofFetch(int fetchSize) {
-    return new ProjectionBatchSize(Math.min(DEFAULT.batchSize, fetchSize), fetchSize);
-  }
-
-  /**
-   * Whether a batch can be as large as {@code batchSize} while the projection catches up.
-   *
-   * @return {@code false} when {@code batchSize} is above {@code fetchSize}
-   */
-  public boolean batchFitsThePage() {
-    return batchSize <= fetchSize;
+  public static ProjectionBatching ofFetch(int fetchSize) {
+    return new ProjectionBatching(Math.min(DEFAULT.batchSize, fetchSize), fetchSize);
   }
 }

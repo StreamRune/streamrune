@@ -32,7 +32,6 @@ import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.BaseProjection;
 import org.streamrune.core.projection.CheckpointTarget;
 import org.streamrune.core.projection.Projection;
-import org.streamrune.core.projection.ProjectionBatchSize;
 import org.streamrune.core.projection.ProjectionDeadLetterStore;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ProjectionErrorClassifier;
@@ -44,7 +43,7 @@ import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
-import org.streamrune.integration.ProjectionBatchSizeSetting;
+import org.streamrune.integration.ProjectionBatchingSetting;
 import org.streamrune.integration.ProjectionDiscoveryMessages;
 import org.streamrune.integration.ProjectionRoutes;
 import org.streamrune.integration.ProjectionStoreRouting;
@@ -194,7 +193,7 @@ public class ProjectionAutoConfig {
           e.errorStrategy(),
           e.deliveryMode(),
           routes.target(e.name()),
-          e.batchSize());
+          ProjectionBatchingSetting.resolve(e.config(), env::getProperty));
     }
     return builder.build();
   }
@@ -281,7 +280,7 @@ public class ProjectionAutoConfig {
           e.errorStrategy(),
           e.deliveryMode(),
           routes.target(e.name()),
-          e.batchSize());
+          ProjectionBatchingSetting.resolve(e.config(), env::getProperty));
     }
     return builder.build();
   }
@@ -336,6 +335,7 @@ public class ProjectionAutoConfig {
       // INLINE has no checkpoint to be transactional with: only AT_LEAST_ONCE_IDEMPOTENT boots.
       ProjectionStoreRouting.requireInlineMode(e.name(), e.deliveryMode());
       warnNoInlineRecoveryPath(e.name());
+      ProjectionBatchingSetting.warnOfInlineSizes(e.config(), env::getProperty, log::warn);
       log.info(ProjectionStoreRouting.INLINE_INFO, LogSanitizer.sanitizeForLog(e.name()));
       metricsProvider.ifAvailable(
           m -> m.recordProjectionDeliveryMode(ProjectionName.of(e.name()), e.deliveryMode()));
@@ -520,7 +520,7 @@ public class ProjectionAutoConfig {
               pc.deliveryMode(),
               pc.readModelStore(),
               pc.invalidatesQueryCache(),
-              ProjectionBatchSizeSetting.resolve(pc, env::getProperty)));
+              pc));
     }
     return entries;
   }
@@ -647,5 +647,5 @@ public class ProjectionAutoConfig {
       ProjectionDeliveryMode deliveryMode,
       String readModelStore,
       boolean invalidatesQueryCache,
-      ProjectionBatchSize batchSize) {}
+      ProjectionConfig config) {}
 }

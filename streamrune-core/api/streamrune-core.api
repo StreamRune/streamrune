@@ -1304,17 +1304,16 @@ public interface org.streamrune.core.projection.Projection
   public default java.util.Optional<org.streamrune.core.projection.ProjectionRepository> writeTarget()
   public default void process(java.util.List<org.streamrune.core.EventEnvelope>, org.streamrune.core.projection.ProjectionRepository)
 
-public final record org.streamrune.core.projection.ProjectionBatchSize
+public final record org.streamrune.core.projection.ProjectionBatching
   public <init>(int, int)
-  public boolean batchFitsThePage()
   public final boolean equals(java.lang.Object)
   public final int hashCode()
   public final java.lang.String toString()
   public int batchSize()
   public int fetchSize()
-  public static final org.streamrune.core.projection.ProjectionBatchSize DEFAULT
-  public static org.streamrune.core.projection.ProjectionBatchSize ofBatch(int)
-  public static org.streamrune.core.projection.ProjectionBatchSize ofFetch(int)
+  public static final org.streamrune.core.projection.ProjectionBatching DEFAULT
+  public static org.streamrune.core.projection.ProjectionBatching ofBatch(int)
+  public static org.streamrune.core.projection.ProjectionBatching ofFetch(int)
 
 public class org.streamrune.core.projection.ProjectionCheckpointSaveException extends java.lang.RuntimeException
   public <init>(org.streamrune.core.types.ProjectionName, org.streamrune.core.types.GlobalOffset, java.lang.Throwable)
