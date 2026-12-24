@@ -60,6 +60,11 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   eviction and the start logs one `INFO` line. The default is `false`; a `CacheAwareProjection` bean
   is not discovered. See
   [Query cache](docs/guide/advanced/query-cache.md#framework-integration).
+- **Quarkus 4.** The tests of `streamrune-quarkus` run on Quarkus 4.0.2.1 as well as on 3.40.2.1, on
+  the JVM. One artifact serves both: it is compiled against 3.40 and its POM asks for that line, so an
+  application on 3.40 keeps it, and one on Quarkus 4 imports the BOM of 4.0.2.1 or later. A native
+  image on Quarkus 4 needs GraalVM or Mandrel 25.0.4 or later. See
+  [Supported versions](docs/guide/frameworks.md#supported-versions).
 
 ### Changed
 
