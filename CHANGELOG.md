@@ -51,7 +51,7 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
 - **The javadoc jars bundle no web fonts.** The pages use the reader's system fonts.
 
-### Known issue
+### Known issues
 
 - **On Quarkus, take the runner from `StreamRuneLifecycle`, never by injection.** An injected
   `MultiProjectionRunner` or `ScheduledProjectionRunner` is a second instance beside the one the
@@ -69,6 +69,18 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   yourself. For the other injected runner types (`OutboxPoller`, `DeadLetterRetryRunner` and the
   retention sweepers) the same holds, and `StreamRuneLifecycle` has an accessor for each. See
   [Lifecycle](streamrune-integration/streamrune-quarkus/README.md#lifecycle).
+- **Two ids that differ only in half of a surrogate pair are one id in the database.** A Java string
+  can hold half of a surrogate pair, for example from a JSON body with `"\ud83d"` or from a text cut
+  in the middle of an emoji. PostgreSQL, SQLite and the key stores write that half as `?`. Two
+  `SubjectId`, `IdempotencyKey` or `AggregateId` values that are equal once each such half is
+  replaced by `?` therefore share one encryption key, one idempotency record or one stream. Forgetting
+  one subject destroys the key of the other for good, and a command with one of the idempotency keys
+  is answered as already applied after a command with the other. UUIDs, and ids of well-formed text
+  without a `?`, cannot collide. `1.0.0` behaves the same. The fix, which refuses such ids, is planned
+  for `1.1.0`.
+
+  Until then, refuse an id where it enters the application when
+  `StandardCharsets.UTF_8.newEncoder().canEncode(id)` is `false`.
 
 ## [1.0.0] — 2026-12-15
 
