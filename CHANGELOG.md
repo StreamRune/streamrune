@@ -79,6 +79,17 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   `StreamRuneMicronautModule.appendSignal` (Micronaut, with the new `AppendSignalLifecycle`). These
   are wiring, not API.
 
+### Fixed
+
+- **The keepalive of the Micronaut SSE endpoint is a comment on Micronaut 5.3 too.** On Micronaut 5.2
+  and 5.3 `GET /api/sse/{aggregateType}/{aggregateId}` writes the opening frame and every keepalive as
+  `: keepalive` alone, the frame the Spring and Quarkus integrations write, and a client dispatches no
+  message for it. `1.0.0` does the same on Micronaut 5.2, the line it is built for. On
+  Micronaut 5.3 (micronaut-core 5.3.0 or newer) `1.0.0` writes an empty `data:` line after the
+  comment, so a client gets a message with empty data when the stream opens and every
+  `streamrune.sse.keep-alive-interval` (default `30s`); there, ignore a message whose `data` is
+  empty before parsing it, or stay on Micronaut 5.2.
+
 ## [1.0.0] — 2026-12-15
 
 The first release of StreamRune, a CQRS / Event Sourcing framework for Java 25: PostgreSQL-native,
