@@ -254,6 +254,58 @@ class SseLiveFeedTest {
     }
   }
 
+  /**
+   * A keepalive is a comment and nothing else: no {@code data:} line, so a client that follows the
+   * Server-Sent Events specification dispatches no message for it, neither for the opening frame
+   * nor for the periodic ones. The one message it dispatches is the stored event.
+   */
+  @Test
+  void aKeepaliveIsACommentWithoutADataLine_soAClientDispatchesOnlyTheEvents() throws Exception {
+    Map<String, Object> props = sseEnabled();
+    props.put("micronaut.server.port", "-1");
+    props.put("streamrune.sse.polling-interval", "50ms");
+    props.put("streamrune.sse.keep-alive-interval", "100ms");
+
+    EmbeddedServer server = ApplicationContext.run(EmbeddedServer.class, props);
+    HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
+    try {
+      HttpResponse<InputStream> response =
+          client.send(
+              HttpRequest.newBuilder(
+                      URI.create("http://localhost:" + server.getPort() + "/api/sse/order/o-1"))
+                  .header("Accept", "text/event-stream")
+                  .timeout(OPENS_WITHIN)
+                  .build(),
+              HttpResponse.BodyHandlers.ofInputStream());
+      assertThat(response.statusCode()).isEqualTo(200);
+      List<List<String>> frames = new CopyOnWriteArrayList<>();
+      Thread.ofVirtual().start(() -> collectFrames(response.body(), frames));
+
+      // The opening frame and two periodic ones.
+      await().atMost(Duration.ofSeconds(5)).until(() -> frames.size() >= 3);
+      assertThat(List.copyOf(frames))
+          .as("every frame of a stream without events is the comment alone")
+          .containsOnly(List.of(": keepalive"));
+
+      server
+          .getApplicationContext()
+          .getBean(CommandBus.class)
+          .execute(new OrderCommand.Place("o-1", "the-event"));
+      await()
+          .atMost(Duration.ofSeconds(10))
+          .until(() -> messagesDispatched(frames).stream().anyMatch(m -> m.contains("the-event")));
+      int framesUpToTheEvent = frames.size();
+      await().atMost(Duration.ofSeconds(5)).until(() -> frames.size() >= framesUpToTheEvent + 2);
+
+      assertThat(messagesDispatched(frames))
+          .as("the client dispatches the event and no keepalive")
+          .containsExactly("{\"note\":\"the-event\"}");
+    } finally {
+      server.stop();
+      client.shutdownNow();
+    }
+  }
+
   @Test
   void theFeedIsNotPartOfAnApplicationWithoutTheEndpoint() {
     Map<String, Object> props = new HashMap<>();
@@ -285,6 +337,32 @@ class SseLiveFeedTest {
     } catch (IOException _) {
       // the stream was cut instead of completed; the test asserts on what was read
     }
+  }
+
+  /**
+   * The data of every message a client dispatches for the frames, as the Server-Sent Events
+   * specification has it interpret them: a line that starts with a colon is a comment, a line
+   * without a colon is a field with an empty value, one space after the colon is dropped, the
+   * values of several {@code data} fields are joined with line feeds, and a frame is dispatched if
+   * it has a {@code data} field, one with an empty value included.
+   */
+  private static List<String> messagesDispatched(List<List<String>> frames) {
+    List<String> messages = new ArrayList<>();
+    for (List<String> frame : frames) {
+      List<String> data = new ArrayList<>();
+      for (String line : frame) {
+        int colon = line.indexOf(':');
+        String field = colon < 0 ? line : line.substring(0, colon);
+        String value = colon < 0 ? "" : line.substring(colon + 1);
+        if (field.equals("data")) {
+          data.add(value.startsWith(" ") ? value.substring(1) : value);
+        }
+      }
+      if (!data.isEmpty()) {
+        messages.add(String.join("\n", data));
+      }
+    }
+    return messages;
   }
 
   /** How a response body ended: completed by the server, or cut with the connection. */

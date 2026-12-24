@@ -135,6 +135,9 @@ writes, in the default store (PostgreSQL, or SQLite) or in a store you add (a se
 instance), and startup routes every projection to its store. See the
 [read-model stores guide](docs/guide/read-model-stores.md).
 
+Coming from Axon Framework? See
+[Migrating from Axon Framework](docs/guide/migrating-from-axon.md).
+
 ## Modules
 
 Each row is a published artifact, `org.streamrune:<module>`.

@@ -90,6 +90,17 @@ another version locally (Docker required for the first two modules):
 The property raises the runtime classpath of the module's tests and the Quarkus of the test
 applications: neither the compile classpath of `streamrune-quarkus` nor its published POM changes.
 
+### Micronaut versions
+
+`streamrune-micronaut` is compiled against micronaut-core 5.2 and its POM asks for that version. The
+`micronaut-5.3` job (`.github/workflows/micronaut-5.3.yml`) runs the same compiled classes and tests on
+micronaut-core 5.3. To run them on another version locally (Docker required):
+
+    ./gradlew :streamrune-integration:streamrune-micronaut:test -PmicronautTestVersion=5.3.3
+
+The property raises the runtime classpath of the module's tests and nothing else: neither the
+compile classpath nor the published POM changes.
+
 ### Benchmarks
 
 Three modules have JMH benchmarks in `src/jmh`: `streamrune-runtime`, `streamrune-postgres` and

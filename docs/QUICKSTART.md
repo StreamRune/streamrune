@@ -21,9 +21,9 @@ Step-by-step guide to building your first event-sourced application with StreamR
   run on one SQLite file instead (`streamrune-sqlite`): this guide uses PostgreSQL, and the
   [SQLite guide](guide/sqlite.md) shows the same wiring on SQLite
 - **Spring Boot 4.2, Quarkus 3.40 or Micronaut 5.2**, if you run StreamRune in one of them — the
-  integrations are built and tested against Spring Boot 4.2.0, Quarkus 3.40.2.1
-  (the version after `1.0.0` on Quarkus 4.0.2.1 as well) and Micronaut 5.2
-  (compiled against micronaut-core 5.2.27; a later 5.2 patch works). Section 8 runs the service on
+  integrations are built and tested against Spring Boot 4.2.0, Quarkus 3.40.2.1 and Micronaut 5.2
+  (compiled against micronaut-core 5.2.27; a later 5.2 patch works). The version after `1.0.0` is
+  tested on Quarkus 4.0.2.1 and micronaut-core 5.3.3 as well. Section 8 runs the service on
   Spring Boot;
   [Spring Boot, Quarkus and Micronaut](guide/frameworks.md) runs it on the other two
 
@@ -395,8 +395,8 @@ that appended it has returned, so a read right after a command may not see it ye
 [Reading your own write](#reading-your-own-write)).
 
 This is the plain-Java wiring. In a Spring Boot, Quarkus or Micronaut application you build no
-runner and no offset store: the integration starts every projection bean it finds, and section 8
-shows one ([A read model](#a-read-model)).
+runner and no offset store: the integration starts every projection bean annotated `@ProjectionConfig`,
+and section 8 shows one ([A read model](#a-read-model)).
 
 ---
 

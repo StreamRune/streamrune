@@ -9,6 +9,12 @@ import static org.mockito.Mockito.when;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import io.agroal.api.AgroalDataSource;
+import io.agroal.api.configuration.supplier.AgroalDataSourceConfigurationSupplier;
+import io.agroal.api.exceptionsorter.PostgreSQLExceptionSorter;
+import io.agroal.api.security.NamePrincipal;
+import io.agroal.api.security.SimplePassword;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -150,6 +156,41 @@ class ListenConnectionSilentPeerTest {
   }
 
   @Test
+  void aListenThatAVanishedServerDoesNotAnswerIsGivenUp() throws Exception {
+    var notified = new AtomicInteger();
+    try (var pool = agroal(2)) {
+      // Two open connections in the pool: when the listener has lost one, the pool lends the other.
+      try (var first = pool.getConnection();
+          var second = pool.getConnection()) {
+        assertTrue(first.isValid(5) && second.isValid(5));
+      }
+      assertEquals(2, proxy.forwardedConnections());
+      var listener =
+          PgNotificationListener.builder()
+              .dataSource(pool)
+              .onNotification(notified::incrementAndGet)
+              .backoff(50, 200)
+              .livenessProbe(PROBE_INTERVAL_MS, PROBE_TIMEOUT_MS)
+              .build();
+      try (listener) {
+        listener.start();
+        awaitNotified(notified, 1, "the first NOTIFY was not delivered");
+
+        proxy.silenceOpenConnections();
+
+        await(
+            () -> proxy.forwardedConnections() >= 3 && listener.isListening(),
+            "a LISTEN on a connection to a vanished server was waited for without a bound");
+        awaitNotified(
+            notified, notified.get() + 1, "a NOTIFY must arrive over the replacement connection");
+      }
+      try (var conn = pool.getConnection()) {
+        assertEquals(0, conn.getNetworkTimeout(), "the pool got the listener's timeout with it");
+      }
+    }
+  }
+
+  @Test
   void theSubscriptionDeliversByNotifyAgainAfterItsServerVanished() throws Exception {
     var store = eventStore();
     var received = new CopyOnWriteArrayList<EventEnvelope>();
@@ -235,6 +276,23 @@ class ListenConnectionSilentPeerTest {
       assertTrue(sub.notificationListener().isListening());
       assertEquals(SubscriptionHealth.Status.UP, health.health().getFirst().status());
     }
+  }
+
+  private AgroalDataSource agroal(int maxSize) throws SQLException {
+    return AgroalDataSource.from(
+        new AgroalDataSourceConfigurationSupplier()
+            .connectionPoolConfiguration(
+                config ->
+                    config
+                        .maxSize(maxSize)
+                        .exceptionSorter(new PostgreSQLExceptionSorter())
+                        .acquisitionTimeout(Duration.ofSeconds(20))
+                        .connectionFactoryConfiguration(
+                            factory ->
+                                factory
+                                    .jdbcUrl(proxy.jdbcUrl(PG.getDatabaseName()))
+                                    .principal(new NamePrincipal(PG.getUsername()))
+                                    .credential(new SimplePassword(PG.getPassword())))));
   }
 
   private static HikariDataSource pool(String jdbcUrl) {
