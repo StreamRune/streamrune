@@ -70,6 +70,10 @@ dependencies {
     testImplementation(project(":streamrune-sqlite"))
     // Crash tests drive a ContinuousProjectionRunner on a virtual thread and wait for its checkpoint.
     testImplementation(libs.awaitility)
+    // PgNotificationListenerCloseTest lends the listener a connection of a real Agroal pool, which
+    // resets a returned connection in its own way. Test scope only.
+    testImplementation(libs.agroal.api)
+    testImplementation(libs.agroal.pool)
     // Log-assertion tests pin operator-facing log lines, whose only observable effect IS the line,
     // so they need a real slf4j binding whose events a test can capture (logback ListAppender).
     // Test scope only — no main artifact gains a logging backend. Quiet defaults in

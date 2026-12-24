@@ -60,6 +60,20 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   eviction and the start logs one `INFO` line. The default is `false`; a `CacheAwareProjection` bean
   is not discovered. See
   [Query cache](docs/guide/advanced/query-cache.md#framework-integration).
+- **Bulk methods on `ProjectionRepository`.** `findAllById`, `saveAll` and `deleteAllById` read,
+  save and delete the read models of many ids in one call, and `BaseProjection` has a helper for
+  each that uses the batch's transaction as `save` does. They are `default` methods that call
+  `findById`, `save` and `delete` once per row in ascending id order, so an existing implementation
+  or decorator compiles and stays correct. The PostgreSQL and SQLite repositories inherit them and
+  run the same statements as the single-row calls; `InMemoryProjectionRepository` applies a call as
+  a whole. A `saveAll` adds one to a row's `version`, however many events the saved value takes in:
+  `version` counts saves, not events. In a `BaseProjection` subclass, a method of its own named
+  `saveAll(Map)`, `findAllById(Collection, Class)` or `deleteAllById(Collection)`, whatever its type
+  arguments, either overrides the new one or does not compile: rename it. The same holds for an
+  implementation of `ProjectionRepository`, with the projection name as the first parameter.
+  `ProjectionRepositoryBulkContract` in
+  `streamrune-test` is the suite of the three methods. See
+  [The `Projection` interface](docs/guide/concepts.md#the-projection-interface).
 
 ### Changed
 
@@ -95,6 +109,27 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   comment, so a client gets a message with empty data when the stream opens and every
   `streamrune.sse.keep-alive-interval` (default `30s`); there, ignore a message whose `data` is
   empty before parsing it, or stay on Micronaut 5.2.
+- **An application on an Agroal pool, as on Quarkus, stops promptly while it listens.** Closing the
+  `LISTEN/NOTIFY` listener (`PgNotificationListener`, `HybridEventSubscription`,
+  `PostgresAppendSignal`) could hang until the next notification once the channel had been quiet for
+  10 s. After the liveness probe, Agroal resets the network timeout of the connection it gets back,
+  which took the timeout off the wait the listener was still in. The listener's own thread gives the
+  connection back, and `close()` waits for it: about half a second at most when the server answers,
+  a few seconds when it does not. This affects a `HybridEventSubscription` or a
+  `PgNotificationListener` in `1.0.0` over an Agroal pool, or over another pool that resets the
+  network timeout of a returned connection; HikariCP pools and plain data sources do not hang.
+  There, give the builder a `DataSource` of its own, such as a `PGSimpleDataSource`, or let the
+  `HybridEventSubscription` only poll (`SubscriptionConfig.pollingOnly`).
+- **A pool gets a borrowed `LISTEN` connection back without its registration.** The listener runs
+  `UNLISTEN` before it returns the connection, and closes a connection that cannot run it.
+- **A `LISTEN/NOTIFY` listener that waits to reconnect holds no connection and says so.**
+  `PgNotificationListener.isListening()` answers `false` during the wait, and the failed connection
+  goes back to its pool before it.
+- **A listener on a borrowed connection recovers when its pool holds more connections to a vanished
+  server.** The `LISTEN` that `PgNotificationListener` runs on a new connection gets 5 s to be
+  answered, like the liveness probe. Without that bound, a pool that lent another connection to the
+  same server left the listener without notifications until TCP gave up, often after more than
+  15 minutes; a `HybridEventSubscription` only polled meanwhile. `1.0.0` is affected.
 
 ## [1.0.0] — 2026-12-15
 

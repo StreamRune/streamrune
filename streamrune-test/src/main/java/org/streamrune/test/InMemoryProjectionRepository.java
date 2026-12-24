@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -22,6 +23,7 @@ import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.streamrune.core.EventEnvelope;
@@ -35,6 +37,7 @@ import org.streamrune.core.SortDirection;
 import org.streamrune.core.Versioned;
 import org.streamrune.core.crypto.Encrypted;
 import org.streamrune.core.projection.AtomicBatchProcessor;
+import org.streamrune.core.projection.BulkArguments;
 import org.streamrune.core.projection.FieldEquals;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.ProjectionCommitFencedException;
@@ -66,11 +69,16 @@ import org.streamrune.core.types.ProjectionName;
  * an after-commit action registered on it after the commit runs at once, one registered after a
  * rollback is discarded.
  *
- * <p>One deliberate difference: an after-commit action that throws a {@link RuntimeException}. Both
- * repositories still run the remaining actions and keep the batch and its checkpoint applied, but
- * where the JDBC repository logs the failure and returns normally, this one rethrows the first
- * failure from {@link #executeAtomically} once every action has run, so a test sees it. A runner
- * then reports that batch as failed although it is applied, which production never does.
+ * <p>Two deliberate differences. First, a read model that holds U+0000 is refused before anything
+ * is staged, so an updater that catches the exception can go on writing and commit. On PostgreSQL
+ * the database refuses it and the failed statement aborts the transaction: every later statement of
+ * the batch fails and nothing is committed. Let the exception leave the updater.
+ *
+ * <p>Second, an after-commit action that throws a {@link RuntimeException}. Both repositories still
+ * run the remaining actions and keep the batch and its checkpoint applied, but where the JDBC
+ * repository logs the failure and returns normally, this one rethrows the first failure from {@link
+ * #executeAtomically} once every action has run, so a test sees it. A runner then reports that
+ * batch as failed although it is applied, which production never does.
  *
  * <p>A reader on another thread sees a batch's rows and its checkpoint together, never one without
  * the other; it is not blocked while the updater runs, only while the batch is applied.
@@ -84,6 +92,10 @@ import org.streamrune.core.types.ProjectionName;
  * whose JSON holds U+0000 in a string, is refused at save, as the JDBC repository refuses it.
  * Passes {@link ProjectionRepositoryQueryContract}. {@link #declareIndex} checks and records an
  * index and creates nothing ({@link #declaredIndexes()}).
+ *
+ * <p>One {@code saveAll} or {@code deleteAllById} call is applied as a whole or not at all, and one
+ * {@code findAllById} call reads one snapshot, on the repository and on the transaction-scoped
+ * view. Passes {@link ProjectionRepositoryBulkContract}.
  *
  * <p>Read models are stored as the objects themselves, not serialized: a projection that mutates a
  * read model after saving it mutates the stored row too. Not for production.
@@ -240,6 +252,24 @@ public final class InMemoryProjectionRepository
     return "'" + LogSanitizer.sanitizeForLog(name.value()) + "'";
   }
 
+  /** The row a save leaves over {@code current}, {@code null} for a row that does not exist. */
+  private static Stored upserted(Object readModel, Stored current, long writtenAt) {
+    return new Stored(readModel, current == null ? 0L : current.version() + 1, writtenAt);
+  }
+
+  /** The read models {@code row} finds for {@code ids}, in the order of the ids. */
+  private static <T> Map<String, T> found(
+      Set<String> ids, Function<String, Stored> row, Class<T> type) {
+    var found = new HashMap<String, T>();
+    for (String id : ids) {
+      Stored stored = row.apply(id);
+      if (stored != null) {
+        found.put(id, type.cast(stored.value()));
+      }
+    }
+    return BulkArguments.inOrderOf(ids, found);
+  }
+
   /** The versioned-save outcome of the JDBC repository's {@code UPDATE ... AND version = ?}. */
   private static Stored versionedUpdate(
       ProjectionName name,
@@ -300,14 +330,14 @@ public final class InMemoryProjectionRepository
 
   private Comparator<Map.Entry<String, Stored>> key(String field, Map<String, JsonNode> fields) {
     return switch (field) {
-      case "id" -> (a, b) -> compareCodePoints(a.getKey(), b.getKey());
+      case "id" -> Map.Entry.comparingByKey(BulkArguments.CODE_POINT_ORDER);
       case "version" -> Comparator.comparingLong(row -> row.getValue().version());
       case "updated_at" -> Comparator.comparingLong(row -> row.getValue().writtenAt());
       // PostgreSQL's default: NULL after every value ascending, before every value descending.
       default ->
           Comparator.comparing(
               row -> fieldText(row, field, fields),
-              Comparator.nullsLast(InMemoryProjectionRepository::compareCodePoints));
+              Comparator.nullsLast(BulkArguments.CODE_POINT_ORDER));
     };
   }
 
@@ -344,22 +374,6 @@ public final class InMemoryProjectionRepository
               + LogSanitizer.sanitizeForLog(row.getKey()),
           e);
     }
-  }
-
-  /** Unicode code-point order: PostgreSQL's {@code COLLATE "C"} on UTF-8 text. */
-  private static int compareCodePoints(String a, String b) {
-    int i = 0;
-    int j = 0;
-    while (i < a.length() && j < b.length()) {
-      int ca = a.codePointAt(i);
-      int cb = b.codePointAt(j);
-      if (ca != cb) {
-        return Integer.compare(ca, cb);
-      }
-      i += Character.charCount(ca);
-      j += Character.charCount(cb);
-    }
-    return Boolean.compare(i < a.length(), j < b.length());
   }
 
   private static void validateField(String field) {
@@ -548,13 +562,7 @@ public final class InMemoryProjectionRepository
     write(
         () ->
             table(projectionName)
-                .compute(
-                    id,
-                    (k, old) ->
-                        new Stored(
-                            readModel,
-                            old == null ? 0L : old.version() + 1,
-                            writeClock.incrementAndGet())));
+                .compute(id, (k, old) -> upserted(readModel, old, writeClock.incrementAndGet())));
   }
 
   @Override
@@ -585,6 +593,47 @@ public final class InMemoryProjectionRepository
           var t = tables.get(projectionName);
           if (t != null) {
             t.remove(id);
+          }
+        });
+  }
+
+  /** Reads every row under one hold of the read lock: the rows of one snapshot. */
+  @Override
+  public <T> Map<String, T> findAllById(
+      ProjectionName projectionName, Collection<String> ids, Class<T> type) {
+    Set<String> distinct = BulkArguments.idsToFind(projectionName, ids, type);
+    return read(() -> found(distinct, id -> committedRow(projectionName, id), type));
+  }
+
+  /**
+   * Checks every read model, then applies all of them under one hold of the write lock: all rows or
+   * none, with one {@code updated_at}.
+   */
+  @Override
+  public <T> void saveAll(ProjectionName projectionName, Map<String, T> readModels) {
+    var rows = BulkArguments.readModelsToSave(projectionName, readModels);
+    if (rows.isEmpty()) {
+      return;
+    }
+    rows.forEach((id, readModel) -> requireWritable(projectionName, id, readModel));
+    write(
+        () -> {
+          var t = table(projectionName);
+          long writtenAt = writeClock.incrementAndGet();
+          rows.forEach(
+              (id, readModel) -> t.compute(id, (k, old) -> upserted(readModel, old, writtenAt)));
+        });
+  }
+
+  /** Deletes every row under one hold of the write lock. */
+  @Override
+  public void deleteAllById(ProjectionName projectionName, Collection<String> ids) {
+    var distinct = BulkArguments.idsToDelete(projectionName, ids);
+    write(
+        () -> {
+          var t = tables.get(projectionName);
+          if (t != null) {
+            distinct.forEach(t::remove);
           }
         });
   }
@@ -934,13 +983,20 @@ public final class InMemoryProjectionRepository
       }
     }
 
+    private void stageDelete(ProjectionName name, String id) {
+      var rows = staged.get(name);
+      if (rows != null) {
+        rows.remove(id);
+      }
+      deleted.computeIfAbsent(name, n -> new HashSet<>()).add(id);
+    }
+
     @Override
     public <T> void save(ProjectionName name, String id, T readModel) {
       ensureOpen();
       validateWrite(name, id, readModel);
       requireWritable(name, id, readModel);
-      long version = lookup(name, id).map(s -> s.version() + 1).orElse(0L);
-      stage(name, id, new Stored(readModel, version, startedAt));
+      stage(name, id, upserted(readModel, lookup(name, id).orElse(null), startedAt));
     }
 
     @Override
@@ -977,11 +1033,32 @@ public final class InMemoryProjectionRepository
     public void delete(ProjectionName name, String id) {
       ensureOpen();
       validateInputs(name, id);
-      var rows = staged.get(name);
-      if (rows != null) {
-        rows.remove(id);
-      }
-      deleted.computeIfAbsent(name, n -> new HashSet<>()).add(id);
+      stageDelete(name, id);
+    }
+
+    @Override
+    public <T> Map<String, T> findAllById(
+        ProjectionName name, Collection<String> ids, Class<T> type) {
+      ensureOpen();
+      Set<String> distinct = BulkArguments.idsToFind(name, ids, type);
+      return read(() -> found(distinct, id -> lookup(name, id).orElse(null), type));
+    }
+
+    /** Checks every read model, then stages all of them: a refused one leaves nothing staged. */
+    @Override
+    public <T> void saveAll(ProjectionName name, Map<String, T> readModels) {
+      ensureOpen();
+      var rows = BulkArguments.readModelsToSave(name, readModels);
+      rows.forEach((id, readModel) -> requireWritable(name, id, readModel));
+      rows.forEach(
+          (id, readModel) ->
+              stage(name, id, upserted(readModel, lookup(name, id).orElse(null), startedAt)));
+    }
+
+    @Override
+    public void deleteAllById(ProjectionName name, Collection<String> ids) {
+      ensureOpen();
+      BulkArguments.idsToDelete(name, ids).forEach(id -> stageDelete(name, id));
     }
 
     @Override

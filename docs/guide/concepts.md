@@ -233,7 +233,8 @@ ProjectionRepository)`, whose default ignores the repository and calls the one-a
 A runner always calls the two-argument form: for a `TRANSACTIONAL_LOCAL` or `EXTERNAL_EFFECT`
 registration it hands the processor's transaction-scoped repository, for an
 `AT_LEAST_ONCE_IDEMPOTENT` registration it hands `null`. `org.streamrune.core.projection.BaseProjection`
-overrides it and routes its `save()`/`findById()`/`delete()` helpers through the handed repository,
+overrides it and routes its `save()`/`findById()`/`delete()` helpers, and the bulk helpers
+`saveAll()`/`findAllById()`/`deleteAllById()`, through the handed repository,
 or through the repository it was constructed with when it is handed `null`. Which of the two a
 registration gets is its [delivery mode](#delivery-modes--what-a-projection-promises).
 
@@ -250,6 +251,37 @@ Inside `process`, write only through these helpers: the `repository` field is th
 projection was constructed with, outside the checkpoint transaction, so a `repository.delete(...)`
 there misses a row the same batch inserted and, on JDBC, can wait forever on a row lock the batch
 holds.
+
+**Many rows in one call.** `findAllById(ids, type)`, `saveAll(readModelsById)` and
+`deleteAllById(ids)` are helpers of `BaseProjection` and, with the projection name in front, methods
+of `ProjectionRepository`:
+
+```java
+Map<String, OrderView> orders = new HashMap<>(findAllById(orderIds, OrderView.class));
+// ... apply the batch's events to the map, in order ...
+saveAll(orders);
+```
+
+- `findAllById` returns an unmodifiable map in the order in which the ids first occur in the
+  argument. An id without a row is absent, and a repeated id counts once.
+- `saveAll` is one save of each row: `version` is 0 for a row it inserts and one higher for a row it
+  updates, however many events the new value takes in. `version` counts saves, not events.
+- `deleteAllById` skips an id without a row.
+- A `null` argument, id or read model, a blank id and a map that holds one id twice are refused with
+  an `IllegalArgumentException` before the first read or write, and empty input does nothing. A read
+  model the store cannot write fails the call as it fails `save`, possibly after other rows were
+  written.
+- In a `TRANSACTIONAL_LOCAL` or `EXTERNAL_EFFECT` batch the writes commit or roll back with the
+  batch, as those of `save` do. Outside a transaction, an `AT_LEAST_ONCE_IDEMPOTENT` batch included,
+  a call that fails may have written some of its rows; the same call made again converges.
+  `InMemoryProjectionRepository` applies all rows of a call or none.
+- `JdbcProjectionRepository` and `SqliteProjectionRepository` run one statement per row, the same
+  ones `findById`, `save` and `delete` run.
+
+A repository decorator that does not override the three methods inherits them: they call its own
+`findById`, `save` and `delete` once per row, so whatever it adds there applies to every row. A proxy
+that forwards every method (`java.lang.reflect.Proxy`, an interceptor on `save`) forwards the bulk
+methods too, so what it adds to `save` does not apply to the rows of a `saveAll`.
 
 **Projection names under `JdbcProjectionRepository`.** Each name is stored in its own table,
 `<name>_view`, created by the first read or write of that name through the repository, by
@@ -295,9 +327,9 @@ range's only record. The shipped decorators (`TracingProjectionDecorator`,
 ### Reading read models: pages, filters and indexes
 
 A query handler reads a projection's rows through its `ProjectionRepository`: one row by id
-(`findById`), every row (`findAll(name, type)`), one page of every row in a sort order
-(`findAll(name, type, pageRequest)`), or one page of the rows whose top-level field holds a value
-(`findAllBy(name, type, filter, pageRequest)`):
+(`findById`), the rows of several ids (`findAllById`), every row (`findAll(name, type)`), one page
+of every row in a sort order (`findAll(name, type, pageRequest)`), or one page
+of the rows whose top-level field holds a value (`findAllBy(name, type, filter, pageRequest)`):
 
 ```java
 import org.streamrune.core.Page;
@@ -690,6 +722,7 @@ external identifiers should be passed in through the command, not fetched inside
 | [advanced/idempotency.md](advanced/idempotency.md) | Effectively-once command execution with an idempotency key |
 | [advanced/query-cache.md](advanced/query-cache.md) | Caching read-side queries with `@Cacheable` |
 | [advanced/gdpr-erasure.md](advanced/gdpr-erasure.md) | Crypto-shredding and GDPR subject erasure |
+| [migrating-from-axon.md](migrating-from-axon.md) | Moving an Axon Framework application: concepts, code, event history, cutover |
 | [advanced/type-names.md](advanced/type-names.md) | What is stored under an event, command or saga name, and what each component does with a name the running release cannot match |
 | [../QUICKSTART.md](../QUICKSTART.md) | Five-minute copy-paste bootstrap |
 | [streamrune-ecommerce-demo](https://github.com/StreamRune/streamrune-ecommerce-demo) (separate repository) | Full CQRS/ES demo with Spring, Quarkus, and Micronaut |
