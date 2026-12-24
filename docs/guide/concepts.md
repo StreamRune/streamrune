@@ -582,7 +582,8 @@ before it threw stand, so the batch may be **partially applied**. Prefer `DLQ` t
 at-least-once projection: the entry records the range, and the replay applies all of it again, which
 an idempotent projection completes.
 
-**Which failures are retried.** The default classifier separates a failure of the database from a row the database refuses:
+**Which failures are retried.** The default classifier separates a failure of the database from a
+row the database refuses:
 
 - An `SQLException` whose SQLSTATE class is `22` (a value too long, out of range or malformed),
   `23` (a unique, foreign key, not-null or check constraint) or `44` (a view's `WITH CHECK OPTION`),

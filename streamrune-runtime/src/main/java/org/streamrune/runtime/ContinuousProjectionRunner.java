@@ -1012,20 +1012,19 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
         if (!isRunning()) {
           return stopBeforeErrorWrite(projectionName); // the failure may be the stop itself
         }
-        GlobalOffset skipOffset = chunk.getLast().globalOffset();
         logger.warn(
             "SKIP: Projection '{}' skipping batch [{}-{}] of {} event(s) after {} failure(s) in a row"
                 + " due to error: {}",
             projectionName.value(),
             chunk.getFirst().globalOffset().value(),
-            skipOffset.value(),
+            chunk.getLast().globalOffset().value(),
             chunk.size(),
             consecutiveErrors,
             e.getMessage(),
             e);
         ErrorAction action =
             advanceCheckpointPastError(
-                projectionName, skipOffset, skipLease.get().epoch(), consecutiveErrors);
+                projectionName, chunk, skipLease.get().epoch(), consecutiveErrors);
         if (action == ErrorAction.CONTINUE_NEXT_BATCH) {
           runnerMetrics.recordSkipped(projectionName);
         }
@@ -1096,10 +1095,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
         // write.
         runnerMetrics.sampleDeadLetterBacklog();
         return advanceCheckpointPastError(
-            projectionName,
-            chunk.getLast().globalOffset(),
-            dlqLease.get().epoch(),
-            consecutiveErrors);
+            projectionName, chunk, dlqLease.get().epoch(), consecutiveErrors);
       }
       case HALT -> {
         long backoffMs = errorBackoffMs(consecutiveErrors);
@@ -1172,9 +1168,10 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    */
   private ErrorAction advanceCheckpointPastError(
       ProjectionName projectionName,
-      GlobalOffset newOffset,
+      List<EventEnvelope> batch,
       long fencingEpoch,
       int consecutiveErrors) {
+    GlobalOffset newOffset = batch.getLast().globalOffset();
     try {
       runHeldFromClose(
           () -> {
@@ -1214,9 +1211,11 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     } catch (RuntimeException saveError) {
       long backoffMs = errorBackoffMs(consecutiveErrors);
       logger.warn(
-          "Projection '{}' failed to advance the checkpoint past a SKIP/DLQ'd batch ending at {}"
-              + " (backoff {}ms) — transient infra failure; not advancing, retrying from checkpoint",
+          "Projection '{}' failed to advance the checkpoint past the SKIP/DLQ'd batch"
+              + " [{}-{}] (backoff {}ms) — transient infra failure; the batch was not skipped,"
+              + " retrying from checkpoint",
           projectionName.value(),
+          batch.getFirst().globalOffset().value(),
           newOffset.value(),
           backoffMs,
           saveError);
