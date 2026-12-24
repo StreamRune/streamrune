@@ -562,17 +562,18 @@ if it was created.
 **The injected runner is the running one.** The container holds one framework runner of each type.
 Inject it, optionally by name (`@Named("streamRuneMultiProjectionRunner")` and so on), or read it
 from `StreamRuneLifecycle` (`multiProjectionRunner()`, `outboxPoller()`, …): both give the object
-the framework starts.
+the framework starts. By name it is `null` when the application declares its own runner of the type.
 
 - An injected runner is `null` when there is nothing for it to run, for example without a
   `CONTINUOUS` projection or with auto-discovery off. An accessor of `StreamRuneLifecycle` is
   `null` then too, and also before the framework's `StartupEvent` observer has run, after the
   shutdown, and when the application declares its own bean of the type.
-- `start()` throws `IllegalStateException`, because the framework has started the runner; called in
-  your own `StartupEvent` observer it fails the application's start.
+- `start()` throws `IllegalStateException`, because the framework has started the runner. Called in
+  your own `StartupEvent` observer it fails the application's start, also in one that runs before
+  the framework's: the framework then refuses the start and names the call to remove.
 - `stop()` or `close()` stops what runs. To rebuild a projection, call `stop()`, `reset(name)` and
-  `start()` on the runner; `stop()` stops every projection of that runner, and `reset` refuses while
-  the runner is started.
+  `start()` on the runner; `stop()` stops every projection of that runner, not only the one you
+  rebuild, and `reset` throws `IllegalStateException` while the runner is started.
 - A bean the runner is built with, a projection for example, injects
   `Instance<MultiProjectionRunner>` and calls `get()` when it uses the runner. Injected directly,
   each would need the other to exist first, and the start is refused with a message that says so.

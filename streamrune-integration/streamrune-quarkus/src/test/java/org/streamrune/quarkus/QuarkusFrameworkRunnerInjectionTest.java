@@ -3,6 +3,7 @@ package org.streamrune.quarkus;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.quarkus.arc.ClientProxy;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PreDestroy;
@@ -14,11 +15,17 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.Produces;
 import jakarta.enterprise.inject.literal.NamedLiteral;
 import jakarta.inject.Inject;
+import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 import jakarta.interceptor.Interceptor;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
 import org.eclipse.microprofile.config.Config;
@@ -291,9 +298,101 @@ class QuarkusFrameworkRunnerInjectionTest {
       assertThat(started(arc)).isNull();
       MultiProjectionRunner own = arc.container().instance(MultiProjectionRunner.class).get();
       assertThat(own.status()).containsOnlyKeys(ProjectionName.of("own"));
-      // Asked for by its name, the framework's runner is one object too, and not started.
-      assertThat(runner(arc)).isSameAs(runner(arc)).isNotSameAs(own);
-      runner(arc).reset(ORDERS);
+      assertThat(runner(arc))
+          .as("a second runner over the same projections, whatever way it is asked for")
+          .isNull();
+    }
+  }
+
+  /** Starts the injected runner itself, before the framework's observer. */
+  @ApplicationScoped
+  public static class EarlyStarter {
+    public void onStart(
+        @Observes @Priority(Interceptor.Priority.LIBRARY_BEFORE) StartupEvent event,
+        MultiProjectionRunner runner) {
+      injectedEarly = runner;
+      runner.start();
+    }
+  }
+
+  @Test
+  void aRunnerTheApplicationStartedFirstRefusesTheStartAndSaysWhoseCallToRemove() throws Exception {
+    try (var arc = boot(OrdersProjection.class, EarlyStarter.class)) {
+      assertThatThrownBy(() -> fire(arc, new StartupEvent()))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining("The application started the framework's MultiProjectionRunner")
+          .hasMessageContaining("Remove the application's call to start()")
+          .hasRootCauseMessage("MultiProjectionRunner already started");
+    }
+    // The refused start's container stopped the runner the application had started.
+    injectedEarly.reset(ORDERS);
+  }
+
+  static volatile CountDownLatch beanBeingCreated;
+  static volatile CountDownLatch runnerBeingBuilt;
+
+  private static void await(CountDownLatch latch) {
+    try {
+      if (!latch.await(30, TimeUnit.SECONDS)) {
+        throw new IllegalStateException("the other thread did not get there");
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException(e);
+    }
+  }
+
+  /** The runner needs it, and it asks for the runner while the container creates it. */
+  @Singleton
+  public static class CrossedBean {
+    @Inject
+    public CrossedBean(
+        @Named(ProjectionProducer.FRAMEWORK_SCHEDULED_RUNNER)
+            Instance<ScheduledProjectionRunner> runner) {
+      beanBeingCreated.countDown();
+      await(runnerBeingBuilt);
+      runner.get();
+    }
+  }
+
+  @Dependent
+  @ProjectionConfig(
+      name = "crossed",
+      deliveryMode = ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT)
+  public static class CrossedProjection implements Projection {
+    @Inject
+    public CrossedProjection(Instance<CrossedBean> bean) {
+      runnerBeingBuilt.countDown();
+      // Held by the other thread, which waits for the runner this one builds.
+      bean.get();
+    }
+
+    @Override
+    public void process(List<EventEnvelope> batch) {}
+  }
+
+  /**
+   * One thread builds a runner and waits for the container to finish a bean; the other creates that
+   * bean and waits for a runner. The container's lock on the bean takes part, so it takes more than
+   * one lock for all runners to end this.
+   */
+  @Test
+  void crossedInjectionsOnTwoThreadsDoNotWaitForEver() throws Exception {
+    beanBeingCreated = new CountDownLatch(1);
+    runnerBeingBuilt = new CountDownLatch(1);
+    try (var arc = boot(CrossedProjection.class, CrossedBean.class);
+        var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+      var runners = ClientProxy.unwrap(arc.container().instance(FrameworkRunners.class).get());
+      runners.buildWait = Duration.ofMillis(300);
+      Future<?> bean = threads.submit(() -> arc.container().instance(CrossedBean.class).get());
+      await(beanBeingCreated);
+      Future<?> build = threads.submit(() -> runner(arc));
+
+      assertThatThrownBy(() -> bean.get(30, TimeUnit.SECONDS))
+          .hasStackTraceContaining("another thread has been building a background runner")
+          .hasStackTraceContaining("Instance<ScheduledProjectionRunner>");
+      // Released, the build creates the bean on its own thread, where the runner is at hand.
+      assertThat(build.get(30, TimeUnit.SECONDS)).isNotNull();
     }
   }
 

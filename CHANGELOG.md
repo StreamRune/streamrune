@@ -148,9 +148,12 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   offset over the reset; its `start()` runs the same work a second time in the process. The
   integration keeps one runner of each type, the one `StreamRuneLifecycle` starts and stops, and
   every injection point gets it, as on Spring and Micronaut. An application that takes the runners
-  from `StreamRuneLifecycle` sees no difference. One that calls `start()` on an injected runner gets
-  an `IllegalStateException`, which fails the start when it is thrown in a `StartupEvent` observer:
-  remove the call.
+  from `StreamRuneLifecycle` sees no difference. On an injected runner, `start()` throws
+  `IllegalStateException`, which fails the application's start when a `StartupEvent` observer calls
+  it: remove the call. `reset(name)` throws `IllegalStateException` while the runner is started:
+  call `stop()` first and `start()` after it. `stop()` stops the running projections, relay or
+  sweeper. When the application declares its own runner of a type, the framework's bean of that type
+  is `null`, also when it is injected by its name.
   **On `1.0.0`, do not call `reset`, `start` or `stop` on an injected runner:** inject
   `StreamRuneLifecycle` and use `multiProjectionRunner()`, `scheduledProjectionRunner()`,
   `outboxPoller()` and its other accessors.

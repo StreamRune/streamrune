@@ -5,8 +5,11 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Any;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.Produces;
+import jakarta.enterprise.inject.spi.BeanManager;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
+import java.time.Duration;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import org.eclipse.microprofile.config.Config;
@@ -48,10 +51,11 @@ import org.streamrune.runtime.VirtualThreadCommandBus;
  *
  * <p>Each producer method is dependent-scoped, because only a dependent bean may be {@code null},
  * the answer when a runner has nothing to do ({@link ProjectionProducer} and {@link
- * StreamRuneProducers} decide that, and build the runner). It answers every injection point with
- * the one object the first call built, {@code null} included. A build that throws is not kept: the
- * next caller builds again. The runners are fields of this application-scoped bean, so a container
- * started later in the same JVM builds its own.
+ * StreamRuneProducers} decide that, and build the runner) and when the application declares its own
+ * bean of the type: the framework's would then be a second runner over the same work. It answers
+ * every injection point with the one object the first call built, {@code null} included. A build
+ * that throws is not kept: the next caller builds again. The runners are fields of this
+ * application-scoped bean, so a container started later in the same JVM builds its own.
  *
  * <p>What a runner uses is looked up through the {@link Instance}s of this bean, not through
  * parameters of the producer methods: a dependent bean it is given, a projection for example, then
@@ -89,22 +93,46 @@ public class FrameworkRunners {
   private final Instance<VirtualThreadCommandBus> commandBuses;
   private final Instance<CommandTypeRegistry> commandTypeRegistries;
   private final Instance<CryptoEngine> cryptoEngine;
+  private final BeanManager beanManager;
+
+  /**
+   * How long a caller waits for another thread's build: longer than a build that creates the event
+   * store and its schema takes. Not private, so that a test need not wait as long.
+   */
+  volatile Duration buildWait = Duration.ofMinutes(1);
+
+  /**
+   * One lock for the eight runners. A build creates beans of the application, and one of them may
+   * inject another runner: with a lock for each runner, two threads could each hold what the other
+   * needs. The wait is bounded because the container holds locks of its own while it creates a
+   * bean: a thread that is creating a bean and asks for a runner in it may hold what the thread
+   * that builds a runner waits for.
+   */
+  private final ReentrantLock buildLock = new ReentrantLock();
 
   private final Once<MultiProjectionRunner> multiProjectionRunner =
-      new Once<>(MultiProjectionRunner.class);
+      new Once<>(MultiProjectionRunner.class, ProjectionProducer.FRAMEWORK_MULTI_RUNNER);
   private final Once<ScheduledProjectionRunner> scheduledProjectionRunner =
-      new Once<>(ScheduledProjectionRunner.class);
-  private final Once<OutboxPoller> outboxPoller = new Once<>(OutboxPoller.class);
+      new Once<>(ScheduledProjectionRunner.class, ProjectionProducer.FRAMEWORK_SCHEDULED_RUNNER);
+  private final Once<OutboxPoller> outboxPoller =
+      new Once<>(OutboxPoller.class, StreamRuneProducers.FRAMEWORK_OUTBOX_POLLER);
   private final Once<OutboxRetentionSweeper> outboxRetentionSweeper =
-      new Once<>(OutboxRetentionSweeper.class);
+      new Once<>(
+          OutboxRetentionSweeper.class, StreamRuneProducers.FRAMEWORK_OUTBOX_RETENTION_SWEEPER);
   private final Once<InboxRetentionSweeper> inboxRetentionSweeper =
-      new Once<>(InboxRetentionSweeper.class);
+      new Once<>(
+          InboxRetentionSweeper.class, StreamRuneProducers.FRAMEWORK_INBOX_RETENTION_SWEEPER);
   private final Once<SagaDeadLetterRetentionSweeper> sagaDeadLetterRetentionSweeper =
-      new Once<>(SagaDeadLetterRetentionSweeper.class);
+      new Once<>(
+          SagaDeadLetterRetentionSweeper.class,
+          StreamRuneProducers.FRAMEWORK_SAGA_DEAD_LETTER_RETENTION_SWEEPER);
   private final Once<DeadLetterRetentionSweeper> deadLetterRetentionSweeper =
-      new Once<>(DeadLetterRetentionSweeper.class);
+      new Once<>(
+          DeadLetterRetentionSweeper.class,
+          StreamRuneProducers.FRAMEWORK_DEAD_LETTER_RETENTION_SWEEPER);
   private final Once<DeadLetterRetryRunner> deadLetterRetryRunner =
-      new Once<>(DeadLetterRetryRunner.class);
+      new Once<>(
+          DeadLetterRetryRunner.class, StreamRuneProducers.FRAMEWORK_DEAD_LETTER_RETRY_RUNNER);
 
   @Inject
   public FrameworkRunners(
@@ -132,7 +160,8 @@ public class FrameworkRunners {
       Instance<CommandBus> commandBus,
       @Any Instance<VirtualThreadCommandBus> commandBuses,
       Instance<CommandTypeRegistry> commandTypeRegistries,
-      Instance<CryptoEngine> cryptoEngine) {
+      Instance<CryptoEngine> cryptoEngine,
+      BeanManager beanManager) {
     this.projectionProducer = projectionProducer;
     this.producers = producers;
     this.properties = properties;
@@ -158,6 +187,7 @@ public class FrameworkRunners {
     this.commandBuses = commandBuses;
     this.commandTypeRegistries = commandTypeRegistries;
     this.cryptoEngine = cryptoEngine;
+    this.beanManager = beanManager;
   }
 
   /**
@@ -190,6 +220,7 @@ public class FrameworkRunners {
     this.commandBuses = null;
     this.commandTypeRegistries = null;
     this.cryptoEngine = null;
+    this.beanManager = null;
   }
 
   /** The continuous projections' runner; see {@link ProjectionProducer#multiProjectionRunner}. */
@@ -312,47 +343,88 @@ public class FrameworkRunners {
                 properties));
   }
 
-  /**
-   * The outcome of one build. Each runner has a lock of its own: a build creates beans of the
-   * application, and one of them may inject another runner, so with one lock for all, two threads
-   * that each hold what the other needs would wait for each other for ever.
-   */
-  private static final class Once<T> {
+  /** The outcome of one build. */
+  private final class Once<T> {
 
     private final Class<T> type;
-    private final ReentrantLock lock = new ReentrantLock();
+    private final String beanName;
+    private boolean building;
     private boolean built;
     private T runner;
 
-    Once(Class<T> type) {
+    Once(Class<T> type, String beanName) {
       this.type = type;
+      this.beanName = beanName;
     }
 
     T get(Supplier<T> build) {
-      // Entered again by the build itself: it creates a bean that injects the runner. Without this
-      // the two would create each other until the stack overflows.
-      if (lock.isHeldByCurrentThread()) {
+      lockForBuild();
+      try {
+        // Only the building thread can see the mark: its build created a bean that asks for the
+        // runner. Without the mark the two would create each other until the stack overflows.
+        if (building) {
+          throw needsItself();
+        }
+        if (!built) {
+          building = true;
+          try {
+            runner =
+                StreamRuneLifecycle.applicationOwns(beanManager, type, beanName)
+                    ? null
+                    : build.get();
+            built = true;
+          } finally {
+            building = false;
+          }
+        }
+        return runner;
+      } finally {
+        buildLock.unlock();
+      }
+    }
+
+    private void lockForBuild() {
+      Duration wait = buildWait;
+      boolean locked;
+      try {
+        locked = buildLock.tryLock(wait.toMillis(), TimeUnit.MILLISECONDS);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException(
+            "Interrupted while another thread builds a background runner of the framework, so the "
+                + type.getSimpleName()
+                + " cannot be looked up.",
+            e);
+      }
+      if (!locked) {
         String name = type.getSimpleName();
         throw new IllegalStateException(
             "The framework's "
                 + name
-                + " needs a bean that itself injects the "
-                + name
-                + ", so neither can be created first. Inject Instance<"
-                + name
-                + "> into that bean and call get() on it when the bean uses the runner, not while"
-                + " it is created.");
+                + " cannot be looked up: another thread has been building a background runner of"
+                + " the framework for "
+                + wait
+                + ". It may be waiting for the bean this thread is creating. "
+                + wayOut(name));
       }
-      lock.lock();
-      try {
-        if (!built) {
-          runner = build.get();
-          built = true;
-        }
-        return runner;
-      } finally {
-        lock.unlock();
-      }
+    }
+
+    private IllegalStateException needsItself() {
+      String name = type.getSimpleName();
+      return new IllegalStateException(
+          "The framework's "
+              + name
+              + " needs a bean that itself injects the "
+              + name
+              + ", so neither can be created first. "
+              + wayOut(name));
+    }
+
+    private static String wayOut(String name) {
+      return "Inject Instance<"
+          + name
+          + "> into that bean and call get() on it when the bean uses the runner, not while it is"
+          + " created.";
     }
   }
 }

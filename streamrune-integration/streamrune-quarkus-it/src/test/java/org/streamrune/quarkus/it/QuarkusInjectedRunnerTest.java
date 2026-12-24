@@ -148,7 +148,11 @@ class QuarkusInjectedRunnerTest {
             sagaDeadLetterSweeper::start,
             deadLetterSweeper::start,
             retryRunner::start)) {
-      softly.assertThat(catchThrowable(start::run)).isInstanceOf(IllegalStateException.class);
+      softly
+          .assertThat(catchThrowable(start::run))
+          .isInstanceOf(IllegalStateException.class)
+          // What StreamRuneLifecycle tells a runner the application started by.
+          .hasMessageContaining("already started");
     }
     softly.assertThat(threads("projection-" + CONTINUOUS.value())).isEqualTo(1);
     softly.assertThat(threads("scheduled-projection-" + SCHEDULED.value())).isEqualTo(1);
