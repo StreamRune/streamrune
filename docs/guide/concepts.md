@@ -268,9 +268,9 @@ saveAll(orders);
   updates, however many events the new value takes in. `version` counts saves, not events.
 - `deleteAllById` skips an id without a row.
 - A `null` argument, id or read model, a blank id and a map that holds one id twice are refused with
-  an `IllegalArgumentException` before the first read or write, and empty input does nothing. A read
-  model the store cannot write fails the call as it fails `save`, possibly after other rows were
-  written.
+  an `IllegalArgumentException` before the first read or write, and empty input does nothing. The
+  PostgreSQL repository refuses an illegal projection name with empty input too. A read model the
+  store cannot write fails the call as it fails `save`, possibly after other rows were written.
 - In a `TRANSACTIONAL_LOCAL` or `EXTERNAL_EFFECT` batch the writes commit or roll back with the
   batch, as those of `save` do. Outside a transaction, an `AT_LEAST_ONCE_IDEMPOTENT` batch included,
   a call that fails may have written some of its rows; the same call made again converges.

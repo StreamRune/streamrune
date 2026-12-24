@@ -151,8 +151,8 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
   /**
    * The rows of two arrays, upserted in the order of the arrays, which the caller sorts by id: a
    * row is locked when it is upserted. {@code ORDER BY u.ord} makes the order of the selected rows
-   * explicit; the insert takes them one by one as they come. The text is the same for every number
-   * of rows.
+   * explicit. That the insert then takes them one by one in that order is observed, not documented
+   * by PostgreSQL. The text is the same for every number of rows.
    */
   static final String UPSERT_ALL =
       "INSERT INTO %1$s (id, data, version, updated_at) "
@@ -416,6 +416,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
   public <T> Map<String, T> findAllById(
       ProjectionName projectionName, Collection<String> ids, Class<T> type) {
     Set<String> distinct = BulkArguments.idsToFind(projectionName, ids, type);
+    ReadModelRules.tableName(projectionName); // an illegal name is refused with no ids too
     if (distinct.isEmpty()) {
       return Map.of();
     }
@@ -434,19 +435,26 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
       Connection conn, ProjectionName projectionName, Set<String> ids) {
     String table = ReadModelRules.tableName(projectionName);
     var documents = new HashMap<String, String>();
+    List<List<String>> chunks = ReadModelChunks.ofIds(ids);
+    List<String> current = chunks.getFirst();
     try (var ps = conn.prepareStatement(String.format(SELECT_BY_IDS, table))) {
-      for (List<String> chunk : ReadModelChunks.ofIds(ids)) {
-        ps.setArray(1, textArray(conn, chunk));
-        try (var rs = ps.executeQuery()) {
-          while (rs.next()) {
-            documents.put(rs.getString(1), rs.getString(2));
+      for (List<String> chunk : chunks) {
+        current = chunk;
+        Array idArray = textArray(conn, chunk);
+        try {
+          ps.setArray(1, idArray);
+          try (var rs = ps.executeQuery()) {
+            while (rs.next()) {
+              documents.put(rs.getString(1), rs.getString(2));
+            }
           }
+        } finally {
+          idArray.free();
         }
       }
       return documents;
     } catch (SQLException e) {
-      throw new EventStoreException(
-          "Failed to find projections by id: " + ReadModelRules.shown(projectionName), e);
+      throw bulkFailure("Failed to find projections by id: ", projectionName, current, e);
     }
   }
 
@@ -474,6 +482,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
   @Override
   public <T> void saveAll(ProjectionName projectionName, Map<String, T> readModels) {
     var rows = BulkArguments.readModelsToSave(projectionName, readModels);
+    ReadModelRules.tableName(projectionName);
     if (rows.isEmpty()) {
       return;
     }
@@ -500,15 +509,14 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
   private static void saveDocumentsOn(
       Connection conn, ProjectionName projectionName, List<ReadModelChunks.Rows> chunks) {
     String table = ReadModelRules.tableName(projectionName);
+    List<String> current = chunks.getFirst().ids();
     try (var ps = conn.prepareStatement(String.format(UPSERT_ALL, table))) {
       for (ReadModelChunks.Rows chunk : chunks) {
-        ps.setArray(1, textArray(conn, chunk.ids()));
-        ps.setArray(2, textArray(conn, chunk.documents()));
-        ps.executeUpdate();
+        current = chunk.ids();
+        executeWithArrays(conn, ps, List.of(chunk.ids(), chunk.documents()));
       }
     } catch (SQLException e) {
-      throw new EventStoreException(
-          "Failed to save projections: " + ReadModelRules.shown(projectionName), e);
+      throw bulkFailure("Failed to save projections: ", projectionName, current, e);
     }
   }
 
@@ -521,6 +529,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
   @Override
   public void deleteAllById(ProjectionName projectionName, Collection<String> ids) {
     var ascending = BulkArguments.idsToDelete(projectionName, ids);
+    ReadModelRules.tableName(projectionName);
     if (ascending.isEmpty()) {
       return;
     }
@@ -537,14 +546,14 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
   private static void deleteIdsOn(
       Connection conn, ProjectionName projectionName, List<List<String>> chunks) {
     String table = ReadModelRules.tableName(projectionName);
+    List<String> current = chunks.getFirst();
     try (var ps = conn.prepareStatement(String.format(DELETE_ALL, table))) {
       for (List<String> chunk : chunks) {
-        ps.setArray(1, textArray(conn, chunk));
-        ps.executeUpdate();
+        current = chunk;
+        executeWithArrays(conn, ps, List.of(chunk));
       }
     } catch (SQLException e) {
-      throw new EventStoreException(
-          "Failed to delete projections: " + ReadModelRules.shown(projectionName), e);
+      throw bulkFailure("Failed to delete projections: ", projectionName, current, e);
     }
   }
 
@@ -575,6 +584,41 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
     } catch (SQLException e) {
       throw new EventStoreException(failure + ReadModelRules.shown(projectionName), e);
     }
+  }
+
+  /** Runs the write {@code ps} with {@code parameters} bound as {@code text[]}, in order. */
+  private static void executeWithArrays(
+      Connection conn, PreparedStatement ps, List<List<String>> parameters) throws SQLException {
+    var arrays = new ArrayList<Array>();
+    try {
+      for (List<String> parameter : parameters) {
+        Array array = textArray(conn, parameter);
+        arrays.add(array);
+        ps.setArray(arrays.size(), array);
+      }
+      ps.executeUpdate();
+    } finally {
+      for (Array array : arrays) {
+        array.free();
+      }
+    }
+  }
+
+  /**
+   * The failure of one statement of a bulk call. PostgreSQL names no row, so the message bounds the
+   * search: how many rows the statement had, and its first and last id. It never quotes a document.
+   */
+  private static EventStoreException bulkFailure(
+      String failure, ProjectionName projectionName, List<String> ids, SQLException cause) {
+    return new EventStoreException(
+        failure
+            + ReadModelRules.shown(projectionName)
+            + " (a statement of %d rows, ids %s to %s)"
+                .formatted(
+                    ids.size(),
+                    LogSanitizer.sanitizeForLog(ids.getFirst()),
+                    LogSanitizer.sanitizeForLog(ids.getLast())),
+        cause);
   }
 
   private static Array textArray(Connection conn, List<String> values) throws SQLException {
@@ -1686,6 +1730,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
     public <T> Map<String, T> findAllById(
         ProjectionName projectionName, Collection<String> ids, Class<T> type) {
       Set<String> distinct = BulkArguments.idsToFind(projectionName, ids, type);
+      ReadModelRules.tableName(projectionName); // an illegal name is refused with no ids too
       if (distinct.isEmpty()) {
         return Map.of();
       }
@@ -1697,6 +1742,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
     @Override
     public <T> void saveAll(ProjectionName projectionName, Map<String, T> readModels) {
       var rows = BulkArguments.readModelsToSave(projectionName, readModels);
+      ReadModelRules.tableName(projectionName);
       if (rows.isEmpty()) {
         return;
       }
@@ -1707,6 +1753,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
     @Override
     public void deleteAllById(ProjectionName projectionName, Collection<String> ids) {
       var ascending = BulkArguments.idsToDelete(projectionName, ids);
+      ReadModelRules.tableName(projectionName);
       if (ascending.isEmpty()) {
         return;
       }

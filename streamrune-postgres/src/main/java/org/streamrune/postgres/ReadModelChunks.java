@@ -7,8 +7,9 @@ import java.util.SortedMap;
 
 /**
  * Splits the rows of one bulk call of {@link JdbcProjectionRepository} into the rows of its
- * statements, in the order given. The limits bound what one statement makes the driver buffer and
- * the server parse; they are not configurable, and a call of any size is still one transaction.
+ * statements, in the order given. The limits bound the input of one statement; what the driver
+ * sends is larger by the framing and the escapes of the arrays. They are not configurable, and a
+ * call of any size is still one transaction.
  */
 final class ReadModelChunks {
 

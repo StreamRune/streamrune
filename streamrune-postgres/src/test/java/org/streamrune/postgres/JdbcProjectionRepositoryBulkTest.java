@@ -466,6 +466,52 @@ class JdbcProjectionRepositoryBulkTest {
     }
   }
 
+  /** As every single-row call does, although an empty call does nothing. */
+  @Test
+  void anEmptyCallRefusesANameThatIsNoTable() {
+    var repo = new JdbcProjectionRepository(dataSource);
+    var illegal = ProjectionName.of("Not-A-Table");
+    assertEmptyCallsRefuse(repo, illegal);
+    repo.executeReplay(freshName(), List.of(), tx -> assertEmptyCallsRefuse(tx, illegal));
+  }
+
+  private static void assertEmptyCallsRefuse(ProjectionRepository repo, ProjectionName name) {
+    assertThatThrownBy(() -> repo.saveAll(name, Map.of()))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> repo.deleteAllById(name, List.of()))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> repo.findAllById(name, List.of(), View.class))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  /** The delete's locking read raises the failure a single {@code delete} meets there too. */
+  @Test
+  void underRepeatableReadADeleteThatMeetsAChangedRowFailsAndDeletesNothing() throws Exception {
+    var name = tableInDescendingHeapOrder();
+    String table = name.value() + "_view";
+    var repo =
+        new JdbcProjectionRepository(
+            dataSource("-c default_transaction_isolation=repeatable\\ read"));
+    try (var executor = Executors.newSingleThreadExecutor();
+        var blocker = dataSource.getConnection()) {
+      blocker.setAutoCommit(false);
+      blocker
+          .createStatement()
+          .execute("UPDATE " + table + " SET version = version + 1 WHERE id = 'row-00005'");
+      var call = executor.submit(() -> repo.deleteAllById(name, ids(10)));
+      awaitBlockedOn(table);
+      blocker.commit();
+
+      assertThatThrownBy(() -> call.get(30, TimeUnit.SECONDS))
+          .cause()
+          .isInstanceOf(EventStoreException.class)
+          .cause()
+          .isInstanceOfSatisfying(
+              SQLException.class, e -> assertThat(e.getSQLState()).isEqualTo("40001"));
+    }
+    assertThat(new JdbcProjectionRepository(dataSource).findAll(name, View.class)).hasSize(10);
+  }
+
   // ---- one transaction for a call of several statements ----
 
   /**
@@ -589,11 +635,19 @@ class JdbcProjectionRepositoryBulkTest {
 
       assertThatThrownBy(() -> repo.saveAll(name, views("new", ids)))
           .isInstanceOf(EventStoreException.class)
+          .hasMessage(
+              "Failed to save projections: "
+                  + name.value()
+                  + " (a statement of 501 rows, ids row-02000 to zzz)")
           .hasRootCauseInstanceOf(SQLException.class);
       assertThat(repo.findAllById(name, ids, View.class)).isEqualTo(old);
 
       assertThatThrownBy(() -> repo.deleteAllById(name, ids))
           .isInstanceOf(EventStoreException.class)
+          .hasMessage(
+              "Failed to delete projections: "
+                  + name.value()
+                  + " (a statement of 501 rows, ids row-02000 to zzz)")
           .hasRootCauseInstanceOf(SQLException.class);
       assertThat(repo.findAllById(name, ids, View.class)).isEqualTo(old);
 
