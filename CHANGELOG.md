@@ -64,15 +64,19 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 - **An application on an Agroal pool, as on Quarkus, stops promptly while it listens.** Closing the
   `LISTEN/NOTIFY` listener (`PgNotificationListener`, `HybridEventSubscription`,
   `PostgresAppendSignal`) could hang until the next notification once the channel had been quiet for
-  10 s: after the liveness probe, Agroal resets the network timeout of the connection it gets back,
+  10 s. After the liveness probe, Agroal resets the network timeout of the connection it gets back,
   which took the timeout off the wait the listener was still in. The listener's own thread gives the
   connection back, and `close()` waits for it: about half a second at most when the server answers,
-  about 3 s when it does not. This affects a `HybridEventSubscription` or a
-  `PgNotificationListener` over an Agroal pool in `1.0.0`; there, give its builder a `DataSource`
-  that is not an Agroal pool, such as a `PGSimpleDataSource`. HikariCP pools and plain data
-  sources do not hang.
+  a few seconds when it does not. This affects a `HybridEventSubscription` or a
+  `PgNotificationListener` in `1.0.0` over an Agroal pool, or over another pool that resets the
+  network timeout of a returned connection; HikariCP pools and plain data sources do not hang.
+  There, give the builder a `DataSource` of its own, such as a `PGSimpleDataSource`, or let the
+  `HybridEventSubscription` only poll (`SubscriptionConfig.pollingOnly`).
 - **A pool gets a borrowed `LISTEN` connection back without its registration.** The listener runs
   `UNLISTEN` before it returns the connection, and closes a connection that cannot run it.
+- **A `LISTEN/NOTIFY` listener that waits to reconnect holds no connection and says so.**
+  `PgNotificationListener.isListening()` answers `false` during the wait, and the failed connection
+  goes back to its pool before it.
 
 ## [1.0.0] — 2026-12-15
 

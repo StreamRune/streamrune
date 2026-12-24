@@ -929,7 +929,9 @@ Use `SubscriptionConfig.DEFAULT` for production (LISTEN/NOTIFY enabled). Use `po
 > subscription — the same remedy as the crypto forget signal's two-argument constructor.
 > `HybridEventSubscription` needs none of this: on a pool that is not HikariCP it borrows its LISTEN
 > connection from the pool itself (see the pool budget above), and returns it without the `LISTEN`
-> registration when it is closed.
+> registration when it is closed. An Agroal pool you build yourself needs an exception sorter
+> (`PostgreSQLExceptionSorter`, which Quarkus sets) or validation on borrow: without either it lends
+> a broken connection again, and the listener cannot replace the one it lost.
 
 ### Push delivery (LISTEN/NOTIFY)
 

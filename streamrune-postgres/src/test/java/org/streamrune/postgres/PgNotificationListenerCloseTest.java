@@ -15,6 +15,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.agroal.api.AgroalDataSource;
@@ -22,16 +25,25 @@ import io.agroal.api.configuration.supplier.AgroalDataSourceConfigurationSupplie
 import io.agroal.api.exceptionsorter.PostgreSQLExceptionSorter;
 import io.agroal.api.security.NamePrincipal;
 import io.agroal.api.security.SimplePassword;
+import java.io.PrintWriter;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.UnaryOperator;
+import java.util.logging.Logger;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -41,6 +53,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.postgresql.PGConnection;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.slf4j.LoggerFactory;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -55,18 +68,26 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * a listener whose connection has been probed.
  */
 @Testcontainers
-@Timeout(60)
+@Timeout(180)
 class PgNotificationListenerCloseTest {
 
   @Container
   static final PostgreSQLContainer PG =
       PostgresTestImage.container().withDatabaseName("streamrune_listener_close");
 
-  private static final Duration PROMPT = Duration.ofSeconds(5);
-  private static final long PROBE_INTERVAL_MS = 50;
+  /**
+   * Tells a close() that ends from one that hangs, or waits for a bound meant to be out of reach:
+   * far above what a slow machine needs, below {@link #OUT_OF_REACH_MS}.
+   */
+  private static final Duration PROMPT = Duration.ofSeconds(20);
 
-  /** A probe that outlasts every bound of a test: {@code close()} must not wait for its end. */
-  private static final long LONG_PROBE_MS = 60_000;
+  /** A bound that a test must not depend on. */
+  private static final long OUT_OF_REACH_MS = 60_000;
+
+  /** The grace before the abort in the tests that are about the abort. */
+  private static final long SHORT_GRACE_MS = 300;
+
+  private static final long PROBE_INTERVAL_MS = 50;
 
   /** Where the listener's connection comes from. */
   enum Source {
@@ -143,7 +164,8 @@ class PgNotificationListenerCloseTest {
   @EnumSource(Source.class)
   void closeDoesNotWaitForAProbeThatAVanishedServerDoesNotAnswer(Source source) throws Exception {
     var listenThread = new AtomicReference<Thread>();
-    var listener = listening(open(source, 0), listenThread, PROBE_INTERVAL_MS, LONG_PROBE_MS);
+    var listener =
+        listening(open(source, 0), listenThread, PgNotificationListenerCloseTest::abortedSoon);
     awaitProbed();
     proxy.silenceOpenConnections();
     awaitInProbe(listenThread.get());
@@ -163,7 +185,7 @@ class PgNotificationListenerCloseTest {
     try (Connection conn = pool.getConnection()) {
       pid = backendPid(conn);
     }
-    var listener = listening(pool, new AtomicReference<>(), LONG_PROBE_MS, LONG_PROBE_MS);
+    var listener = listening(pool, new AtomicReference<>(), OUT_OF_REACH_MS, OUT_OF_REACH_MS);
     proxy.silenceOpenConnections();
 
     assertTimeoutPreemptively(PROMPT, listener::close);
@@ -199,7 +221,7 @@ class PgNotificationListenerCloseTest {
         .thenThrow(new SQLException("cannot execute UNLISTEN", "25006"));
     DataSource pool = mock(DataSource.class);
     when(pool.getConnection()).thenReturn(conn);
-    var listener = listening(pool, new AtomicReference<>(), LONG_PROBE_MS, LONG_PROBE_MS);
+    var listener = listening(pool, new AtomicReference<>(), OUT_OF_REACH_MS, OUT_OF_REACH_MS);
 
     listener.close();
 
@@ -212,7 +234,8 @@ class PgNotificationListenerCloseTest {
   @Test
   void anInterruptedCloseLeavesNoThreadWaitingForAVanishedServer() throws Exception {
     var listenThread = new AtomicReference<Thread>();
-    var listener = listening(open(Source.PLAIN, 0), listenThread, PROBE_INTERVAL_MS, LONG_PROBE_MS);
+    var listener =
+        listening(open(Source.PLAIN, 0), listenThread, PROBE_INTERVAL_MS, OUT_OF_REACH_MS);
     awaitProbed();
     proxy.silenceOpenConnections();
     awaitInProbe(listenThread.get());
@@ -230,6 +253,323 @@ class PgNotificationListenerCloseTest {
     assertTrue(closer.join(PROMPT), "an interrupted close() did not return");
     assertTrue(stillInterrupted.get(), "close() swallowed the interrupt of its caller");
     assertTrue(listenThread.get().join(PROMPT), "the listen thread did not end");
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = Source.class,
+      names = {"AGROAL", "BORROWED_HIKARI"})
+  void closeEndsAWaitForAConnectionOfAnExhaustedPool(Source source) throws Exception {
+    DataSource pool = open(source, 0);
+    var listenThread = new AtomicReference<Thread>();
+    var listener =
+        PgNotificationListener.builder()
+            .dataSource(recording(pool, listenThread))
+            .onNotification(() -> {})
+            .closeBounds(OUT_OF_REACH_MS, OUT_OF_REACH_MS)
+            .build();
+    try (Connection held = pool.getConnection()) {
+      listener.start();
+      await(
+          () ->
+              listenThread.get() != null
+                  && listenThread.get().getState() == Thread.State.TIMED_WAITING,
+          "the listener never waited for a connection");
+
+      assertTimeoutPreemptively(PROMPT, listener::close);
+
+      assertFalse(listenThread.get().isAlive());
+      assertTrue(held.isValid(5));
+    }
+  }
+
+  @Test
+  void duringTheBackoffNothingIsHeldAndCloseEndsIt() throws Exception {
+    DataSource pool = open(Source.AGROAL, 0);
+    var listenThread = new AtomicReference<Thread>();
+    var listener =
+        listening(
+            pool,
+            listenThread,
+            tuned ->
+                tuned
+                    .backoff(OUT_OF_REACH_MS, OUT_OF_REACH_MS)
+                    .closeBounds(OUT_OF_REACH_MS, OUT_OF_REACH_MS));
+    terminateSessions();
+
+    await(() -> !listener.isListening(), "a listener without a connection says it is listening");
+    assertTrue(listener.isRunning());
+    awaitInFrame(listenThread.get(), "sleep", "the listener never waited to reconnect");
+    try (Connection conn = assertTimeoutPreemptively(PROMPT, () -> pool.getConnection())) {
+      assertEquals(List.of(), listenedChannels(conn));
+    }
+
+    assertTimeoutPreemptively(PROMPT, listener::close);
+
+    assertFalse(listenThread.get().isAlive());
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = Source.class,
+      names = {"AGROAL", "BORROWED_HIKARI"})
+  void closeAbortsAFirstListenThatAVanishedServerDoesNotAnswer(Source source) throws Exception {
+    DataSource pool = open(source, 0);
+    int pid;
+    try (Connection conn = pool.getConnection()) {
+      pid = backendPid(conn);
+    }
+    proxy.silenceOpenConnections();
+    var listenThread = new AtomicReference<Thread>();
+    var listener =
+        abortedSoon(
+                PgNotificationListener.builder()
+                    .dataSource(recording(pool, listenThread))
+                    .onNotification(() -> {}))
+            .build();
+    listener.start();
+    await(() -> listenThread.get() != null, "the listener never asked for a connection");
+    awaitInFrame(listenThread.get(), "execute", "the listener never sent its LISTEN");
+    assertFalse(listener.isListening());
+
+    assertTimeoutPreemptively(PROMPT, listener::close);
+
+    assertFalse(listenThread.get().isAlive());
+    int next =
+        assertTimeoutPreemptively(
+            PROMPT,
+            () -> {
+              try (Connection conn = pool.getConnection()) {
+                return backendPid(conn);
+              }
+            },
+            "the pool lent the connection to the vanished server on");
+    assertNotEquals(pid, next);
+  }
+
+  @Test
+  void anErrorOfTheCallbackStopsTheListenerAndGivesTheConnectionBack() throws Exception {
+    DataSource pool = open(Source.AGROAL, 0);
+    var listenThread = new AtomicReference<Thread>();
+    var listener =
+        listening(
+            pool,
+            listenThread,
+            tuned ->
+                tuned.onNotification(
+                    () -> {
+                      // The error ends the thread; keep its stack trace out of the test output.
+                      Thread.currentThread().setUncaughtExceptionHandler((thread, error) -> {});
+                      throw new AssertionError("the callback failed");
+                    }));
+
+    notifyChannel();
+
+    assertTrue(listenThread.get().join(PROMPT), "the listen thread did not end");
+    assertFalse(listener.isRunning());
+    assertFalse(listener.isListening());
+    try (Connection conn = pool.getConnection()) {
+      assertEquals(List.of(), listenedChannels(conn), "a LISTEN is still registered on it");
+    }
+    assertTimeoutPreemptively(PROMPT, listener::close);
+  }
+
+  @Test
+  void closeLeavesTheConnectionOfARunningCallbackAlone() throws Exception {
+    DataSource pool = open(Source.AGROAL, 0);
+    int pid;
+    try (Connection conn = pool.getConnection()) {
+      pid = backendPid(conn);
+    }
+    var entered = new CountDownLatch(1);
+    var finish = new CountDownLatch(1);
+    var listenThread = new AtomicReference<Thread>();
+    var listener =
+        listening(
+            pool,
+            listenThread,
+            tuned ->
+                tuned
+                    .closeBounds(50, OUT_OF_REACH_MS)
+                    .onNotification(
+                        () -> {
+                          entered.countDown();
+                          awaitUninterruptibly(finish);
+                        }));
+    notifyChannel();
+    assertTrue(entered.await(20, TimeUnit.SECONDS), "the callback never ran");
+    Thread closer = Thread.ofPlatform().daemon().start(listener::close);
+    assertFalse(closer.join(Duration.ofSeconds(1)), "close() did not wait for the callback");
+    finish.countDown();
+
+    assertTrue(closer.join(PROMPT), "close() did not return after the callback");
+
+    try (Connection conn = pool.getConnection()) {
+      assertEquals(pid, backendPid(conn), "a healthy connection was aborted");
+      assertEquals(List.of(), listenedChannels(conn));
+    }
+  }
+
+  @Test
+  void aCloseThatGivesUpOnACallbackSaysSo() throws Exception {
+    var logger =
+        (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(PgNotificationListener.class);
+    var lines = new ListAppender<ILoggingEvent>();
+    lines.start();
+    var entered = new CountDownLatch(1);
+    var finish = new CountDownLatch(1);
+    var listenThread = new AtomicReference<Thread>();
+    var listener =
+        listening(
+            open(Source.AGROAL, 0),
+            listenThread,
+            tuned ->
+                tuned
+                    .closeBounds(20, 100)
+                    .onNotification(
+                        () -> {
+                          entered.countDown();
+                          awaitUninterruptibly(finish);
+                        }));
+    notifyChannel();
+    assertTrue(entered.await(20, TimeUnit.SECONDS), "the callback never ran");
+    logger.addAppender(lines);
+    try {
+      assertTimeoutPreemptively(PROMPT, listener::close);
+    } finally {
+      logger.detachAppender(lines);
+      finish.countDown();
+    }
+
+    assertEquals(
+        1,
+        List.copyOf(lines.list).stream()
+            .filter(line -> line.getLevel() == Level.WARN)
+            .filter(line -> line.getFormattedMessage().contains("'streamrune_events' did not stop"))
+            .count());
+    assertTrue(listenThread.get().join(PROMPT), "the listen thread did not end");
+  }
+
+  @Test
+  void anInterruptedCloseLeavesTheDedicatedPoolToTheListenThread() throws Exception {
+    var pool = new RecordingListenDataSource(open(Source.HIKARI, 0));
+    var listenThread = new AtomicReference<Thread>();
+    var listener = listening(pool, listenThread, OUT_OF_REACH_MS, OUT_OF_REACH_MS);
+
+    Thread closer =
+        Thread.ofPlatform()
+            .start(
+                () -> {
+                  Thread.currentThread().interrupt();
+                  listener.close();
+                });
+
+    assertTrue(closer.join(PROMPT), "an interrupted close() did not return");
+    assertTrue(listenThread.get().join(PROMPT), "the listen thread did not end");
+    assertEquals(
+        listenThread.get(),
+        pool.closedBy.getFirst(),
+        "the pool was closed under the listen thread, or not by it");
+    assertFalse(
+        pool.interruptedAtClose.contains(true),
+        "an interrupted thread closed the pool: HikariCP leaves its session open then");
+    await(() -> sessions().isEmpty(), "the pool left a session open");
+  }
+
+  @Test
+  void anInterruptedCloseOfAnUnstartedListenerClosesTheDedicatedPoolInFull() throws Exception {
+    var pool = new RecordingListenDataSource(open(Source.HIKARI, 0));
+    var listener = new PgNotificationListener(pool, () -> {});
+
+    Thread.currentThread().interrupt();
+    listener.close();
+
+    assertTrue(Thread.interrupted(), "close() lost the interrupt of its caller");
+    assertEquals(List.of(false), pool.interruptedAtClose);
+  }
+
+  @Test
+  void aCloseFromTheCallbackIsNotDisturbedByTheInterruptOfAnotherClose() throws Exception {
+    var pool = new RecordingListenDataSource(open(Source.HIKARI, 0));
+    var self = new AtomicReference<PgNotificationListener>();
+    var listenThread = new AtomicReference<Thread>();
+    var other = new AtomicReference<Thread>();
+    self.set(
+        listening(
+            pool,
+            listenThread,
+            tuned ->
+                tuned
+                    .closeBounds(OUT_OF_REACH_MS, OUT_OF_REACH_MS)
+                    .onNotification(() -> self.get().close())));
+    // While the listen thread closes the pool, another thread closes the listener and waits.
+    pool.duringFirstClose =
+        () -> {
+          other.set(Thread.ofPlatform().daemon().start(self.get()::close));
+          while (other.get().getState() != Thread.State.TIMED_WAITING) {
+            Thread.onSpinWait();
+          }
+        };
+
+    notifyChannel();
+
+    assertTrue(listenThread.get().join(PROMPT), "the listen thread did not end");
+    assertTrue(other.get().join(PROMPT), "the other close() did not return");
+    assertFalse(
+        pool.interruptedAtClose.contains(true),
+        "the other close() interrupted the thread that closes the pool");
+  }
+
+  @Test
+  void aReturnedConnectionCarriesNoNotification() throws Exception {
+    DataSource pool = open(Source.AGROAL, 0);
+    var self = new AtomicReference<PgNotificationListener>();
+    var listenThread = new AtomicReference<Thread>();
+    var listener =
+        listening(
+            pool,
+            listenThread,
+            tuned ->
+                tuned.onNotification(
+                    () -> {
+                      try {
+                        // Arrives before the answer to the UNLISTEN of the close below.
+                        notifyChannel();
+                        Thread.sleep(300);
+                      } catch (SQLException | InterruptedException e) {
+                        throw new IllegalStateException(e);
+                      }
+                      self.get().close();
+                    }));
+    self.set(listener);
+
+    notifyChannel();
+
+    assertTrue(listenThread.get().join(PROMPT), "the listen thread did not end");
+    try (Connection conn = pool.getConnection()) {
+      var left = conn.unwrap(PGConnection.class).getNotifications();
+      assertTrue(left == null || left.length == 0, "the pool got a notification with it");
+    }
+  }
+
+  @Test
+  void aCloseThatRacesTheStartLeavesNoThreadBehind() throws Exception {
+    DataSource unreachable = mock(DataSource.class);
+    when(unreachable.getConnection()).thenThrow(new SQLException("connection refused", "08001"));
+    for (int i = 0; i < 500; i++) {
+      var listener = new PgNotificationListener(unreachable, () -> {});
+      var before = listenThreads();
+      Thread starter = Thread.ofPlatform().start(listener::start);
+      while (!listener.isRunning()) {
+        Thread.onSpinWait();
+      }
+      listener.close();
+      var after = listenThreads();
+      starter.join();
+      after.addAll(listenThreads());
+      after.removeAll(before);
+      assertEquals(Set.of(), after, "close() returned before the listen thread ended");
+    }
   }
 
   @Test
@@ -272,10 +612,7 @@ class PgNotificationListenerCloseTest {
     listener.start();
     await(listener::isListening, "the listener never listened");
 
-    try (Connection conn = direct();
-        var stmt = conn.createStatement()) {
-      stmt.execute("NOTIFY streamrune_events");
-    }
+    notifyChannel();
 
     assertTrue(listenThread.get().join(PROMPT), "the listen thread did not end");
     assertFalse(listener.isRunning());
@@ -288,22 +625,145 @@ class PgNotificationListenerCloseTest {
     }
   }
 
-  private PgNotificationListener listening(
+  /** A listener whose connection is never aborted within a test: it has to stop on its own. */
+  private static PgNotificationListener listening(
       DataSource dataSource,
       AtomicReference<Thread> listenThread,
       long probeIntervalMs,
       long probeTimeoutMs)
       throws Exception {
+    return listening(
+        dataSource,
+        listenThread,
+        listener ->
+            listener
+                .livenessProbe(probeIntervalMs, probeTimeoutMs)
+                .closeBounds(OUT_OF_REACH_MS, OUT_OF_REACH_MS));
+  }
+
+  private static PgNotificationListener listening(
+      DataSource dataSource,
+      AtomicReference<Thread> listenThread,
+      UnaryOperator<PgNotificationListener.Builder> tuning)
+      throws Exception {
     var listener =
-        PgNotificationListener.builder()
-            .dataSource(dataSource)
-            .onNotification(() -> {})
-            .onListening(() -> listenThread.set(Thread.currentThread()))
-            .livenessProbe(probeIntervalMs, probeTimeoutMs)
+        tuning
+            .apply(
+                PgNotificationListener.builder()
+                    .dataSource(dataSource)
+                    .onNotification(() -> {})
+                    .onListening(() -> listenThread.set(Thread.currentThread())))
             .build();
     listener.start();
     await(listener::isListening, "the listener never listened");
     return listener;
+  }
+
+  private static PgNotificationListener.Builder abortedSoon(
+      PgNotificationListener.Builder listener) {
+    return listener
+        .livenessProbe(PROBE_INTERVAL_MS, OUT_OF_REACH_MS)
+        .closeBounds(SHORT_GRACE_MS, OUT_OF_REACH_MS);
+  }
+
+  private static void notifyChannel() throws SQLException {
+    try (Connection conn = direct();
+        var stmt = conn.createStatement()) {
+      stmt.execute("NOTIFY streamrune_events");
+    }
+  }
+
+  private static void awaitInFrame(Thread thread, String method, String failure) throws Exception {
+    await(
+        () -> {
+          for (StackTraceElement frame : thread.getStackTrace()) {
+            if (frame.getMethodName().equals(method)) {
+              return true;
+            }
+          }
+          return false;
+        },
+        failure);
+  }
+
+  /** Lends what {@code pool} lends, and tells which thread asks for it. */
+  private static DataSource recording(DataSource pool, AtomicReference<Thread> asking)
+      throws SQLException {
+    DataSource recording = mock(DataSource.class);
+    when(recording.getConnection())
+        .thenAnswer(
+            call -> {
+              asking.set(Thread.currentThread());
+              return pool.getConnection();
+            });
+    return recording;
+  }
+
+  /** Records each closing thread, and whether it was interrupted. */
+  private static final class RecordingListenDataSource implements ListenDataSource {
+    private final ListenDataSource pool;
+    final List<Boolean> interruptedAtClose = new CopyOnWriteArrayList<>();
+    final List<Thread> closedBy = new CopyOnWriteArrayList<>();
+    volatile Runnable duringFirstClose = () -> {};
+
+    RecordingListenDataSource(DataSource pool) {
+      this.pool = new PooledListenDataSource(pool);
+    }
+
+    @Override
+    public Connection getConnection() throws SQLException {
+      return pool.getConnection();
+    }
+
+    @Override
+    public Connection getConnection(String username, String password) throws SQLException {
+      return pool.getConnection(username, password);
+    }
+
+    @Override
+    public void close() {
+      Runnable first = duringFirstClose;
+      duringFirstClose = () -> {};
+      first.run();
+      closedBy.add(Thread.currentThread());
+      interruptedAtClose.add(Thread.currentThread().isInterrupted());
+      pool.close();
+    }
+
+    @Override
+    public PrintWriter getLogWriter() throws SQLException {
+      return pool.getLogWriter();
+    }
+
+    @Override
+    public void setLogWriter(PrintWriter out) throws SQLException {
+      pool.setLogWriter(out);
+    }
+
+    @Override
+    public void setLoginTimeout(int seconds) throws SQLException {
+      pool.setLoginTimeout(seconds);
+    }
+
+    @Override
+    public int getLoginTimeout() throws SQLException {
+      return pool.getLoginTimeout();
+    }
+
+    @Override
+    public Logger getParentLogger() throws SQLFeatureNotSupportedException {
+      return pool.getParentLogger();
+    }
+
+    @Override
+    public <T> T unwrap(Class<T> iface) throws SQLException {
+      return pool.unwrap(iface);
+    }
+
+    @Override
+    public boolean isWrapperFor(Class<?> iface) throws SQLException {
+      return pool.isWrapperFor(iface);
+    }
   }
 
   /** Waits until the listener has probed its connection, so that a wait for notifications runs. */
@@ -312,16 +772,7 @@ class PgNotificationListenerCloseTest {
   }
 
   private static void awaitInProbe(Thread listenThread) throws Exception {
-    await(
-        () -> {
-          for (StackTraceElement frame : listenThread.getStackTrace()) {
-            if (frame.getMethodName().equals("probeIfQuiet")) {
-              return true;
-            }
-          }
-          return false;
-        },
-        "the listener never probed the silent connection");
+    awaitInFrame(listenThread, "probeIfQuiet", "the listener never probed the silent connection");
   }
 
   /** The last statement of every session of this test. */
@@ -339,6 +790,38 @@ class PgNotificationListenerCloseTest {
         }
       }
       return queries;
+    }
+  }
+
+  private static Set<Thread> listenThreads() {
+    var threads = new HashSet<Thread>();
+    for (Thread thread : Thread.getAllStackTraces().keySet()) {
+      if (thread.getName().equals("streamrune-pg-listener")) {
+        threads.add(thread);
+      }
+    }
+    return threads;
+  }
+
+  private static void awaitUninterruptibly(CountDownLatch latch) {
+    while (true) {
+      try {
+        latch.await();
+        return;
+      } catch (InterruptedException _) {
+        // The interrupt of close() does not end this callback.
+      }
+    }
+  }
+
+  private void terminateSessions() throws SQLException {
+    try (Connection conn = direct();
+        var stmt =
+            conn.prepareStatement(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+                    + " WHERE application_name LIKE ?")) {
+      stmt.setString(1, session + "%");
+      stmt.execute();
     }
   }
 
@@ -397,7 +880,7 @@ class PgNotificationListenerCloseTest {
                             .maxSize(1)
                             // As Quarkus sets it: a pool without one lends a closed connection on.
                             .exceptionSorter(new PostgreSQLExceptionSorter())
-                            .acquisitionTimeout(Duration.ofSeconds(5))
+                            .acquisitionTimeout(Duration.ofMillis(OUT_OF_REACH_MS))
                             .connectionFactoryConfiguration(
                                 factory ->
                                     factory
@@ -417,6 +900,7 @@ class PgNotificationListenerCloseTest {
     config.setMaximumPoolSize(1);
     config.setMinimumIdle(minimumIdle);
     config.setInitializationFailTimeout(-1);
+    config.setConnectionTimeout(OUT_OF_REACH_MS);
     var pool = new HikariDataSource(config);
     pools.add(pool);
     return pool;

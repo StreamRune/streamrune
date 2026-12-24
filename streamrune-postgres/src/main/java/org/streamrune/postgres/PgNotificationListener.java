@@ -51,8 +51,9 @@ import org.streamrune.runtime.GuardedMetrics;
  * asks the thread to stop and waits for it; the thread leaves its wait for notifications within 500
  * ms, removes its {@code LISTEN} registration and closes the connection, which goes back to the
  * pool it was borrowed from as it came. A thread that does not get that far within 3 s, because it
- * waits for a server that does not answer or runs the callback, has its connection aborted: the
- * socket is closed under it, and a pool gets a closed connection back.
+ * waits for a server that does not answer, has its connection aborted: the socket is closed under
+ * it, and a pool gets a closed connection back. A callback that is still running is waited for, up
+ * to 30 s in all, and keeps its connection.
  *
  * <p>{@link #isRunning()} says whether the listener is still trying; {@link #isListening()} says
  * whether it holds a LISTEN connection right now.
@@ -95,7 +96,7 @@ public final class PgNotificationListener implements AutoCloseable {
    * How long {@link #close()} lets the listen thread stop on its own before it aborts the
    * connection: one wait for notifications and the removal of the LISTEN registration fit in.
    */
-  private static final long CLOSE_GRACE_MS = 3_000;
+  private static final long DEFAULT_CLOSE_GRACE_MS = 3_000;
 
   private static final Executor CALLING_THREAD = Runnable::run;
 
@@ -104,7 +105,7 @@ public final class PgNotificationListener implements AutoCloseable {
    * stops on its own, or fails on its aborted connection, so this only caps a stuck callback or a
    * connect that ignores the interrupt.
    */
-  private static final long CLOSE_JOIN_TIMEOUT_MS = 30_000L;
+  private static final long DEFAULT_CLOSE_JOIN_TIMEOUT_MS = 30_000L;
 
   private final DataSource dataSource;
   private final Runnable onNotification;
@@ -114,6 +115,8 @@ public final class PgNotificationListener implements AutoCloseable {
   private final long maxBackoffMs;
   private final ListenConnectionProbe probe;
   private final long reconnectGraceNanos;
+  private final long closeGraceMs;
+  private final long closeJoinTimeoutMs;
   private final StreamRuneMetrics metrics;
 
   /**
@@ -156,6 +159,12 @@ public final class PgNotificationListener implements AutoCloseable {
   private volatile AutoCloseable dedicatedListenDataSource;
 
   private final Object connectionLock = new Object();
+
+  /**
+   * Whether the listen thread runs a callback, guarded by {@link #connectionLock}: it is not
+   * waiting on the connection then, so aborting that would end nothing.
+   */
+  private boolean inCallback;
 
   /**
    * Set, under {@link #connectionLock}, once the listen thread is about to leave its loop for good:
@@ -207,6 +216,8 @@ public final class PgNotificationListener implements AutoCloseable {
         DEFAULT_LIVENESS_PROBE_INTERVAL_MS,
         DEFAULT_LIVENESS_PROBE_TIMEOUT_MS,
         DEFAULT_RECONNECT_GRACE_MS,
+        DEFAULT_CLOSE_GRACE_MS,
+        DEFAULT_CLOSE_JOIN_TIMEOUT_MS,
         () -> {});
   }
 
@@ -221,6 +232,8 @@ public final class PgNotificationListener implements AutoCloseable {
       long livenessProbeIntervalMs,
       long livenessProbeTimeoutMs,
       long reconnectGraceMs,
+      long closeGraceMs,
+      long closeJoinTimeoutMs,
       Runnable onListening) {
     if (dataSource == null) {
       throw new IllegalArgumentException("dataSource is required");
@@ -251,6 +264,13 @@ public final class PgNotificationListener implements AutoCloseable {
       throw new IllegalArgumentException(
           "reconnectGrace must not be negative, got: " + reconnectGraceMs);
     }
+    if (closeGraceMs <= 0 || closeJoinTimeoutMs < closeGraceMs) {
+      throw new IllegalArgumentException(
+          "close bounds must satisfy 0 < grace <= join, got grace="
+              + closeGraceMs
+              + " join="
+              + closeJoinTimeoutMs);
+    }
     this.dataSource = dataSource;
     if (dataSource instanceof ListenDataSource handed) {
       this.dedicatedListenDataSource = handed;
@@ -262,6 +282,8 @@ public final class PgNotificationListener implements AutoCloseable {
     this.maxBackoffMs = maxBackoffMs;
     this.probe = new ListenConnectionProbe(livenessProbeIntervalMs, livenessProbeTimeoutMs);
     this.reconnectGraceNanos = reconnectGraceMs * 1_000_000L;
+    this.closeGraceMs = closeGraceMs;
+    this.closeJoinTimeoutMs = closeJoinTimeoutMs;
     this.onListening = Objects.requireNonNull(onListening, "onListening is required");
     this.metrics =
         GuardedMetrics.of(
@@ -274,15 +296,18 @@ public final class PgNotificationListener implements AutoCloseable {
       // The reconnect grace runs from the start, not from construction.
       notListeningSinceNanos = System.nanoTime();
     }
-    State prev = state.compareAndExchange(State.NEW, State.RUNNING);
-    if (prev != State.NEW) {
-      throw new IllegalStateException(
-          prev == State.CLOSED
-              ? "Listener is closed and cannot be restarted; create a new instance"
-              : "Listener already running");
+    // Under the lock, so that a concurrent close() sees either no start or the thread to wait for.
+    synchronized (connectionLock) {
+      State prev = state.compareAndExchange(State.NEW, State.RUNNING);
+      if (prev != State.NEW) {
+        throw new IllegalStateException(
+            prev == State.CLOSED
+                ? "Listener is closed and cannot be restarted; create a new instance"
+                : "Listener already running");
+      }
+      listenerThread =
+          Thread.ofPlatform().name("streamrune-pg-listener").daemon(true).start(this::listenLoop);
     }
-    listenerThread =
-        Thread.ofPlatform().name("streamrune-pg-listener").daemon(true).start(this::listenLoop);
   }
 
   public boolean isRunning() {
@@ -329,14 +354,26 @@ public final class PgNotificationListener implements AutoCloseable {
     // Terminal transition: CLOSED wins over NEW/RUNNING and can never be reversed, so a concurrent
     // or subsequent start() (including one racing the join below) sees CLOSED and refuses instead
     // of resurrecting a second listener thread.
-    state.set(State.CLOSED);
-    Thread t = listenerThread;
-    if (t == Thread.currentThread()) {
-      releaseConnection();
-    } else if (t != null) {
-      stopAndJoin(t);
+    Thread t;
+    synchronized (connectionLock) {
+      state.set(State.CLOSED);
+      t = listenerThread;
     }
-    closeDedicatedListenDataSource();
+    if (t == Thread.currentThread()) {
+      windDown();
+      releaseConnection();
+    } else if (t != null && !stopAndJoin(t)) {
+      return; // interrupted: the listen thread closes the dedicated pool when it ends
+    }
+    // An interrupt would cut the shutdown of a HikariCP pool short and leave its session open.
+    boolean interrupted = Thread.interrupted();
+    try {
+      closeDedicatedListenDataSource();
+    } finally {
+      if (interrupted) {
+        Thread.currentThread().interrupt();
+      }
+    }
   }
 
   /**
@@ -344,8 +381,10 @@ public final class PgNotificationListener implements AutoCloseable {
    * middle of a read on it, and a pool that takes a connection back resets its network timeout.
    * That replaces the timeout under the read, which then waits without one, holding the driver's
    * lock that the reset needs next. Only {@link Connection#abort} is safe to call meanwhile.
+   *
+   * @return {@code false} if the caller was interrupted while the thread was still running
    */
-  private void stopAndJoin(Thread t) {
+  private boolean stopAndJoin(Thread t) {
     synchronized (connectionLock) {
       if (!windingDown) {
         // Ends a backoff or a wait for a pooled connection; a read from the socket ignores it.
@@ -353,25 +392,34 @@ public final class PgNotificationListener implements AutoCloseable {
       }
     }
     try {
-      if (!t.join(Duration.ofMillis(CLOSE_GRACE_MS))) {
+      if (!t.join(Duration.ofMillis(closeGraceMs))) {
         abortConnection();
-        t.join(CLOSE_JOIN_TIMEOUT_MS - CLOSE_GRACE_MS);
+        if (!t.join(Duration.ofMillis(closeJoinTimeoutMs - closeGraceMs))) {
+          log.warn(
+              "The LISTEN thread on channel '{}' did not stop within {} ms after close(): its"
+                  + " callback is still running, or it is still connecting",
+              channel,
+              closeJoinTimeoutMs);
+        }
       }
+      return true;
     } catch (InterruptedException _) {
       // The caller stops waiting, so the thread must not depend on a server that does not answer.
       abortConnection();
       Thread.currentThread().interrupt();
+      return !t.isAlive();
     }
   }
 
   /**
    * Closes the socket of the connection the listen thread holds, so that whatever it waits for on
    * it fails at once. The driver's own connection is aborted, not the pool's handle: aborting the
-   * handle would give the connection back to its pool from this thread.
+   * handle would give the connection back to its pool from this thread. A thread in a callback
+   * waits for nothing on its connection, and gives it back within a bounded time afterwards.
    */
   private void abortConnection() {
     synchronized (connectionLock) {
-      if (driverConnection != null) {
+      if (driverConnection != null && !inCallback) {
         abort(driverConnection);
       }
     }
@@ -458,13 +506,13 @@ public final class PgNotificationListener implements AutoCloseable {
         backoffMs = initialBackoffMs;
         listening = true;
         // Notifications sent while no LISTEN was registered are gone: whoever listens reads now.
-        onListening.run();
+        runCallback(onListening);
 
         while (state.get() == State.RUNNING) {
           PGNotification[] notifications = pgConn.getNotifications(NOTIFICATION_WAIT_MS);
           if (notifications != null && notifications.length > 0) {
             probe.heard();
-            onNotification.run();
+            runCallback(onNotification);
           } else {
             // A connection whose server vanished without closing it never fails the wait above;
             // only a probe that has to be answered can expose it.
@@ -512,6 +560,8 @@ public final class PgNotificationListener implements AutoCloseable {
               backoffMs,
               e.toString());
         }
+        // Before the wait, not after it: the connection is of no use, and nothing is listening.
+        releaseConnection();
         if (!sleep(backoffMs)) {
           break;
         }
@@ -521,6 +571,19 @@ public final class PgNotificationListener implements AutoCloseable {
           windDown();
         }
         releaseConnection();
+      }
+    }
+  }
+
+  private void runCallback(Runnable callback) {
+    synchronized (connectionLock) {
+      inCallback = true;
+    }
+    try {
+      callback.run();
+    } finally {
+      synchronized (connectionLock) {
+        inCallback = false;
       }
     }
   }
@@ -561,7 +624,7 @@ public final class PgNotificationListener implements AutoCloseable {
     }
     if (registered) {
       try {
-        unlisten(conn);
+        unlisten(conn, driver);
       } catch (SQLException | RuntimeException unlistenFailure) {
         log.debug(
             "The LISTEN connection is discarded, it could not remove its registration: {}",
@@ -577,8 +640,11 @@ public final class PgNotificationListener implements AutoCloseable {
     }
   }
 
-  /** Removes the LISTEN registration, waiting for the server for a bounded time. */
-  private void unlisten(Connection conn) throws SQLException {
+  /**
+   * Removes the LISTEN registration and the notifications the driver has kept for it, waiting for
+   * the server for a bounded time.
+   */
+  private void unlisten(Connection conn, Connection driver) throws SQLException {
     int networkTimeoutMs = conn.getNetworkTimeout();
     conn.setNetworkTimeout(CALLING_THREAD, UNLISTEN_TIMEOUT_MS);
     try (var stmt = conn.createStatement()) {
@@ -586,6 +652,9 @@ public final class PgNotificationListener implements AutoCloseable {
     }
     if (!conn.getAutoCommit()) {
       conn.commit();
+    }
+    if (driver instanceof PGConnection notified) {
+      notified.getNotifications();
     }
     conn.setNetworkTimeout(CALLING_THREAD, networkTimeoutMs);
   }
@@ -669,6 +738,8 @@ public final class PgNotificationListener implements AutoCloseable {
     private long livenessProbeIntervalMs = DEFAULT_LIVENESS_PROBE_INTERVAL_MS;
     private long livenessProbeTimeoutMs = DEFAULT_LIVENESS_PROBE_TIMEOUT_MS;
     private long reconnectGraceMs = DEFAULT_RECONNECT_GRACE_MS;
+    private long closeGraceMs = DEFAULT_CLOSE_GRACE_MS;
+    private long closeJoinTimeoutMs = DEFAULT_CLOSE_JOIN_TIMEOUT_MS;
     private Runnable onListening = () -> {};
 
     public Builder dataSource(DataSource ds) {
@@ -739,6 +810,17 @@ public final class PgNotificationListener implements AutoCloseable {
     }
 
     /**
+     * Overrides how long {@link PgNotificationListener#close()} lets the listen thread stop on its
+     * own before it aborts the connection, and how long it waits in all. Package-private:
+     * production uses 3 s and 30 s.
+     */
+    Builder closeBounds(long graceMs, long joinTimeoutMs) {
+      this.closeGraceMs = graceMs;
+      this.closeJoinTimeoutMs = joinTimeoutMs;
+      return this;
+    }
+
+    /**
      * Runs {@code callback} on the listen thread each time a LISTEN takes effect, the first one and
      * every one after a reconnect: the notifications sent while none was registered are lost, so
      * the callback is where a listener that needs them reads instead. Package-private; the default
@@ -761,6 +843,8 @@ public final class PgNotificationListener implements AutoCloseable {
           livenessProbeIntervalMs,
           livenessProbeTimeoutMs,
           reconnectGraceMs,
+          closeGraceMs,
+          closeJoinTimeoutMs,
           onListening);
     }
   }
