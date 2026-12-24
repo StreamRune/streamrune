@@ -60,6 +60,16 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   eviction and the start logs one `INFO` line. The default is `false`; a `CacheAwareProjection` bean
   is not discovered. See
   [Query cache](docs/guide/advanced/query-cache.md#framework-integration).
+- **Quarkus 4.** The tests of `streamrune-quarkus` run on Quarkus 4.0.2.1 as well as on 3.40.2.1, on
+  the JVM. One artifact serves both: it is compiled against 3.40 and its POM asks for that line, so an
+  application on 3.40 keeps it, and one on Quarkus 4 imports the BOM of 4.0.2.1 or later. A native
+  image on Quarkus 4 needs GraalVM or Mandrel 25.0.4 or later. See
+  [Supported versions](docs/guide/frameworks.md#supported-versions).
+- **Micronaut 5.3.** The tests of `streamrune-micronaut` run on micronaut-core 5.3.3 as well as on
+  5.2.27. The module is compiled against 5.2.27 and its POM asks for that version, so an application
+  on Micronaut 5.2 keeps its version; one on 5.3 imports `io.micronaut:micronaut-core-bom` to have all
+  core modules at one version. See
+  [Supported versions](docs/guide/frameworks.md#supported-versions).
 - **Bulk methods on `ProjectionRepository`.** `findAllById`, `saveAll` and `deleteAllById` read,
   save and delete the read models of many ids in one call, and `BaseProjection` has a helper for
   each that uses the batch's transaction as `save` does. They are `default` methods that call
@@ -92,12 +102,12 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   `AppendSignalLifecycle` bean), `StreamRuneProducers.appendSignal` (Quarkus) and
   `StreamRuneMicronautModule.appendSignal` (Micronaut, with the new `AppendSignalLifecycle`). These
   are wiring, not API.
-
-- **Micronaut 5.3.** The tests of `streamrune-micronaut` run on micronaut-core 5.3.3 as well as on
-  5.2.27. The module is compiled against 5.2.27 and its POM asks for that version, so an application
-  on Micronaut 5.2 keeps its version; one on 5.3 imports `io.micronaut:micronaut-core-bom` to have all
-  core modules at one version. See
-  [Supported versions](docs/guide/frameworks.md#supported-versions).
+- **Quarkus 3.40.2.1.** `streamrune-quarkus` is built and tested on Quarkus 3.40.2.1, a
+  [security release](https://github.com/quarkusio/quarkus/releases/tag/3.40.2.1), and its POM asks for
+  that version; `1.0.0` asks for 3.40.1. An application that imports the Quarkus BOM with Gradle's
+  `enforcedPlatform` or Maven's `dependencyManagement` keeps the version of its BOM, so raise the BOM
+  to get the fix. With a plain Gradle `platform`, import 3.40.2.1 or later: an older one gives a mix of
+  two Quarkus versions. See [Supported versions](docs/guide/frameworks.md#supported-versions).
 
 ### Fixed
 

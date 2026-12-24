@@ -25,6 +25,10 @@ updates:
       # streamrune-quarkus names its types and runs on the application's Quarkus. Raise it by hand
       # with the Quarkus version (verifyQuarkusManagedVersions checks it).
       - dependency-name: "io.quarkus.security:*"
+      # Quarkus stays on the 3.40 line: an application on 3.40 would get a mix of Quarkus 3 and 4 from
+      # a higher published version. The quarkus-4 workflow names the Quarkus 4 it tests on.
+      - dependency-name: "io.quarkus*"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

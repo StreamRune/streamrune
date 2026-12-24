@@ -66,7 +66,7 @@ dependencies {
     // The boot test of an at-least-once projection beside a TRANSACTIONAL_LOCAL one awaits its write.
     testImplementation(libs.awaitility)
     testImplementation(project(":streamrune-postgres"))
-    testImplementation(libs.quarkus.junit5)
+    testImplementation(libs.quarkus.junit)
     // Real-Arc container boot test (QuarkusBeanWiringTest): QuarkusUnitTest builds a synthetic
     // deployment in-process and boots a genuine Arc container, so @DefaultBean resolution,
     // @ConfigMapping binding, and app-bean-wins-over-default are actually exercised — the defect
@@ -87,6 +87,24 @@ dependencies {
     // POM gains no SQLite dependency; an application adds the modules itself.
     testImplementation(project(":streamrune-sqlite"))
     testImplementation(project(":streamrune-crypto:streamrune-sqlite-crypto"))
+}
+
+// The Quarkus version the tests run on: the one the module is compiled against and publishes or,
+// with -PquarkusTestVersion=<version>, a newer one, which the `quarkus-4` CI job names. Its BOM
+// raises the runtime classpath of the tests as a whole, as an application's BOM does. Compilation
+// and the published POM stay on the catalog's version. QuarkusVersionTest checks that the test JVM
+// runs on the version named here; as a system property it is a test-task input too.
+val quarkusTestVersion = providers.gradleProperty("quarkusTestVersion").orNull
+
+dependencies {
+    quarkusTestVersion?.let { testRuntimeOnly(platform("io.quarkus:quarkus-bom:$it")) }
+}
+
+tasks.withType<Test>().configureEach {
+    systemProperty(
+        "expected-quarkus-version",
+        quarkusTestVersion ?: libs.versions.quarkus.asProvider().get(),
+    )
 }
 
 // streamrune-sqlite's driver loads its native library and its instance guard calls flock(2)

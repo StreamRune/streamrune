@@ -17,7 +17,7 @@ it is on Maven Central, add the snapshot repository and use the version that
 | Framework | Integration module | Built and tested against |
 |---|---|---|
 | Spring Boot | `streamrune-spring` | Spring Boot 4.2.0 |
-| Quarkus | `streamrune-quarkus` | Quarkus 3.40.1 |
+| Quarkus | `streamrune-quarkus` | Quarkus 3.40.2.1; the version after `1.0.0` is tested on Quarkus 4.0.2.1 as well |
 | Micronaut | `streamrune-micronaut` | Micronaut 5.2 (compiled against micronaut-core 5.2.27; a later 5.2 patch works, and the 5.2.10 platform of the build file below resolves 5.2.30); the version after `1.0.0` is tested on micronaut-core 5.3.3 as well |
 
 Use the same minor line in your application. On Micronaut 5.3, take every `io.micronaut:micronaut-*`
@@ -27,6 +27,23 @@ and on 5.3 its SSE keepalive reaches a client as an empty message (see the
 [changelog](../../CHANGELOG.md)). Each module brings the rest of the framework with it
 (core, runtime, the PostgreSQL event store and the crypto engines), so it is the only StreamRune
 dependency the application declares besides `streamrune-test`.
+
+**Quarkus.** Import the Quarkus BOM with `enforcedPlatform`, as the build file below does; Maven's
+`dependencyManagement` has the same effect. The application then runs every Quarkus module at the
+version of its BOM. With a plain `platform` of a version before 3.40.2.1, Gradle raises
+`quarkus-core`, `quarkus-arc` and what they bring to the 3.40.2.1 that `streamrune-quarkus` asks for
+and leaves the other Quarkus modules behind.
+
+**Quarkus 4.** Use 4.0.2.1 or later, as the version of the Gradle plugin and of the BOM in the build
+file below. 4.0.2.1 is a
+[security release](https://github.com/quarkusio/quarkus/releases/tag/4.0.2.1), and an application on
+4.0.1 with the Micrometer extension does not end the Server-Sent Events stream of an HTTP/2 client
+that has gone away. The JSON mapper Quarkus 4 configures is Jackson 3:
+inject `tools.jackson.databind.ObjectMapper`. Building a native image takes GraalVM or Mandrel 25.0.4
+or later, the minimum
+[Quarkus 4.0.2.1 sets](https://github.com/quarkusio/quarkus/blob/4.0.2.1/core/runtime/src/main/java/io/quarkus/runtime/graal/GraalVM.java).
+The tests of `streamrune-quarkus` on Quarkus 4 run on the JVM; no native image is among them. `1.0.0`
+is built and tested on Quarkus 3.40.1 only.
 
 All three integrations work the same way: the application supplies a `DataSource`, an
 `EventTypeRegistry` bean and one `DeciderRegistration` bean per aggregate, and the integration
@@ -62,7 +79,7 @@ Section 8 of the quick start is the complete Spring Boot path:
 // build.gradle.kts
 plugins {
     java
-    id("io.quarkus") version "3.40.1"
+    id("io.quarkus") version "3.40.2.1"
 }
 
 java {
@@ -74,7 +91,7 @@ repositories {
 }
 
 dependencies {
-    implementation(enforcedPlatform("io.quarkus.platform:quarkus-bom:3.40.1"))
+    implementation(enforcedPlatform("io.quarkus.platform:quarkus-bom:3.40.2.1"))
     implementation("org.streamrune:streamrune-quarkus:1.0.0")
     implementation("io.quarkus:quarkus-rest")             // JAX-RS resources
     implementation("io.quarkus:quarkus-rest-jackson")     // JSON bodies

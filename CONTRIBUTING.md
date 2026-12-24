@@ -74,6 +74,22 @@ container a test constructs itself, or on a module outside the PostgreSQL-backed
 `build.gradle.kts` (`postgresBackedModules`) that starts a PostgreSQL container — add the module
 there, and `.github/workflows/build.yml`'s `postgres-17` job picks it up through `postgresTest`.
 
+### Quarkus versions
+
+`streamrune-quarkus` is compiled against Quarkus 3.40 and its POM asks for that version. The
+`quarkus-4` job (`.github/workflows/quarkus-4.yml`) runs the same compiled classes and tests on
+Quarkus 4, and the test applications (`streamrune-quarkus-it`, `streamrune-quarkus-headless-it`,
+`streamrune-quarkus-classic-it`) built and started by the Quarkus 4 Gradle plugin. To run them on
+another version locally (Docker required for the first two modules):
+
+    ./gradlew :streamrune-integration:streamrune-quarkus:test \
+        :streamrune-integration:streamrune-quarkus-it:test \
+        :streamrune-integration:streamrune-quarkus-headless-it:test \
+        :streamrune-integration:streamrune-quarkus-classic-it:test -PquarkusTestVersion=4.0.2.1
+
+The property raises the runtime classpath of the module's tests and the Quarkus of the test
+applications: neither the compile classpath of `streamrune-quarkus` nor its published POM changes.
+
 ### Micronaut versions
 
 `streamrune-micronaut` is compiled against micronaut-core 5.2 and its POM asks for that version. The

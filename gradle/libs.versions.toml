@@ -1,7 +1,7 @@
 [versions]
 # Frameworks
 spring-boot = "4.2.0"
-quarkus = "3.40.1"
+quarkus = "3.40.2.1"
 # The Agroal connection pool Quarkus 3.40 pins; streamrune-quarkus compiles against its API only
 # (compileOnly) to open the crypto-forget LISTEN pool from the application's Agroal datasource.
 agroal = "3.2.1"
@@ -189,7 +189,7 @@ quarkus-hibernate-validator = { module = "io.quarkus:quarkus-hibernate-validator
 quarkus-micrometer-prometheus = { module = "io.quarkus:quarkus-micrometer-registry-prometheus", version.ref = "quarkus" }
 quarkus-security = { module = "io.quarkus:quarkus-security", version.ref = "quarkus" }
 quarkus-security-api = { module = "io.quarkus.security:quarkus-security", version.ref = "quarkus-security-api" }
-quarkus-junit5 = { module = "io.quarkus:quarkus-junit5", version.ref = "quarkus" }
+quarkus-junit = { module = "io.quarkus:quarkus-junit", version.ref = "quarkus" }
 # In-process real-Arc test harness (QuarkusUnitTest): builds a synthetic deployment from a
 # ShrinkWrap JavaArchive and boots a REAL Arc container + @ConfigMapping binding at test time,
 # without the io.quarkus Gradle plugin / application model (which a producers *library* must not

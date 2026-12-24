@@ -1,0 +1,60 @@
+name: Quarkus 4
+
+# The Quarkus integration on the Quarkus line after the one it is built for. The Build workflow
+# compiles streamrune-quarkus against Quarkus 3.40, the version its POM asks for, and tests it there;
+# this workflow runs the same classes and the same tests on Quarkus 4 (-PquarkusTestVersion raises the
+# test runtime classpath of streamrune-quarkus) and builds and starts the three test applications with
+# the Quarkus 4 Gradle plugin. QuarkusVersionTest fails when the tests run on another version than the
+# one named here.
+#
+# A workflow of its own, not a job of build.yml: publish-snapshot.yml waits for the whole Build
+# workflow, so a job there would decide whether a snapshot is published.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quarkus-4-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  quarkus-4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      # ubuntu-latest ships a Docker daemon; the tests need it for Testcontainers.
+      - name: Verify Docker available
+        run: docker info
+
+      - name: Quarkus integration tests on Quarkus 4.0.2.1
+        run: >-
+          ./gradlew
+          :streamrune-integration:streamrune-quarkus:test
+          :streamrune-integration:streamrune-quarkus:agroalAbsentTest
+          :streamrune-integration:streamrune-quarkus:sqliteCryptoAbsentTest
+          :streamrune-integration:streamrune-quarkus-it:test
+          :streamrune-integration:streamrune-quarkus-headless-it:test
+          :streamrune-integration:streamrune-quarkus-classic-it:test
+          -PquarkusTestVersion=4.0.2.1 --continue --no-daemon --console=plain
+
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-reports-quarkus-4
+          path: '**/build/reports/tests/'
+          if-no-files-found: ignore

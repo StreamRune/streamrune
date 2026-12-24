@@ -1,3 +1,17 @@
+pluginManagement {
+    // -PquarkusTestVersion=<version> runs the Quarkus test applications on another Quarkus version
+    // than the one streamrune-quarkus is compiled against (see its build script). The Quarkus Gradle
+    // plugin builds and starts them, and it goes with the Quarkus it builds.
+    val quarkusTestVersion = providers.gradleProperty("quarkusTestVersion").orNull
+    resolutionStrategy {
+        eachPlugin {
+            if (requested.id.id == "io.quarkus" && quarkusTestVersion != null) {
+                useVersion(quarkusTestVersion)
+            }
+        }
+    }
+}
+
 plugins {
     // Auto-provisions the Java 25 toolchain on machines/CI without a local JDK 25.
     id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
