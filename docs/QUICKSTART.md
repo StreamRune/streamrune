@@ -22,7 +22,8 @@ Step-by-step guide to building your first event-sourced application with StreamR
   [SQLite guide](guide/sqlite.md) shows the same wiring on SQLite
 - **Spring Boot 4.2, Quarkus 3.40 or Micronaut 5.2**, if you run StreamRune in one of them — the
   integrations are built and tested against Spring Boot 4.2.0, Quarkus 3.40.1 and Micronaut 5.2
-  (compiled against micronaut-core 5.2.27; a later 5.2 patch works). Section 8 runs the service on
+  (compiled against micronaut-core 5.2.27; a later 5.2 patch works), and the version after `1.0.0`
+  is tested on micronaut-core 5.3.3 as well. Section 8 runs the service on
   Spring Boot;
   [Spring Boot, Quarkus and Micronaut](guide/frameworks.md) runs it on the other two
 

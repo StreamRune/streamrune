@@ -1,0 +1,8 @@
+{
+  "reflection": [
+    {
+      "type": "io.micronaut.http.sse.Event",
+      "methods": [{"name": "empty", "parameterTypes": []}]
+    }
+  ]
+}

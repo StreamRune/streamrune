@@ -93,8 +93,22 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   `StreamRuneMicronautModule.appendSignal` (Micronaut, with the new `AppendSignalLifecycle`). These
   are wiring, not API.
 
+- **Micronaut 5.3.** The tests of `streamrune-micronaut` run on micronaut-core 5.3.3 as well as on
+  5.2.27. The module is compiled against 5.2.27 and its POM asks for that version, so an application
+  on Micronaut 5.2 keeps its version; one on 5.3 imports `io.micronaut:micronaut-core-bom` to have all
+  core modules at one version. See
+  [Supported versions](docs/guide/frameworks.md#supported-versions).
+
 ### Fixed
 
+- **The keepalive of the Micronaut SSE endpoint is a comment on Micronaut 5.3 too.** On Micronaut 5.2
+  and 5.3 `GET /api/sse/{aggregateType}/{aggregateId}` writes the opening frame and every keepalive as
+  `: keepalive` alone, the frame the Spring and Quarkus integrations write, and a client dispatches no
+  message for it. `1.0.0` does the same on Micronaut 5.2, the line it is built for. On
+  Micronaut 5.3 (micronaut-core 5.3.0 or newer) `1.0.0` writes an empty `data:` line after the
+  comment, so a client gets a message with empty data when the stream opens and every
+  `streamrune.sse.keep-alive-interval` (default `30s`); there, ignore a message whose `data` is
+  empty before parsing it, or stay on Micronaut 5.2.
 - **An application on an Agroal pool, as on Quarkus, stops promptly while it listens.** Closing the
   `LISTEN/NOTIFY` listener (`PgNotificationListener`, `HybridEventSubscription`,
   `PostgresAppendSignal`) could hang until the next notification once the channel had been quiet for

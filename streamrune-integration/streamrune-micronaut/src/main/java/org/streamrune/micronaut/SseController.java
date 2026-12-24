@@ -183,13 +183,12 @@ public class SseController {
 
   /**
    * The single keepalive frame instance, written once when a stream opens ({@link
-   * #emitOpeningFrame}) and then every keepalive interval. Comment-only: the data payload is the
-   * EMPTY string, which {@code TextStreamCodec} writes verbatim as a {@code CharSequence} — zero
-   * bytes, so no {@code data:} line is emitted at all and the wire form is a bare {@code :
-   * keepalive} comment, ignored by every SSE client. It carries no id, so it never disturbs a
+   * #emitOpeningFrame}) and then every keepalive interval. It is a comment without data, so
+   * Micronaut writes no {@code data:} line: the wire form is a bare {@code : keepalive} comment,
+   * for which an SSE client dispatches no message. It carries no id, so it never disturbs a
    * client's {@code Last-Event-ID} resume position.
    */
-  static final Event<?> KEEP_ALIVE = Event.of("").comment("keepalive");
+  static final Event<?> KEEP_ALIVE = withoutData().comment("keepalive");
 
   private final SseEventPublisher publisher;
   private final SseAuthorizer authorizer;
@@ -278,6 +277,24 @@ public class SseController {
     this.jsonMapper = jsonMapper;
     this.timeout = positiveOrNull(timeout);
     this.keepAliveInterval = positiveOrNull(keepAliveInterval);
+  }
+
+  /**
+   * An event Micronaut writes no {@code data:} line for, on every Micronaut version this module
+   * runs on. Micronaut 5.3 has {@code Event.empty()} for it, and writes an empty string as an empty
+   * {@code data:} line, which a client dispatches as a message. Micronaut 5.2, which this module is
+   * compiled against, has no such method, and writes no line for an empty string. The method is
+   * looked up by name because the compiler does not see it; {@code reachability-metadata.json}
+   * registers it for a native image.
+   */
+  private static Event<?> withoutData() {
+    try {
+      return (Event<?>) Event.class.getMethod("empty").invoke(null);
+    } catch (NoSuchMethodException _) {
+      return Event.of("");
+    } catch (ReflectiveOperationException e) {
+      throw new IllegalStateException("Micronaut's Event.empty() cannot be called", e);
+    }
   }
 
   private static Duration positiveOrNull(Duration d) {

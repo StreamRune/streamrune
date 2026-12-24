@@ -653,9 +653,10 @@ class SseControllerTest {
 
   private static void assertKeepAliveFrame(Event<?> frame) {
     assertEquals("keepalive", frame.getComment(), "a keepalive must be a comment frame");
-    // TextStreamCodec writes CharSequence data verbatim, so an EMPTY payload emits no data: line at
-    // all — the wire form is a bare ": keepalive" comment that every SSE client ignores.
-    assertEquals("", frame.getData(), "a keepalive must carry an empty payload");
+    // No data on Micronaut 5.3 and an empty string on 5.2: each is what that version writes without
+    // a data: line. SseLiveFeedTest reads the frame off the wire.
+    assertTrue(
+        frame.getData() == null || "".equals(frame.getData()), "a keepalive must carry no data");
     assertNull(frame.getId(), "a keepalive must not disturb the client's Last-Event-ID");
     assertNull(frame.getName());
   }

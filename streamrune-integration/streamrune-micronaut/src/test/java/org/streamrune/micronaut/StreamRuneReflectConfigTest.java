@@ -93,6 +93,24 @@ class StreamRuneReflectConfigTest {
     }
   }
 
+  /**
+   * {@code SseController} looks up {@code Event.empty()} by name, a method of Micronaut 5.3 that
+   * 5.2 does not have: the module's reachability metadata registers exactly that lookup.
+   */
+  @Test
+  void registersTheLookupOfTheSseEventWithoutData() throws Exception {
+    String sse =
+        "/META-INF/native-image/org.streamrune/streamrune-micronaut-sse/reachability-metadata.json";
+    try (InputStream in = getClass().getResourceAsStream(sse)) {
+      assertThat(in).as(sse).isNotNull();
+      assertThat(new com.fasterxml.jackson.databind.ObjectMapper().readTree(in).path("reflection"))
+          .hasToString(
+              "[{\"type\":\""
+                  + io.micronaut.http.sse.Event.class.getName()
+                  + "\",\"methods\":[{\"name\":\"empty\",\"parameterTypes\":[]}]}]");
+    }
+  }
+
   /** Parses the top-level {@code "name"} entries of reflect-config.json into loaded classes. */
   private Set<Class<?>> registeredTypes() {
     var types = new LinkedHashSet<Class<?>>();
