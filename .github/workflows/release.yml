@@ -5,10 +5,11 @@ name: Release
 # release/* branch (a patch of an earlier release, for example release/1.0.x), with the version to
 # release (for example 1.0.0). The jobs run one after another, each with the permissions it needs:
 #
-#   verify            Refuses the run unless it was started on main or on a release/* branch, the
-#                     four secrets below are set, the version is a release version, the tag
-#                     v<version> is absent or on this commit, Maven Central does not have the
-#                     version and CHANGELOG.md has a dated `## [<version>]` section. It then
+#   verify            Refuses the run unless it was started on the branch of the version, the four
+#                     secrets below are set, the version is a release version, the tag v<version>
+#                     is absent or on this commit, Maven Central does not have the version and
+#                     CHANGELOG.md has a dated `## [<version>]` section. The branch of a version is
+#                     release/<major>.<minor>.x if origin has it, otherwise main. It then
 #                     confirms that the CI checks the upload requires succeeded in the newest run of
 #                     their workflow on this commit, runs the full build at the release version and
 #                     keeps the release notes as the `release-notes` artifact.
@@ -76,7 +77,8 @@ name: Release
 #   - The upload is a user-managed deployment: Maven Central serves nothing until Publish is pressed
 #     on the validated deployment at https://central.sonatype.com/publishing/deployments. That makes
 #     the version public, and it cannot be undone: Maven Central never replaces or deletes a version.
-#   - The GitHub release is a draft. Publish it once Maven Central serves the version.
+#   - The GitHub release is a draft. Publish it once Maven Central serves the version. For a patch of
+#     an earlier release, clear "Set as the latest release" if a newer minor version is out.
 #
 # A release tag is never moved or deleted once its version is on Maven Central: every POM of the
 # version names the licence at that tag. Protect refs/tags/v* with a tag ruleset that restricts
@@ -115,8 +117,12 @@ name: Release
 #
 # The environment `release` admits a job only from main and from release/* branches and waits for
 # the approval of a required reviewer, so only an approved job of a run on those reaches the signing
-# key; another branch or a pull request does not. Set both as the environment's deployment branches,
-# and restrict who may create and push release/* branches with a branch ruleset. The three jobs that
+# key; another branch or a pull request does not. A run on a release/* branch executes that branch's
+# copy of this file and of build.yml, so what protects the key there is the environment and the
+# branch, not a check in this file. Set up a new repository in this order: first a branch ruleset for
+# release/* that restricts creation and requires a pull request and the checks main requires, then
+# main and release/* as the environment's deployment branches. Before approving a run on a release/*
+# branch, compare its .github directory with main's. The three jobs that
 # hold it run in that environment: verify (which checks that the secrets are set), rehearse-signing
 # and publish; a run asks for an approval before verify and another before the signing job. GitHub
 # creates an environment that a job names and that does not exist, without rules or secrets: verify
@@ -218,19 +224,31 @@ jobs:
         run: |
           fail() { echo "::error::$*"; exit 1; }
 
-          case "$GITHUB_REF" in
-            refs/heads/main | refs/heads/release/*) ;;
-            *) fail "Start the release on main or on a release/* branch; this run was started on $GITHUB_REF." ;;
-          esac
-
           # A release version is MAJOR.MINOR.PATCH, optionally with a pre-release part (1.0.0-rc.1),
           # and never a snapshot. Build metadata (+...) is refused: the version is also the tag and
           # a path segment of every artifact URL.
           semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
           [[ "$VERSION" =~ $semver ]] \
             || fail "'$VERSION' is not a release version: write MAJOR.MINOR.PATCH, for example 1.0.0."
+          line="release/${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.x"
           [[ "${VERSION^^}" != *SNAPSHOT* ]] \
             || fail "'$VERSION' is a snapshot; the Publish Snapshot workflow publishes snapshots."
+
+          # The branch and the version belong together: release/1.0.x releases 1.0.* and nothing else,
+          # and main releases no version of a minor line that has a release branch. A 1.0.2 started on
+          # main by mistake would publish what main holds, for good. ls-remote matches the tail of a
+          # ref name, so only the exact ref counts.
+          case "$GITHUB_REF" in
+            refs/heads/main)
+              branches=$(git ls-remote origin "refs/heads/$line") \
+                || fail "Could not read the branches of origin (git ls-remote exited $?)."
+              if printf '%s\n' "$branches" | awk -v b="refs/heads/$line" '$2 == b { f = 1 } END { exit !f }'; then
+                fail "The branch $line exists: start the release of $VERSION there, not on main."
+              fi
+              ;;
+            "refs/heads/$line") ;;
+            *) fail "Start the release of $VERSION on main or on $line; this run was started on $GITHUB_REF." ;;
+          esac
 
           # The tag is absent, or on this commit: pushed by an earlier attempt of this run, or by
           # hand (a GPG-signed tag). An annotated tag is compared by the commit it peels to.
