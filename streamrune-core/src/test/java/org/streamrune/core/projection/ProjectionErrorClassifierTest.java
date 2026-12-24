@@ -5,9 +5,16 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.sql.BatchUpdateException;
+import java.sql.SQLDataException;
 import java.sql.SQLException;
+import java.sql.SQLIntegrityConstraintViolationException;
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EmptySource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.streamrune.core.EventDeserializationException;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.LockException;
@@ -259,5 +266,116 @@ class ProjectionErrorClassifierTest {
     assertThat(classifier.classify(schemaAhead)).isEqualTo(ProjectionErrorClass.TRANSIENT);
     assertThat(classifier.classify(new EventDeserializationException("wrapped", schemaAhead)))
         .isEqualTo(ProjectionErrorClass.TRANSIENT);
+  }
+
+  // ── An SQLException is evidence about the backend, unless it reports the data of the statement
+  // ──
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"22000", "22001", "22003", "22P02", "22P05", "23502", "23503", "23505", "23514"})
+  void anSqlStateAboutTheData_isPoison(String sqlState) {
+    assertThat(classifier.classify(new SQLException("refused", sqlState)))
+        .isEqualTo(ProjectionErrorClass.POISON);
+  }
+
+  @ParameterizedTest
+  @NullSource
+  @EmptySource
+  @ValueSource(
+      strings = {
+        "2", "40001", "40P01", "55P03", "57014", "57P01", "08006", "53100", "58030", "25P02",
+        "28P01", "XX000", "42P01", "42501", "0A000", "54000", "21000", "2F000", "P0001", "44000"
+      })
+  void anyOtherSqlState_isTransient(String sqlState) {
+    assertThat(classifier.classify(new SQLException("failed", sqlState)))
+        .isEqualTo(ProjectionErrorClass.TRANSIENT);
+  }
+
+  @Test
+  void theJdbcTypesOfDataFailures_arePoisonWithoutAnSqlState() {
+    assertThat(classifier.classify(new SQLDataException("too long")))
+        .isEqualTo(ProjectionErrorClass.POISON);
+    assertThat(classifier.classify(new SQLIntegrityConstraintViolationException("duplicate")))
+        .isEqualTo(ProjectionErrorClass.POISON);
+  }
+
+  @Test
+  void aDataFailureInsideTheStoresWrapper_isPoison() {
+    var wrapped =
+        new RuntimeException(
+            "process failed", new EventStoreException("save failed", uniqueViolation()));
+    assertThat(classifier.classify(wrapped)).isEqualTo(ProjectionErrorClass.POISON);
+  }
+
+  @Test
+  void aDataFailureUnderACryptoFailure_isTransient() {
+    assertThat(classifier.classify(new CryptoOperationException("key store", uniqueViolation())))
+        .isEqualTo(ProjectionErrorClass.TRANSIENT);
+  }
+
+  @Test
+  void aCryptoFailureUnderADataFailure_isTransient() {
+    var chain = new SQLException("refused", "23505", new CryptoOperationException("KMS outage"));
+    assertThat(classifier.classify(chain)).isEqualTo(ProjectionErrorClass.TRANSIENT);
+  }
+
+  @Test
+  void aDataFailureUnderAForgottenSubject_isPoison() {
+    assertThat(classifier.classify(new SubjectForgottenException("forgotten", uniqueViolation())))
+        .isEqualTo(ProjectionErrorClass.POISON);
+  }
+
+  @Test
+  void theFirstSqlStateOfTheChainDecides() {
+    // A store's translated exception names the state; the driver's own exception below has none.
+    var driver = new SQLException("[SQLITE_CONSTRAINT_CHECK]", null, 19);
+    assertThat(classifier.classify(new SQLException("CHECK failed", "23000", 19, driver)))
+        .isEqualTo(ProjectionErrorClass.POISON);
+    assertThat(classifier.classify(new SQLException("no state", uniqueViolation())))
+        .isEqualTo(ProjectionErrorClass.POISON);
+    assertThat(classifier.classify(new SQLException("reset", "08006", uniqueViolation())))
+        .isEqualTo(ProjectionErrorClass.TRANSIENT);
+    assertThat(
+            classifier.classify(
+                new SQLException("refused", "23505", new SQLException("reset", "08006"))))
+        .isEqualTo(ProjectionErrorClass.POISON);
+  }
+
+  @Test
+  void aBatchFailureWithoutAnSqlState_isDecidedByItsNextException() {
+    var batch = new BatchUpdateException("batch failed", null, new int[0]);
+    batch.setNextException(new SQLException("no state either"));
+    batch.setNextException(uniqueViolation());
+    assertThat(classifier.classify(new EventStoreException("save failed", batch)))
+        .isEqualTo(ProjectionErrorClass.POISON);
+
+    var deadlock = new BatchUpdateException("batch failed", null, new int[0]);
+    deadlock.setNextException(new SQLException("deadlock detected", "40P01"));
+    deadlock.setNextException(uniqueViolation());
+    assertThat(classifier.classify(deadlock)).isEqualTo(ProjectionErrorClass.TRANSIENT);
+  }
+
+  @Test
+  void aCyclicNextExceptionChain_terminates_andIsTransient() {
+    class SelfLinked extends SQLException {
+      SelfLinked() {
+        super("no state");
+      }
+
+      @Override
+      public SQLException getNextException() {
+        return this;
+      }
+    }
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(2),
+        () ->
+            assertThat(classifier.classify(new SelfLinked()))
+                .isEqualTo(ProjectionErrorClass.TRANSIENT));
+  }
+
+  private static SQLException uniqueViolation() {
+    return new SQLException("duplicate key value violates unique constraint", "23505");
   }
 }

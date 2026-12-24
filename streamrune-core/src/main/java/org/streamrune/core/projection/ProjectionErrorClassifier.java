@@ -16,14 +16,14 @@ public interface ProjectionErrorClassifier {
 
   /**
    * Default classifier: infrastructure/SQL/IO failures are {@link ProjectionErrorClass#TRANSIENT};
-   * deterministic typed frames and everything unrecognized are {@link ProjectionErrorClass#POISON}.
-   * Mirrors {@code SagaRunner}'s split — store I/O propagates and retries, orchestrator logic is
-   * poison.
+   * a row the database refuses, deterministic typed frames and everything unrecognized are {@link
+   * ProjectionErrorClass#POISON}. Mirrors {@code SagaRunner}'s split — store I/O propagates and
+   * retries, orchestrator logic is poison.
    *
    * <p>The cause chain is walked, because a projection's {@code process()} typically wraps a SQL
    * failure as an {@link org.streamrune.core.EventStoreException} or a {@code SQLException}-caused
-   * runtime: a read-model DB failover blip therefore classifies TRANSIENT, while a {@code
-   * NullPointerException} / mapping error from projection logic classifies POISON.
+   * runtime: a read-model DB failover blip therefore classifies TRANSIENT, while a value too long
+   * for its column, or a {@code NullPointerException} from projection logic, classifies POISON.
    *
    * <p>A CAS/lock conflict ({@link org.streamrune.core.OptimisticLockException} or {@link
    * org.streamrune.core.LockException}, deliberately <b>not</b> subtypes of {@link
@@ -58,10 +58,21 @@ public interface ProjectionErrorClassifier {
    *       raised both by {@code CryptoShreddingModule} (a mapping refusal) and by every shipped
    *       {@code CryptoEngine} (a verdict on the blob itself — see {@link
    *       org.streamrune.core.crypto.CryptoMappingException}).
+   *   <li>a {@link java.sql.SQLException} that reports the data of the statement ⇒ flag
+   *       <b>deterministic</b>, keep walking: its SQLSTATE class is {@code 22} (data exception) or
+   *       {@code 23} (integrity constraint violation), or it is a {@link java.sql.SQLDataException}
+   *       or a {@link java.sql.SQLIntegrityConstraintViolationException}. The same row is refused
+   *       again. The first {@code SQLException} of the chain that has an SQLSTATE, or is one of the
+   *       two types, decides, and the {@code SQLException}s below it are not looked at; for one
+   *       without an SQLSTATE its {@link java.sql.SQLException#getNextException()} chain is
+   *       searched the same way, so a {@link java.sql.BatchUpdateException} is judged by the
+   *       statement that failed. A unique or foreign key violation that a race with another writer
+   *       caused is deterministic by this rule too.
    *   <li>a bare {@link org.streamrune.core.crypto.CryptoOperationException} (i.e. NOT its {@code
-   *       CryptoMappingException} subtype) or a {@link java.sql.SQLException} ⇒ <b>TRANSIENT</b>
-   *       (short-circuit). Engine/JDBC evidence outranks every deterministic marker: it reports a
-   *       condition of the backend or the key (an outage, a DB blip, a disabled or inaccessible key
+   *       CryptoMappingException} subtype) or a deciding {@link java.sql.SQLException} of any other
+   *       SQLSTATE ⇒ <b>TRANSIENT</b> (short-circuit). Engine/JDBC evidence outranks every
+   *       deterministic marker: it reports a condition of the backend or the key (an outage, a DB
+   *       blip, a deadlock, a table a migration has yet to create, a disabled or inaccessible key
    *       an operator restores), not of the event, so the same event can succeed once that
    *       condition clears — even when it surfaced wrapped in a deterministic-looking outer frame.
    *   <li>a plain {@link org.streamrune.core.EventStoreException} / {@link
@@ -72,9 +83,9 @@ public interface ProjectionErrorClassifier {
    *       deeper {@code SubjectForgottenException} must still be reachable.
    * </ul>
    *
-   * <p>After the walk: a flagged deterministic frame wins over weak transient evidence ⇒ POISON;
-   * otherwise transient evidence ⇒ TRANSIENT; otherwise (projection logic bugs — NPE, mapping
-   * errors) ⇒ POISON.
+   * <p>After the walk: {@code SQLException}s of which none decided (no SQLSTATE) ⇒ TRANSIENT; a
+   * flagged deterministic frame wins over weak transient evidence ⇒ POISON; otherwise transient
+   * evidence ⇒ TRANSIENT; otherwise (projection logic bugs, such as an NPE) ⇒ POISON.
    */
   ProjectionErrorClassifier DEFAULT = ProjectionErrorClassifier::classifyDefault;
 
@@ -92,6 +103,8 @@ public interface ProjectionErrorClassifier {
   private static ProjectionErrorClass classifyDefault(Throwable error) {
     boolean sawDeterministic = false;
     boolean sawTransient = false;
+    boolean sawSql = false;
+    ProjectionErrorClass sqlVerdict = null;
     int remaining = 128;
     for (Throwable t = error; t != null && remaining-- > 0; t = t.getCause()) {
       if (t instanceof org.streamrune.core.crypto.SubjectForgottenException) {
@@ -105,9 +118,16 @@ public interface ProjectionErrorClassifier {
           || t instanceof org.streamrune.core.UnknownEventTypeException
           || t instanceof org.streamrune.core.crypto.CryptoMappingException) {
         sawDeterministic = true;
-      } else if (t instanceof org.streamrune.core.crypto.CryptoOperationException
-          || t instanceof java.sql.SQLException) {
-        // Fail-safe short-circuit: engine/JDBC evidence outranks every deterministic marker, so a
+      } else if (t instanceof java.sql.SQLException sql) {
+        sawSql = true;
+        if (sqlVerdict == null) {
+          sqlVerdict = sqlVerdict(sql);
+          if (sqlVerdict == ProjectionErrorClass.TRANSIENT) {
+            return ProjectionErrorClass.TRANSIENT;
+          }
+        }
+      } else if (t instanceof org.streamrune.core.crypto.CryptoOperationException) {
+        // Fail-safe short-circuit: engine evidence outranks every deterministic marker, so a
         // key-store outage that surfaced wrapped in a typed deterministic frame still retries.
         return ProjectionErrorClass.TRANSIENT;
       } else if (t instanceof org.streamrune.core.EventStoreException
@@ -118,9 +138,35 @@ public interface ProjectionErrorClassifier {
         sawTransient = true;
       }
     }
-    if (sawDeterministic) {
+    if (sawSql && sqlVerdict == null) {
+      return ProjectionErrorClass.TRANSIENT;
+    }
+    if (sawDeterministic || sqlVerdict == ProjectionErrorClass.POISON) {
       return ProjectionErrorClass.POISON;
     }
     return sawTransient ? ProjectionErrorClass.TRANSIENT : ProjectionErrorClass.POISON;
+  }
+
+  /**
+   * What the first exception of {@code failure}'s {@code getNextException()} chain that has an
+   * SQLSTATE, or one of JDBC's two types for refused data, says: POISON when it reports the data of
+   * the statement, TRANSIENT otherwise, {@code null} when no exception of the chain says anything.
+   * At most 16 links are followed, so a cyclic chain ends.
+   */
+  private static ProjectionErrorClass sqlVerdict(java.sql.SQLException failure) {
+    java.sql.SQLException e = failure;
+    for (int link = 0; e != null && link <= 16; link++, e = e.getNextException()) {
+      if (e instanceof java.sql.SQLDataException
+          || e instanceof java.sql.SQLIntegrityConstraintViolationException) {
+        return ProjectionErrorClass.POISON;
+      }
+      String sqlState = e.getSQLState();
+      if (sqlState != null && sqlState.length() >= 2) {
+        return sqlState.startsWith("22") || sqlState.startsWith("23")
+            ? ProjectionErrorClass.POISON
+            : ProjectionErrorClass.TRANSIENT;
+      }
+    }
+    return null;
   }
 }

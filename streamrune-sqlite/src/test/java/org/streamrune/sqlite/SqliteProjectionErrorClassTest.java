@@ -1,0 +1,215 @@
+package org.streamrune.sqlite;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
+
+import com.fasterxml.jackson.databind.util.RawValue;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLDataException;
+import java.sql.SQLException;
+import java.sql.SQLIntegrityConstraintViolationException;
+import java.sql.Statement;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.sqlite.SQLiteErrorCode;
+import org.sqlite.SQLiteException;
+import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StreamRuneMetrics;
+import org.streamrune.core.projection.ProjectionErrorClass;
+import org.streamrune.core.projection.ProjectionErrorClassifier;
+import org.streamrune.core.projection.ProjectionRepository;
+import org.streamrune.core.types.GlobalOffset;
+import org.streamrune.core.types.ProjectionName;
+
+/**
+ * What {@link ProjectionErrorClassifier#DEFAULT} makes of a failed write of a SQLite read model: a
+ * row the database refuses is poison, as on PostgreSQL, although the driver reports no SQLSTATE; a
+ * lock not granted stays transient. Each write is checked on the repository itself and on the one a
+ * batch hands to its updater.
+ */
+class SqliteProjectionErrorClassTest {
+
+  private static final ProjectionName P = ProjectionName.of("classified");
+  private static final Map<String, Object> ROW = Map.of("v", "ok");
+  private static final String TOO_LONG = "x".repeat(256);
+
+  @TempDir Path dir;
+
+  private Path file;
+  private SqliteDatabase database;
+  private SqliteProjectionRepository repo;
+  private final AtomicLong offset = new AtomicLong();
+
+  @BeforeEach
+  void open() {
+    file = dir.resolve("classified.db");
+    database = SqliteDatabase.open(TestDatabases.dataSource(file, "busy_timeout=200"));
+    database.migrate(SqliteSchemaSeries.READ_MODEL);
+    repo =
+        new SqliteProjectionRepository(
+            database,
+            SqliteProjectionRepository.createObjectMapper(null, StreamRuneMetrics.NOOP),
+            new SqliteReadModelCheckpoints(database));
+    repo.save(P, "row", ROW);
+  }
+
+  @AfterEach
+  void close() {
+    database.close();
+  }
+
+  @Test
+  void aSaveThatBreaksACheckIsPoison() {
+    assertRefused(tx -> tx.save(P, TOO_LONG, ROW), SQLIntegrityConstraintViolationException.class);
+  }
+
+  @Test
+  void aVersionedSaveAndADeleteATriggerRefusesArePoison() throws SQLException {
+    execute(
+        "CREATE TRIGGER no_update BEFORE UPDATE ON classified_view"
+            + " BEGIN SELECT RAISE(ABORT, 'frozen'); END");
+    execute(
+        "CREATE TRIGGER no_delete BEFORE DELETE ON classified_view"
+            + " BEGIN SELECT RAISE(ABORT, 'kept'); END");
+
+    assertRefused(tx -> tx.save(P, "row", ROW, 0), SQLIntegrityConstraintViolationException.class);
+    assertRefused(tx -> tx.delete(P, "row"), SQLIntegrityConstraintViolationException.class);
+  }
+
+  @Test
+  void aNumberPostgresCannotStoreIsPoison() {
+    for (String number : List.of("1E+131072", "0E+1073741824")) {
+      assertRefused(
+          tx -> tx.save(P, "n", Map.of("v", new RawValue(number))), SQLDataException.class);
+    }
+  }
+
+  @Test
+  void aLockNotGrantedIsTransient() throws SQLException {
+    try (Connection other = DriverManager.getConnection("jdbc:sqlite:" + file);
+        Statement st = other.createStatement()) {
+      st.execute("BEGIN IMMEDIATE");
+
+      assertTransient(catchThrowable(() -> repo.save(P, "row", ROW)));
+      assertTransient(catchThrowable(() -> batch(tx -> tx.save(P, "row", ROW))));
+
+      st.execute("ROLLBACK");
+    }
+  }
+
+  @Test
+  void aMissingTableIsTransient() throws SQLException {
+    execute("DROP TABLE classified_view");
+
+    assertTransient(catchThrowable(() -> repo.save(P, "row", ROW)));
+    assertTransient(catchThrowable(() -> batch(tx -> tx.save(P, "row", ROW))));
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = SQLiteErrorCode.class,
+      names = {
+        "SQLITE_CONSTRAINT",
+        "SQLITE_CONSTRAINT_UNIQUE",
+        "SQLITE_CONSTRAINT_CHECK",
+        "SQLITE_CONSTRAINT_FOREIGNKEY",
+        "SQLITE_CONSTRAINT_TRIGGER"
+      })
+  void everyConstraintCodeIsAnIntegrityViolation(SQLiteErrorCode code) {
+    var driver = new SQLiteException("refused", code);
+
+    assertThat((Throwable) SqliteDataFailures.translated(driver))
+        .isExactlyInstanceOf(SQLIntegrityConstraintViolationException.class)
+        .hasMessage("refused")
+        .hasCause(driver)
+        .isInstanceOfSatisfying(
+            SQLException.class,
+            e -> {
+              assertThat(e.getSQLState()).isEqualTo("23000");
+              assertThat(e.getErrorCode()).isEqualTo(19);
+            });
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = SQLiteErrorCode.class,
+      names = {"SQLITE_TOOBIG", "SQLITE_MISMATCH"})
+  void aValueSqliteCannotStoreIsADataFailure(SQLiteErrorCode code) {
+    var driver = new SQLiteException("refused", code);
+
+    assertThat((Throwable) SqliteDataFailures.translated(driver))
+        .isExactlyInstanceOf(SQLDataException.class)
+        .hasMessage("refused")
+        .hasCause(driver)
+        .isInstanceOfSatisfying(
+            SQLException.class,
+            e -> {
+              assertThat(e.getSQLState()).isEqualTo("22000");
+              assertThat(e.getErrorCode()).isEqualTo(code.code);
+            });
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = SQLiteErrorCode.class,
+      names = {
+        "SQLITE_ERROR",
+        "SQLITE_BUSY",
+        "SQLITE_BUSY_SNAPSHOT",
+        "SQLITE_LOCKED",
+        "SQLITE_FULL",
+        "SQLITE_IOERR_WRITE",
+        "SQLITE_READONLY",
+        "SQLITE_CORRUPT"
+      })
+  void anyOtherCodeIsUnchanged(SQLiteErrorCode code) {
+    var driver = new SQLiteException("failed", code);
+    assertThat((Throwable) SqliteDataFailures.translated(driver)).isSameAs(driver);
+  }
+
+  @Test
+  void anExceptionOfAnotherDriverIsUnchanged() {
+    var other = new SQLException("no connection", null, 19);
+    assertThat((Throwable) SqliteDataFailures.translated(other)).isSameAs(other);
+  }
+
+  private void assertRefused(
+      Consumer<ProjectionRepository> write, Class<? extends SQLException> cause) {
+    for (Throwable refusal :
+        List.of(catchThrowable(() -> write.accept(repo)), catchThrowable(() -> batch(write)))) {
+      assertThat(refusal)
+          .isExactlyInstanceOf(EventStoreException.class)
+          .hasCauseExactlyInstanceOf(cause);
+      assertThat(ProjectionErrorClassifier.DEFAULT.classify(refusal))
+          .isEqualTo(ProjectionErrorClass.POISON);
+    }
+  }
+
+  private static void assertTransient(Throwable failure) {
+    assertThat(failure).isNotNull();
+    assertThat(ProjectionErrorClassifier.DEFAULT.classify(failure))
+        .isEqualTo(ProjectionErrorClass.TRANSIENT);
+  }
+
+  private void batch(Consumer<ProjectionRepository> updater) {
+    repo.executeAtomically(
+        P, List.of(), GlobalOffset.of(offset.incrementAndGet()), 0L, updater::accept, null);
+  }
+
+  private void execute(String sql) throws SQLException {
+    try (Connection conn = TestDatabases.dataSource(file).getConnection();
+        Statement st = conn.createStatement()) {
+      st.execute(sql);
+    }
+  }
+}

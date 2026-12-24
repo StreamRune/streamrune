@@ -401,6 +401,28 @@ The consequences:
   batch's events are then missing from the read model. On PostgreSQL a store failure inside a batch
   is rare; on SQLite a write-lock timeout is how contention shows. So do not use `SKIP` for a
   projection whose read model must be complete; use `DLQ` or `HALT`.
+- **A row SQLite refuses is not transient, when the write goes through the repository.** The driver
+  reports no SQLSTATE, so the repository passes a violated constraint (a trigger's `RAISE` included)
+  on as an `SQLIntegrityConstraintViolationException` and a value too big or of the wrong type as an
+  `SQLDataException`, with the driver's exception as the cause: the default
+  `ProjectionErrorClassifier` calls both `POISON`, as on PostgreSQL (see
+  [Delivery modes](concepts.md#delivery-modes--what-a-projection-promises)). SQL that a projection
+  runs on a connection of its own fails with the driver's exception, which the default takes for
+  transient whatever it says. A classifier that reads the result code tells them apart:
+
+  ```java
+  ProjectionErrorClassifier classifier =
+      error -> {
+        for (Throwable t = error; t != null; t = t.getCause()) {
+          if (t instanceof SQLException sql
+              && sql.getSQLState() == null
+              && sql.getErrorCode() == 19) { // SQLITE_CONSTRAINT
+            return ProjectionErrorClass.POISON;
+          }
+        }
+        return ProjectionErrorClassifier.DEFAULT.classify(error);
+      };
+  ```
 - **Global offsets stay gap-free and appear in commit order**, as on PostgreSQL: the event store
   keeps a one-row counter that each append advances inside its own transaction.
 - **Saga fencing uses the write lock.** The forward fence reads the saga row inside the append's own

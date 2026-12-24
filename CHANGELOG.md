@@ -87,6 +87,21 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
 ### Changed
 
+- **`DLQ` dead-letters a row the database refuses at the first failure.** The default
+  `ProjectionErrorClassifier` calls an `SQLException` of SQLSTATE class `22` (a value too long, out
+  of range or malformed) or `23` (a violated constraint) `POISON`; in `1.0.0` it is `TRANSIENT`, and
+  the batch is dead-lettered after 50 attempts and about 45 minutes. Every other `SQLException`
+  stays `TRANSIENT`. The SQLite and in-memory read-model repositories report what they refuse so
+  that the default calls it `POISON` too. What an application with a `DLQ` projection notices:
+  - The dead-letter entry and `streamrune.projections.dead_lettered` appear at once, and the
+    projection goes on with the next batch.
+  - A unique or foreign key violation that a race with another writer caused is dead-lettered as
+    well, where a retry could have healed it: replay the entry, or answer `TRANSIENT` for `23505`
+    or `23503` in a `ProjectionErrorClassifier`.
+  - An application's own classifier keeps its answers; one that delegates to
+    `ProjectionErrorClassifier.DEFAULT` gets the new ones.
+
+  See [Delivery modes](docs/guide/concepts.md#delivery-modes--what-a-projection-promises).
 - **A denied request is answered with `403`.** The Spring, Quarkus and Micronaut integrations answer
   an `AuthorizationException` that no exception handler of the application matches with `403`,
   `text/plain;charset=UTF-8` and the body `Forbidden`; in `1.0.0` it ends in the web framework's

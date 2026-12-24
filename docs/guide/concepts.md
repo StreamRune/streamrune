@@ -567,6 +567,46 @@ the failed batch's writes roll back, so the whole batch is missing from the read
 **partially applied**. Prefer `DLQ` to `SKIP` for an at-least-once projection: the entry records the
 range, and the replay applies all of it again, which an idempotent projection completes.
 
+**Which failures `DLQ` retries.** `DLQ` first asks the runner's `ProjectionErrorClassifier`. A
+`TRANSIENT` failure is retried from the checkpoint with capped exponential backoff, and the range is
+dead-lettered only when the batch has failed 50 times in a row (up to about 45 minutes, during which
+the projection processes nothing else); a `POISON` failure dead-letters the range at once. The
+default classifier separates a failure of the database from a row the database refuses:
+
+- An `SQLException` whose SQLSTATE class is `22` (a value too long, out of range or malformed) or
+  `23` (a unique, foreign key, not-null or check constraint), or whose type is `SQLDataException` or
+  `SQLIntegrityConstraintViolationException`, is `POISON`: the same row is refused again.
+- Any other `SQLException` is `TRANSIENT`: a deadlock, a serialization failure, a lock or statement
+  timeout, a lost connection, a full disk, and also a missing table or privilege, which a migration
+  or a `GRANT` heals. So is one without an SQLSTATE.
+- An optimistic-lock conflict, a key store that does not answer and an `IOException` are
+  `TRANSIENT`; an event of a forgotten subject, a payload that cannot be read and any exception
+  the classifier does not know, such as a `NullPointerException` of the projection, are `POISON`.
+
+Some failures that a retry does not clear stay `TRANSIENT` and wait all of the retries out: a read
+model the `ObjectMapper` cannot serialize, the `25P02` of a PostgreSQL transaction whose first
+failure the projection swallowed, the `54000` of a document over a PostgreSQL limit, and the `P0001`
+a trigger raises. A violation of class `23` is `POISON` even when a race with another writer caused
+it and a retry would succeed. An application that knows better replaces the classifier, with a
+`ProjectionErrorClassifier` bean or `classifier(...)` on a runner's builder, and leaves the rest to
+the default. This one keeps a unique violation transient:
+
+```java
+ProjectionErrorClassifier classifier =
+    error -> {
+      for (Throwable t = error; t != null; t = t.getCause()) {
+        if (t instanceof SQLException sql && "23505".equals(sql.getSQLState())) {
+          return ProjectionErrorClass.TRANSIENT;
+        }
+      }
+      return ProjectionErrorClassifier.DEFAULT.classify(error);
+    };
+```
+
+A projection that writes to a store without JDBC (`EXTERNAL_EFFECT`) needs a classifier of its own
+that names its client's timeout and unavailability exceptions as `TRANSIENT`: the default knows only
+JDBC, `java.io` and the framework's exceptions, and calls the others `POISON`.
+
 **What startup refuses.** Every runner checks each registration before it reads an event — at
 `build()` (`MultiProjectionRunner`, `ScheduledProjectionRunner`) or when `run()` starts
 (`ContinuousProjectionRunner`, `PollingProjectionRunner`) — and throws an `IllegalArgumentException`

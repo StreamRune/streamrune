@@ -30,6 +30,8 @@ import org.streamrune.core.SortDirection;
 import org.streamrune.core.crypto.Encrypted;
 import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.FieldEquals;
+import org.streamrune.core.projection.ProjectionErrorClass;
+import org.streamrune.core.projection.ProjectionErrorClassifier;
 import org.streamrune.core.projection.ProjectionIndex;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.types.ProjectionName;
@@ -735,13 +737,18 @@ public abstract class ProjectionRepositoryQueryContract {
     }
   }
 
-  /** A string holding U+0000 is refused at save, as PostgreSQL's jsonb refuses it. */
+  /**
+   * A string holding U+0000 is refused at save, as PostgreSQL's jsonb refuses it, and the refusal
+   * tells a projection runner that a retry cannot help: {@link ProjectionErrorClassifier#DEFAULT}
+   * calls it {@link ProjectionErrorClass#POISON}.
+   */
   @Test
   public void aStringHoldingUPlus0000IsRefusedAtSave() {
     var name = freshName();
     var row = new ContractRow("z1", "a\0b", null, null);
 
-    assertThrows(EventStoreException.class, () -> repository().save(name, "z1", row));
+    var refusal = assertThrows(EventStoreException.class, () -> repository().save(name, "z1", row));
+    assertEquals(ProjectionErrorClass.POISON, ProjectionErrorClassifier.DEFAULT.classify(refusal));
     assertTrue(
         repository().findById(name, "z1", ContractRow.class).isEmpty(), "nothing was stored");
   }
