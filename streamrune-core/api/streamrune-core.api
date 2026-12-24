@@ -1244,12 +1244,15 @@ public static interface org.streamrune.core.projection.AtomicBatchProcessor$Proj
   public abstract void update(org.streamrune.core.projection.ProjectionRepository)
 
 public abstract class org.streamrune.core.projection.BaseProjection implements org.streamrune.core.projection.Projection
+  protected <T> java.util.Map<java.lang.String, T> findAllById(java.util.Collection<java.lang.String>, java.lang.Class<T>)
   protected <T> java.util.Optional<T> findById(java.lang.String, java.lang.Class<T>)
   protected <T> void save(java.lang.String, T)
+  protected <T> void saveAll(java.util.Map<java.lang.String, T>)
   protected <init>(org.streamrune.core.projection.ProjectionRepository, java.lang.String)
   protected final org.streamrune.core.projection.ProjectionRepository repository
   protected org.streamrune.core.types.ProjectionName projectionName()
   protected void delete(java.lang.String)
+  protected void deleteAllById(java.util.Collection<java.lang.String>)
   public boolean writesThroughRepository()
   public final void process(java.util.List<org.streamrune.core.EventEnvelope>, org.streamrune.core.projection.ProjectionRepository)
   public java.util.Optional<org.streamrune.core.projection.ProjectionRepository> writeTarget()
@@ -1385,8 +1388,11 @@ public interface org.streamrune.core.projection.ProjectionRepository
   public abstract <T> void save(org.streamrune.core.types.ProjectionName, java.lang.String, T, long)
   public abstract void declareIndex(org.streamrune.core.projection.ProjectionIndex)
   public abstract void delete(org.streamrune.core.types.ProjectionName, java.lang.String)
+  public default <T> java.util.Map<java.lang.String, T> findAllById(org.streamrune.core.types.ProjectionName, java.util.Collection<java.lang.String>, java.lang.Class<T>)
+  public default <T> void saveAll(org.streamrune.core.types.ProjectionName, java.util.Map<java.lang.String, T>)
   public default java.lang.Object writeTargetIdentity()
   public default void afterCommit(java.lang.Runnable)
+  public default void deleteAllById(org.streamrune.core.types.ProjectionName, java.util.Collection<java.lang.String>)
 
 public interface org.streamrune.core.projection.ProjectionRunner
   public abstract void reset(org.streamrune.core.types.ProjectionName)

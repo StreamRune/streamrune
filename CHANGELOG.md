@@ -60,6 +60,20 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   eviction and the start logs one `INFO` line. The default is `false`; a `CacheAwareProjection` bean
   is not discovered. See
   [Query cache](docs/guide/advanced/query-cache.md#framework-integration).
+- **Bulk methods on `ProjectionRepository`.** `findAllById`, `saveAll` and `deleteAllById` read,
+  save and delete the read models of many ids in one call, and `BaseProjection` has a helper for
+  each that uses the batch's transaction as `save` does. They are `default` methods that call
+  `findById`, `save` and `delete` once per row in ascending id order, so an existing implementation
+  or decorator compiles and stays correct. The PostgreSQL and SQLite repositories inherit them and
+  run the same statements as the single-row calls; `InMemoryProjectionRepository` applies a call as
+  a whole. A `saveAll` adds one to a row's `version`, however many events the saved value takes in:
+  `version` counts saves, not events. In a `BaseProjection` subclass, a method of its own named
+  `saveAll(Map)`, `findAllById(Collection, Class)` or `deleteAllById(Collection)`, whatever its type
+  arguments, either overrides the new one or does not compile: rename it. The same holds for an
+  implementation of `ProjectionRepository`, with the projection name as the first parameter.
+  `ProjectionRepositoryBulkContract` in
+  `streamrune-test` is the suite of the three methods. See
+  [The `Projection` interface](docs/guide/concepts.md#the-projection-interface).
 
 ### Changed
 
