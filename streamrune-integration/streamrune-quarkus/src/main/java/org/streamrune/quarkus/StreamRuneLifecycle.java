@@ -55,11 +55,11 @@ import org.streamrune.runtime.VirtualThreadCommandBus;
  * therefore still holds its lease and can still dispatch through the command bus until its last
  * batch ends.
  *
- * <p>The runner producers are dependent-scoped optional beans ({@link ProjectionProducer}, {@link
- * StreamRuneProducers}): when a feature is disabled or has no registrations, {@link Instance#get()}
- * yields {@code null} and that component is simply skipped. This bean is the single place that
- * materializes and owns those runner instances — do not inject the runner types elsewhere, or a
- * second (unstarted) instance is created.
+ * <p>The runners are dependent-scoped optional beans ({@link FrameworkRunners}): when a feature is
+ * disabled or has no registrations, {@link Instance#get()} yields {@code null} and that component
+ * is simply skipped. The container holds one runner of each type, so the runner an application
+ * injects is the one this bean started: its {@code start()} throws, its {@code stop()} or {@code
+ * close()} stops what runs, and this bean then finds it stopped at shutdown.
  */
 @ApplicationScoped
 public class StreamRuneLifecycle {

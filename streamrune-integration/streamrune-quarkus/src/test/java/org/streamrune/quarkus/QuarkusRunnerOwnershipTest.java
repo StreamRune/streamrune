@@ -169,12 +169,7 @@ class QuarkusRunnerOwnershipTest {
   @ParameterizedTest
   @ValueSource(strings = {"deadLetterRetryRunner", "outboxPoller", "multiProjectionRunner"})
   void theFixtureCarriesTheRealProducersAnnotations(String producer) {
-    Method real =
-        declared(
-            "multiProjectionRunner".equals(producer)
-                ? ProjectionProducer.class
-                : StreamRuneProducers.class,
-            producer);
+    Method real = declared(FrameworkRunners.class, producer);
     Method fixture = declared(FrameworkStyleRunners.class, producer);
     assertNotNull(real.getAnnotation(Produces.class));
     assertNotNull(real.getAnnotation(DefaultBean.class));

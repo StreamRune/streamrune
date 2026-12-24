@@ -127,6 +127,7 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
       case HEALTH_DETAILS -> this::healthCarriesTheDocumentedNameAndKeys;
       case HEALTH_READS_THE_HEAD -> this::healthReportsTheHeadOfTheEventStoreWithoutAnError;
       case UNGATED_SAGA_WARNING -> this::sagaRunnerWithoutLeadershipLogsTheDocumentedWarn;
+      case ONE_RUNNER_OF_EACH_KIND -> this::anInjectedRunnerIsTheRunningOne;
       case RUNNERS_STOP_FIRST -> this::shutdownStopsRunnersBeforeTheEventStoreCloses;
       case DOCUMENTED_DEFAULTS -> this::configurationDefaultsEqualTheOracle;
       case ROUTE_CALLER_AUDITED -> this::aCommandDispatchedFromARouteIsAuditedAsTheCaller;

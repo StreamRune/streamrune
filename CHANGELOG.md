@@ -140,6 +140,20 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   answered, like the liveness probe. Without that bound, a pool that lent another connection to the
   same server left the listener without notifications until TCP gave up, often after more than
   15 minutes; a `HybridEventSubscription` only polled meanwhile. `1.0.0` is affected.
+- **Quarkus: an injected background runner is the running one.** In `1.0.0` each injection point of
+  a `MultiProjectionRunner`, `ScheduledProjectionRunner`, `OutboxPoller`, `DeadLetterRetryRunner` or
+  retention sweeper receives a runner of its own that nothing started. Its `status()` reports
+  `PENDING`; its `stop()` stops nothing; its `reset(name)` is accepted and rewinds the checkpoint
+  under the running projection, which then replays without having been stopped or saves a higher
+  offset over the reset; its `start()` runs the same work a second time in the process. The
+  integration keeps one runner of each type, the one `StreamRuneLifecycle` starts and stops, and
+  every injection point gets it, as on Spring and Micronaut. An application that takes the runners
+  from `StreamRuneLifecycle` sees no difference. One that calls `start()` on an injected runner gets
+  an `IllegalStateException`, which fails the start when it is thrown in a `StartupEvent` observer:
+  remove the call.
+  **On `1.0.0`, do not call `reset`, `start` or `stop` on an injected runner:** inject
+  `StreamRuneLifecycle` and use `multiProjectionRunner()`, `scheduledProjectionRunner()`,
+  `outboxPoller()` and its other accessors.
 
 ## [1.0.0] — 2026-12-15
 

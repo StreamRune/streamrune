@@ -183,6 +183,17 @@ class QuarkusBeanWiringTest {
     }
   }
 
+  /** The MicroProfile configuration the projection producer reads, without a value of its own. */
+  @ApplicationScoped
+  public static class EmptyConfiguration {
+
+    @Produces
+    @Singleton
+    public org.eclipse.microprofile.config.Config config() {
+      return TestProperties.config(Map.of());
+    }
+  }
+
   /**
    * Overrides the framework's Postgres-backed {@link StreamRuneProducers#eventStore} (which calls
    * {@code EventStoreFactory.create()} — real schema I/O against {@link
@@ -359,7 +370,12 @@ class QuarkusBeanWiringTest {
     // injection point depends on a backend's store type to find the framework's store.
     try (var arc =
         RealArcTestContainer.boot(
-            List.of(StreamRuneProducers.class, ApplicationInfrastructure.class))) {
+            List.of(
+                StreamRuneProducers.class,
+                ProjectionProducer.class,
+                FrameworkRunners.class,
+                EmptyConfiguration.class,
+                ApplicationInfrastructure.class))) {
       var interfaceStore = arc.container().instance(SagaDeadLetterStore.class);
       assertTrue(
           interfaceStore.isAvailable(),
@@ -460,6 +476,9 @@ class QuarkusBeanWiringTest {
         RealArcTestContainer.boot(
             List.of(
                 StreamRuneProducers.class,
+                ProjectionProducer.class,
+                FrameworkRunners.class,
+                EmptyConfiguration.class,
                 ApplicationInfrastructureWithRetryDisabled.class,
                 ApplicationDeadLetterQueue.class))) {
       var sweeper =

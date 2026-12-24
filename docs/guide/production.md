@@ -2387,8 +2387,11 @@ Then reset it there, with the projection stopped on every replica (a running bat
 
 ```java
 // A runner that holds the registration resets the registration's own pair, whatever it is routed to.
-// The integrations' MultiProjectionRunner / ScheduledProjectionRunner beans refuse while started.
+// The MultiProjectionRunner / ScheduledProjectionRunner bean of an integration is the running one:
+// it refuses a reset while started, and stop() stops every projection it runs.
+multiProjectionRunner.stop();
 multiProjectionRunner.reset(ProjectionName.of("order_summary"));
+multiProjectionRunner.start();
 
 // Name the target: a ContinuousProjectionRunner or PollingProjectionRunner, whatever it has run...
 continuousRunner.reset(ProjectionName.of("order_summary"), store.checkpointTarget());

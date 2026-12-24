@@ -99,6 +99,10 @@ import org.streamrune.runtime.gdpr.ForgetSubjectService;
  * documented answer of the saga kill switch ({@code streamrune.saga.enabled=false}) that consumers
  * null-check. Its producer therefore stays dependent-scoped and hands every injection point the one
  * instance the backend's bundle memoizes — see {@link #sagaStore}.
+ *
+ * <p>The background runners are built here ({@link #outboxPoller}, {@link #deadLetterRetryRunner}
+ * and the retention sweepers) and are beans of {@link FrameworkRunners}, which hands every
+ * injection point the one it built.
  */
 @ApplicationScoped
 public class StreamRuneProducers {
@@ -1714,12 +1718,12 @@ public class StreamRuneProducers {
   }
 
   /**
-   * Produces a {@link DeadLetterRetryRunner} when dead letter retry is enabled and both {@link
+   * Builds a {@link DeadLetterRetryRunner} when dead letter retry is enabled and both {@link
    * org.streamrune.core.DeadLetterQueue} and {@link org.streamrune.core.CommandBus} are available.
-   * Dependent-scoped optional bean: returns {@code null} when disabled or dependencies are absent.
-   * Started and stopped by {@link StreamRuneLifecycle}. {@code streamrune.dead-letter.enabled}
-   * governs only this automatic retry: the command bus keeps dead-lettering into the queue and
-   * {@link #deadLetterRetentionSweeper} keeps pruning it.
+   * Returns {@code null} when disabled or dependencies are absent. Its bean is {@link
+   * FrameworkRunners#deadLetterRetryRunner}, started and stopped by {@link StreamRuneLifecycle}.
+   * {@code streamrune.dead-letter.enabled} governs only this automatic retry: the command bus keeps
+   * dead-lettering into the queue and {@link #deadLetterRetentionSweeper} keeps pruning it.
    *
    * <p>Dead-letter payloads are ALWAYS deserialized with a DEDICATED mapper built via {@link
    * org.streamrune.runtime.DeadLetterRetryRunner#createObjectMapper(CryptoEngine)} — never the
@@ -1739,9 +1743,6 @@ public class StreamRuneProducers {
    * @throws IllegalStateException if multiple CryptoEngine beans exist — silently skipping
    *     encryption would persist {@code @Encrypted} DLQ payloads as PLAINTEXT
    */
-  @Produces
-  @DefaultBean
-  @jakarta.inject.Named(FRAMEWORK_DEAD_LETTER_RETRY_RUNNER)
   public DeadLetterRetryRunner deadLetterRetryRunner(
       Instance<org.streamrune.core.DeadLetterQueue> dlq,
       Instance<org.streamrune.core.CommandBus> commandBus,
@@ -1840,8 +1841,8 @@ public class StreamRuneProducers {
 
   /**
    * Aggregates outbox-relay and DLQ-retry-runner liveness for the readiness health check. The
-   * runners register themselves into it when produced, so {@code /q/health/ready} reports DOWN when
-   * a started relay's poll thread has died instead of silently reporting UP.
+   * runners are registered into it when built, so {@code /q/health/ready} reports DOWN when a
+   * started relay's poll thread has died instead of silently reporting UP.
    */
   @Produces
   @jakarta.inject.Singleton
@@ -1852,14 +1853,12 @@ public class StreamRuneProducers {
   }
 
   /**
-   * Produces an {@link OutboxPoller} when outbox is enabled and both {@link
+   * Builds an {@link OutboxPoller} when outbox is enabled and both {@link
    * org.streamrune.core.outbox.OutboxStore} and {@link org.streamrune.core.outbox.OutboxPublisher}
-   * are available. Dependent-scoped optional bean: returns {@code null} (opt-in) when outbox is
-   * disabled or dependencies are absent. Started and stopped by {@link StreamRuneLifecycle}.
+   * are available. Returns {@code null} (opt-in) when outbox is disabled or dependencies are
+   * absent. Its bean is {@link FrameworkRunners#outboxPoller}, started and stopped by {@link
+   * StreamRuneLifecycle}.
    */
-  @Produces
-  @DefaultBean
-  @jakarta.inject.Named(FRAMEWORK_OUTBOX_POLLER)
   public OutboxPoller outboxPoller(
       Instance<org.streamrune.core.outbox.OutboxStore> store,
       Instance<org.streamrune.core.outbox.OutboxPublisher> publisher,
@@ -1911,28 +1910,20 @@ public class StreamRuneProducers {
   }
 
   /**
-   * Produces an {@link OutboxRetentionSweeper} with two independent windows: it prunes {@code
+   * Builds an {@link OutboxRetentionSweeper} with two independent windows: it prunes {@code
    * DELIVERED} outbox entries older than {@code streamrune.outbox.retention-max-age} (default 7
    * days) and operator-skipped {@code SKIPPED} entries older than {@code
    * streamrune.outbox.skipped-retention-max-age} (default 30 days — the audit of the skip
    * decision). Zero or negative disables either window. {@code FAILED} entries are never pruned: an
-   * operator resolves them through {@link org.streamrune.runtime.OutboxFailedReplayer}.
-   * Dependent-scoped optional bean: returns {@code null} when outbox is disabled or no {@link
-   * org.streamrune.core.outbox.OutboxStore} bean exists. The framework produces none, so the store
-   * is always the application's, typically built with {@link BackendStores#outboxStore}. Started
-   * and stopped by {@link StreamRuneLifecycle}. The {@link org.streamrune.core.StreamRuneMetrics}
-   * bean is wired in when present so {@code streamrune.outbox.swept_rows} and {@code
-   * streamrune.outbox.skipped_swept} are recorded; falls back to {@link
-   * org.streamrune.core.StreamRuneMetrics#NOOP} when no metrics bean exists.
-   *
-   * <p>Intentionally dependent-scoped (no {@code @Singleton}): this producer may return {@code
-   * null} when the outbox is disabled or no {@link org.streamrune.core.outbox.OutboxStore} is
-   * present; {@code @Singleton} + null-return would NPE at injection. {@link StreamRuneLifecycle}
-   * owns the single instance via {@link Instance#get()}.
+   * operator resolves them through {@link org.streamrune.runtime.OutboxFailedReplayer}. Returns
+   * {@code null} when outbox is disabled or no {@link org.streamrune.core.outbox.OutboxStore} bean
+   * exists. The framework produces none, so the store is always the application's, typically built
+   * with {@link BackendStores#outboxStore}. Its bean is {@link
+   * FrameworkRunners#outboxRetentionSweeper}, started and stopped by {@link StreamRuneLifecycle}.
+   * The {@link org.streamrune.core.StreamRuneMetrics} bean is wired in when present so {@code
+   * streamrune.outbox.swept_rows} and {@code streamrune.outbox.skipped_swept} are recorded; falls
+   * back to {@link org.streamrune.core.StreamRuneMetrics#NOOP} when no metrics bean exists.
    */
-  @Produces
-  @DefaultBean
-  @jakarta.inject.Named(FRAMEWORK_OUTBOX_RETENTION_SWEEPER)
   public OutboxRetentionSweeper outboxRetentionSweeper(
       Instance<org.streamrune.core.outbox.OutboxStore> store,
       StreamRuneQuarkusProperties properties,
@@ -2132,21 +2123,18 @@ public class StreamRuneProducers {
   }
 
   /**
-   * Produces an {@link InboxRetentionSweeper} that prunes command-inbox rows older than {@code
+   * Builds an {@link InboxRetentionSweeper} that prunes command-inbox rows older than {@code
    * streamrune.inbox.retention-max-age} (default 7 days). It sweeps an application's {@link
    * org.streamrune.postgres.PostgresCommandInbox} bean when there is one, and otherwise the
    * framework's own inbox, {@link BackendStores#commandInbox()} — never an application inbox of
    * another type: the framework prunes only what it built or what is declared as its Postgres
-   * store. Dependent-scoped optional bean: returns {@code null} without either. The retention
-   * window exceeds typical broker redelivery and subscription replay horizons so a pruned key
-   * cannot re-admit a duplicate. Started and stopped by {@link StreamRuneLifecycle}. The {@link
-   * org.streamrune.core.StreamRuneMetrics} bean is wired in when present so {@code
-   * streamrune.inbox.swept_rows} is recorded; falls back to {@link
+   * store. Returns {@code null} without either. The retention window exceeds typical broker
+   * redelivery and subscription replay horizons so a pruned key cannot re-admit a duplicate. Its
+   * bean is {@link FrameworkRunners#inboxRetentionSweeper}, started and stopped by {@link
+   * StreamRuneLifecycle}. The {@link org.streamrune.core.StreamRuneMetrics} bean is wired in when
+   * present so {@code streamrune.inbox.swept_rows} is recorded; falls back to {@link
    * org.streamrune.core.StreamRuneMetrics#NOOP} when no metrics bean exists.
    */
-  @Produces
-  @DefaultBean
-  @jakarta.inject.Named(FRAMEWORK_INBOX_RETENTION_SWEEPER)
   public InboxRetentionSweeper inboxRetentionSweeper(
       Instance<org.streamrune.postgres.PostgresCommandInbox> applicationInboxInstance,
       Instance<BackendStores> storesInstance,
@@ -2174,17 +2162,16 @@ public class StreamRuneProducers {
   }
 
   /**
-   * Produces a {@link org.streamrune.runtime.SagaDeadLetterRetentionSweeper} that prunes
-   * quarantined saga dead-letter entries older than {@code
-   * streamrune.saga.dead-letter-retention-max-age} (default 7 days, and must not exceed {@code
-   * streamrune.inbox.retention-max-age} — see {@link
+   * Builds a {@link org.streamrune.runtime.SagaDeadLetterRetentionSweeper} that prunes quarantined
+   * saga dead-letter entries older than {@code streamrune.saga.dead-letter-retention-max-age}
+   * (default 7 days, and must not exceed {@code streamrune.inbox.retention-max-age} — see {@link
    * org.streamrune.integration.SagaRetentionValidator}). It sweeps an application's {@link
    * org.streamrune.postgres.PostgresSagaDeadLetterStore} bean when there is one, and otherwise the
    * framework's own store, {@link BackendStores#sagaDeadLetterStore()} — never an application store
-   * of another type. Dependent-scoped optional bean: returns {@code null} when sagas are disabled
-   * or there is neither. Started and stopped by {@link StreamRuneLifecycle}. The {@link
-   * org.streamrune.core.StreamRuneMetrics} bean is wired in when present so {@code
-   * streamrune.saga.dead_letters_swept} is recorded; falls back to {@link
+   * of another type. Returns {@code null} when sagas are disabled or there is neither. Its bean is
+   * {@link FrameworkRunners#sagaDeadLetterRetentionSweeper}, started and stopped by {@link
+   * StreamRuneLifecycle}. The {@link org.streamrune.core.StreamRuneMetrics} bean is wired in when
+   * present so {@code streamrune.saga.dead_letters_swept} is recorded; falls back to {@link
    * org.streamrune.core.StreamRuneMetrics#NOOP} when no metrics bean exists.
    *
    * <p><strong>Why not the {@link SagaDeadLetterStore} bean:</strong> an application's own store of
@@ -2193,9 +2180,6 @@ public class StreamRuneProducers {
    * SagaDeadLetterStore} owns that store's retention. Without a bundle (no {@code DataSource}) this
    * logs a WARN before returning {@code null}, so a missing sweeper is never silent.
    */
-  @Produces
-  @DefaultBean
-  @jakarta.inject.Named(FRAMEWORK_SAGA_DEAD_LETTER_RETENTION_SWEEPER)
   public org.streamrune.runtime.SagaDeadLetterRetentionSweeper sagaDeadLetterRetentionSweeper(
       Instance<org.streamrune.postgres.PostgresSagaDeadLetterStore> applicationStoreInstance,
       Instance<BackendStores> storesInstance,
@@ -2231,32 +2215,29 @@ public class StreamRuneProducers {
   }
 
   /**
-   * Produces a {@link org.streamrune.runtime.DeadLetterRetentionSweeper} that prunes command
+   * Builds a {@link org.streamrune.runtime.DeadLetterRetentionSweeper} that prunes command
    * dead-letter-queue entries older than {@code streamrune.dead-letter.retention-max-age} (default
    * 7 days). A DLQ entry holds the full command payload (encrypted where {@code @Encrypted} fields
    * apply per) — this bounds how long that payload remains queryable, a GDPR storage-limitation
-   * concern. Dependent-scoped optional bean: returns {@code null} when no {@link
-   * org.streamrune.core.DeadLetterQueue} bean exists, mirroring how {@link #deadLetterRetryRunner}
-   * is gated on the generic interface rather than a Postgres-specific type — an implementation that
-   * does not support retention pruning throws {@code UnsupportedOperationException} from {@code
-   * deleteOlderThan}, so the sweeper fails loudly (not silently) on its first cycle.
+   * concern. Returns {@code null} when no {@link org.streamrune.core.DeadLetterQueue} bean exists,
+   * mirroring how {@link #deadLetterRetryRunner} is gated on the generic interface rather than a
+   * Postgres-specific type — an implementation that does not support retention pruning throws
+   * {@code UnsupportedOperationException} from {@code deleteOlderThan}, so the sweeper fails loudly
+   * (not silently) on its first cycle.
    *
-   * <p>Produced for every {@link org.streamrune.core.DeadLetterQueue} bean — the framework
-   * registers none itself, so that is always one the application supplied — because the command bus
+   * <p>Built for every {@link org.streamrune.core.DeadLetterQueue} bean — the framework registers
+   * none itself, so that is always one the application supplied — because the command bus
    * dead-letters into whichever queue bean exists. Unlike {@link #deadLetterRetryRunner} it is
    * therefore <em>not</em> gated on {@code streamrune.dead-letter.enabled}, which switches only the
    * automatic retry: an operator who turns replays off and relies on the admin retry would
    * otherwise keep every exhausted command's payload for ever. A zero or negative {@code
    * retention-max-age} is the switch that turns pruning off (the sweeper then logs that at start).
    *
-   * <p>Started and stopped by {@link StreamRuneLifecycle}. The {@link
-   * org.streamrune.core.StreamRuneMetrics} bean is wired in when present so {@code
-   * streamrune.dlq.swept_rows} is recorded; falls back to {@link
+   * <p>Its bean is {@link FrameworkRunners#deadLetterRetentionSweeper}, started and stopped by
+   * {@link StreamRuneLifecycle}. The {@link org.streamrune.core.StreamRuneMetrics} bean is wired in
+   * when present so {@code streamrune.dlq.swept_rows} is recorded; falls back to {@link
    * org.streamrune.core.StreamRuneMetrics#NOOP} when no metrics bean exists.
    */
-  @Produces
-  @DefaultBean
-  @jakarta.inject.Named(FRAMEWORK_DEAD_LETTER_RETENTION_SWEEPER)
   public org.streamrune.runtime.DeadLetterRetentionSweeper deadLetterRetentionSweeper(
       Instance<org.streamrune.core.DeadLetterQueue> dlqInstance,
       StreamRuneQuarkusProperties properties,
@@ -2282,9 +2263,9 @@ public class StreamRuneProducers {
   /**
    * Registers a freshly produced retention sweeper with the relay-health contributor (when one is
    * resolvable) so {@code /q/health/ready} reports DOWN if its sweep thread dies, exactly like the
-   * outbox poller and the DLQ retry runner. Returns the sweeper for chaining. Each of the four
-   * sweeper producers is {@code @Dependent} and resolved once by {@link StreamRuneLifecycle}, so
-   * the registered instance is the one that gets started.
+   * outbox poller and the DLQ retry runner. Returns the sweeper for chaining. {@link
+   * FrameworkRunners} builds each sweeper once, so the registered instance is the one that gets
+   * started.
    */
   private static <S extends org.streamrune.runtime.RetentionSweeper>
       S registerRetentionSweeperHealth(

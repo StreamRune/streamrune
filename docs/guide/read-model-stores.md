@@ -407,7 +407,7 @@ projection. `store.checkpoints().reset(name)` does the same without a runner. In
 Micronaut application the `OffsetStore` bean is the event store's `subscription_checkpoint`: reset
 through it only a projection whose `checkpoint target` (startup INFO line) or `store` health detail
 is `subscription_checkpoint`; the framework's `MultiProjectionRunner` / `ScheduledProjectionRunner`
-beans reset each registration on its own target, once stopped. See
+beans, which are the running runners, reset each registration on its own target, once stopped. See
 [Offset reset / rebuild path](production.md#offset-reset--rebuild-path).
 
 ## Dead-letter replay per store
