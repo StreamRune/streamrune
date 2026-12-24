@@ -429,6 +429,7 @@ public final record org.streamrune.core.PageRequest
   public static org.streamrune.core.PageRequest of(int, int, org.streamrune.core.Sort)
 
 @Retention(java.lang.annotation.RetentionPolicy.RUNTIME) @Target({java.lang.annotation.ElementType.TYPE}) public @interface org.streamrune.core.ProjectionConfig
+  public abstract boolean invalidatesQueryCache() default false
   public abstract int batchSize() default -1
   public abstract int fetchSize() default -1
   public abstract java.lang.String cron() default ""

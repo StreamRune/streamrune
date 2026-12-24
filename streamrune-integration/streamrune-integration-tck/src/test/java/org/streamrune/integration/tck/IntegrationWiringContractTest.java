@@ -167,6 +167,17 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
           this::theStartupLineLeavesOutTheModeTheApplicationReplaced;
       case INLINE_PROJECTION_NEEDING_THE_BUS_REFUSED ->
           this::anInlineProjectionThatNeedsTheCommandBusRefusesStart;
+      case CONTINUOUS_PROJECTIONS_EVICT -> this::aProjectionThatDeclaresItEvictsAfterEachBatch;
+      case SCHEDULED_PROJECTIONS_EVICT ->
+          this::aScheduledProjectionThatDeclaresItEvictsAfterEachBatch;
+      case INLINE_PROJECTIONS_EVICT -> this::anInlineProjectionThatDeclaresItEvictsAfterEachBatch;
+      case EVICTING_KEEPS_THE_ERROR_STRATEGY -> this::aDeclaredProjectionKeepsItsRegistration;
+      case MISSING_INVALIDATOR_STARTS -> this::aDeclaredProjectionWithoutAnInvalidatorStartsAndRuns;
+      case EVICTS_THE_QUERY_CACHE -> this::aProjectionThatDeclaresItEvictsTheCachedAnswer;
+      case ONE_CACHE_INVALIDATOR -> this::twoCacheInvalidatorBeansRefuseStart;
+      case INVALIDATOR_NEEDING_THE_BUS_REFUSED ->
+          this::anInlineProjectionWhoseInvalidatorNeedsTheCommandBusRefusesStart;
+      case CACHE_AWARE_PROJECTION_BEAN_IGNORED -> this::aCacheAwareProjectionBeanIsNotDiscovered;
       case APPENDS_WAKE_SUBSCRIPTIONS -> this::anAppendWakesTheSubscriptions;
       case APPENDS_WAKE_THE_RELAY -> this::anAppendWakesTheOutboxRelay;
       case APPLICATION_APPEND_SIGNAL_WINS -> this::anApplicationsAppendSignalReplacesTheBackends;

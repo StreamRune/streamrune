@@ -358,6 +358,14 @@ With auto-discovery on, your `@ProjectionConfig` declarations are still routed t
 stores to place their `ProjectionIndex` beans, even when you own the runner: a declaration the
 routing would refuse fails the start.
 
+**Projections and the query cache.** A projection that declares
+`@ProjectionConfig(invalidatesQueryCache = true)` notifies the `CacheInvalidator` bean after each
+committed batch, so with `streamrune.query-cache.enabled=true` the
+cached answers its events invalidate are evicted on the application instance that processed the
+batch; other instances serve theirs until the TTL. Without a `CacheInvalidator` bean it runs without
+eviction and the start logs one `INFO` line. See
+[Query cache](../../docs/guide/advanced/query-cache.md#framework-integration).
+
 **Where each projection checkpoints.** With a `DataSource`, the integration registers the default
 read-model store, a `PostgresReadModelStore` named `postgres`, after the backend (a `ReadModelStore`
 bean `streamRuneDefaultReadModelStore`): read models in `<name>_view` tables, their checkpoints beside
