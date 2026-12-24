@@ -373,7 +373,9 @@ The consequences:
 
 - **Size `busy_timeout` above the longest write transaction the file runs.** The longest are
   usually projection batches and dead-letter replays, which hold the lock while the projection's
-  updater runs.
+  updater runs. A `saveAll` or `deleteAllById` of many rows outside a batch is one write transaction
+  too: it serialises the read models before it takes the lock and holds it for all its rows. A
+  caller that must let other writers in between splits its rows over several calls.
 - **A replay waits behind an open batch of any projection.** On PostgreSQL a projection's batch and
   replay take a lock on that projection's checkpoint row only; on SQLite a dead-letter replay of one
   projection waits for an open batch of any other projection, and the other way round. It succeeds
@@ -676,6 +678,9 @@ Where to erase, and what a projection batch does, is specific to SQLite:
   a ciphertext that no row holds; it is unreachable and expires with the cache's write TTL. Until
   the batch commits, `isKeyAvailable` read on another connection does not see the key: treat it as
   advisory.
+- **A `saveAll` outside a batch mints its keys first.** Each subject that has no key yet costs one
+  write transaction of its own; then the rows are written in one. When the rows fail, the keys stay,
+  as after a `save` that fails, and the repeated call uses them.
 - **An application transaction on the same file cannot mint a key**: see
   [Application transactions are never joined](#application-transactions-are-never-joined).
 - **A cache miss waits a bounded time.** `CachedCryptoEngine` serializes a cache-miss decrypt and an

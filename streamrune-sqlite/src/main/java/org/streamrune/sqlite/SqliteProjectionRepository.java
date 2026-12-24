@@ -28,11 +28,17 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Clock;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
+import java.util.SequencedMap;
 import java.util.Set;
+import java.util.SortedSet;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
@@ -50,6 +56,7 @@ import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.Versioned;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.projection.AtomicBatchProcessor;
+import org.streamrune.core.projection.BulkArguments;
 import org.streamrune.core.projection.FieldEquals;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.ProjectionCommitFencedException;
@@ -167,6 +174,10 @@ public final class SqliteProjectionRepository
   private static final String SAVE_FAILED_PREFIX = "Failed to save projection: ";
   private static final String FIND_FAILED_PREFIX = "Failed to find projection: ";
   private static final String FIND_ALL_FAILED_PREFIX = "Failed to find all projections: ";
+  private static final String DELETE_FAILED_PREFIX = "Failed to delete projection: ";
+  private static final String SAVE_ALL_FAILED_PREFIX = "Failed to save projections: ";
+  private static final String FIND_ALL_BY_ID_FAILED_PREFIX = "Failed to find projections by id: ";
+  private static final String DELETE_ALL_FAILED_PREFIX = "Failed to delete projections: ";
   private static final String SAVE_CHECKED_FAILED_PREFIX =
       "Failed to save projection with version check: ";
 
@@ -500,7 +511,7 @@ public final class SqliteProjectionRepository
         log,
         "projection delete",
         "delete of projection " + ReadModelRules.shown(projectionName, id),
-        "Failed to delete projection: " + ReadModelRules.shown(projectionName, id),
+        DELETE_FAILED_PREFIX + ReadModelRules.shown(projectionName, id),
         conn -> {
           deleteRow(conn, projectionName, id);
           return null;
@@ -516,6 +527,179 @@ public final class SqliteProjectionRepository
       ps.executeUpdate();
     } catch (SQLException e) {
       throw SqliteDataFailures.translated(e);
+    }
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>One select per id, one prepared statement on one connection, in autocommit: a write that
+   * commits meanwhile can show in the rows read after it. Inside a batch every row comes from the
+   * batch's transaction. The rows are deserialised after the connection is returned.
+   */
+  @Override
+  public <T> Map<String, T> findAllById(
+      ProjectionName projectionName, Collection<String> ids, Class<T> type) {
+    TransactionScopedRepository joined = joined();
+    if (joined != null) {
+      return joined.findAllById(projectionName, ids, type);
+    }
+    Set<String> distinct = BulkArguments.idsToFind(projectionName, ids, type);
+    tableName(projectionName); // a name outside the rule is refused with no ids too
+    if (distinct.isEmpty()) {
+      return Map.of();
+    }
+    ensureTableExists(projectionName);
+    Map<String, String> documents;
+    try (Connection conn = Connections.borrow(dataSource)) {
+      documents = findJsonByIds(conn, projectionName, distinct);
+    } catch (SQLException e) {
+      throw new EventStoreException(
+          FIND_ALL_BY_ID_FAILED_PREFIX + ReadModelRules.shown(projectionName), e);
+    }
+    return fromDocuments(projectionName, distinct, documents, type);
+  }
+
+  private static Map<String, String> findJsonByIds(
+      Connection conn, ProjectionName projectionName, Set<String> ids) throws SQLException {
+    var documents = new HashMap<String, String>();
+    try (PreparedStatement ps =
+        conn.prepareStatement(String.format(SELECT_BY_ID, tableName(projectionName)))) {
+      for (String id : ids) {
+        ps.setString(1, id);
+        try (ResultSet rs = ps.executeQuery()) {
+          if (rs.next()) {
+            documents.put(id, rs.getString(1));
+          }
+        }
+      }
+    }
+    return documents;
+  }
+
+  private <T> Map<String, T> fromDocuments(
+      ProjectionName projectionName,
+      Set<String> ids,
+      Map<String, String> documents,
+      Class<T> type) {
+    var found = new HashMap<String, T>();
+    documents.forEach(
+        (id, json) ->
+            found.put(id, rules.fromJson(json, type, FIND_FAILED_PREFIX, projectionName, id)));
+    return BulkArguments.inOrderOf(ids, found);
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>One write transaction, all rows or none, with one {@code updated_at}: one prepared upsert,
+   * run once per row in ascending id order. Every read model is serialised before the write lock is
+   * taken; a SQLite crypto engine that mints a key for one commits it then, in a transaction of its
+   * own. Inside a batch the rows, and such a key, belong to the batch's transaction.
+   */
+  @Override
+  public <T> void saveAll(ProjectionName projectionName, Map<String, T> readModels) {
+    TransactionScopedRepository joined = joined();
+    if (joined != null) {
+      joined.saveAll(projectionName, readModels);
+      return;
+    }
+    var rows = BulkArguments.readModelsToSave(projectionName, readModels);
+    tableName(projectionName);
+    if (rows.isEmpty()) {
+      return;
+    }
+    ensureTableExists(projectionName);
+    var documents = new LinkedHashMap<String, String>();
+    rows.forEach(
+        (id, readModel) ->
+            documents.put(id, toJson(readModel, SAVE_FAILED_PREFIX, projectionName, id)));
+    long now = now();
+    writer.write(
+        log,
+        "projection bulk save",
+        "bulk save of projection " + ReadModelRules.shown(projectionName),
+        SAVE_ALL_FAILED_PREFIX + ReadModelRules.shown(projectionName),
+        conn -> {
+          upsertAll(conn, projectionName, documents, now);
+          return null;
+        });
+  }
+
+  /**
+   * Upserts the documents, at least one, in the order of the map.
+   *
+   * @throws EventStoreException naming the row whose upsert failed, as {@link #save} names it
+   */
+  private static void upsertAll(
+      Connection conn,
+      ProjectionName projectionName,
+      SequencedMap<String, String> documents,
+      long now) {
+    String id = documents.firstEntry().getKey();
+    try (PreparedStatement ps =
+        conn.prepareStatement(String.format(UPSERT, tableName(projectionName)))) {
+      for (var row : documents.entrySet()) {
+        id = row.getKey();
+        ps.setString(1, id);
+        ps.setString(2, row.getValue());
+        ps.setLong(3, now);
+        ps.executeUpdate();
+      }
+    } catch (SQLException e) {
+      throw new EventStoreException(
+          SAVE_FAILED_PREFIX + ReadModelRules.shown(projectionName, id), e);
+    }
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>One write transaction, all rows or none: one prepared delete, run once per id in ascending
+   * order.
+   */
+  @Override
+  public void deleteAllById(ProjectionName projectionName, Collection<String> ids) {
+    TransactionScopedRepository joined = joined();
+    if (joined != null) {
+      joined.deleteAllById(projectionName, ids);
+      return;
+    }
+    SortedSet<String> ascending = BulkArguments.idsToDelete(projectionName, ids);
+    tableName(projectionName);
+    if (ascending.isEmpty()) {
+      return;
+    }
+    ensureTableExists(projectionName);
+    writer.write(
+        log,
+        "projection bulk delete",
+        "bulk delete of projection " + ReadModelRules.shown(projectionName),
+        DELETE_ALL_FAILED_PREFIX + ReadModelRules.shown(projectionName),
+        conn -> {
+          deleteRows(conn, projectionName, ascending);
+          return null;
+        });
+  }
+
+  /**
+   * Deletes the rows of the ids, at least one, in their order.
+   *
+   * @throws EventStoreException naming the row whose delete failed, as {@link #delete} names it
+   */
+  private static void deleteRows(
+      Connection conn, ProjectionName projectionName, SortedSet<String> ids) {
+    String id = ids.first();
+    try (PreparedStatement ps =
+        conn.prepareStatement(String.format(DELETE, tableName(projectionName)))) {
+      for (String next : ids) {
+        id = next;
+        ps.setString(1, id);
+        ps.executeUpdate();
+      }
+    } catch (SQLException e) {
+      throw new EventStoreException(
+          DELETE_FAILED_PREFIX + ReadModelRules.shown(projectionName, id), e);
     }
   }
 
@@ -1798,7 +1982,65 @@ public final class SqliteProjectionRepository
       } catch (SQLException e) {
         throw abort(
             new EventStoreException(
-                "Failed to delete projection: " + ReadModelRules.shown(projectionName, id), e));
+                DELETE_FAILED_PREFIX + ReadModelRules.shown(projectionName, id), e));
+      }
+    }
+
+    @Override
+    public <T> Map<String, T> findAllById(
+        ProjectionName projectionName, Collection<String> ids, Class<T> type) {
+      Set<String> distinct = BulkArguments.idsToFind(projectionName, ids, type);
+      tableName(projectionName); // a name outside the rule is refused with no ids too
+      if (distinct.isEmpty()) {
+        return Map.of();
+      }
+      requireNotAborted();
+      ensureTable(projectionName);
+      Map<String, String> documents;
+      try {
+        documents = findJsonByIds(conn, projectionName, distinct);
+      } catch (SQLException e) {
+        throw abort(
+            new EventStoreException(
+                FIND_ALL_BY_ID_FAILED_PREFIX + ReadModelRules.shown(projectionName), e));
+      }
+      return fromDocuments(projectionName, distinct, documents, type);
+    }
+
+    /** Serialises every read model before the first upsert, so a mapper's failure writes none. */
+    @Override
+    public <T> void saveAll(ProjectionName projectionName, Map<String, T> readModels) {
+      var rows = BulkArguments.readModelsToSave(projectionName, readModels);
+      tableName(projectionName);
+      if (rows.isEmpty()) {
+        return;
+      }
+      requireNotAborted();
+      ensureTable(projectionName);
+      var documents = new LinkedHashMap<String, String>();
+      rows.forEach(
+          (id, readModel) ->
+              documents.put(id, storedJson(readModel, SAVE_FAILED_PREFIX, projectionName, id)));
+      try {
+        upsertAll(conn, projectionName, documents, now);
+      } catch (EventStoreException e) {
+        throw abort(e);
+      }
+    }
+
+    @Override
+    public void deleteAllById(ProjectionName projectionName, Collection<String> ids) {
+      SortedSet<String> ascending = BulkArguments.idsToDelete(projectionName, ids);
+      tableName(projectionName);
+      if (ascending.isEmpty()) {
+        return;
+      }
+      requireNotAborted();
+      ensureTable(projectionName);
+      try {
+        deleteRows(conn, projectionName, ascending);
+      } catch (EventStoreException e) {
+        throw abort(e);
       }
     }
 

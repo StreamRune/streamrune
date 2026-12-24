@@ -701,8 +701,8 @@ one that refuses it before the first statement is not, and no case makes a `dele
 Cover both in a test of the store. `encryptsReadModels()` with `forgetSubject(subjectId)` adds the
 redaction of a forgotten subject.
 `supportsStorageOutage()` works as in [Proving a storage backend](#proving-a-storage-backend).
-`InMemoryProjectionRepository` and `JdbcProjectionRepository` pass it, and so does a decorator that
-inherits the three methods.
+`InMemoryProjectionRepository`, `JdbcProjectionRepository` and `SqliteProjectionRepository` pass it,
+and so does a decorator that inherits the three methods.
 
 ---
 

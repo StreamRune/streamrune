@@ -76,11 +76,12 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   `findById`, `save` and `delete` once per row in ascending id order, so an existing implementation
   or decorator compiles and stays correct. `JdbcProjectionRepository` overrides them with
   one statement per 1,000 rows, or per 8 MB of ids and JSON in a `saveAll`; a write is one
-  transaction that locks its rows in ascending id order. The SQLite repository inherits them and
-  runs the same statements as the single-row calls; `InMemoryProjectionRepository` applies a call as
-  a whole. An `@Encrypted` component costs one call of the crypto engine per value, as in `save`. A
-  `saveAll` adds one to a row's `version`, however many events the saved value takes in: `version`
-  counts saves, not events. In a `BaseProjection` subclass, a method of its own named
+  transaction that locks its rows in ascending id order. `SqliteProjectionRepository` runs the
+  statements of the single-row calls, and a write is one transaction with one commit;
+  `InMemoryProjectionRepository` applies a call as a whole. An `@Encrypted` component costs one call
+  of the crypto engine per value, as in `save`. A `saveAll` adds one to a row's `version`, however
+  many events the saved value takes in: `version` counts saves, not events. In a `BaseProjection`
+  subclass, a method of its own named
   `saveAll(Map)`, `findAllById(Collection, Class)` or `deleteAllById(Collection)`, whatever its type
   arguments, either overrides the new one or does not compile: rename it. The same holds for an
   implementation of `ProjectionRepository`, with the projection name as the first parameter.
