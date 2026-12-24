@@ -17,12 +17,18 @@ it is on Maven Central, add the snapshot repository and use the version that
 | Framework | Integration module | Built and tested against |
 |---|---|---|
 | Spring Boot | `streamrune-spring` | Spring Boot 4.2.0 |
-| Quarkus | `streamrune-quarkus` | Quarkus 3.40.1 |
+| Quarkus | `streamrune-quarkus` | Quarkus 3.40.2.1 |
 | Micronaut | `streamrune-micronaut` | Micronaut 5.2 (compiled against micronaut-core 5.2.27; a later 5.2 patch works, and the 5.2.10 platform of the build file below resolves 5.2.30) |
 
 Use the same minor line in your application. Each module brings the rest of the framework with it
 (core, runtime, the PostgreSQL event store and the crypto engines), so it is the only StreamRune
 dependency the application declares besides `streamrune-test`.
+
+**Quarkus.** Import the Quarkus BOM with `enforcedPlatform`, as the build file below does; Maven's
+`dependencyManagement` has the same effect. The application then runs every Quarkus module at the
+version of its BOM. With a plain `platform` of a version before 3.40.2.1, Gradle raises
+`quarkus-core`, `quarkus-arc` and what they bring to the 3.40.2.1 that `streamrune-quarkus` asks for
+and leaves the other Quarkus modules behind.
 
 All three integrations work the same way: the application supplies a `DataSource`, an
 `EventTypeRegistry` bean and one `DeciderRegistration` bean per aggregate, and the integration
@@ -58,7 +64,7 @@ Section 8 of the quick start is the complete Spring Boot path:
 // build.gradle.kts
 plugins {
     java
-    id("io.quarkus") version "3.40.1"
+    id("io.quarkus") version "3.40.2.1"
 }
 
 java {
@@ -70,7 +76,7 @@ repositories {
 }
 
 dependencies {
-    implementation(enforcedPlatform("io.quarkus.platform:quarkus-bom:3.40.1"))
+    implementation(enforcedPlatform("io.quarkus.platform:quarkus-bom:3.40.2.1"))
     implementation("org.streamrune:streamrune-quarkus:1.0.0")
     implementation("io.quarkus:quarkus-rest")             // JAX-RS resources
     implementation("io.quarkus:quarkus-rest-jackson")     // JSON bodies

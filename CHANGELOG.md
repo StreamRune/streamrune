@@ -78,6 +78,12 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   `AppendSignalLifecycle` bean), `StreamRuneProducers.appendSignal` (Quarkus) and
   `StreamRuneMicronautModule.appendSignal` (Micronaut, with the new `AppendSignalLifecycle`). These
   are wiring, not API.
+- **Quarkus 3.40.2.1.** `streamrune-quarkus` is built and tested on Quarkus 3.40.2.1, a
+  [security release](https://github.com/quarkusio/quarkus/releases/tag/3.40.2.1), and its POM asks for
+  that version; `1.0.0` asks for 3.40.1. An application that imports the Quarkus BOM with Gradle's
+  `enforcedPlatform` or Maven's `dependencyManagement` keeps the version of its BOM, so raise the BOM
+  to get the fix. With a plain Gradle `platform`, import 3.40.2.1 or later: an older one gives a mix of
+  two Quarkus versions. See [Supported versions](docs/guide/frameworks.md#supported-versions).
 
 ## [1.0.0] — 2026-12-15
 
