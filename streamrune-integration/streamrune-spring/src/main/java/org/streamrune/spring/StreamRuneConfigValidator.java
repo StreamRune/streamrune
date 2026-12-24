@@ -76,6 +76,14 @@ public class StreamRuneConfigValidator implements SmartInitializingSingleton {
     } catch (IllegalArgumentException e) {
       throw new IllegalStateException(e.getMessage(), e);
     }
+    // Read again here: the condition that reads it first is evaluated in a servlet web application
+    // only, and a value it cannot read is refused in every application.
+    try {
+      org.streamrune.integration.AuthorizationExceptionMapping.enabled(
+          env.getProperty(org.streamrune.integration.AuthorizationExceptionMapping.PROPERTY));
+    } catch (IllegalArgumentException e) {
+      throw new IllegalStateException(e.getMessage(), e);
+    }
     boolean outboxEnabled =
         env.getProperty("streamrune.outbox.enabled", Boolean.class, properties.outbox().enabled());
     if (outboxEnabled) {

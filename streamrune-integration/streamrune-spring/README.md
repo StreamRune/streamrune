@@ -334,6 +334,17 @@ yourself — and the mode is anonymous: add Spring Security (or an `Authenticate
 or set the trusted-gateway flag. See
 [Authorization](../../docs/guide/advanced/authorization.md#where-the-identity-comes-from-security).
 
+### Denied requests
+
+An `AuthorizationException` that no exception handler of your application matches is answered with
+`403 Forbidden`, content type `text/plain;charset=UTF-8` and the body `Forbidden`; the message of the
+exception is logged at `DEBUG` and is not in the response. Your own `@ExceptionHandler` method or
+`HandlerExceptionResolver` answers instead, for the exception or for a supertype such as
+`DomainException` or `RuntimeException`. It is an answer of Spring MVC: a WebFlux application does not
+get it, and a servlet filter or Spring Boot's error page does not see the denial.
+`streamrune.web.authorization-exception-mapping.enabled=false` turns the answer off. See
+[HTTP status of a denial](../../docs/guide/advanced/authorization.md#http-status-of-a-denial).
+
 ## Key Components
 
 | Component | Description |

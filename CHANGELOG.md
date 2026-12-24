@@ -63,6 +63,16 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
 ### Changed
 
+- **A denied request is answered with `403`.** The Spring, Quarkus and Micronaut integrations answer
+  an `AuthorizationException` that no exception handler of the application matches with `403`,
+  `text/plain;charset=UTF-8` and the body `Forbidden`; in `1.0.0` it ends in the web framework's
+  `500`. A handler of the application answers instead, one for a supertype such as `DomainException`
+  included. The message of the exception is logged at `DEBUG` and is not in the response. The answer
+  is one of Spring MVC, Quarkus REST and Micronaut: WebFlux and RESTEasy Classic applications keep the
+  `500`, and an error page, a servlet filter or an `ErrorResponseProcessor` does not see the denial.
+  `streamrune.web.authorization-exception-mapping.enabled=false` (default `true`) leaves the denial
+  to the web framework. See
+  [HTTP status of a denial](docs/guide/advanced/authorization.md#http-status-of-a-denial).
 - The bean methods that produce the `AppendSignal` take more parameters:
   `StreamRuneAutoConfiguration.streamRuneAppendSignal` (Spring, a lazy bean started by the new
   `AppendSignalLifecycle` bean), `StreamRuneProducers.appendSignal` (Quarkus) and

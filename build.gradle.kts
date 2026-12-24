@@ -1176,7 +1176,8 @@ subprojects {
     // :streamrune-integration:streamrune-quarkus-it is test-only too: a Quarkus application the
     // Quarkus Gradle plugin builds and starts on streamrune-quarkus; so is
     // :streamrune-integration:streamrune-quarkus-headless-it, the same without the optional
-    // extensions.
+    // extensions, and :streamrune-integration:streamrune-quarkus-classic-it, the same with RESTEasy
+    // Classic in the place of Quarkus REST.
     // :streamrune-integration:streamrune-integration-tck holds what the three integrations' TESTS
     // share (the configuration oracle); it is test infrastructure, not an API, and is excluded too.
     // (The Spring Boot starter, also sources-free, IS published on purpose: a
@@ -1189,6 +1190,7 @@ subprojects {
             ":streamrune-integration:streamrune-e2e",
             ":streamrune-integration:streamrune-quarkus-it",
             ":streamrune-integration:streamrune-quarkus-headless-it",
+            ":streamrune-integration:streamrune-quarkus-classic-it",
             ":streamrune-integration:streamrune-integration-tck")
     if (project.path !in umbrellaPaths) {
         // ── Every published jar carries a stable JPMS module name ────────────────

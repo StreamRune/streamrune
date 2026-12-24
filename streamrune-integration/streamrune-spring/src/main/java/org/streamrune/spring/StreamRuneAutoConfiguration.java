@@ -17,10 +17,14 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplicat
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Condition;
+import org.springframework.context.annotation.ConditionContext;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.ImportRuntimeHints;
 import org.springframework.context.annotation.Primary;
 import org.springframework.core.annotation.Order;
+import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.web.servlet.HandlerExceptionResolver;
 import org.streamrune.core.AsyncCommandBus;
 import org.streamrune.core.CommandAuthorizationPolicy;
@@ -44,6 +48,7 @@ import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.integration.AuthenticatedUserResolver;
+import org.streamrune.integration.AuthorizationExceptionMapping;
 import org.streamrune.integration.CommandNamesWiring;
 import org.streamrune.integration.EventTypeRegistryWiringMessages;
 import org.streamrune.integration.MicrometerStreamRuneMetrics;
@@ -229,6 +234,44 @@ public class StreamRuneAutoConfiguration {
       registration.setOrder(SCOPED_VALUE_FILTER_ORDER);
       registration.addUrlPatterns("/*");
       return registration;
+    }
+  }
+
+  /**
+   * The answer to an {@code AuthorizationException} the application does not handle, in a nested
+   * {@code @Configuration} for the reason {@link ServletRequestContextConfiguration} gives: the
+   * resolver is a Spring MVC type, absent from an application without the servlet web stack.
+   */
+  @Configuration(proxyBeanMethods = false)
+  @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+  @ConditionalOnClass(name = "org.springframework.web.servlet.HandlerExceptionResolver")
+  @Conditional(AuthorizationExceptionMappingEnabled.class)
+  static class AuthorizationExceptionConfiguration {
+
+    /**
+     * The exception resolver the dispatcher servlet consults after every other (see {@link
+     * AuthorizationExceptionResolver}): a denial that no {@code @ExceptionHandler} method and no
+     * resolver of the application resolves is answered with {@code 403} and a fixed text. Not an
+     * autowire candidate, so it never competes for an injection point of the application that asks
+     * for a {@link HandlerExceptionResolver}.
+     *
+     * @return the resolver
+     */
+    @Bean(autowireCandidate = false)
+    public HandlerExceptionResolver streamRuneAuthorizationExceptionResolver() {
+      return new AuthorizationExceptionResolver();
+    }
+  }
+
+  /**
+   * Reads {@code streamrune.web.authorization-exception-mapping.enabled} with the parser Quarkus
+   * and Micronaut read it with, so every spelling means the same on the three.
+   */
+  static final class AuthorizationExceptionMappingEnabled implements Condition {
+    @Override
+    public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
+      return AuthorizationExceptionMapping.enabled(
+          context.getEnvironment().getProperty(AuthorizationExceptionMapping.PROPERTY));
     }
   }
 

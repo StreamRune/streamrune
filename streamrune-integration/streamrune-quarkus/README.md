@@ -93,6 +93,7 @@ streamrune.circuit-breaker-failure-threshold=5
 streamrune.circuit-breaker-cooldown=PT30S
 streamrune.validation-enabled=true
 streamrune.security.trust-user-id-header=false
+streamrune.web.authorization-exception-mapping.enabled=true
 # streamrune.metadata.baggage-allowlist=
 # true starts on a JVM the startup check refuses (one that runs the Graal JIT, or a GraalVM runtime
 # whose options it cannot read), at your own risk; see production.md "Supported JVMs"
@@ -453,6 +454,17 @@ bean), or set the trusted-gateway flag. An
 application without Quarkus REST derives no identities from HTTP requests and is not checked. See
 [Authorization](../../docs/guide/advanced/authorization.md#where-the-identity-comes-from-security).
 
+### Denied requests
+
+An `AuthorizationException` that no exception handler of your application matches is answered with
+`403 Forbidden`, content type `text/plain;charset=UTF-8` and the body `Forbidden`; the message of the
+exception is logged at `DEBUG` and is not in the response. Your own mapper answers instead, a JAX-RS
+`ExceptionMapper` or a `@ServerExceptionMapper` method, for the exception or for a supertype such as
+`DomainException` or `RuntimeException`, whatever its priority. It is an answer of Quarkus REST: an
+application on RESTEasy Classic (`quarkus-resteasy`) starts and serves its resources without it, and an
+unhandled denial is a `500` there. `streamrune.web.authorization-exception-mapping.enabled=false` turns the answer off. See
+[HTTP status of a denial](../../docs/guide/advanced/authorization.md#http-status-of-a-denial).
+
 ## Command interceptors
 
 The command bus runs the framework's interceptors — audit (for an `AuditStore` bean),
@@ -665,8 +677,9 @@ bus.
 
 ## Known Limitations
 
-- **Requires Quarkus REST** for `StreamRuneRequestFilter` and `SseController` (both are inert
-  without it).
+- **Requires Quarkus REST** for `SseController` and for the `403` answer to a
+  [denied request](#denied-requests). RESTEasy Classic runs `StreamRuneRequestFilter` but maps no
+  denial. Without a JAX-RS extension all three are inert.
 - **Call StreamRune outside `@Transactional`.** The stores commit their own writes on the
   connection they borrow from the Agroal pool. Inside a JTA transaction Agroal enlists that
   connection and refuses the commit, so a command, an outbox replay or skip, or a dead-letter

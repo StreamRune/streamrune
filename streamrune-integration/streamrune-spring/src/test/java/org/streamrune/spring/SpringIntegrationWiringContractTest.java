@@ -51,10 +51,15 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.support.GenericApplicationContext;
 import org.springframework.core.ResolvableType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.streamrune.core.AuthorizationException;
 import org.streamrune.core.CommandBus;
+import org.streamrune.core.DomainException;
 import org.streamrune.core.EventStoreFactory;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
@@ -211,6 +216,14 @@ class SpringIntegrationWiringContractTest extends IntegrationWiringContract {
         context.registerBean(DispatchingController.class);
         continue;
       }
+      if (beanClass == ContractBeans.ApplicationAuthorizationHandler.class) {
+        context.registerBean(AuthorizationExceptionAdvice.class);
+        continue;
+      }
+      if (beanClass == ContractBeans.ApplicationDomainExceptionHandler.class) {
+        context.registerBean(DomainExceptionAdvice.class);
+        continue;
+      }
       if (beanClass == ContractBeans.BackendOutboxStore.class) {
         // The outbox an application declares from the backend's stores: a @Bean method.
         context.registerBean(BackendOutboxConfiguration.class);
@@ -252,6 +265,28 @@ class SpringIntegrationWiringContractTest extends IntegrationWiringContract {
     public String dispatch(@PathVariable("id") String id) {
       commandBus.execute(new ContractBeans.ContractCommand(id));
       return "executed";
+    }
+  }
+
+  /** The contract's {@link ContractBeans.ApplicationAuthorizationHandler} on Spring MVC. */
+  @RestControllerAdvice
+  public static class AuthorizationExceptionAdvice {
+
+    @ExceptionHandler(AuthorizationException.class)
+    public ResponseEntity<String> denied(AuthorizationException denial) {
+      return ResponseEntity.status(ContractBeans.ApplicationAuthorizationHandler.STATUS)
+          .body("the application's answer");
+    }
+  }
+
+  /** The contract's {@link ContractBeans.ApplicationDomainExceptionHandler} on Spring MVC. */
+  @RestControllerAdvice
+  public static class DomainExceptionAdvice {
+
+    @ExceptionHandler(DomainException.class)
+    public ResponseEntity<String> rejected(DomainException rejection) {
+      return ResponseEntity.status(ContractBeans.ApplicationDomainExceptionHandler.STATUS)
+          .body("the application's answer");
     }
   }
 

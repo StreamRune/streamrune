@@ -77,6 +77,7 @@ class OptionalDependencyAbsentTest {
           assertThat(ctx).doesNotHaveBean("scopedValueFilterRegistration");
           assertThat(ctx).doesNotHaveBean("streamRuneHealthIndicator");
           assertThat(ctx).doesNotHaveBean("beanValidationInterceptor");
+          assertThat(ctx).doesNotHaveBean("streamRuneAuthorizationExceptionResolver");
           // ...while the rest of the framework wires up normally.
           assertThat(ctx).hasSingleBean(VirtualThreadCommandBus.class);
           assertThat(ctx).hasSingleBean(EventStore.class);

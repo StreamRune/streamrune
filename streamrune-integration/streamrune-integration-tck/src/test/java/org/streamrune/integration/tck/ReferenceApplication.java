@@ -1,5 +1,6 @@
 package org.streamrune.integration.tck;
 
+import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.OpenTelemetry;
@@ -22,6 +23,8 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import javax.sql.DataSource;
 import org.streamrune.core.AggregateLocker;
+import org.streamrune.core.AuthorizationException;
+import org.streamrune.core.CommandAuthorizationPolicy;
 import org.streamrune.core.CommandBus;
 import org.streamrune.core.CommandInbox;
 import org.streamrune.core.CommandInterceptor;
@@ -64,6 +67,7 @@ import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.core.types.Version;
+import org.streamrune.integration.AuthorizationExceptionMapping;
 import org.streamrune.integration.BackendSelection;
 import org.streamrune.integration.CommandDeadLetterRetentionValidator;
 import org.streamrune.integration.CommandNamesWiring;
@@ -79,6 +83,8 @@ import org.streamrune.integration.SingleActiveConsumerSetting;
 import org.streamrune.integration.SnapshotPurgeSetting;
 import org.streamrune.integration.SseAuthorizer;
 import org.streamrune.integration.SubscriptionLeadershipResolution;
+import org.streamrune.integration.tck.ContractBeans.ApplicationAuthorizationHandler;
+import org.streamrune.integration.tck.ContractBeans.ApplicationDomainExceptionHandler;
 import org.streamrune.integration.tck.ContractBeans.BackendOutboxStore;
 import org.streamrune.integration.tck.ContractBeans.BusQueryAuthorizer;
 import org.streamrune.integration.tck.ContractBeans.ContractCommand;
@@ -149,6 +155,10 @@ final class ReferenceApplication implements Application {
     RUNNERS_STOP_FIRST,
     DOCUMENTED_DEFAULTS,
     ROUTE_CALLER_AUDITED,
+    DENIAL_ANSWERS_403,
+    DENIAL_MAPPING_SWITCH,
+    APPLICATION_DENIAL_HANDLER_WINS,
+    APPLICATION_SUPERTYPE_HANDLER_WINS,
     BUS_ANSWERS_BY_RUNNER_RULES,
     JVM_CHECK_OPT_OUT_REACHES_THE_BUS,
     STORE_TRACED,
@@ -551,6 +561,8 @@ final class ReferenceApplication implements Application {
                 duration(value);
               } else if (key.equals(ListenNotifySetting.PROPERTY)) {
                 ListenNotifySetting.enabled(value);
+              } else if (key.equals(AuthorizationExceptionMapping.PROPERTY)) {
+                AuthorizationExceptionMapping.enabled(value);
               } else if (INTEGER_KEYS.contains(key)) {
                 Integer.parseInt(value);
               }
@@ -730,6 +742,7 @@ final class ReferenceApplication implements Application {
     return key.endsWith("enabled")
         && !key.equals("streamrune.subscription.single-active-consumer.enabled")
         && !key.equals(ListenNotifySetting.PROPERTY)
+        && !key.equals(AuthorizationExceptionMapping.PROPERTY)
         && !key.startsWith("streamrune.projections.");
   }
 
@@ -1313,6 +1326,14 @@ final class ReferenceApplication implements Application {
               policy.resolve(
                   exchange.getRequestHeaders().get(RequestIdentityPolicy.USER_ID_HEADER),
                   (header, principal) -> {});
+          try {
+            for (CommandAuthorizationPolicy denying : beansOf(CommandAuthorizationPolicy.class)) {
+              denying.authorize(caller, new ContractCommand(id));
+            }
+          } catch (AuthorizationException denial) {
+            answer(exchange, denial);
+            return;
+          }
           // The command's audit row, as the integration's audit interceptor writes it: it names
           // the caller the request edge identified, unless the rule is broken.
           beansOf(RecordingAuditStore.class)
@@ -1333,6 +1354,34 @@ final class ReferenceApplication implements Application {
           exchange.close();
         });
     server.start();
+  }
+
+  /**
+   * Answers a denial: the application's handler of the exception or of its supertype, else the
+   * integration's fixed answer, else, switched off, the framework's {@code 500}.
+   */
+  private void answer(HttpExchange exchange, AuthorizationException denial) throws IOException {
+    int status = AuthorizationExceptionMapping.STATUS;
+    String body = AuthorizationExceptionMapping.BODY;
+    if (keeps(Rule.APPLICATION_DENIAL_HANDLER_WINS)
+        && !beansOf(ApplicationAuthorizationHandler.class).isEmpty()) {
+      status = ApplicationAuthorizationHandler.STATUS;
+    } else if (keeps(Rule.APPLICATION_SUPERTYPE_HANDLER_WINS)
+        && !beansOf(ApplicationDomainExceptionHandler.class).isEmpty()) {
+      status = ApplicationDomainExceptionHandler.STATUS;
+    } else if (keeps(Rule.DENIAL_MAPPING_SWITCH)
+        && !AuthorizationExceptionMapping.enabled(
+            properties.get(AuthorizationExceptionMapping.PROPERTY))) {
+      status = 500;
+      body = "Internal Server Error";
+    } else if (!keeps(Rule.DENIAL_ANSWERS_403)) {
+      body = denial.getMessage();
+    }
+    exchange.getResponseHeaders().add("Content-Type", AuthorizationExceptionMapping.CONTENT_TYPE);
+    byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+    exchange.sendResponseHeaders(status, bytes.length);
+    exchange.getResponseBody().write(bytes);
+    exchange.close();
   }
 
   @Override
