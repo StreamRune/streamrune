@@ -2,6 +2,7 @@ package org.streamrune.runtime;
 
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -26,6 +27,7 @@ import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.projection.BaseProjection;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ProjectionRepository;
+import org.streamrune.core.projection.ReadModelRows;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CorrelationId;
@@ -53,13 +55,17 @@ import org.streamrune.test.InMemoryProjectionRepository;
  * once the projection has caught up; the continuous runner of {@link MultiProjectionRunner} hands
  * its batches to the same processor and projection call, from a loop that runs until it is stopped.
  *
+ * <p>{@link #processBatch} reads and writes a read model per event, {@link #processBatchWithRows}
+ * reads and writes each read model of the batch once. In memory there is no round trip to save, so
+ * the pair compares the work in the process only and says nothing about a database.
+ *
  * <p>Every invocation rewinds the checkpoint ({@link PollingProjectionRunner#reset}) and processes
  * the same events again. The projection writes each read model from its event alone, so the second
  * pass leaves the read models as the first left them, and every invocation sees the same state.
  *
  * <p>The annotations give a local run its settings; the nightly run overrides mode, unit and
  * iterations with {@code -PbenchCi} (root build). {@code ProjectionRunnerBenchmarkSmokeTest} runs
- * the method twice outside the harness, as part of {@code check}.
+ * each method twice outside the harness, as part of {@code check}.
  */
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.MICROSECONDS)
@@ -108,6 +114,41 @@ public class ProjectionRunnerBenchmark {
     }
   }
 
+  /**
+   * The same read models, read with one {@code loadRows} and written with one {@code writeRows}.
+   */
+  public static final class CustomerOrdersRowsProjection extends BaseProjection {
+
+    public CustomerOrdersRowsProjection(ProjectionRepository repository) {
+      super(repository, NAME.value());
+    }
+
+    @Override
+    public void process(List<EventEnvelope> batch) {
+      var customerIds = new HashSet<String>();
+      for (EventEnvelope envelope : batch) {
+        if (envelope.event() instanceof OrderPlaced placed) {
+          customerIds.add(placed.customerId());
+        }
+      }
+      ReadModelRows<CustomerOrders> customers = loadRows(customerIds, CustomerOrders.class);
+      for (EventEnvelope envelope : batch) {
+        if (envelope.event() instanceof OrderPlaced placed) {
+          long orders =
+              customers
+                  .get(placed.customerId())
+                  .map(previous -> Math.max(previous.orders(), envelope.version().value()))
+                  .orElse(envelope.version().value());
+          customers.put(
+              placed.customerId(),
+              new CustomerOrders(
+                  placed.customerId(), orders, placed.orderId(), placed.amountCents()));
+        }
+      }
+      writeRows(customers);
+    }
+  }
+
   @State(Scope.Benchmark)
   public static class RunnerState {
 
@@ -117,6 +158,7 @@ public class ProjectionRunnerBenchmark {
     InMemoryProjectionRepository repository;
     PollingProjectionRunner runner;
     CustomerOrdersProjection projection;
+    CustomerOrdersRowsProjection rowsProjection;
 
     @Setup(Level.Trial)
     public void appendEvents() {
@@ -134,6 +176,7 @@ public class ProjectionRunnerBenchmark {
       // fetchSize and batchSize both batchSize: the events arrive as one page and one batch.
       runner = new PollingProjectionRunner(store, repository, batchSize, batchSize, repository);
       projection = new CustomerOrdersProjection(repository);
+      rowsProjection = new CustomerOrdersRowsProjection(repository);
     }
   }
 
@@ -142,6 +185,16 @@ public class ProjectionRunnerBenchmark {
   public GlobalOffset processBatch(RunnerState state) {
     state.runner.reset(NAME);
     state.runner.run(NAME, state.projection, ProjectionDeliveryMode.TRANSACTIONAL_LOCAL);
+    return state.repository.getLastOffset(NAME);
+  }
+
+  /**
+   * As {@link #processBatch}, with the projection that reads and writes the batch's rows at once.
+   */
+  @Benchmark
+  public GlobalOffset processBatchWithRows(RunnerState state) {
+    state.runner.reset(NAME);
+    state.runner.run(NAME, state.rowsProjection, ProjectionDeliveryMode.TRANSACTIONAL_LOCAL);
     return state.repository.getLastOffset(NAME);
   }
 

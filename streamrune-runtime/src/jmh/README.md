@@ -134,8 +134,10 @@ whose exporter discards them. Compare `SAMPLER_OFF` and `SAMPLER_ON` with `NOOP`
 
 The cost of one projection batch: `PollingProjectionRunner` catching a `TRANSACTIONAL_LOCAL`
 `BaseProjection` up over 10 or 100 events of an `InMemoryEventStore` as one batch — the read of the
-global stream, the batch through the `AtomicBatchProcessor`, a read and a write of a read model per
-event, and the checkpoint. The number is one catch-up call of `PollingProjectionRunner.run`,
+global stream, the batch through the `AtomicBatchProcessor`, the projection's reads and writes, and
+the checkpoint. `processBatch` reads and writes a read model per event; `processBatchWithRows` reads
+and writes each read model of the batch once, with `loadRows` and `writeRows`. The pair compares the
+work in the process only: in memory there is no database round trip to save. The number is one catch-up call of `PollingProjectionRunner.run`,
 including what the method does once per call besides the batch — the delivery-policy check and the
 INFO line naming the delivery mode — so the logging configuration on the classpath affects it (the
 module's `logback-test.xml` logs at WARN, which filters the line). The processor and offset store are one `InMemoryProjectionRepository`, so

@@ -262,6 +262,11 @@ Map<String, OrderView> orders = new HashMap<>(findAllById(orderIds, OrderView.cl
 saveAll(orders);
 ```
 
+`loadRows`, `loadMore` and `writeRows` do the same with a `ReadModelRows`, which keeps track of what
+the batch changed and removed.
+[Reading and writing a batch at once](read-model-stores.md#reading-and-writing-a-batch-at-once)
+shows a whole projection in each form.
+
 - `findAllById` returns an unmodifiable map in the order in which the ids first occur in the
   argument. An id without a row is absent, and a repeated id counts once.
 - `saveAll` is one save of each row: `version` is 0 for a row it inserts and one higher for a row it
