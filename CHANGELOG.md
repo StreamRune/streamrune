@@ -44,6 +44,12 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   `LISTEN` connection (`streamrune-events-listen`), when its runners start: count it in
   `max_connections`. Behind a transaction- or statement-pooling proxy set
   `streamrune.subscription.listen-notify.enabled=false`.
+- **A warning on a JDK 25 before 25.0.3.** There a virtual thread can wake late from a timed wait
+  (JDK-8370887), so a subscription can stand still without an error and an instance can lose its
+  leases. StreamRune starts and logs one `WARN` line, when a command bus is built and when an
+  integration starts, in a native image too. Run JDK 25.0.3 or later, and build native images with a
+  GraalVM based on it. This applies to `1.0.0` as well, which logs no warning. See
+  [Supported JVMs](docs/guide/production.md#supported-jvms).
 
 ### Changed
 

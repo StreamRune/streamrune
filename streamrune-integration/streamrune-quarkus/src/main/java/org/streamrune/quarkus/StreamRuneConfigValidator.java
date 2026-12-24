@@ -148,6 +148,7 @@ public class StreamRuneConfigValidator {
     // which is not reliable with StreamRune, refuses to start (the bus builder runs the same
     // check).
     org.streamrune.runtime.GraalJitGuard.check(properties.jvm().allowGraalJit());
+    org.streamrune.runtime.JdkUpdateCheck.warnIfAffected();
     if (properties.snapshotEveryNEvents() <= 0) {
       throw new IllegalStateException(
           "streamrune.snapshot-every-n-events must be > 0, got: "

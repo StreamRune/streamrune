@@ -2470,7 +2470,24 @@ An outbox entry reaches `FAILED` when the transport rejected it for its own sake
 
 ## Supported JVMs
 
-StreamRune needs JDK 25.
+StreamRune needs JDK 25, update `25.0.3` or later.
+
+**Known issue: late timers before 25.0.3.** On JDK 25 up to `25.0.2` a virtual thread can wake late
+from `Thread.sleep` and from any wait with a timeout
+([JDK-8370887](https://bugs.openjdk.org/browse/JDK-8370887)). StreamRune's poll loops and its lease
+heartbeat run on virtual threads, so a subscription can stand still without an error, and an
+instance can lose its leases because it renews them late.
+
+We ran a Micronaut native image with a long polling interval. Built with GraalVM CE 25.0.1, a
+subscription or the lease renewal stood still in 3 of 10 runs, once for 55 seconds. Built with a
+GraalVM CE based on 25.0.5, 20 of 20 runs passed. A plain JVM is affected as well: a test without
+StreamRune woke threads up to 0.8 seconds late on 25.0.1 and 25.0.2, and up to 11 ms late on 25.0.5.
+
+A native image contains the timers of the JDK it was built with. Build it with a GraalVM based on
+25.0.3 or later.
+
+StreamRune starts on an earlier update with one `WARN` line that names the version. The check runs
+when a command bus is built and when an integration starts, in a native image too.
 
 **Known issue: the Graal JIT on JDK 25.** On JDK 25 the Graal JIT compiler is not reliable with
 StreamRune, and StreamRune does not support it. We verified this on GraalVM CE 25.0.1, GraalVM CE
