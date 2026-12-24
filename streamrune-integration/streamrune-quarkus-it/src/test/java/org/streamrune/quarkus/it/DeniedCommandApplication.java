@@ -2,18 +2,21 @@ package org.streamrune.quarkus.it;
 
 import io.quarkus.arc.properties.IfBuildProperty;
 import io.smallrye.mutiny.Uni;
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Produces;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.Path;
+import jakarta.ws.rs.Priorities;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.ExceptionMapper;
 import jakarta.ws.rs.ext.Provider;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import org.jboss.resteasy.reactive.server.ServerExceptionMapper;
+import org.streamrune.core.AuthorizationException;
 import org.streamrune.core.CommandAuthorizationPolicy;
 import org.streamrune.core.CommandBus;
 import org.streamrune.core.DomainException;
@@ -106,6 +109,20 @@ final class DeniedCommandApplication {
     @Override
     public Response toResponse(Throwable failure) {
       return Response.status(418).entity("provider").build();
+    }
+  }
+
+  /**
+   * The application's mapper of the denial itself, as a JAX-RS provider with a priority number
+   * above the default one.
+   */
+  @Provider
+  @Priority(Priorities.USER + 100)
+  @IfBuildProperty(name = MAPPER, stringValue = "exact")
+  public static class DenialMapper implements ExceptionMapper<AuthorizationException> {
+    @Override
+    public Response toResponse(AuthorizationException denial) {
+      return Response.status(418).entity("exact").build();
     }
   }
 

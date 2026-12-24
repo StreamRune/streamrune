@@ -5,6 +5,13 @@ import static org.mockito.Mockito.mock;
 
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.Filter;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse.BodyHandlers;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -13,6 +20,7 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.autoconfigure.context.LifecycleAutoConfiguration;
@@ -30,6 +38,9 @@ import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -117,6 +128,42 @@ class AuthorizationExceptionHttpTest {
     String joined() {
       return deniedLater().join();
     }
+
+    /** Takes the response's writer in a charset of its own, and announces a length, first. */
+    @GetMapping("/denied-in-utf-16")
+    void deniedWithTheWriterTaken(HttpServletResponse response) throws IOException {
+      response.setContentType("text/plain;charset=UTF-16");
+      response.setContentLength(5000);
+      response.setHeader("X-Trace", "kept");
+      response.getWriter();
+      denied();
+    }
+  }
+
+  /**
+   * An application with a Spring Security filter chain where Spring Boot puts it, which admits the
+   * controller's path and refuses every other one, {@code /error} included.
+   */
+  @Configuration(proxyBeanMethods = false)
+  @EnableWebSecurity
+  static class Secured {
+
+    @Bean
+    SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+      return http.authorizeHttpRequests(
+              rules -> rules.requestMatchers("/denied").permitAll().anyRequest().denyAll())
+          .build();
+    }
+
+    @Bean
+    FilterRegistrationBean<Filter> securityFilterChainRegistration(
+        @Qualifier("springSecurityFilterChain") Filter springSecurityFilterChain) {
+      var registration = new FilterRegistrationBean<>(springSecurityFilterChain);
+      registration.setOrder(-100);
+      registration.setDispatcherTypes(
+          DispatcherType.REQUEST, DispatcherType.ASYNC, DispatcherType.ERROR);
+      return registration;
+    }
   }
 
   /** An application that handles every exception. */
@@ -196,6 +243,43 @@ class AuthorizationExceptionHttpTest {
       assertThat(response.toString()).doesNotContain(MARKER);
     }
     assertThat(ERROR_DISPATCHES).as("no error dispatch is started").hasValue(0);
+  }
+
+  @Test
+  void aWriterTheHandlerTookInAnotherCharsetGetsTheWholeAnswer() throws Exception {
+    start(Map.of());
+    int port = ((WebServerApplicationContext) context).getWebServer().getPort();
+
+    try (HttpClient client = HttpClient.newHttpClient()) {
+      var response =
+          client.send(
+              HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/denied-in-utf-16"))
+                  .timeout(Duration.ofSeconds(10))
+                  .build(),
+              BodyHandlers.ofString());
+
+      assertThat(response.statusCode()).isEqualTo(403);
+      assertThat(response.body()).isEqualTo(AuthorizationExceptionMapping.BODY);
+      assertThat(response.headers().firstValue("Content-Type"))
+          .hasValue(AuthorizationExceptionMapping.CONTENT_TYPE);
+      assertThat(response.headers().firstValue("X-Trace")).hasValue("kept");
+    }
+  }
+
+  @Test
+  void behindSpringSecurityTheDenialIsAnsweredTheSame() {
+    start(Map.of(), Secured.class);
+
+    HttpResponse response = get("/denied");
+
+    assertThat(response.status()).as("%s", response).isEqualTo(403);
+    assertThat(response.body()).isEqualTo(AuthorizationExceptionMapping.BODY);
+    assertThat(response.header("Content-Type"))
+        .isEqualTo(AuthorizationExceptionMapping.CONTENT_TYPE);
+    assertThat(ERROR_DISPATCHES).hasValue(0);
+    HttpResponse refusedByTheChain = get("/denied-later");
+    assertThat(refusedByTheChain.status()).isEqualTo(403);
+    assertThat(refusedByTheChain.body()).isNotEqualTo(AuthorizationExceptionMapping.BODY);
   }
 
   /** What the answer keeps out of the response: the error page of this application shows it. */

@@ -3,7 +3,11 @@ package org.streamrune.spring;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.Ordered;
@@ -50,12 +54,13 @@ final class AuthorizationExceptionResolver implements HandlerExceptionResolver, 
           AuthorizationExceptionMapping.STATUS,
           LogSanitizer.sanitizeFreeText(denial.getMessage()));
     }
-    response.setStatus(AuthorizationExceptionMapping.STATUS);
-    response.setContentType(AuthorizationExceptionMapping.CONTENT_TYPE);
-    // Replaces a length the handler announced for the body it did not write.
-    response.setContentLength(BODY.length);
     try {
-      write(response);
+      OutputStream body = outputStreamOf(response);
+      response.setStatus(AuthorizationExceptionMapping.STATUS);
+      response.setContentType(AuthorizationExceptionMapping.CONTENT_TYPE);
+      // Replaces a length the handler announced for the body it did not write.
+      response.setContentLength(BODY.length);
+      body.write(BODY);
     } catch (IOException e) {
       // The client is gone. The denial is answered all the same: passed on, it would be logged as
       // an unhandled exception.
@@ -64,12 +69,22 @@ final class AuthorizationExceptionResolver implements HandlerExceptionResolver, 
     return new ModelAndView();
   }
 
-  /** Writes the body through whichever of the response's two outlets the handler left open. */
-  private static void write(HttpServletResponse response) throws IOException {
+  /**
+   * The output stream of the response, also when the handler took the writer. That writer keeps the
+   * charset it was taken in, which can be another one than the answer's, and only a reset gives it
+   * up. The reset drops the headers too, so they are put back.
+   */
+  private static OutputStream outputStreamOf(HttpServletResponse response) throws IOException {
     try {
-      response.getOutputStream().write(BODY);
+      return response.getOutputStream();
     } catch (IllegalStateException writerInUse) {
-      response.getWriter().write(AuthorizationExceptionMapping.BODY);
+      Map<String, List<String>> headers = new LinkedHashMap<>();
+      for (String name : response.getHeaderNames()) {
+        headers.put(name, List.copyOf(response.getHeaders(name)));
+      }
+      response.reset();
+      headers.forEach((name, values) -> values.forEach(value -> response.addHeader(name, value)));
+      return response.getOutputStream();
     }
   }
 

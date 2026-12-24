@@ -270,15 +270,14 @@ Forbidden
 The message of the exception can name the role or the permission the caller lacks, so it is never
 part of the response. It is logged once, at `DEBUG`.
 
-**Your handler answers first.** The integration's answer takes the place of the web framework's own
-`500` and of nothing else. A handler of your application that matches the exception answers instead:
-one for `AuthorizationException`, one for a supertype (`DomainException`, `RuntimeException`,
-`Exception`, `Throwable`) or one local to the controller.
+**Your handler answers first.** An exception handler of your application that matches the exception
+answers instead: one for `AuthorizationException`, one for a supertype (`DomainException`,
+`RuntimeException`, `Exception`, `Throwable`) or one local to the controller.
 
 | Framework | Your handler |
 |---|---|
 | Spring | an `@ExceptionHandler` method of the controller or of a `@ControllerAdvice`, or a `HandlerExceptionResolver` bean |
-| Quarkus | an `ExceptionMapper` provider or a `@ServerExceptionMapper` method |
+| Quarkus | an `ExceptionMapper` provider or a `@ServerExceptionMapper` method, whatever its priority |
 | Micronaut | an `ExceptionHandler` bean or an `@Error` method |
 
 So if you map `DomainException`, to `422` for example, a denial gets that status too, because
@@ -301,16 +300,31 @@ class ApiErrors {
 }
 ```
 
+**Where it applies.** The answer is part of Spring MVC, Quarkus REST and the Micronaut HTTP server:
+
+- A Spring WebFlux application and a Quarkus application on RESTEasy Classic (`quarkus-resteasy`)
+  get no `403` from the integration. There an unhandled denial ends in the `500` of the web framework
+  unless you map it.
+- A denial thrown outside a controller or a resource method, in a servlet filter for example, is not
+  mapped.
+- Only the handlers in the table count as yours. Code that shapes an error response after them does
+  not see the denial, because the integration has answered it: a servlet filter that catches the
+  exception, Spring Boot's error page with its `ErrorController` and `ErrorAttributes`, Micronaut's
+  `ErrorResponseProcessor` and its `@Error(status = ...)` methods, a Vert.x failure handler. If you
+  shape a denial in one of these places, map the exception or turn the answer off.
+- The body is plain text, also when your application answers every other error as JSON. Map the
+  exception to give a denial the format of your other errors.
+
 **A caller without an identity gets `403` too.** "Authentication required" and "the role is missing"
 are the same exception type, so the integration cannot answer the first with `401`. Let your security
 layer refuse an unauthenticated request before it reaches the controller, or map the exception
 yourself.
 
 **Futures.** A returned `CompletableFuture` or `CompletionStage` that completes with a denial is
-answered like a thrown one. On Quarkus a resource method that calls `join()` throws the
-`CompletionException` around the denial, and Quarkus REST looks for a mapper of that type: the answer
-is `500`. Return the stage, or annotate a class of your application with
-`@UnwrapException(CompletionException.class)`.
+answered like a thrown one. A method that waits for the result itself throws a wrapper around the
+denial: a `CompletionException` from `join()`, an `ExecutionException` from `get()`. Spring looks for
+the denial inside nested wrappers, Micronaut inside one. Quarkus REST does not look inside, so the
+answer there is `500`: return the stage instead of waiting for it.
 
 **Turning it off.** `streamrune.web.authorization-exception-mapping.enabled=false` leaves an unhandled
 denial to the web framework, which answers `500`. It is read when the application runs; an

@@ -2,11 +2,13 @@ package org.streamrune.micronaut;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import ch.qos.logback.classic.Level;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Factory;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
+import io.micronaut.http.HttpStatus;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Error;
 import io.micronaut.http.annotation.Get;
@@ -50,6 +52,22 @@ class AuthorizationExceptionHttpTest {
     @Get("/denied-later")
     CompletableFuture<String> deniedLater() {
       return CompletableFuture.supplyAsync(this::denied);
+    }
+  }
+
+  /** A controller that handles the denial itself, beside the one that does not. */
+  @Controller("/handled-here")
+  @Requires(property = "spec.name", value = SPEC)
+  static class HandlingController {
+
+    @Get
+    String denied() {
+      throw new AuthorizationException("Required role: " + MARKER);
+    }
+
+    @Error(exception = RuntimeException.class)
+    HttpResponse<?> failed(RuntimeException failure) {
+      return answer();
     }
   }
 
@@ -100,6 +118,20 @@ class AuthorizationExceptionHttpTest {
   static class ErrorRoute {
     @Error(global = true, exception = Throwable.class)
     HttpResponse<?> failed(Throwable failure) {
+      return answer();
+    }
+  }
+
+  @Controller("/statuses")
+  @Requires(property = HANDLER, value = "status-route")
+  static class StatusRoute {
+    @Error(global = true, status = HttpStatus.FORBIDDEN)
+    HttpResponse<?> forbidden() {
+      return answer();
+    }
+
+    @Error(global = true, status = HttpStatus.INTERNAL_SERVER_ERROR)
+    HttpResponse<?> failed() {
       return answer();
     }
   }
@@ -163,6 +195,43 @@ class AuthorizationExceptionHttpTest {
 
       assertThat(get("/denied").status()).as(handler).isEqualTo(418);
       assertThat(get("/denied-later").status()).as("%s, a future", handler).isEqualTo(418);
+    }
+  }
+
+  @Test
+  void anErrorMethodOfTheControllerAnswersForThatControllerOnly() {
+    start(Map.of());
+
+    assertThat(get("/handled-here").status()).isEqualTo(418);
+    assertRefused("/denied");
+  }
+
+  @Test
+  void aRouteForAStatusDoesNotSeeTheDenial() {
+    start(Map.of(HANDLER, "status-route"));
+
+    assertRefused("/denied");
+  }
+
+  @Test
+  void theMessageOfTheDenialIsLoggedOnceAtDebugOnOneLine() {
+    var handler = new AuthorizationExceptionHandler();
+    var forged = new AuthorizationException("Required role: a\r\n12:00:00 ERROR forged");
+
+    try (var logs = new CapturedLogs()) {
+      handler.handle(HttpRequest.GET("/denied"), forged);
+
+      assertThat(logs.atLeast(Level.ALL))
+          .filteredOn(e -> e.getLoggerName().equals(AuthorizationExceptionHandler.class.getName()))
+          .singleElement()
+          .satisfies(
+              e -> {
+                assertThat(e.getLevel()).isEqualTo(Level.DEBUG);
+                assertThat(e.getFormattedMessage())
+                    .isEqualTo(
+                        "Answering an unhandled denial with 403:"
+                            + " Required role: a 12:00:00 ERROR forged");
+              });
     }
   }
 

@@ -31,6 +31,7 @@ import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.ExceptionMapper;
 import jakarta.ws.rs.ext.Provider;
+import jakarta.ws.rs.ext.Providers;
 import java.io.PrintWriter;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -58,6 +59,7 @@ import javax.sql.DataSource;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.eclipse.microprofile.health.HealthCheckResponse;
 import org.eclipse.microprofile.health.Readiness;
+import org.jboss.resteasy.reactive.server.ServerExceptionMapper;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Execution;
@@ -98,8 +100,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * <p>The HTTP endpoints are served by Quarkus REST over HTTP ({@link QuarkusRestTestServer}) as a
  * Quarkus application serves them: the resource and the providers are the container's beans — the
  * {@link SseController} bean, which exists when the build-time condition {@code
- * streamrune.sse.enabled=true} holds, and the {@link StreamRuneRequestFilter} and {@link
- * AuthorizationExceptionMapper} providers, which Quarkus REST registers as beans ({@link
+ * streamrune.sse.enabled=true} holds, and the {@link StreamRuneRequestFilter} provider and the
+ * {@link AuthorizationExceptionMapper}, which Quarkus REST registers as beans ({@link
  * #REST_PROVIDERS}) — and each request runs inside a CDI request context of its own, active on
  * every thread the request runs on, so the filter writes the request-scoped holder the resource
  * reads. The runtime value of {@code streamrune.sse.enabled}, which the controller injects, comes
@@ -155,7 +157,10 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
           StreamRuneDevServicesConfig.class,
           StreamRuneRequestContextHolder.class);
 
-  /** The module's JAX-RS providers, which Quarkus REST registers as {@code Singleton} beans. */
+  /**
+   * The module's JAX-RS providers and its class with a {@code ServerExceptionMapper} method, which
+   * Quarkus REST registers as {@code Singleton} beans.
+   */
   static final List<Class<?>> REST_PROVIDERS =
       List.of(StreamRuneRequestFilter.class, AuthorizationExceptionMapper.class);
 
@@ -182,6 +187,12 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
    */
   @ApplicationScoped
   public static class ApplicationInfrastructure {
+    /** Produced by the Quarkus REST extension in an application. */
+    @Produces
+    @Singleton
+    public Providers providers() {
+      return new QuarkusRestTestServer.CurrentProviders();
+    }
 
     static volatile SmallRyeConfig config;
     static volatile DataSource dataSource;
@@ -643,7 +654,7 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
   /**
    * Every class of the module's main sources, nested ones included, that Quarkus makes a bean: a
    * scope annotation, a readiness check (a bean with the MicroProfile Health extension, which these
-   * tests model), a JAX-RS provider or a JAX-RS resource.
+   * tests model), a JAX-RS provider, a JAX-RS resource or a {@code ServerExceptionMapper} method.
    */
   private static List<Class<?>> moduleBeanClasses() throws ClassNotFoundException {
     List<Class<?>> beanClasses = new ArrayList<>();
@@ -722,7 +733,9 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
             || type.isAnnotationPresent(Readiness.class)
             || type.isAnnotationPresent(StreamRuneComponent.class)
             || type.isAnnotationPresent(Provider.class)
-            || type.isAnnotationPresent(Path.class))) {
+            || type.isAnnotationPresent(Path.class)
+            || Arrays.stream(type.getDeclaredMethods())
+                .anyMatch(m -> m.isAnnotationPresent(ServerExceptionMapper.class)))) {
       into.add(type);
     }
     for (Class<?> nested : type.getDeclaredClasses()) {

@@ -1,18 +1,20 @@
 package org.streamrune.quarkus;
 
-import jakarta.annotation.Priority;
+import io.smallrye.mutiny.Uni;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
-import jakarta.ws.rs.Priorities;
+import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.ExceptionMapper;
-import jakarta.ws.rs.ext.Provider;
 import jakarta.ws.rs.ext.Providers;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
-import org.jboss.resteasy.reactive.server.core.ResteasyReactiveRequestContext;
+import org.jboss.resteasy.reactive.server.ServerExceptionMapper;
 import org.jboss.resteasy.reactive.server.spi.AsyncExceptionMapperContext;
 import org.jboss.resteasy.reactive.server.spi.ResteasyReactiveAsyncExceptionMapper;
+import org.jboss.resteasy.reactive.server.spi.ResteasyReactiveContainerRequestContext;
 import org.jboss.resteasy.reactive.server.spi.ResteasyReactiveExceptionMapper;
+import org.jboss.resteasy.reactive.server.spi.ServerRequestContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.AuthorizationException;
@@ -29,60 +31,63 @@ import org.streamrune.integration.AuthorizationExceptionMapping;
  * mapper of a supertype, and this one is the exact type's. So it asks for the application's mapper
  * of {@link DomainException} or of a supertype of that first and hands the exception over to it.
  * The application's own mapper of {@link AuthorizationException} replaces this one: of two mappers
- * of one type the lower priority number stands, and {@link Priorities#USER} is the default. A
+ * of one type the lower priority number stands, and this one has the highest number there is. A
  * mapper local to the resource class is found before either.
  *
  * <p>Switched off, and with no mapper to hand over to, it throws the exception again, which ends
  * the request as an exception without a mapper does.
  *
- * <p>{@link ExceptionMapper} is named although the other interface extends it: Quarkus REST finds
- * the providers in the Jandex index of the application, which does not hold its own interfaces, so
- * a mapper that implements only the other one is never registered.
- *
- * <p>{@code @Provider} and no scope annotation, as {@link StreamRuneRequestFilter}: Quarkus REST
- * makes the class a bean, and an application without Quarkus REST never loads it.
+ * <p><b>A {@link ServerExceptionMapper} method, not a {@code @Provider}.</b> Only Quarkus REST
+ * reads the annotation: its build generates the mapper around the method and makes this class a
+ * bean. An application without Quarkus REST never loads the class. RESTEasy Classic loads every
+ * {@code @Provider} class it finds, and would fail to start on the types of Quarkus REST this one
+ * names.
  *
  * @hidden
  */
 @Internal
-@Provider
-@Priority(Priorities.USER + 1)
-public class AuthorizationExceptionMapper
-    implements ResteasyReactiveAsyncExceptionMapper<AuthorizationException>,
-        ExceptionMapper<AuthorizationException> {
+public class AuthorizationExceptionMapper {
 
   private static final Logger logger = LoggerFactory.getLogger(AuthorizationExceptionMapper.class);
 
   private final BooleanSupplier enabled;
+  private final Providers providers;
 
   /**
    * Creates the mapper. Quarkus REST creates it while the application initializes statically,
    * before the runtime configuration exists, so the property is read when a denial arrives.
    *
    * @param properties the bound StreamRune Quarkus properties
+   * @param providers the JAX-RS providers of the application
    */
   @Inject
-  public AuthorizationExceptionMapper(Instance<StreamRuneQuarkusProperties> properties) {
+  public AuthorizationExceptionMapper(
+      Instance<StreamRuneQuarkusProperties> properties, Providers providers) {
     this(
         () ->
             AuthorizationExceptionMapping.enabled(
-                properties.get().web().authorizationExceptionMapping().enabled()));
+                properties.get().web().authorizationExceptionMapping().enabled()),
+        providers);
   }
 
-  AuthorizationExceptionMapper(BooleanSupplier enabled) {
+  AuthorizationExceptionMapper(BooleanSupplier enabled, Providers providers) {
     this.enabled = enabled;
+    this.providers = providers;
   }
 
-  @Override
-  public void asyncResponse(AuthorizationException denial, AsyncExceptionMapperContext context) {
-    // Read off the request, so that the mapper needs no injected Providers.
-    Providers providers =
-        ((ResteasyReactiveRequestContext) context.serverRequestContext()).getProviders();
+  /**
+   * Answers the denial, or has the application's mapper of a supertype answer it.
+   *
+   * @param denial the unhandled denial
+   * @param request the request that ended with it
+   * @return the response
+   */
+  @ServerExceptionMapper(priority = Integer.MAX_VALUE)
+  public Uni<Response> answer(AuthorizationException denial, ContainerRequestContext request) {
     ExceptionMapper<DomainException> application =
         providers.getExceptionMapper(DomainException.class);
     if (application != null) {
-      handOver(application, denial, context);
-      return;
+      return handOver(application, denial, request);
     }
     if (!enabled.getAsBoolean()) {
       throw denial;
@@ -93,27 +98,81 @@ public class AuthorizationExceptionMapper
           AuthorizationExceptionMapping.STATUS,
           LogSanitizer.sanitizeFreeText(denial.getMessage()));
     }
-    context.setResponse(
-        Response.status(AuthorizationExceptionMapping.STATUS)
-            .type(AuthorizationExceptionMapping.CONTENT_TYPE)
-            .entity(AuthorizationExceptionMapping.BODY)
-            .build());
+    return Uni.createFrom()
+        .item(
+            Response.status(AuthorizationExceptionMapping.STATUS)
+                .type(AuthorizationExceptionMapping.CONTENT_TYPE)
+                .entity(AuthorizationExceptionMapping.BODY)
+                .build());
   }
 
   /**
-   * Calls the application's mapper as Quarkus REST calls it. The first two kinds are what a
-   * {@code @ServerExceptionMapper} method compiles to, and their plain {@code toResponse} throws.
+   * Calls the application's mapper as Quarkus REST calls it, at once and on this thread, so that an
+   * exception it throws leaves this method too. The first two kinds are what a {@link
+   * ServerExceptionMapper} method compiles to, and their plain {@code toResponse} throws.
    */
-  private static void handOver(
+  private static Uni<Response> handOver(
       ExceptionMapper<DomainException> application,
       AuthorizationException denial,
-      AsyncExceptionMapperContext context) {
+      ContainerRequestContext request) {
     if (application instanceof ResteasyReactiveAsyncExceptionMapper<DomainException> async) {
-      async.asyncResponse(denial, context);
-    } else if (application instanceof ResteasyReactiveExceptionMapper<DomainException> reactive) {
-      context.setResponse(reactive.toResponse(denial, context.serverRequestContext()));
-    } else {
-      context.setResponse(application.toResponse(denial));
+      PendingAnswer answer = new PendingAnswer(serverContext(request));
+      async.asyncResponse(denial, answer);
+      return answer.afterTheCall();
+    }
+    Response response =
+        application instanceof ResteasyReactiveExceptionMapper<DomainException> reactive
+            ? reactive.toResponse(denial, serverContext(request))
+            : application.toResponse(denial);
+    return Uni.createFrom().item(orNoContent(response));
+  }
+
+  private static ServerRequestContext serverContext(ContainerRequestContext request) {
+    return ((ResteasyReactiveContainerRequestContext) request).getServerRequestContext();
+  }
+
+  /** A mapper that answers {@code null} answers {@code 204}, as it does called by Quarkus REST. */
+  private static Response orNoContent(Response response) {
+    return response == null ? Response.noContent().build() : response;
+  }
+
+  /** The answer of an asynchronous mapper: complete when it resumes, or returns unsuspended. */
+  private static final class PendingAnswer implements AsyncExceptionMapperContext {
+
+    private final ServerRequestContext serverContext;
+    private final CompletableFuture<Response> answered = new CompletableFuture<>();
+    private volatile Response response;
+    private volatile boolean suspended;
+
+    PendingAnswer(ServerRequestContext serverContext) {
+      this.serverContext = serverContext;
+    }
+
+    @Override
+    public ServerRequestContext serverRequestContext() {
+      return serverContext;
+    }
+
+    @Override
+    public void suspend() {
+      suspended = true;
+    }
+
+    @Override
+    public void resume() {
+      answered.complete(orNoContent(response));
+    }
+
+    @Override
+    public void setResponse(Response response) {
+      this.response = response;
+    }
+
+    Uni<Response> afterTheCall() {
+      if (!suspended) {
+        resume();
+      }
+      return Uni.createFrom().completionStage(answered);
     }
   }
 }

@@ -508,8 +508,10 @@ default) reach the context, because baggage is written into every event's metada
 
 An `AuthorizationException` that no exception handler of your application matches is answered with
 `403 Forbidden`, content type `text/plain;charset=UTF-8` and the body `Forbidden`; the message of the
-exception is logged at `DEBUG` and is not in the response. Your own `ExceptionHandler` bean or `@Error` method answers
-instead, for the exception or for a supertype such as `DomainException` or `RuntimeException`.
+exception is logged at `DEBUG` and is not in the response. Your own `ExceptionHandler` bean or
+`@Error(exception = ...)` method answers instead, for the exception or for a supertype such as
+`DomainException` or `RuntimeException`. An `ErrorResponseProcessor` or an `@Error(status = ...)`
+method does not see the denial.
 `streamrune.web.authorization-exception-mapping.enabled=false` turns the answer off. See
 [HTTP status of a denial](../../docs/guide/advanced/authorization.md#http-status-of-a-denial).
 
