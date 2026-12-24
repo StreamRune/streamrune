@@ -45,6 +45,7 @@ public class StreamRuneConfigValidator implements ApplicationEventListener<Start
     org.streamrune.runtime.GraalJitGuard.check(
         ctx.getProperty(org.streamrune.runtime.GraalJitGuard.ALLOW_PROPERTY, Boolean.class)
             .orElse(false));
+    org.streamrune.runtime.JdkUpdateCheck.warnIfAffected();
     if (properties.snapshotEveryNEvents() <= 0) {
       throw new IllegalStateException(
           "streamrune.snapshot-every-n-events must be > 0, got: "

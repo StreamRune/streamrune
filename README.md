@@ -107,8 +107,10 @@ The other modules in the [Modules](#modules) table use the same group and versio
 
 ## Requirements
 
-- **Java 25**. The Graal JIT (GraalVM's default compiler) is not supported on JDK 25: run GraalVM
-  with `-XX:+UnlockExperimentalVMOptions -XX:-UseJVMCICompiler` — see
+- **Java 25**, update 25.0.3 or later: on an earlier update a virtual thread can wake late from a
+  timed wait, and StreamRune logs a warning. The Graal JIT (GraalVM's default compiler) is not
+  supported on JDK 25: run GraalVM with
+  `-XX:+UnlockExperimentalVMOptions -XX:-UseJVMCICompiler` — see
   [Supported JVMs](docs/guide/production.md#supported-jvms).
 - **PostgreSQL 17 or newer**, when you use `streamrune-postgres` (the in-memory `streamrune-test`
   store needs no database). Every PostgreSQL-backed suite of `postgresTest` runs on 17 and on 18 in

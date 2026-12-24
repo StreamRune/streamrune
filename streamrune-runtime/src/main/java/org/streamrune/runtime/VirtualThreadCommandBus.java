@@ -3756,7 +3756,8 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      * {@code AuthorizationConfigurationValidator}. The interceptor counts only as a member of the
      * chain itself: wrapped in {@link CommandInterceptor#compose} or a decorator it is not seen.
      *
-     * <p>It first runs {@code GraalJitGuard} on the running JVM.
+     * <p>It first runs {@code GraalJitGuard} on the running JVM, and {@code JdkUpdateCheck}, which
+     * logs a {@code WARN} line on a JDK 25 before {@code 25.0.3}.
      *
      * @throws IllegalStateException if the JVM is one {@code GraalJitGuard} refuses and {@link
      *     #allowGraalJit(boolean)} does not allow it, if no event store or no event type registry
@@ -3774,6 +3775,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       boolean graalJitAllowed =
           allowGraalJit != null ? allowGraalJit : Boolean.getBoolean(GraalJitGuard.ALLOW_PROPERTY);
       GraalJitGuard.check(graalJitAllowed);
+      JdkUpdateCheck.warnIfAffected();
       if (eventStore == null) {
         throw new IllegalStateException("eventStore is required");
       }

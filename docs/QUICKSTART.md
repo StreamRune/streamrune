@@ -4,7 +4,8 @@ Step-by-step guide to building your first event-sourced application with StreamR
 
 ## Prerequisites
 
-- **Java 25** — StreamRune uses virtual threads and modern APIs. On GraalVM, start every JVM that
+- **Java 25**, update 25.0.3 or later — StreamRune uses virtual threads and modern APIs, and on an
+  earlier update a virtual thread can wake late from a timed wait. On GraalVM, start every JVM that
   runs StreamRune (the application's, and the test JVMs of your build) with
   `-XX:+UnlockExperimentalVMOptions -XX:-UseJVMCICompiler`: the Graal JIT is not supported on
   JDK 25, and StreamRune refuses to start on it (see

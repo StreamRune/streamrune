@@ -31,6 +31,7 @@ public class StreamRuneConfigValidator implements SmartInitializingSingleton {
     // which is not reliable with StreamRune, refuses to start (the bus builder runs the same
     // check).
     org.streamrune.runtime.GraalJitGuard.check(properties.jvm().allowGraalJit());
+    org.streamrune.runtime.JdkUpdateCheck.warnIfAffected();
     int snapshotN =
         env.getProperty(
             "streamrune.snapshot-every-n-events", Integer.class, properties.snapshotEveryNEvents());
