@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -283,6 +284,17 @@ class SagaStateNoStoreHoldsTest {
         .build();
   }
 
+  private SagaDeadLetterReplayer replayer(SagaRunner<FlowState> runner, Clock clock) {
+    return SagaDeadLetterReplayer.builder()
+        .sagaDeadLetterStore(deadLetters)
+        .sagaStore(sagas)
+        .eventStore(events)
+        .sagaRunner(runner)
+        .inboxRetentionMaxAge(Duration.ofDays(7))
+        .clock(clock)
+        .build();
+  }
+
   private PollingEventSubscription subscribe(SagaRunner<FlowState> runner) {
     PollingEventSubscription subscription =
         PollingEventSubscription.builder()
@@ -401,14 +413,15 @@ class SagaStateNoStoreHoldsTest {
         .filteredOn(e -> e.errorType().equals(SagaStateSerializationException.class.getName()))
         .hasSize(1);
 
-    SagaDeadLetterReplayer replayer =
-        SagaDeadLetterReplayer.builder()
-            .sagaDeadLetterStore(deadLetters)
-            .sagaStore(sagas)
-            .eventStore(events)
-            .sagaRunner(runner(new Flow(on, "Noted", BigDecimal.ONE)))
-            .inboxRetentionMaxAge(Duration.ofDays(7))
-            .build();
+    SagaRunner<FlowState> fixed = runner(new Flow(on, "Noted", BigDecimal.ONE));
+    if (at.equals("CORRELATED")) {
+      // The event sent a command before the refused write, and the inbox can have forgotten it.
+      Clock later = Clock.offset(Clock.systemUTC(), Duration.ofDays(8));
+      assertThat(replayer(fixed, later).replayAll(A))
+          .containsExactly(ReplayOutcome.STALE_REDRIVE_BLOCKED);
+      assertThat(status(A)).isEqualTo(SagaStatus.FAULTED);
+    }
+    SagaDeadLetterReplayer replayer = replayer(fixed, Clock.systemUTC());
     assertThat(replayer.replayAll(A)).containsOnly(ReplayOutcome.REPLAYED);
     assertThat(status(A)).isEqualTo(SagaStatus.RUNNING);
     assertThat(noted(A)).isTrue();

@@ -8,7 +8,12 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonRawValue;
 import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.databind.SerializerProvider;
+import com.fasterxml.jackson.databind.module.SimpleModule;
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -126,24 +131,36 @@ class SagaRowsTest {
 
   @Test
   void serializeWritesTheMappersJson() {
-    assertThat(SagaRows.serialize(mapper, ID, STATE))
+    assertThat(SagaRows.serialize(new StorableJson(mapper), ID, STATE))
         .isEqualTo("{\"status\":\"RUNNING\",\"note\":\"n\"}");
+  }
+
+  /** A mapper whose serializer of the state throws {@code failure} as it is. */
+  private static ObjectMapper failingWith(Exception failure) {
+    var module = new SimpleModule();
+    module.addSerializer(
+        TestState.class,
+        new JsonSerializer<>() {
+          @Override
+          public void serialize(TestState value, JsonGenerator out, SerializerProvider provider)
+              throws IOException {
+            if (failure instanceof IOException io) {
+              throw io;
+            }
+            throw (RuntimeException) failure;
+          }
+        });
+    return new ObjectMapper().registerModule(module).disable(SerializationFeature.WRAP_EXCEPTIONS);
   }
 
   @Test
   void serializeFailure_isSagaStateSerializationException() {
-    var refusing =
-        new ObjectMapper() {
-          @Override
-          public String writeValueAsString(Object value) throws JsonProcessingException {
-            throw new JsonProcessingException("refused") {};
-          }
-        };
+    var refusing = failingWith(new JsonProcessingException("refused") {});
 
     var e =
         assertThrows(
             SagaStateSerializationException.class,
-            () -> SagaRows.serialize(refusing, UNSAFE_ID, STATE));
+            () -> SagaRows.serialize(new StorableJson(refusing), UNSAFE_ID, STATE));
 
     assertThat(e).hasMessage("Failed to serialize saga state: " + SagaRows.forLog(UNSAFE_ID));
     assertThat(e.sagaId()).isEqualTo(UNSAFE_ID);
@@ -152,19 +169,14 @@ class SagaRowsTest {
 
   @Test
   void serializeWrapsAnUncheckedFailureToo() {
-    var refusing =
-        new ObjectMapper() {
-          @Override
-          public String writeValueAsString(Object value) {
-            throw new IllegalStateException("crypto refused");
-          }
-        };
+    var refusing = failingWith(new IllegalStateException("crypto refused"));
 
     var e =
         assertThrows(
-            SagaStateSerializationException.class, () -> SagaRows.serialize(refusing, ID, STATE));
+            SagaStateSerializationException.class,
+            () -> SagaRows.serialize(new StorableJson(refusing), ID, STATE));
 
-    assertThat(e.getCause()).isInstanceOf(IllegalStateException.class);
+    assertThat(e).hasRootCauseInstanceOf(IllegalStateException.class);
   }
 
   /** No retry changes it: a mapping failure, never a storage failure. */
@@ -176,12 +188,13 @@ class SagaRowsTest {
 
     var e =
         assertThrows(
-            SagaStateSerializationException.class, () -> SagaRows.serialize(escaping, ID, state));
+            SagaStateSerializationException.class,
+            () -> SagaRows.serialize(new StorableJson(escaping), ID, state));
 
     assertThat(e.getCause())
         .isInstanceOf(JsonProcessingException.class)
         .hasMessageStartingWith("the string at /* holds half of a surrogate pair");
-    assertThat(SagaRows.serialize(mapper, ID, state)).contains("x\uD83D");
+    assertThat(SagaRows.serialize(new StorableJson(mapper), ID, state)).contains("x\uD83D");
   }
 
   /** The rest of what {@code jsonb} refuses, and what the mapper cannot read back. */
@@ -191,23 +204,28 @@ class SagaRowsTest {
 
     record Raw(SagaStatus status, @JsonRawValue String value) implements SagaState {}
 
-    refusedAs(new TestState(SagaStatus.RUNNING, "x\0"), "the string at /* holds U+0000");
-    refusedAs(new Amount(SagaStatus.RUNNING, new BigDecimal("1E+200000")), "the number at /*");
+    refusedAs(new TestState(SagaStatus.RUNNING, "x\0"), "the string at /note holds U+0000");
+    refusedAs(new Amount(SagaStatus.RUNNING, new BigDecimal("1E+200000")), "the number at /value");
     refusedAs(new Raw(SagaStatus.RUNNING, "{"), "the text is not a JSON document");
-    refusedAs(new Amount(SagaStatus.RUNNING, new BigDecimal("1E+1500")), "the number at /*");
+    refusedAs(new Amount(SagaStatus.RUNNING, new BigDecimal("1E+1500")), "the number at /value");
 
-    assertThat(SagaRows.serialize(mapper, ID, new TestState(SagaStatus.RUNNING, "\\u0000")))
+    assertThat(
+            SagaRows.serialize(
+                new StorableJson(mapper), ID, new TestState(SagaStatus.RUNNING, "\\u0000")))
         .contains("\\\\u0000");
     assertThat(
             SagaRows.serialize(
-                mapper, ID, new Amount(SagaStatus.RUNNING, new BigDecimal("1E+900"))))
+                new StorableJson(mapper),
+                ID,
+                new Amount(SagaStatus.RUNNING, new BigDecimal("1E+900"))))
         .contains("1E+900");
   }
 
   private void refusedAs(SagaState state, String message) {
     var e =
         assertThrows(
-            SagaStateSerializationException.class, () -> SagaRows.serialize(mapper, ID, state));
+            SagaStateSerializationException.class,
+            () -> SagaRows.serialize(new StorableJson(mapper), ID, state));
 
     assertThat(e.getCause())
         .isInstanceOf(JsonProcessingException.class)

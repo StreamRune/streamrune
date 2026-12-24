@@ -384,6 +384,8 @@ This is distinct from **infrastructure failures**: exceptions from `SagaStore` r
 > Outage evidence (a bare `CryptoOperationException` or an `SQLException`) outranks a mapping marker, because Jackson wraps a property writer's exception into a `JsonMappingException` (an `IOException`) — deciding on the outermost frame alone would mis-bin every key-store outage as poison and dead-letter a whole subscription's events during a routine credential rotation. Conversely, without the split a *deterministic* conversion failure propagated forever: the offset never advanced, no event was quarantined, no saga was `FAULTED`, and the subscription still reported itself healthy while every saga of every type on it stopped advancing.
 >
 > A poison verdict here behaves like any other poison — event quarantined, saga `FAULTED`, batch continues. The one asymmetry: if the state cannot be converted at all, the `FAULTED` row write cannot be performed either. The quarantine entry and the saga's shield are already durable, so the runner logs a `WARNING` naming the saga and moves on rather than re-wedging the subscription on a write that can never succeed.
+>
+> The timeout runner and the compensation-retry sweeper have no event to quarantine. When their write cannot convert the state and the verdict is poison, they mark the saga `FAULTED`, which writes no state, log a `WARN` with the cause, and go on with the next saga; an infrastructure verdict leaves the row for the next cycle. After the repair, [`compensateFaulted`](#compensating-a-stranded-forward-fault-compensatefaulted) goes on after a timeout and [`resumeFaulted`](#resuming-a-give-up-fault-resumefaulted) after a compensation.
 
 ### Forward-command dispatch failures are classified before anything is undone
 

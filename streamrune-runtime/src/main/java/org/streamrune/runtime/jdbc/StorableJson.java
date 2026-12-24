@@ -32,6 +32,7 @@ import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.Internal;
 import org.streamrune.core.UnstorableValueException;
 import org.streamrune.core.outbox.OutboxEntry;
+import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.crypto.PlaintextCheck;
 
@@ -68,9 +69,10 @@ import org.streamrune.crypto.PlaintextCheck;
  * any is encrypted: encrypting a field can create the subject's key, a write of its own. A value
  * without such a field is written once, and that text is what the store stores; one with such a
  * field is written again, encrypting, and checked again. Only text a serializer wrote raw
- * ({@code @JsonRawValue}, {@code writeRaw}) is parsed, once, after the write. The text of an outbox
- * entry, of a dead-lettered command and of a saga's state, which arrives already serialized, is
- * parsed ({@link #requireStorable(List)}, {@link #refusal}, {@link #jsonbRefusal}).
+ * ({@code @JsonRawValue}, {@code writeRaw}) is parsed, once, after the write. A saga's state is
+ * written once ({@link #sagaStateJson}). The text of an outbox entry and of a dead-lettered
+ * command, which arrives already serialized, is parsed ({@link #requireStorable(List)}, {@link
+ * #refusal}, {@link #jsonbRefusal}).
  *
  * @hidden
  */
@@ -253,6 +255,23 @@ public final class StorableJson {
         : encrypted(state, "The snapshot state", shownStream);
   }
 
+  /**
+   * A saga's state as stored: written once, encrypting, and checked as it is written. The plaintext
+   * of an {@code @Encrypted} field is not checked, as the ciphertext is what a store holds.
+   *
+   * @param state the state
+   * @return the state's JSON
+   * @throws JsonProcessingException if the state breaks a rule or cannot be serialized: to the saga
+   *     runner both are a mapping failure, which no retry changes
+   */
+  public String sagaStateJson(SagaState state) throws JsonProcessingException {
+    Written written = write(state, false);
+    if (written.refusal() != null) {
+      throw new JsonMappingException(null, written.refusal());
+    }
+    return written.json();
+  }
+
   private String encrypted(Object value, String what, String shownStream)
       throws JsonProcessingException {
     Written written = write(value, false);
@@ -263,8 +282,8 @@ public final class StorableJson {
   // ── Text written elsewhere ────────────────────────────────────────────────────────────────────
 
   /**
-   * Why {@code json}, text already serialized with this mapper (a dead-lettered command, a saga's
-   * state), breaks a rule, or {@code null} when it meets them all.
+   * Why {@code json}, text already serialized with this mapper (a dead-lettered command), breaks a
+   * rule, or {@code null} when it meets them all.
    *
    * @param json the text
    * @return the refusal, without the value, or {@code null}

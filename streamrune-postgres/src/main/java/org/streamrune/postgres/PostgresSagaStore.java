@@ -37,6 +37,7 @@ import org.streamrune.core.types.SagaType;
 import org.streamrune.crypto.CryptoShreddingModule;
 import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.SagaRows;
+import org.streamrune.runtime.jdbc.StorableJson;
 import org.streamrune.runtime.jdbc.StoreObjectMappers;
 import org.streamrune.runtime.jdbc.StoredValues;
 
@@ -399,6 +400,7 @@ public final class PostgresSagaStore implements SagaStore {
 
   private final DataSource dataSource;
   private final ObjectMapper objectMapper;
+  private final StorableJson storableJson;
 
   /**
    * The bound of every {@code UPDATE} and {@code DELETE} of {@code saga_state} and of the
@@ -436,6 +438,7 @@ public final class PostgresSagaStore implements SagaStore {
     }
     this.dataSource = dataSource;
     this.objectMapper = objectMapper;
+    this.storableJson = new StorableJson(objectMapper);
     this.rowWriteTimeout = StatementTimeout.of(rowWriteTimeout);
   }
 
@@ -544,7 +547,7 @@ public final class PostgresSagaStore implements SagaStore {
    * Converts saga state to its stored JSON form, OUTSIDE any JDBC connection scope.
    *
    * <p>CALLERS MUST INVOKE THIS BEFORE {@code dataSource.getConnection()}. With a crypto-aware
-   * mapper (see {@link #createObjectMapper(CryptoEngine)}) {@code writeValueAsString} runs {@code
+   * mapper (see {@link #createObjectMapper(CryptoEngine)}) the conversion runs {@code
    * CryptoShreddingModule}'s encrypting writer, which calls {@code CryptoEngine.encrypt}
    * synchronously — a KMS/Vault HTTP round trip, or, with {@code PostgresCryptoEngine}, {@code
    * dataSource.getConnection()} on THIS SAME POOL (all three auto-configs wire the engine onto the
@@ -567,10 +570,10 @@ public final class PostgresSagaStore implements SagaStore {
    * for the deterministic-vs-transient taxonomy the caller must apply to the cause chain.
    *
    * <p>The conversion and its failure mapping are {@link SagaRows#serialize}; this method only
-   * binds the store's mapper.
+   * binds the rules of the store's mapper.
    */
   private String serialize(SagaId sagaId, SagaState state) {
-    return SagaRows.serialize(objectMapper, sagaId, state);
+    return SagaRows.serialize(storableJson, sagaId, state);
   }
 
   private void doCreate(

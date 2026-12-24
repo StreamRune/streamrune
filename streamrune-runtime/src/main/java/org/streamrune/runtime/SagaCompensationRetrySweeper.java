@@ -858,8 +858,8 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
               LogSanitizer.sanitizeForLog(cs.sagaId().value()),
               giveUpAfter);
         }
-        // else: a throwing compensate() during the sweep re-drive — the poison FAULT is already
-        // WARN-logged + fault-metric'd inside SagaStepExecutor; nothing to do here.
+        // else: a throwing compensate() or a state no write can convert — the poison FAULT is
+        // already WARN-logged + fault-metric'd inside SagaStepExecutor; nothing to do here.
       }
       case NOT_COMPENSATING -> {
         // a concurrent path terminalized it first — nothing to do

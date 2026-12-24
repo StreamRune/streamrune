@@ -156,16 +156,35 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   - **A subscription stuck in `1.0.0` recovers after the upgrade** without a change to the database:
     the event is delivered once more and quarantined, and the subscription goes on. Then change the
     orchestrator so that the state does not hold the value, and drain the saga with
-    `SagaDeadLetterReplayer.replayAll(sagaId)`. Commands the event sent before the refused write do
-    not run again within the command inbox's retention.
+    `SagaDeadLetterReplayer.replayAll(sagaId)`. **Before that, compare how long the subscription was
+    stuck with the command inbox's retention** (`streamrune.inbox.retention-max-age`, 7 days by
+    default). Every delivery sends the event's commands before the refused write. Within the
+    retention the inbox answers the repeats and each command runs once. Past it, the inbox can
+    have forgotten them: they can have run a second time while the subscription was stuck, and can run
+    again at the first delivery after the upgrade and at the replay. A replayer built with
+    `inboxRetentionMaxAge(...)` then feeds nothing and answers `STALE_REDRIVE_BLOCKED`; one built
+    without it sends them. Check what the commands did, and call `replayAll(sagaId, true)`, which
+    sends them again, or discard the entry and call `compensateFaulted(sagaId)`.
   - **Rows `1.0.0` stored on SQLite** load as in `1.0.0`; the next event whose new state still holds
-    the value is quarantined. The SQLite guide has
+    the value is quarantined, and a timeout or a resumed compensation marks the saga `FAULTED`. The
+    SQLite guide has
     [the statement that finds such rows, and the repair](docs/guide/sqlite.md#saga-state-no-store-holds).
 - **`SqliteDeadLetterQueue.publish` refuses a payload PostgreSQL's `jsonb` refuses** (U+0000, a number
   `numeric` cannot hold, text that is not JSON) with `UnstorableValueException`, and stores nothing.
   `1.0.0` stores the first two, and throws `EventStoreException` for text that is not JSON. The
   command bus checks the payload first and records an entry without it, so this reaches only code
   that calls the queue itself.
+- **The timeout runner and the compensation-retry sweeper fault a saga whose state cannot be
+  written** for a reason no retry changes (a mapping defect, a forgotten subject, a value no store
+  holds). The fault leaves the stored state as it is, and the runner goes on with the next saga. A
+  WARN names the cause and the call of `SagaDeadLetterReplayer` that goes on after the repair:
+  `compensateFaulted` after a timeout, `resumeFaulted` after a compensation. In `1.0.0` they try the
+  same saga again in every cycle, and a batch full of such sagas holds up the others.
+- **`InMemoryDeadLetterQueue` refuses the payloads PostgreSQL's `jsonb` refuses,** with
+  `UnstorableValueException`: text that is not JSON, U+0000, a number `numeric` cannot hold, half of
+  a surrogate pair written as an escape. In `1.0.0` it keeps any text, so a test can pass on a
+  payload the PostgreSQL queue refuses. A test that publishes a placeholder needs JSON, such as
+  `"{}"`. `InMemorySagaStore` keeps the state objects and refuses none of these values.
 - **`InMemoryEventStore` stores half of a surrogate pair in a text as `?`,** as PostgreSQL and SQLite
   do. In `1.0.0` it keeps the half, so a test can pass on text production does not store. Do not
   compare, hash or sign such text before it is stored; the guide says

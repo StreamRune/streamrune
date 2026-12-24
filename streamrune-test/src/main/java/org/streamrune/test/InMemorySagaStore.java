@@ -34,7 +34,8 @@ import org.streamrune.core.types.SagaType;
 
 /**
  * In-memory {@link SagaStore} for unit tests. Thread-safe, but not suitable for production use.
- * Stores objects by identity — no JSON serialization.
+ * Stores objects by identity — no JSON serialization, so it also keeps state the PostgreSQL and
+ * SQLite stores refuse with {@link SagaStateSerializationException}, such as a string with U+0000.
  *
  * <p>{@code createdAt}, {@code deadlineFrom} and {@code updatedAt} ({@code deadlineFrom} and {@code
  * updatedAt} are compared by {@link #findTimedOut}) are stamped from the injected {@link Clock} —

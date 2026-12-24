@@ -1,6 +1,5 @@
 package org.streamrune.runtime.jdbc;
 
-import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -276,25 +275,20 @@ public final class SagaRows {
    * pool.
    *
    * <p>JSON that breaks a rule of {@link StorableJson} (U+0000, a number PostgreSQL's {@code
-   * numeric} refuses, half of a surrogate pair as an escape, a value {@code mapper} cannot read
-   * back) is refused as a mapping failure, which no retry changes: a storage failure would have the
+   * numeric} refuses, half of a surrogate pair as an escape, a value the mapper cannot read back)
+   * is refused as a mapping failure, which no retry changes: a storage failure would have the
    * runner repeat the event without end.
    *
-   * @param mapper the store's mapper
+   * @param rules the rules of the store's mapper, which also write the state
    * @param sagaId the saga id, for the failure
    * @param state the state
    * @return the JSON
    * @throws SagaStateSerializationException on any failure of the mapper, and for JSON no backend
    *     stores
    */
-  public static String serialize(ObjectMapper mapper, SagaId sagaId, SagaState state) {
+  public static String serialize(StorableJson rules, SagaId sagaId, SagaState state) {
     try {
-      String json = mapper.writeValueAsString(state);
-      String refusal = new StorableJson(mapper).refusal(json);
-      if (refusal != null) {
-        throw new JsonMappingException(null, refusal);
-      }
-      return json;
+      return rules.sagaStateJson(state);
     } catch (Exception e) {
       throw new SagaStateSerializationException(
           "Failed to serialize saga state: " + forLog(sagaId), sagaId, e);
