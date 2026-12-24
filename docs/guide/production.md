@@ -928,7 +928,8 @@ Use `SubscriptionConfig.DEFAULT` for production (LISTEN/NOTIFY enabled). Use `po
 > `listenDataSource(DataSource)`, which accepts any DataSource and closes it with the
 > subscription — the same remedy as the crypto forget signal's two-argument constructor.
 > `HybridEventSubscription` needs none of this: on a pool that is not HikariCP it borrows its LISTEN
-> connection from the pool itself (see the pool budget above).
+> connection from the pool itself (see the pool budget above), and returns it without the `LISTEN`
+> registration when it is closed.
 
 ### Push delivery (LISTEN/NOTIFY)
 
