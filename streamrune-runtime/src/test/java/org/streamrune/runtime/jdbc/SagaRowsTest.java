@@ -5,9 +5,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonRawValue;
 import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.math.BigDecimal;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -180,6 +182,36 @@ class SagaRowsTest {
         .isInstanceOf(JsonProcessingException.class)
         .hasMessageStartingWith("the string at /* holds half of a surrogate pair");
     assertThat(SagaRows.serialize(mapper, ID, state)).contains("x\uD83D");
+  }
+
+  /** The rest of what {@code jsonb} refuses, and what the mapper cannot read back. */
+  @Test
+  void serializeRefusesWhatNoStoreHoldsOrTheMapperCannotReadBack() {
+    record Amount(SagaStatus status, BigDecimal value) implements SagaState {}
+
+    record Raw(SagaStatus status, @JsonRawValue String value) implements SagaState {}
+
+    refusedAs(new TestState(SagaStatus.RUNNING, "x\0"), "the string at /* holds U+0000");
+    refusedAs(new Amount(SagaStatus.RUNNING, new BigDecimal("1E+200000")), "the number at /*");
+    refusedAs(new Raw(SagaStatus.RUNNING, "{"), "the text is not a JSON document");
+    refusedAs(new Amount(SagaStatus.RUNNING, new BigDecimal("1E+1500")), "the number at /*");
+
+    assertThat(SagaRows.serialize(mapper, ID, new TestState(SagaStatus.RUNNING, "\\u0000")))
+        .contains("\\\\u0000");
+    assertThat(
+            SagaRows.serialize(
+                mapper, ID, new Amount(SagaStatus.RUNNING, new BigDecimal("1E+900"))))
+        .contains("1E+900");
+  }
+
+  private void refusedAs(SagaState state, String message) {
+    var e =
+        assertThrows(
+            SagaStateSerializationException.class, () -> SagaRows.serialize(mapper, ID, state));
+
+    assertThat(e.getCause())
+        .isInstanceOf(JsonProcessingException.class)
+        .hasMessageStartingWith(message);
   }
 
   @Test

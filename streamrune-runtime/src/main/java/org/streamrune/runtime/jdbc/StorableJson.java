@@ -69,8 +69,8 @@ import org.streamrune.crypto.PlaintextCheck;
  * without such a field is written once, and that text is what the store stores; one with such a
  * field is written again, encrypting, and checked again. Only text a serializer wrote raw
  * ({@code @JsonRawValue}, {@code writeRaw}) is parsed, once, after the write. The text of an outbox
- * entry and of a dead-lettered command, which arrives already serialized, is parsed ({@link
- * #requireStorable(List)}, {@link #refusal}).
+ * entry, of a dead-lettered command and of a saga's state, which arrives already serialized, is
+ * parsed ({@link #requireStorable(List)}, {@link #refusal}, {@link #jsonbRefusal}).
  *
  * @hidden
  */
@@ -263,14 +263,25 @@ public final class StorableJson {
   // ── Text written elsewhere ────────────────────────────────────────────────────────────────────
 
   /**
-   * Why {@code json}, text already serialized with this mapper (a dead-lettered command), breaks a
-   * rule, or {@code null} when it meets them all.
+   * Why {@code json}, text already serialized with this mapper (a dead-lettered command, a saga's
+   * state), breaks a rule, or {@code null} when it meets them all.
    *
    * @param json the text
    * @return the refusal, without the value, or {@code null}
    */
   public String refusal(String json) {
     return textRefusal(json, reads);
+  }
+
+  /**
+   * Why {@code json}, text no mapper is known to read back (a payload handed to a dead-letter
+   * queue), breaks a {@code jsonb} rule, or {@code null} when it meets them all.
+   *
+   * @param json the text
+   * @return the refusal, without the value, or {@code null}
+   */
+  public static String jsonbRefusal(String json) {
+    return textRefusal(json, null);
   }
 
   /**
@@ -285,7 +296,7 @@ public final class StorableJson {
    * @param json a JSON document
    * @return the refusal with the place of the string, without its value, or {@code null}
    */
-  public static String escapeRefusal(String json) {
+  static String escapeRefusal(String json) {
     if (json.indexOf("\\u") < 0 || !holdsEscapedHalf(json)) {
       return null;
     }

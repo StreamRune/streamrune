@@ -275,9 +275,10 @@ public final class SagaRows {
    * a crypto-aware mapper the conversion may call a key store, possibly through the store's own
    * pool.
    *
-   * <p>JSON that holds half of a surrogate pair as an escape is refused ({@link
-   * StorableJson#escapeRefusal}) as a mapping failure, which no retry changes: a storage failure
-   * would have the runner repeat the event without end.
+   * <p>JSON that breaks a rule of {@link StorableJson} (U+0000, a number PostgreSQL's {@code
+   * numeric} refuses, half of a surrogate pair as an escape, a value {@code mapper} cannot read
+   * back) is refused as a mapping failure, which no retry changes: a storage failure would have the
+   * runner repeat the event without end.
    *
    * @param mapper the store's mapper
    * @param sagaId the saga id, for the failure
@@ -289,7 +290,7 @@ public final class SagaRows {
   public static String serialize(ObjectMapper mapper, SagaId sagaId, SagaState state) {
     try {
       String json = mapper.writeValueAsString(state);
-      String refusal = StorableJson.escapeRefusal(json);
+      String refusal = new StorableJson(mapper).refusal(json);
       if (refusal != null) {
         throw new JsonMappingException(null, refusal);
       }

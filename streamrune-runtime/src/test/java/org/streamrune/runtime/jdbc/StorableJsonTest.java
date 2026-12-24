@@ -712,6 +712,16 @@ class StorableJsonTest {
     assertThat(StorableJson.escapeRefusal("\\ud8")).isNull();
   }
 
+  /** The rules of {@code jsonb} alone: no limit of a mapper applies. */
+  @Test
+  void textNoMapperReadsBackIsHeldToJsonbsRules() {
+    assertThat(StorableJson.jsonbRefusal("[1E+1500]")).isNull();
+    assertThat(StorableJson.jsonbRefusal("[1E+200000]")).startsWith("the number at /0 ");
+    assertThat(StorableJson.jsonbRefusal("[\"\\u0000\"]")).startsWith("the string at /0 ");
+    assertThat(StorableJson.jsonbRefusal("[\"\\ud83d\"]")).contains("half of a surrogate pair");
+    assertThat(StorableJson.jsonbRefusal("[")).isEqualTo("the text is not a JSON document");
+  }
+
   /** A mapper that escapes, a serializer that writes raw, an outbox payload, a command. */
   @Test
   void everyTextIsHeldToTheRuleForEscapes() throws Exception {

@@ -7,6 +7,9 @@ import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
@@ -87,5 +90,54 @@ class SqliteSagaStoreContractTest extends SagaStoreContract {
     var stored = sagas.load(ID, TYPE, ContractState.class).orElseThrow();
     assertThat(stored.state().marker()).isEqualTo("x\uD83D\uDE00");
     assertThat(stored.version()).isEqualTo(1);
+  }
+
+  /** What PostgreSQL's {@code jsonb} refuses is a mapping failure before anything is written. */
+  @Test
+  void aStateWithU0000IsRefusedAndTheStoredOneStays() {
+    var nul = new ContractState(SagaStatus.RUNNING, "x\0");
+
+    assertThatThrownBy(() -> store.create(ID, TYPE, nul, SagaStatus.RUNNING))
+        .isInstanceOf(SagaStateSerializationException.class);
+    assertThat(store.load(ID, TYPE, ContractState.class)).isEmpty();
+    store.create(ID, TYPE, new ContractState(SagaStatus.RUNNING, "x"), SagaStatus.RUNNING);
+    assertThatThrownBy(() -> store.update(ID, TYPE, nul, SagaStatus.RUNNING, 1))
+        .isInstanceOf(SagaStateSerializationException.class);
+
+    var stored = store.load(ID, TYPE, ContractState.class).orElseThrow();
+    assertThat(stored.state().marker()).isEqualTo("x");
+    assertThat(stored.version()).isEqualTo(1);
+  }
+
+  /**
+   * A row {@code 1.0.0} stored with U+0000: it loads, a write that carries the value is refused,
+   * and the repair of the SQLite guide removes it.
+   */
+  @Test
+  void aStoredStateWithU0000LoadsAndIsRepairedInPlace() throws SQLException {
+    store.create(ID, TYPE, new ContractState(SagaStatus.RUNNING, "x"), SagaStatus.RUNNING);
+    execute("UPDATE saga_state SET state_json = replace(state_json, '\"x\"', '\"x\\u0000\"')");
+
+    var state = store.load(ID, TYPE, ContractState.class).orElseThrow().state();
+    assertThat(state.marker()).isEqualTo("x\0");
+    assertThatThrownBy(() -> store.update(ID, TYPE, state, SagaStatus.RUNNING, 1))
+        .isInstanceOf(SagaStateSerializationException.class);
+
+    execute(
+        "UPDATE saga_state SET state_json = replace(state_json, '\\u0000', '')"
+            + " WHERE saga_id IN (SELECT saga_id FROM saga_state"
+            + " WHERE state_json GLOB '*\\u0000*')");
+    var repaired = store.load(ID, TYPE, ContractState.class).orElseThrow().state();
+    assertThat(repaired.marker()).isEqualTo("x");
+    store.update(ID, TYPE, repaired, SagaStatus.RUNNING, 1);
+  }
+
+  /** Runs {@code sql} on the file of the store {@link #newStore()} built last. */
+  private void execute(String sql) throws SQLException {
+    var file = TestDatabases.dataSource(dir.resolve("sagas-" + (files - 1) + ".db"));
+    try (Connection connection = file.getConnection();
+        Statement statement = connection.createStatement()) {
+      statement.executeUpdate(sql);
+    }
   }
 }

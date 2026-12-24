@@ -26,6 +26,7 @@ import org.streamrune.core.DeadLetterQueue.DeadLetterPublishRequest;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.StopSignal;
 import org.streamrune.core.StoreBusyException;
+import org.streamrune.core.UnstorableValueException;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
@@ -400,7 +401,7 @@ class SqliteDeadLetterQueueTest {
   }
 
   @Test
-  void aPayloadThatIsNotJsonIsAStorageFailure() {
+  void aPayloadThatIsNotJsonIsRefused() {
     var queue = new SqliteDeadLetterQueue(migrated("json.db", ""));
 
     assertThatThrownBy(
@@ -419,8 +420,9 @@ class SqliteDeadLetterQueueTest {
                         null,
                         null,
                         null)))
-        .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessageContaining("c-1");
+        .isExactlyInstanceOf(UnstorableValueException.class)
+        .hasMessageContaining("c-1")
+        .hasMessageContaining("not a JSON document");
     assertThat(queue.countPending()).isZero();
   }
 }
