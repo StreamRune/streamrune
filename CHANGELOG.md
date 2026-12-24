@@ -128,6 +128,23 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
     and that form reads it: the stream of `"a\ud83d"` is the stream of `"a?"`.
   - **To erase such a subject, forget the `?` form** (`SubjectId.of("a?")`): the original id is
     refused. The key is shared by every subject whose id has that form, so the call erases them all.
+  - **What a refusal looks like.** An id type in a request body that holds such a half makes the
+    request a `400` on Spring, Quarkus and Micronaut. A principal whose name holds one fails the
+    request with a `500`, as a blank name does. A saga whose `extractSagaId` or
+    `correlateByEventData` returns such text quarantines that event. An `INLINE` projection that
+    builds an id from such text fails for that event, which is logged.
+- **SQLite refuses half of a surrogate pair written as an escape in stored JSON,** as PostgreSQL's
+  `jsonb` does. A serializer that writes raw JSON, or an `ObjectMapper` with `ESCAPE_NON_ASCII`, can
+  write `"x\ud83d"` without the other half. `1.0.0` stores it on SQLite, and an id type refuses it
+  when it is read back. An event, a snapshot or an outbox entry with such text is refused with
+  `UnstorableValueException` on PostgreSQL, on SQLite and in memory; in `1.0.0` PostgreSQL fails
+  such a write with an `EventStoreException`. Saga state is refused as a mapping failure, which
+  quarantines the event. A dead-lettered command is recorded without its payload, and a WARN names
+  the reason; in `1.0.0` the entry is lost on PostgreSQL. The same half written as a character is
+  stored as `?`, as in `1.0.0`.
+  - **Rows `1.0.0` stored on SQLite** read back as in `1.0.0`, except where the half is inside an id:
+    such an event, saga state or command does not deserialize. The SQLite guide has
+    [the statement that finds such rows, and the repair](docs/guide/sqlite.md#half-of-a-surrogate-pair-in-stored-json).
 - **`InMemoryEventStore` stores half of a surrogate pair in a text as `?`,** as PostgreSQL and SQLite
   do. In `1.0.0` it keeps the half, so a test can pass on text production does not store. Do not
   compare, hash or sign such text before it is stored; the guide says

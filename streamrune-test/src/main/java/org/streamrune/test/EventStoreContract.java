@@ -14,6 +14,7 @@ import static org.streamrune.test.StorageOutageAssertions.assertStoreFailure;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonRawValue;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -68,6 +69,8 @@ import org.streamrune.core.outbox.OutboxEntryId;
 import org.streamrune.core.outbox.OutboxEventMapper;
 import org.streamrune.core.outbox.OutboxStatus;
 import org.streamrune.core.outbox.OutboxStore;
+import org.streamrune.core.projection.ProjectionErrorClass;
+import org.streamrune.core.projection.ProjectionErrorClassifier;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaOrigin;
 import org.streamrune.core.tracing.SpanLink;
@@ -177,7 +180,7 @@ import org.streamrune.core.upcasting.EventUpcaster;
  *       {@code \\u0000} are text and are stored.
  *   <li><b>Text UTF-8 cannot write.</b> Half of a surrogate pair in a text of an event, of its
  *       metadata, of an {@code @Encrypted} field or of a snapshot state is stored as {@code ?}; it
- *       is not refused.
+ *       is not refused. Written as an escape, by a serializer of the application's, it is refused.
  *   <li><b>Null arguments.</b> {@code append}, {@code load}, {@code readStream}, {@code
  *       readGlobalStream} and {@code saveSnapshot} refuse a {@code null} stream, event list,
  *       version or offset with {@link NullPointerException}, and {@code saveSnapshot} a {@code
@@ -4128,6 +4131,59 @@ public abstract class EventStoreContract {
     if (supportsSnapshots()) {
       store.saveSnapshot(A, new Version(1), new ContractState(text));
       assertEquals(new ContractState(stored), store.load(A).snapshotState());
+    }
+  }
+
+  /** An event whose serializer writes the JSON text itself. */
+  private record RawEvent(@JsonRawValue String json) implements DomainEvent {}
+
+  /** A state whose serializer writes the JSON text itself. */
+  private record RawState(@JsonRawValue String json) implements AggregateState {}
+
+  /**
+   * Half of a surrogate pair written as an escape, which PostgreSQL's {@code jsonb} refuses, is
+   * refused by every store, in a value and in a property name: a text column would keep it, and it
+   * would read back as a string no id type accepts. A whole pair and an escaped backslash before a
+   * {@code u} are stored.
+   */
+  @Test
+  public void halfASurrogatePairWrittenAsAnEscapeIsRefusedAndStoresNothing() {
+    EventType raw = EventType.of("Raw");
+    store =
+        newStore(
+            Setup.defaults()
+                .withRegistry(
+                    SimpleEventTypeRegistry.builder()
+                        .registerEvent(raw, RawEvent.class)
+                        .registerState("RawState", RawState.class)
+                        .build()));
+    for (String json :
+        List.of("\"x\\ud83d\"", "\"\\uDE00x\"", "{\"\\ud83d\":1}", "[\"\\ude00\\ud83d\"]")) {
+      var refused =
+          assertThrows(
+              UnstorableValueException.class,
+              () ->
+                  store.append(
+                      A, List.of(named(A, 1, raw, new RawEvent(json))), Version.initial()));
+      assertEquals(
+          ProjectionErrorClass.POISON, ProjectionErrorClassifier.DEFAULT.classify(refused));
+    }
+    assertTrue(stored(A).isEmpty(), "nothing is stored");
+
+    store.append(
+        A,
+        List.of(
+            named(A, 1, raw, new RawEvent("\"\\ud83d\\ude00\"")),
+            named(A, 2, raw, new RawEvent("\"\\\\ud83d\""))),
+        Version.initial());
+    assertEquals(
+        List.of(new RawEvent("\uD83D\uDE00"), new RawEvent("\\ud83d")),
+        stored(A).stream().map(EventEnvelope::event).toList());
+    if (supportsSnapshots()) {
+      assertThrows(
+          UnstorableValueException.class,
+          () -> store.saveSnapshot(A, new Version(2), new RawState("\"\\ud83d\"")));
+      assertNull(store.load(A).snapshotState());
     }
   }
 

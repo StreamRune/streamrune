@@ -183,7 +183,8 @@ check scans the types the registry lists, so a hand-written `EventTypeRegistry` 
 `registeredTypes()`: without an engine, a registry that does not is refused with that method's
 `UnsupportedOperationException`. Text with half of a surrogate pair, which UTF-8 cannot write, reads
 back with `?` in its place, as from the databases; a test that compares, hashes or signs such text
-before it is stored fails here as it does in production.
+before it is stored fails here as it does in production. The other in-memory stores (sagas, outbox,
+dead letters, read models) hold objects, not encoded text, and keep such a half as it is.
 
 ```java
 package com.example.order;

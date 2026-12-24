@@ -1,11 +1,18 @@
 package org.streamrune.sqlite;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.streamrune.core.DeadLetterQueue;
+import org.streamrune.core.UnstorableValueException;
+import org.streamrune.core.types.CommandId;
 import org.streamrune.test.DeadLetterQueueContract;
 import org.streamrune.test.EventStoreContract;
 import org.streamrune.test.StorageFailure;
@@ -57,5 +64,36 @@ class SqliteDeadLetterQueueContractTest extends DeadLetterQueueContract {
     var store = new SqliteDeadLetterQueue(outage.database());
     outage.begin(kind);
     return store;
+  }
+
+  /** A payload the queue is handed as text, with half of a surrogate pair as an escape. */
+  @Test
+  void aPayloadWithAnEscapedHalfOfASurrogatePairIsRefusedAndNothingIsStored() {
+    DeadLetterQueue queue = newQueue();
+    for (String payload : List.of("{\"id\":\"x\\ud83d\"}", "{\"\\ude00\":1}")) {
+      assertThatThrownBy(() -> queue.publish(request("c-1", payload)))
+          .isInstanceOf(UnstorableValueException.class)
+          .hasMessageContaining("half of a surrogate pair written as an escape");
+    }
+    assertThat(queue.read(10)).isEmpty();
+
+    queue.publish(request("c-1", "{\"id\":\"\\ud83d\\ude00\"}"));
+    assertThat(queue.read(10)).hasSize(1);
+  }
+
+  private static DeadLetterQueue.DeadLetterPublishRequest request(String id, String payload) {
+    return new DeadLetterQueue.DeadLetterPublishRequest(
+        payload,
+        "Note",
+        CommandId.of(id),
+        null,
+        "E",
+        "boom",
+        1,
+        Instant.parse("2026-01-01T00:00:00Z"),
+        null,
+        null,
+        null,
+        null);
   }
 }

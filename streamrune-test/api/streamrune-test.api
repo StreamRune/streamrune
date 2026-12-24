@@ -436,6 +436,7 @@ public abstract class org.streamrune.test.EventStoreContract
   public void everyMetadataFieldRoundTripsOnEveryReadPath()
   public void globalOffsetsIncreaseAcrossStreamsInAppendOrder()
   public void halfASurrogatePairInATextIsStoredAsAQuestionMark()
+  public void halfASurrogatePairWrittenAsAnEscapeIsRefusedAndStoresNothing()
   public void idsAsLongAsTheCoreTypesAllowAreStoredReadAndSnapshotted()
   public void idsThatDifferInOneSupplementaryCharacterAreStreamsOfTheirOwn()
   public void keysThatDifferInOneSupplementaryCharacterAreRecordedApart()

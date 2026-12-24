@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.Path;
@@ -162,6 +163,23 @@ class SagaRowsTest {
             SagaStateSerializationException.class, () -> SagaRows.serialize(refusing, ID, STATE));
 
     assertThat(e.getCause()).isInstanceOf(IllegalStateException.class);
+  }
+
+  /** No retry changes it: a mapping failure, never a storage failure. */
+  @Test
+  void serializeRefusesHalfASurrogatePairWrittenAsAnEscape() {
+    var escaping = mapper.copy();
+    escaping.getFactory().enable(JsonGenerator.Feature.ESCAPE_NON_ASCII);
+    var state = new TestState(SagaStatus.RUNNING, "x\uD83D");
+
+    var e =
+        assertThrows(
+            SagaStateSerializationException.class, () -> SagaRows.serialize(escaping, ID, state));
+
+    assertThat(e.getCause())
+        .isInstanceOf(JsonProcessingException.class)
+        .hasMessageStartingWith("the string at /* holds half of a surrogate pair");
+    assertThat(SagaRows.serialize(mapper, ID, state)).contains("x\uD83D");
   }
 
   @Test

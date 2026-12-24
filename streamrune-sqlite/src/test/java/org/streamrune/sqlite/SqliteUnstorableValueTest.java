@@ -7,8 +7,14 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.math.BigDecimal;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -222,5 +228,71 @@ class SqliteUnstorableValueTest {
           .hasMessageContaining("the number at /amount");
       assertThat(store.load(carol).events()).isEmpty();
     }
+  }
+
+  /**
+   * A row 1.0.0 stored with half of a surrogate pair as an escape: the event reads back with the
+   * half, the guide's statement finds it and no other row, and the guide's repair turns it into
+   * {@code ?}. An append refuses such text.
+   */
+  @Test
+  void theGuidesStatementsFindAndRepairAnEscapedHalfOfASurrogatePair() throws Exception {
+    try (HikariDataSource pool = pool(dir.resolve("escape.db"));
+        BackendStores stores = open(pool)) {
+      EventStore store = eventStore(stores);
+      StreamId dora = StreamId.of(CUSTOMER, AggregateId.of("dora"));
+      List<String> names =
+          List.of("x\\ud83d", "\\ud83d\\ude00", "\\\\ud83d", "b\\uDE00", "plain", "\\ud55c");
+      for (int i = 0; i < names.size(); i++) {
+        store.append(dora, List.of(renamed(dora, "dora", "n")), new Version(i));
+      }
+      try (Connection conn = pool.getConnection();
+          PreparedStatement ps =
+              conn.prepareStatement(
+                  "UPDATE event_stream SET payload = ? WHERE global_offset = ?")) {
+        for (int i = 0; i < names.size(); i++) {
+          ps.setString(1, "{\"customerId\":\"dora\",\"name\":\"" + names.get(i) + "\"}");
+          ps.setLong(2, i + 1L);
+          ps.executeUpdate();
+        }
+      }
+
+      assertThat(name(store, dora, 0)).isEqualTo("x\uD83D");
+      assertThat(rowsWithAnEscapedHalf(pool)).containsExactly(1L, 4L);
+
+      try (Connection conn = pool.getConnection();
+          Statement statement = conn.createStatement()) {
+        statement.executeUpdate(
+            "UPDATE event_stream SET payload = replace(payload, '\\ud83d', '?')"
+                + " WHERE global_offset = 1");
+      }
+      assertThat(name(store, dora, 0)).isEqualTo("x?");
+      assertThat(rowsWithAnEscapedHalf(pool)).containsExactly(4L);
+    }
+  }
+
+  private static String name(EventStore store, StreamId stream, int index) {
+    return ((Renamed) store.load(stream).events().get(index).event()).name();
+  }
+
+  private static List<Long> rowsWithAnEscapedHalf(HikariDataSource pool) throws SQLException {
+    List<Long> offsets = new ArrayList<>();
+    try (Connection conn = pool.getConnection();
+        Statement statement = conn.createStatement();
+        ResultSet rs =
+            statement.executeQuery(
+                """
+                SELECT DISTINCT e.global_offset
+                FROM event_stream e, json_tree(e.payload) v
+                WHERE e.payload GLOB '*\\u[dD][89a-fA-F]*'
+                  AND (v.key GLOB '*' || char(65533) || '*'
+                       OR v.atom GLOB '*' || char(65533) || '*')
+                ORDER BY e.global_offset
+                """)) {
+      while (rs.next()) {
+        offsets.add(rs.getLong(1));
+      }
+    }
+    return offsets;
   }
 }

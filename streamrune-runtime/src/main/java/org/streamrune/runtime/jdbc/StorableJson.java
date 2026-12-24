@@ -46,7 +46,9 @@ import org.streamrune.crypto.PlaintextCheck;
  *       written exponent beyond &plusmn;{@value #NUMERIC_EXPONENT} (even a zero), more than {@value
  *       #NUMERIC_INTEGER_DIGITS} digits before the decimal point or more than {@value
  *       #NUMERIC_FRACTION_DIGITS} after it. The document is JSON: no {@code NaN} or infinity
- *       written as a bare token, nothing a raw write makes invalid.
+ *       written as a bare token, nothing a raw write makes invalid. No half of a surrogate pair is
+ *       written as an escape ({@link #escapeRefusal}); one written as a character is stored as
+ *       {@code ?} by every backend and is not refused.
  *   <li><b>The read back.</b> What the store's {@link ObjectMapper} reads ({@link
  *       StreamReadConstraints} of its factory): a number's digits as either backend returns them
  *       (PostgreSQL in plain notation: {@code 1E+999} reads back as a thousand digits, SQLite as
@@ -88,6 +90,9 @@ public final class StorableJson {
   public static final long NUMERIC_EXPONENT = 1_073_741_823L;
 
   private static final String NUL = "holds U+0000, which PostgreSQL's jsonb cannot store";
+
+  private static final String ESCAPED_HALF =
+      "holds half of a surrogate pair written as an escape, which PostgreSQL's jsonb cannot store";
 
   private static final String EXPONENT =
       "has an exponent beyond ±" + NUMERIC_EXPONENT + ", which PostgreSQL's numeric refuses";
@@ -266,6 +271,81 @@ public final class StorableJson {
    */
   public String refusal(String json) {
     return textRefusal(json, reads);
+  }
+
+  /**
+   * Why PostgreSQL's {@code jsonb} refuses the surrogate escapes of {@code json}, or {@code null}
+   * when each is half of an escaped pair. A mapper that escapes non-ASCII text and a serializer
+   * that writes raw text can write such an escape. A text column would keep it, and it reads back
+   * as a string no id type accepts.
+   *
+   * <p>The rule is one of the text: parsed, the escape and the character are the same string. Text
+   * without a {@code \\u} costs one search.
+   *
+   * @param json a JSON document
+   * @return the refusal with the place of the string, without its value, or {@code null}
+   */
+  public static String escapeRefusal(String json) {
+    if (json.indexOf("\\u") < 0 || !holdsEscapedHalf(json)) {
+      return null;
+    }
+    try (JsonParser parser = UNBOUNDED.createParser(json)) {
+      for (JsonToken token = parser.nextToken(); token != null; token = parser.nextToken()) {
+        if ((token == JsonToken.FIELD_NAME || token == JsonToken.VALUE_STRING)
+            && holdsHalf(parser.getText())) {
+          boolean name = token == JsonToken.FIELD_NAME;
+          return at(
+                  name ? "property name" : "string",
+                  place(parser.getParsingContext(), depth -> false, false, !name))
+              + " "
+              + ESCAPED_HALF;
+        }
+      }
+    } catch (IOException _) {
+      return NOT_JSON;
+    }
+    return "the text " + ESCAPED_HALF;
+  }
+
+  /** Whether a surrogate escape of {@code json} is not half of an escaped pair. */
+  private static boolean holdsEscapedHalf(String json) {
+    int i = json.indexOf('\\');
+    while (i >= 0) {
+      int unit = escapedUnit(json, i);
+      if (unit < 0) {
+        // Another escape: its second character, a backslash too, starts none.
+        i = json.indexOf('\\', i + 2);
+      } else if (!Character.isSurrogate((char) unit)) {
+        i = json.indexOf('\\', i + 6);
+      } else if (Character.isHighSurrogate((char) unit)
+          && Character.isLowSurrogate((char) Math.max(0, escapedUnit(json, i + 6)))) {
+        i = json.indexOf('\\', i + 12);
+      } else {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** The UTF-16 unit of the unicode escape that starts at {@code at}, or -1 if none does. */
+  private static int escapedUnit(String json, int at) {
+    if (at + 6 > json.length() || json.charAt(at) != '\\' || json.charAt(at + 1) != 'u') {
+      return -1;
+    }
+    int unit = 0;
+    for (int i = at + 2; i < at + 6; i++) {
+      int digit = Character.digit(json.charAt(i), 16);
+      if (digit < 0) {
+        return -1;
+      }
+      unit = unit << 4 | digit;
+    }
+    return unit;
+  }
+
+  private static boolean holdsHalf(String text) {
+    return text.codePoints()
+        .anyMatch(c -> c >= Character.MIN_SURROGATE && c <= Character.MAX_SURROGATE);
   }
 
   /**
@@ -599,7 +679,7 @@ public final class StorableJson {
           return reason;
         }
       }
-      return rootValues == 0 ? NOT_JSON : null;
+      return rootValues == 0 ? NOT_JSON : escapeRefusal(json);
     } catch (IOException _) {
       return NOT_JSON;
     }
@@ -710,6 +790,8 @@ public final class StorableJson {
       String refusal = checker.refusal;
       if (refusal == null && checker.rawWritten) {
         refusal = textRefusal(json, reads);
+      } else if (refusal == null) {
+        refusal = escapeRefusal(json);
       }
       return new Written(json, refusal, checker.encryptedLeftOut);
     } finally {

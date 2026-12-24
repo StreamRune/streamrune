@@ -182,7 +182,7 @@ class SqliteEventStoreOutboxInboxTest {
     var inbox = new SqliteCommandInbox(database);
     IdempotencyKey key = IdempotencyKey.of("place-unstorable");
 
-    for (String payload : List.of("{\"a\":\"\\u0000\"}", "not json")) {
+    for (String payload : List.of("{\"a\":\"\\u0000\"}", "{\"a\":\"\\ud83d\"}", "not json")) {
       List<EventEnvelope> events = List.of(valued(payload));
       assertThatThrownBy(() -> store.append(STREAM, events, Version.initial()))
           .isInstanceOf(UnstorableValueException.class)
