@@ -311,7 +311,19 @@ methods never call the store; the three helpers of `BaseProjection` do:
 | `rows.put(id, value)` | Sets the row and marks it for saving. The id need not be loaded. `null` is refused. |
 | `rows.remove(id)` | Removes the row and marks it for deletion. The id need not be loaded. |
 | `loadMore(rows, ids)` | One more `findAllById`, for ids that only the first rows reveal. An id the batch already loaded, put or removed is not read again and keeps its state. |
-| `writeRows(rows)` | One `saveAll` of the rows whose last operation was `put`, then one `deleteAllById` of those whose last operation was `remove`. |
+| `writeRows(rows)` | One `saveAll` of the rows whose last operation was `put`, then one `deleteAllById` of those whose last operation was `remove`. Throws an `IllegalStateException` for rows that were written. |
+
+`loadMore` is for ids that only a loaded row reveals, here the parents of some categories:
+
+```java
+ReadModelRows<CategoryView> categories = loadRows(ids, CategoryView.class);
+var parents = new LinkedHashSet<String>();
+ids.forEach(id -> categories.get(id).ifPresent(c -> parents.add(c.parentId())));
+loadMore(categories, parents);
+```
+
+One `ReadModelRows` holds rows of one read-model type. For rows of another type, call `loadRows`
+again and write each of the two with its own `writeRows`.
 
 `ReadModelRows` is bookkeeping only. The same projection with a map and two sets:
 
@@ -373,10 +385,10 @@ What the three bulk calls promise, and what they cost on each store, is in
 - **One style per projection.** `writeRows` overwrites what a `save` in the same loop wrote. For the
   same reason, load an id into one `ReadModelRows` only.
 - **Mutable read models.** `get` returns the object itself, not a copy. A change made to it in place
-  is saved only when the object is `put` again. Records avoid the question.
+  is saved only when the object is `put` again. A test on `InMemoryProjectionRepository` does not
+  catch this: it stores the object itself. Records avoid the question.
 - **One `ReadModelRows` per batch.** Create it in `process` and call `writeRows` once, at the end. A
-  second call writes the same rows again. An instance kept in a field does not notice a batch that
-  was rolled back.
+  second call throws.
 - **`version` counts writes.** A row that ten events of one batch change is saved once, and its
   `version` grows by one. After a rebuild it is lower than after a row-by-row history. Do not use
   `version` as a count of events.
@@ -385,18 +397,24 @@ What the three bulk calls promise, and what they cost on each store, is in
   the saves without the deletes until then. A projection that counts or appends must recognize an
   event it has applied, as it must with `save`: store the event's `globalOffset()` in the row and
   leave out an event at or below it.
-- **Dead-letter replay.** It hands the recorded range to `process` again, against rows that later
-  events have changed. The guard above then leaves the replayed events out of every row that a later
-  event has changed, so a read model that must count them has to be rebuilt.
+- **Dead-letter replay.** A replay hands the recorded events to `process` again, after later events
+  have already changed the rows. A projection with the guard above then ignores the replayed events
+  for those rows. If its rows count or sum events, they stay wrong: rebuild the read model.
 - **`INLINE` projections.** Their batch is the events of one command. Stay with `findById` and
   `save`.
+
+**Testing.** Run `process` with a batch against `InMemoryProjectionRepository` and assert the rows.
+Run it once more with the same events cut into two batches: a mistake with several events of one row
+shows only when the events share a batch.
 
 **Batch size.** The builders of the projection runners take `batchSize` (50 by default) and
 `fetchSize` (100 by default). While a projection catches up, a batch holds at most the smaller of
 the two, so raise both. Once it is live, only `batchSize` counts. A larger batch helps a projection
-that uses `loadRows` and `writeRows`; 200 to 500 events is a range to start with. It does little for
-one that works row by row. It also keeps the projection's checkpoint row locked for longer. The
-Spring Boot, Quarkus and Micronaut integrations start their runners with the defaults.
+that uses `loadRows` and `writeRows`, and does little for one that works row by row. It also keeps
+the projection's checkpoint row locked for longer. Start with 200 to 500 and measure: the
+projection's lag, and how long a batch holds its transaction. The Spring Boot, Quarkus and Micronaut
+integrations start their runners with the defaults and have no setting for them yet; a runner built
+by hand takes them.
 
 **The batch is the unit of `SKIP` and `DLQ`.** One event that makes `process` throw takes its whole
 batch with it: with a `batchSize` of 500, up to 500 events are missing from the read model.

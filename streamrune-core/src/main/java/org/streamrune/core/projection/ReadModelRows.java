@@ -39,11 +39,10 @@ import org.streamrune.core.types.LogSanitizer;
  * {@code get}, but {@code writeRows} does not save it until it is {@code put} under its id. A
  * {@code put} saves the row even when the value equals the loaded one.
  *
- * <p><b>One instance per batch.</b> {@code writeRows} changes nothing in this object. The object
- * can be used after it, but a second {@code writeRows} saves and deletes every row of the first
- * call again and adds one more to the {@code version} of each saved row. Do not keep an instance in
- * a field for the next batch: it does not notice that a batch was rolled back or that another
- * replica wrote the rows.
+ * <p><b>One instance per batch, written once.</b> A second {@code writeRows} with the same instance
+ * throws an {@link IllegalStateException}. So an instance kept in a field fails at the second batch
+ * instead of overwriting rows with the values of an earlier one. A projection that has to write
+ * twice in a batch loads a second {@code ReadModelRows}, which reads what the first one wrote.
  *
  * <p>Not thread-safe: use it on the thread that runs {@code process}. The three helpers of {@code
  * BaseProjection} find the batch's transaction on that thread only.
@@ -60,12 +59,33 @@ public final class ReadModelRows<T> {
   /** The ids {@link #put} or {@link #remove} was called for. */
   private final Set<String> written = new LinkedHashSet<>();
 
+  /** Whether a {@code writeRows} of this instance has succeeded. */
+  private boolean stored;
+
   ReadModelRows(Class<T> type) {
     this.type = type;
   }
 
   Class<T> type() {
     return type;
+  }
+
+  /**
+   * Refuses rows that were written.
+   *
+   * @throws IllegalStateException if {@link #markStored} was called
+   */
+  void requireNotStored() {
+    if (stored) {
+      throw new IllegalStateException(
+          "These rows were written: load the rows of each batch with loadRows, and call writeRows"
+              + " once");
+    }
+  }
+
+  /** Records that both calls of {@code writeRows} returned. */
+  void markStored() {
+    stored = true;
   }
 
   /** The ids of {@code ids} that are neither loaded, put nor removed. */

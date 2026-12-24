@@ -199,6 +199,45 @@ class BatchProjectionGuideSamplesTest {
         Set.copyOf(repository.findAll(ORDERS, OrderView.class)));
   }
 
+  record CategoryView(String name, String parentId) {}
+
+  /** The sample of {@code loadMore}, writing the parents' names in upper case. */
+  static class ParentsInUpperCase extends BaseProjection {
+
+    private final Set<String> ids;
+
+    ParentsInUpperCase(ProjectionRepository repository, Set<String> ids) {
+      super(repository, "categories");
+      this.ids = ids;
+    }
+
+    @Override
+    public void process(List<EventEnvelope> batch) {
+      ReadModelRows<CategoryView> categories = loadRows(ids, CategoryView.class);
+      var parents = new LinkedHashSet<String>();
+      ids.forEach(id -> categories.get(id).ifPresent(c -> parents.add(c.parentId())));
+      loadMore(categories, parents);
+      for (String parent : parents) {
+        var row = categories.get(parent).orElseThrow();
+        categories.put(parent, new CategoryView(row.name().toUpperCase(), row.parentId()));
+      }
+      writeRows(categories);
+    }
+  }
+
+  @Test
+  void loadMoreReadsTheRowsTheFirstOnesReveal() {
+    var name = ProjectionName.of("categories");
+    repository.save(name, "root", new CategoryView("all", "root"));
+    repository.save(name, "books", new CategoryView("books", "root"));
+
+    new ParentsInUpperCase(repository, Set.of("books")).process(List.of());
+
+    assertEquals(
+        Set.of(new CategoryView("ALL", "root"), new CategoryView("books", "root")),
+        Set.copyOf(repository.findAll(name, CategoryView.class)));
+  }
+
   @Test
   void versionCountsWritesAndNotEvents() {
     append(new OrderPlaced("a"));

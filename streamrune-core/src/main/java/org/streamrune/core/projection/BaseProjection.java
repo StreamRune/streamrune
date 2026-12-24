@@ -198,8 +198,8 @@ public abstract class BaseProjection implements Projection {
    * @param type the class type of the read model
    * @param <T> the read-model type
    * @return the rows, for this batch only; see {@link ReadModelRows}
-   * @throws IllegalArgumentException if an argument is {@code null}, or an id is {@code null} or
-   *     blank
+   * @throws IllegalArgumentException if an argument is {@code null}, or an id is {@code null},
+   *     blank or holds an unpaired surrogate
    */
   protected <T> ReadModelRows<T> loadRows(Collection<String> ids, Class<T> type) {
     Collection<String> distinct = BulkArguments.idsToFind(projectionName(), ids, type);
@@ -217,8 +217,8 @@ public abstract class BaseProjection implements Projection {
    * @param rows the rows of this batch
    * @param ids the ids to add
    * @param <T> the read-model type
-   * @throws IllegalArgumentException if an argument is {@code null}, or an id is {@code null} or
-   *     blank
+   * @throws IllegalArgumentException if an argument is {@code null}, or an id is {@code null},
+   *     blank or holds an unpaired surrogate
    */
   protected <T> void loadMore(ReadModelRows<T> rows, Collection<String> ids) {
     requireRows(rows);
@@ -232,9 +232,12 @@ public abstract class BaseProjection implements Projection {
   /**
    * Writes what the batch changed: one {@link ProjectionRepository#saveAll saveAll} of {@link
    * ReadModelRows#changed()}, then one {@link ProjectionRepository#deleteAllById deleteAllById} of
-   * {@link ReadModelRows#removed()}. Call it once, at the end of {@code process}; {@code rows} is
-   * left as it is, so a second call writes the same rows again. A saved row's {@code version} grows
-   * by one, however many events its value takes in.
+   * {@link ReadModelRows#removed()}. Call it once, at the end of {@code process}: a second call
+   * with the same {@code rows} throws. A call that failed can be repeated. A saved row's {@code
+   * version} grows by one, however many events its value takes in.
+   *
+   * <p>Each of the two calls locks its rows in ascending id order, the pair does not. Two writers
+   * of the same rows, both in a transaction, can therefore deadlock; one projection has one writer.
    *
    * <p>Writes through the batch's transaction-scoped repository when one is bound, and not through
    * {@link #saveAll(Map)} and {@link #deleteAllById(Collection)}, so an override of those helpers
@@ -244,12 +247,16 @@ public abstract class BaseProjection implements Projection {
    *
    * @param rows the rows of this batch
    * @param <T> the read-model type
-   * @throws IllegalArgumentException if {@code rows} is {@code null}
+   * @throws IllegalArgumentException if {@code rows} is {@code null}, or it holds an id with an
+   *     unpaired surrogate
+   * @throws IllegalStateException if {@code rows} was written
    */
   protected <T> void writeRows(ReadModelRows<T> rows) {
     requireRows(rows);
+    rows.requireNotStored();
     activeRepository().saveAll(projectionName(), rows.changed());
     activeRepository().deleteAllById(projectionName(), rows.removed());
+    rows.markStored();
   }
 
   private static void requireRows(ReadModelRows<?> rows) {

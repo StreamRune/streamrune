@@ -869,6 +869,7 @@ subprojects {
                 excludes.set(
                     listOf(
                         "PerfCandidatesBenchmark",
+                        "ProjectionRunnerBenchmark\\.processBatchWithRows$",
                         "PostgresAppendContentionBenchmark\\.(appendThreads(16|32)|probe\\w+)$"))
                 benchmarkParameters.put(
                     "synchronousCommit", objects.listProperty<String>().value(listOf("on")))

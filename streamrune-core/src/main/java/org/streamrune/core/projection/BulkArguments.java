@@ -40,8 +40,8 @@ public final class BulkArguments {
    * @param ids the ids to find
    * @param type the read-model type
    * @return the distinct ids in the order of their first occurrence, the order of the result
-   * @throws IllegalArgumentException if an argument is {@code null}, or an id is {@code null} or
-   *     blank
+   * @throws IllegalArgumentException if an argument is {@code null}, or an id is {@code null},
+   *     blank or holds an unpaired surrogate
    */
   public static Set<String> idsToFind(
       ProjectionName projectionName, Collection<String> ids, Class<?> type) {
@@ -60,8 +60,8 @@ public final class BulkArguments {
    * @param projectionName the projection
    * @param ids the ids to delete
    * @return the distinct ids in ascending code-point order
-   * @throws IllegalArgumentException if an argument is {@code null}, or an id is {@code null} or
-   *     blank
+   * @throws IllegalArgumentException if an argument is {@code null}, or an id is {@code null},
+   *     blank or holds an unpaired surrogate
    */
   public static NavigableSet<String> idsToDelete(
       ProjectionName projectionName, Collection<String> ids) {
@@ -80,8 +80,8 @@ public final class BulkArguments {
    * @param readModels the read models by id
    * @param <T> the read-model type
    * @return the read models in ascending code-point order of their ids
-   * @throws IllegalArgumentException if an argument is {@code null}, an id is {@code null} or
-   *     blank, a read model is {@code null}, or two entries have equal ids
+   * @throws IllegalArgumentException if an argument is {@code null}, an id is {@code null}, blank
+   *     or holds an unpaired surrogate, a read model is {@code null}, or two entries have equal ids
    */
   public static <T> NavigableMap<String, T> readModelsToSave(
       ProjectionName projectionName, Map<String, T> readModels) {
@@ -123,7 +123,18 @@ public final class BulkArguments {
 
   private static String requireId(String id) {
     require(id != null && !id.isBlank(), "id cannot be null or blank");
+    require(!holdsUnpairedSurrogate(id), "id holds an unpaired surrogate");
     return id;
+  }
+
+  /**
+   * Whether {@code id} has half of a surrogate pair without the other half. Such a string has no
+   * UTF-8 form: Java encodes the half as {@code ?}, so two different ids would name one row.
+   */
+  private static boolean holdsUnpairedSurrogate(String id) {
+    // codePoints() gives a pair as one code point and an unpaired half as itself.
+    return id.codePoints()
+        .anyMatch(c -> c >= Character.MIN_SURROGATE && c <= Character.MAX_SURROGATE);
   }
 
   private static void require(boolean condition, String message) {

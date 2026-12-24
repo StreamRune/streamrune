@@ -2,7 +2,11 @@ package org.streamrune.core.projection;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
+import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -98,13 +102,31 @@ class BaseProjectionReadModelRowsTest {
   }
 
   @Test
-  void aSecondWriteRowsWritesTheSameRowsAgain() {
+  void aSecondWriteRowsIsRefused() {
     process(
         projection -> {
           var rows = projection.loadRows(List.of(), String.class);
           rows.put("a", "A");
           rows.remove("b");
           projection.writeRows(rows);
+          assertThatIllegalStateException()
+              .isThrownBy(() -> projection.writeRows(rows))
+              .withMessageContaining("loadRows");
+        });
+
+    assertThat(batch.calls).containsExactly("findAllById[]", "saveAll{a=A}", "deleteAllById[b]");
+  }
+
+  @Test
+  void aWriteRowsThatFailedCanBeRepeated() {
+    batch.failNextDelete = true;
+    process(
+        projection -> {
+          var rows = projection.loadRows(List.of(), String.class);
+          rows.put("a", "A");
+          rows.remove("b");
+          assertThatThrownBy(() -> projection.writeRows(rows))
+              .isInstanceOf(UncheckedIOException.class);
           projection.writeRows(rows);
         });
 
@@ -198,6 +220,7 @@ class BaseProjectionReadModelRowsTest {
       extends BaseProjectionTest.RecordingRepository {
 
     final List<String> calls = new ArrayList<>();
+    boolean failNextDelete;
 
     @Override
     public <T> Map<String, T> findAllById(
@@ -215,6 +238,10 @@ class BaseProjectionReadModelRowsTest {
     @Override
     public void deleteAllById(ProjectionName projectionName, Collection<String> ids) {
       calls.add("deleteAllById" + ids);
+      if (failNextDelete) {
+        failNextDelete = false;
+        throw new UncheckedIOException(new IOException("connection lost"));
+      }
       super.deleteAllById(projectionName, ids);
     }
   }
