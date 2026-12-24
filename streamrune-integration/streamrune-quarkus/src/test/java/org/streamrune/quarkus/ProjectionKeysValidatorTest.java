@@ -68,7 +68,9 @@ class ProjectionKeysValidatorTest {
                 "streamrune.projections.auto-discovery.enabled", "true",
                 "streamrune.projections.orders.enabled", "false",
                 "streamrune.projections.\"orders.v2\".enabled", "false",
-                "streamrune.projections.order-totals.error-strategy", "SKIP"),
+                "streamrune.projections.order-totals.error-strategy", "SKIP",
+                "streamrune.projections.order-totals.batch-size", "200",
+                "streamrune.projections.\"orders.v2\".fetch-size", "200"),
             Map.of());
 
     assertDoesNotThrow(() -> validate(config, PROJECTIONS));
@@ -81,16 +83,17 @@ class ProjectionKeysValidatorTest {
             Map.of(
                 "streamrune.projections.orders.enabeld", "false",
                 "streamrune.projections.orders.enabled", "false",
-                "streamrune.projections.order-totals.batch-size", "10"),
+                "streamrune.projections.order-totals.batchsize", "10"),
             Map.of());
 
     IllegalStateException refused =
         assertThrows(IllegalStateException.class, () -> validate(config, PROJECTIONS));
 
     assertEquals(
-        "streamrune.projections.order-totals.batch-size, streamrune.projections.orders.enabeld"
+        "streamrune.projections.order-totals.batchsize, streamrune.projections.orders.enabeld"
             + " are not keys the projection discovery reads: under streamrune.projections. it"
-            + " reads auto-discovery.enabled, <name>.enabled and <name>.error-strategy.",
+            + " reads auto-discovery.enabled, <name>.enabled, <name>.error-strategy,"
+            + " <name>.batch-size and <name>.fetch-size.",
         refused.getMessage());
   }
 
@@ -103,8 +106,8 @@ class ProjectionKeysValidatorTest {
 
     assertEquals(
         "streamrune.projections.enabled is not a key the projection discovery reads: under"
-            + " streamrune.projections. it reads auto-discovery.enabled, <name>.enabled and"
-            + " <name>.error-strategy.",
+            + " streamrune.projections. it reads auto-discovery.enabled, <name>.enabled,"
+            + " <name>.error-strategy, <name>.batch-size and <name>.fetch-size.",
         refused.getMessage());
   }
 
@@ -114,7 +117,7 @@ class ProjectionKeysValidatorTest {
         configOf(
             Map.of(
                 "streamrune.projections.order-total.enabled", "false",
-                "streamrune.projections.unannotated.error-strategy", "SKIP",
+                "streamrune.projections.unannotated.batch-size", "10",
                 "streamrune.projections.orders.paused", "true"),
             Map.of());
 
@@ -123,9 +126,9 @@ class ProjectionKeysValidatorTest {
 
     assertEquals(
         "streamrune.projections.orders.paused is not a key the projection discovery reads: under"
-            + " streamrune.projections. it reads auto-discovery.enabled, <name>.enabled and"
-            + " <name>.error-strategy. streamrune.projections.order-total.enabled,"
-            + " streamrune.projections.unannotated.error-strategy name no @ProjectionConfig"
+            + " streamrune.projections. it reads auto-discovery.enabled, <name>.enabled,"
+            + " <name>.error-strategy, <name>.batch-size and <name>.fetch-size. streamrune.projections.order-total.enabled,"
+            + " streamrune.projections.unannotated.batch-size name no @ProjectionConfig"
             + " projection; the projections are order-totals, orders, orders.v2.",
         refused.getMessage());
   }

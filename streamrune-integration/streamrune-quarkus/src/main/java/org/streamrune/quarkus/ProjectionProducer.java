@@ -23,6 +23,7 @@ import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.CheckpointTarget;
 import org.streamrune.core.projection.Projection;
+import org.streamrune.core.projection.ProjectionBatchSize;
 import org.streamrune.core.projection.ProjectionDeadLetterStore;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ProjectionErrorClassifier;
@@ -34,6 +35,7 @@ import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
+import org.streamrune.integration.ProjectionBatchSizeSetting;
 import org.streamrune.integration.ProjectionDiscoveryMessages;
 import org.streamrune.integration.ProjectionRoutes;
 import org.streamrune.integration.ProjectionStoreRouting;
@@ -226,7 +228,8 @@ public class ProjectionProducer {
           registered(e),
           e.errorStrategy(),
           e.deliveryMode(),
-          routes.target(e.name()));
+          routes.target(e.name()),
+          e.batchSize());
     }
 
     return builder.build();
@@ -315,7 +318,8 @@ public class ProjectionProducer {
           e.cron(),
           e.errorStrategy(),
           e.deliveryMode(),
-          routes.target(e.name()));
+          routes.target(e.name()),
+          e.batchSize());
     }
 
     return builder.build();
@@ -639,7 +643,9 @@ public class ProjectionProducer {
               strategy,
               pc.deliveryMode(),
               pc.readModelStore(),
-              pc.invalidatesQueryCache()));
+              pc.invalidatesQueryCache(),
+              ProjectionBatchSizeSetting.resolve(
+                  pc, key -> config.getOptionalValue(key, String.class).orElse(null))));
     }
 
     return entries;
@@ -750,5 +756,6 @@ public class ProjectionProducer {
       ProjectionErrorStrategy errorStrategy,
       ProjectionDeliveryMode deliveryMode,
       String readModelStore,
-      boolean invalidatesQueryCache) {}
+      boolean invalidatesQueryCache,
+      ProjectionBatchSize batchSize) {}
 }

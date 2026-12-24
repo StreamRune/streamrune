@@ -61,6 +61,8 @@ class ConfigurationDocLintTest {
           new ReadElsewhere("streamrune.projections.auto-discovery.enabled", "true", "lookup"),
           new ReadElsewhere("streamrune.projections.<name>.enabled", "true", "lookup"),
           new ReadElsewhere("streamrune.projections.<name>.error-strategy", null, "lookup"),
+          new ReadElsewhere("streamrune.projections.<name>.batch-size", null, "lookup"),
+          new ReadElsewhere("streamrune.projections.<name>.fetch-size", null, "lookup"),
           new ReadElsewhere("streamrune.saga.subscriptions.<name>.parallelism", null, "lookup"),
           new ReadElsewhere(ListenNotifySetting.PROPERTY, "true", "lookup"),
           new ReadElsewhere(AuthorizationExceptionMapping.PROPERTY, "true", "lookup"),

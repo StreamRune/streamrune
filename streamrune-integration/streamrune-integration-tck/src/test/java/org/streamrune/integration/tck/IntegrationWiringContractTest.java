@@ -178,6 +178,14 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
           this::aScheduledProjectionThatDeclaresItEvictsAfterEachBatch;
       case INLINE_PROJECTIONS_EVICT -> this::anInlineProjectionThatDeclaresItEvictsAfterEachBatch;
       case EVICTING_KEEPS_THE_ERROR_STRATEGY -> this::aDeclaredProjectionKeepsItsRegistration;
+      case CONTINUOUS_PROJECTIONS_SIZED -> this::aContinuousProjectionRunsWithTheSizesItDeclares;
+      case CONTINUOUS_SIZE_PROPERTIES ->
+          this::theSizePropertiesOfAContinuousProjectionWinOverItsAnnotation;
+      case SCHEDULED_PROJECTIONS_SIZED -> this::aScheduledProjectionRunsWithItsSizes;
+      case ONE_SIZE_FOLLOWS_THE_OTHER -> this::aSizeThatIsNotGivenFollowsTheOther;
+      case BATCH_ABOVE_THE_PAGE_REFUSED -> this::aBatchSizeAboveTheFetchSizeRefusesStart;
+      case UNREADABLE_SIZES_REFUSED -> this::aSizeThatIsNoPositiveNumberRefusesStart;
+      case INLINE_SIZES_CHECKED -> this::theSizesOfAnInlineProjectionAreCheckedAndNotUsed;
       case MISSING_INVALIDATOR_STARTS -> this::aDeclaredProjectionWithoutAnInvalidatorStartsAndRuns;
       case EVICTS_THE_QUERY_CACHE -> this::aProjectionThatDeclaresItEvictsTheCachedAnswer;
       case ONE_CACHE_INVALIDATOR -> this::twoCacheInvalidatorBeansRefuseStart;

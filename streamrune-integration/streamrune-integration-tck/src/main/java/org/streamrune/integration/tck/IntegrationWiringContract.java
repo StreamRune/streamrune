@@ -18,6 +18,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -39,7 +40,11 @@ import java.util.stream.Stream;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.CommandInterceptor;
+import org.streamrune.core.EventEnvelope;
+import org.streamrune.core.EventMetadata;
 import org.streamrune.core.EventStore;
+import org.streamrune.core.IdGenerator;
+import org.streamrune.core.ProjectionConfig;
 import org.streamrune.core.QueryBus;
 import org.streamrune.core.ValidationException;
 import org.streamrune.core.audit.AuditEntry;
@@ -58,10 +63,13 @@ import org.streamrune.core.tracing.TraceAttributes;
 import org.streamrune.core.tracing.TracingArea;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
+import org.streamrune.core.types.EventType;
+import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.UserId;
+import org.streamrune.core.types.Version;
 import org.streamrune.integration.AuthorizationExceptionMapping;
 import org.streamrune.integration.CommandNamesWiring;
 import org.streamrune.integration.EventTypeRegistryWiringMessages;
@@ -88,6 +96,7 @@ import org.streamrune.integration.tck.ContractBeans.ApplicationLocker;
 import org.streamrune.integration.tck.ContractBeans.ApplicationScheduledRunner;
 import org.streamrune.integration.tck.ContractBeans.ApplicationTracing;
 import org.streamrune.integration.tck.ContractBeans.BackendOutboxStore;
+import org.streamrune.integration.tck.ContractBeans.BatchRecordingProjection;
 import org.streamrune.integration.tck.ContractBeans.BothContextsCommandTypes;
 import org.streamrune.integration.tck.ContractBeans.BusContinuousProjection;
 import org.streamrune.integration.tck.ContractBeans.BusInlineProjection;
@@ -131,7 +140,13 @@ import org.streamrune.integration.tck.ContractBeans.SagaWithBuilderParallelism;
 import org.streamrune.integration.tck.ContractBeans.SagaWithSubscription;
 import org.streamrune.integration.tck.ContractBeans.SecondCacheInvalidator;
 import org.streamrune.integration.tck.ContractBeans.SecondLeadership;
+import org.streamrune.integration.tck.ContractBeans.SizedInlineProjection;
+import org.streamrune.integration.tck.ContractBeans.SizedProjection;
+import org.streamrune.integration.tck.ContractBeans.SizedScheduledProjection;
 import org.streamrune.integration.tck.ContractBeans.UngatedSagaRunner;
+import org.streamrune.integration.tck.ContractBeans.UnsizedProjection;
+import org.streamrune.integration.tck.ContractBeans.UnsizedScheduledProjection;
+import org.streamrune.integration.tck.ContractBeans.ZeroSizedProjection;
 import org.streamrune.runtime.CommandConstraints;
 import org.streamrune.runtime.DeadLetterRetryRunner;
 import org.streamrune.runtime.GraalJitGuard;
@@ -1524,6 +1539,276 @@ public abstract class IntegrationWiringContract {
               .containsKey(ProjectionName.of(BusContinuousProjection.NAME)),
           "the projection runner must register the projection");
     }
+  }
+
+  // ---- batch size and fetch size of a projection ----------------------------------------------
+
+  /**
+   * The sizes a continuous projection declares are the ones it runs with. Live, a page is a batch,
+   * so 7 events arrive as 3, 3 and 1. While it catches up, a page of 4 is cut into batches of 3, so
+   * they arrive as 3, 1 and 3.
+   */
+  @Test
+  public void aContinuousProjectionRunsWithTheSizesItDeclares() throws InterruptedException {
+    assertContinuousBatches(SizedProjection.class, Map.of(), 7, List.of(3, 3, 1), List.of(3, 1, 3));
+  }
+
+  /** The properties of a projection take the place of the sizes it declares, each on its own. */
+  @Test
+  public void theSizePropertiesOfAContinuousProjectionWinOverItsAnnotation()
+      throws InterruptedException {
+    assertContinuousBatches(
+        SizedProjection.class,
+        sizes(SizedProjection.NAME, "2", "5"),
+        7,
+        List.of(2, 2, 2, 1),
+        List.of(2, 2, 1, 2));
+    // The batch size alone: the declared page of 4 stays.
+    assertContinuousBatches(
+        SizedProjection.class,
+        sizes(SizedProjection.NAME, "1", null),
+        5,
+        List.of(1, 1, 1, 1, 1),
+        List.of(1, 1, 1, 1, 1));
+  }
+
+  /** The same for a scheduled projection, which reads a page and cuts it on each tick. */
+  @Test
+  public void aScheduledProjectionRunsWithItsSizes() throws InterruptedException {
+    assertScheduledBatches(SizedScheduledProjection.class, Map.of(), 7, List.of(3, 1, 3));
+    assertScheduledBatches(
+        SizedScheduledProjection.class,
+        sizes(SizedScheduledProjection.NAME, "2", "5"),
+        7,
+        List.of(2, 2, 1, 2));
+  }
+
+  /**
+   * A projection without sizes runs with batches of 50. With a batch size alone, the page grows
+   * with it, so that a batch above the default page of 100 is reached while the projection catches
+   * up too. With a fetch size alone below 50, the batch shrinks with it.
+   */
+  @Test
+  public void aSizeThatIsNotGivenFollowsTheOther() throws InterruptedException {
+    assertContinuousBatches(
+        UnsizedProjection.class, Map.of(), 120, List.of(50, 50, 20), List.of(50, 50, 20));
+    assertContinuousBatches(
+        UnsizedProjection.class,
+        sizes(UnsizedProjection.NAME, "110", null),
+        120,
+        List.of(110, 10),
+        List.of(110, 10));
+    assertContinuousBatches(
+        UnsizedProjection.class,
+        sizes(UnsizedProjection.NAME, null, "20"),
+        50,
+        List.of(20, 20, 10),
+        List.of(20, 20, 10));
+    assertScheduledBatches(
+        UnsizedScheduledProjection.class,
+        sizes(UnsizedScheduledProjection.NAME, "110", null),
+        120,
+        List.of(110, 10));
+  }
+
+  /**
+   * A batch size above the fetch size refuses the start, wherever the two are written: the message
+   * names the projection and both places.
+   */
+  @Test
+  public void aBatchSizeAboveTheFetchSizeRefusesStart() {
+    String batchKey = "streamrune.projections." + SizedProjection.NAME + ".batch-size";
+    String fetchKey = "streamrune.projections." + SizedProjection.NAME + ".fetch-size";
+    try (Application application =
+        start(
+            null,
+            promptly(sizes(SizedProjection.NAME, "5", null)),
+            Set.of(SizedProjection.class))) {
+      assertRefused(
+          application, SizedProjection.NAME, "5", batchKey, "4", "@ProjectionConfig.fetchSize");
+    }
+    try (Application application =
+        start(
+            null,
+            promptly(sizes(SizedProjection.NAME, null, "2")),
+            Set.of(SizedProjection.class))) {
+      assertRefused(
+          application, SizedProjection.NAME, "3", "@ProjectionConfig.batchSize", "2", fetchKey);
+    }
+    try (Application application =
+        start(
+            null,
+            promptly(sizes(SizedScheduledProjection.NAME, "300", "200")),
+            Set.of(SizedScheduledProjection.class))) {
+      assertRefused(
+          application,
+          SizedScheduledProjection.NAME,
+          "300",
+          "streamrune.projections." + SizedScheduledProjection.NAME + ".batch-size",
+          "200",
+          "streamrune.projections." + SizedScheduledProjection.NAME + ".fetch-size");
+    }
+  }
+
+  /** A size that is not a whole number of at least 1 refuses the start, naming where it is set. */
+  @Test
+  public void aSizeThatIsNoPositiveNumberRefusesStart() {
+    for (String text : List.of("0", "-1", "many", "99999999999")) {
+      try (Application application =
+          start(
+              null,
+              promptly(sizes(UnsizedProjection.NAME, text, null)),
+              Set.of(UnsizedProjection.class))) {
+        assertRefused(
+            application,
+            "streamrune.projections." + UnsizedProjection.NAME + ".batch-size",
+            "'" + text + "'");
+      }
+    }
+    try (Application application =
+        start(null, promptly(Map.of()), Set.of(ZeroSizedProjection.class))) {
+      assertRefused(application, ZeroSizedProjection.NAME, "@ProjectionConfig.batchSize", "'0'");
+    }
+  }
+
+  /**
+   * An inline projection has neither size: its batch is the events of one command, whatever it
+   * declares. A value that is no size is refused for it as an unknown error strategy is, and none
+   * is read for a disabled projection.
+   */
+  @Test
+  public void theSizesOfAnInlineProjectionAreCheckedAndNotUsed() {
+    try (Application application =
+        start(
+            null,
+            promptly(Map.of()),
+            Set.of(SizedInlineProjection.class, ContractCommandRegistration.class))) {
+      assertStarted(application);
+      application.bean(VirtualThreadCommandBus.class).execute(new ContractCommand("sized-1"));
+      application.bean(VirtualThreadCommandBus.class).execute(new ContractCommand("sized-2"));
+      assertEquals(List.of(1, 1), application.bean(SizedInlineProjection.class).batches());
+    }
+    try (Application application =
+        start(
+            null,
+            promptly(sizes(SizedInlineProjection.NAME, "0", null)),
+            Set.of(SizedInlineProjection.class, ContractCommandRegistration.class))) {
+      assertRefused(application, SizedInlineProjection.NAME, "'0'");
+    }
+    Map<String, String> disabled =
+        new LinkedHashMap<>(promptly(sizes(UnsizedProjection.NAME, "0", null)));
+    disabled.put(disabling(UnsizedProjection.NAME), "false");
+    try (Application application = start(null, disabled, Set.of(UnsizedProjection.class))) {
+      assertStarted(application);
+    }
+  }
+
+  /** The size properties of one projection; {@code null} leaves one out. */
+  private static Map<String, String> sizes(String projection, String batchSize, String fetchSize) {
+    Map<String, String> properties = new LinkedHashMap<>();
+    if (batchSize != null) {
+      properties.put("streamrune.projections." + projection + ".batch-size", batchSize);
+    }
+    if (fetchSize != null) {
+      properties.put("streamrune.projections." + projection + ".fetch-size", fetchSize);
+    }
+    return properties;
+  }
+
+  /** {@link #PROMPT_RUNNERS} with {@code properties}. */
+  private static Map<String, String> promptly(Map<String, String> properties) {
+    Map<String, String> all = new LinkedHashMap<>(PROMPT_RUNNERS);
+    all.putAll(properties);
+    return all;
+  }
+
+  /**
+   * Stores {@code count} events at once while the projection is live, then has it catch up on them
+   * from the start, and compares the batches it was handed each time.
+   */
+  private void assertContinuousBatches(
+      Class<? extends BatchRecordingProjection> beanClass,
+      Map<String, String> properties,
+      int count,
+      List<Integer> live,
+      List<Integer> catchingUp)
+      throws InterruptedException {
+    ProjectionName name = nameOf(beanClass);
+    try (Application application = start(null, promptly(properties), Set.of(beanClass))) {
+      assertStarted(application);
+      BatchRecordingProjection projection = application.bean(beanClass);
+      MultiProjectionRunner runner = application.bean(MultiProjectionRunner.class);
+      await(
+          () -> runner.status().get(name).state() == ProjectionState.LIVE,
+          name.value() + " must go live");
+      storeAtOnce(application, count);
+      awaitEvents(projection, count);
+      assertEquals(live, projection.batches(), "live, with " + properties);
+
+      runner.stop();
+      projection.forget();
+      runner.reset(name);
+      runner.start();
+      awaitEvents(projection, count);
+      assertEquals(catchingUp, projection.batches(), "catching up, with " + properties);
+    }
+  }
+
+  /** Stores {@code count} events at once and compares the batches the next tick hands over. */
+  private void assertScheduledBatches(
+      Class<? extends BatchRecordingProjection> beanClass,
+      Map<String, String> properties,
+      int count,
+      List<Integer> expected)
+      throws InterruptedException {
+    try (Application application = start(null, promptly(properties), Set.of(beanClass))) {
+      assertStarted(application);
+      storeAtOnce(application, count);
+      BatchRecordingProjection projection = application.bean(beanClass);
+      awaitEvents(projection, count);
+      assertEquals(expected, projection.batches(), "on a tick, with " + properties);
+    }
+  }
+
+  private void awaitEvents(BatchRecordingProjection projection, int count)
+      throws InterruptedException {
+    // Three seconds more than a test's own patience: a cron that fires every second.
+    long deadline = System.nanoTime() + patience().plusSeconds(3).toNanos();
+    while (projection.batches().stream().mapToInt(Integer::intValue).sum() < count) {
+      if (System.nanoTime() > deadline) {
+        fail("the projection must be handed " + count + " events; it was " + projection.batches());
+      }
+      Thread.sleep(20);
+    }
+  }
+
+  private static ProjectionName nameOf(Class<?> projection) {
+    return ProjectionName.of(projection.getAnnotation(ProjectionConfig.class).name());
+  }
+
+  /** One append of {@code count} events, so that a reader finds all of them or none. */
+  private static void storeAtOnce(Application application, int count) {
+    StreamId stream = contractStream("sized");
+    EventType type = new ContractEventTypes().get().eventTypeOf(ContractCommandExecuted.class);
+    List<EventEnvelope> events = new ArrayList<>();
+    for (int i = 1; i <= count; i++) {
+      events.add(
+          new EventEnvelope(
+              GlobalOffset.of(0),
+              stream,
+              new Version(i),
+              type,
+              new ContractCommandExecuted("sized-" + i),
+              new EventMetadata(
+                  IdGenerator.generateEventId(),
+                  IdGenerator.generateCommandId(),
+                  null,
+                  IdGenerator.generateCorrelationId(),
+                  null,
+                  null,
+                  Instant.now())));
+    }
+    application.bean(EventStore.class).append(stream, events, Version.initial());
   }
 
   // ---- projections that evict cached query results -------------------------------------------

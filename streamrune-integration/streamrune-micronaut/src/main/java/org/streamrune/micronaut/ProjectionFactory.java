@@ -33,6 +33,7 @@ import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.CheckpointTarget;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.Projection;
+import org.streamrune.core.projection.ProjectionBatchSize;
 import org.streamrune.core.projection.ProjectionDeadLetterStore;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ProjectionErrorClassifier;
@@ -44,6 +45,7 @@ import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
+import org.streamrune.integration.ProjectionBatchSizeSetting;
 import org.streamrune.integration.ProjectionDiscoveryMessages;
 import org.streamrune.integration.ProjectionRoutes;
 import org.streamrune.integration.ProjectionStoreRouting;
@@ -310,7 +312,8 @@ public class ProjectionFactory {
           registered(e, () -> orNull(invalidator)),
           e.errorStrategy(),
           e.deliveryMode(),
-          routed.target(e.name()));
+          routed.target(e.name()),
+          e.batchSize());
     }
 
     return builder.build();
@@ -422,7 +425,8 @@ public class ProjectionFactory {
           e.cron(),
           e.errorStrategy(),
           e.deliveryMode(),
-          routed.target(e.name()));
+          routed.target(e.name()),
+          e.batchSize());
     }
 
     return builder.build();
@@ -988,7 +992,9 @@ public class ProjectionFactory {
                     strategy,
                     pc.deliveryMode(),
                     pc.readModelStore(),
-                    pc.invalidatesQueryCache())));
+                    pc.invalidatesQueryCache(),
+                    ProjectionBatchSizeSetting.resolve(
+                        pc, key -> env.getProperty(key, String.class).orElse(null)))));
       }
     }
 
@@ -1082,5 +1088,6 @@ public class ProjectionFactory {
       ProjectionErrorStrategy errorStrategy,
       ProjectionDeliveryMode deliveryMode,
       String readModelStore,
-      boolean invalidatesQueryCache) {}
+      boolean invalidatesQueryCache,
+      ProjectionBatchSize batchSize) {}
 }
