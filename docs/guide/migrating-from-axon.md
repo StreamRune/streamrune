@@ -8,12 +8,17 @@ event history and the switch itself. For a comparison of the two designs, read
 What this page says about Axon describes version 4.13 and links to that version of its
 documentation. Notes marked **Axon 5** describe version 5.4.
 
-- [Before you start](#before-you-start)
-- [Concept map](#concept-map)
-- [The code, side by side](#the-code-side-by-side)
-- [Moving the event history](#moving-the-event-history)
-- [Cutting over](#cutting-over)
-- [Parts without an equivalent](#parts-without-an-equivalent)
+- The decision: [Before you start](#before-you-start) and
+  [Parts without an equivalent](#parts-without-an-equivalent)
+- The plan: [Three ways](#three-ways) to move, [the switch](#the-switch) in seven steps,
+  [verification](#how-to-verify) and [rollback](#rollback)
+- The code: the [concept map](#concept-map) and [the code, side by side](#the-code-side-by-side)
+- The data: [Moving the event history](#moving-the-event-history)
+
+> **The dangerous step.** If you import the event history, save the checkpoints of your sagas and
+> external effects before StreamRune starts for the first time. Without them a saga runs again for
+> every old order, and every old mail is sent again. See
+> [Save the checkpoints before the first start](#save-the-checkpoints-before-the-first-start).
 
 ## Before you start
 
@@ -23,13 +28,15 @@ around them does not.
 
 Moving can make sense when:
 
-- you want the event store in the PostgreSQL you already operate, with no other server
-- you want the domain logic as plain functions, and the wiring in code you can read
+- you want the event store in the PostgreSQL you already operate, with no other server (Axon can do
+  this too, with its JPA or JDBC event store)
+- you want the domain logic as plain functions and the wiring in code
 - you run, or want to run, on Quarkus or Micronaut as well as Spring Boot
 - you can use Java 25.0.3 or newer
 - your aggregates are independent streams and a command changes one of them
 
-Stay with Axon when your application depends on one of the following. StreamRune does not have it:
+Stay with Axon when your application cannot do without one of the following. StreamRune does not have
+it. [Parts without an equivalent](#parts-without-an-equivalent) lists what you can do instead.
 
 | You rely on | In Axon | In StreamRune |
 |---|---|---|
@@ -45,16 +52,18 @@ Two more points to settle early:
   not raise the append rate of one event store. Read
   [Write capacity](production.md#write-capacity-one-global-write-lane) and measure with your own
   load before you commit to the move.
-- **License.** StreamRune is published under BSL 1.1 with a commercial license beside it. Axon
-  Framework is Apache 2.0. The [README](../../README.md) states the terms.
+- **License.** Axon Framework is Apache 2.0. StreamRune is published under BSL 1.1, which is free for
+  an organization with an annual gross revenue of up to USD 5 million, affiliates included. Above
+  that you need a commercial license. The [README](../../README.md#license) states the terms.
 
 **Axon 5.** Moving from Axon 4 to Axon 5 is a migration too, so compare both paths.
-Its core has [no saga construct](https://docs.axoniq.io/axon-framework-reference/5.4/migration/paths/sagas/),
-its aggregates become
-[event-sourced entities](https://docs.axoniq.io/axon-framework-reference/5.4/migration/paths/aggregates/),
-and several modules, among them the PostgreSQL event storage and the Axon Server connection, belong
-to the [commercial Axoniq Framework](https://docs.axoniq.io/axon-framework-reference/5.4/framework-comparison/).
-In return it can keep reading an
+Aggregates become
+[event-sourced entities](https://docs.axoniq.io/axon-framework-reference/5.4/migration/paths/aggregates/).
+The core has [no saga construct](https://docs.axoniq.io/axon-framework-reference/5.4/migration/paths/sagas/),
+but a legacy module keeps existing sagas running until they end. That module, the PostgreSQL event
+storage and the Axon Server connection belong to the
+[commercial Axoniq Framework](https://docs.axoniq.io/axon-framework-reference/5.4/framework-comparison/).
+Axon 5 can keep reading an existing
 [Axon Server or JPA event store](https://docs.axoniq.io/axon-framework-reference/5.4/migration/paths/event-store/).
 A move to StreamRune copies the events or leaves them behind.
 
@@ -70,7 +79,7 @@ A move to StreamRune copies the events or leaves them behind.
 | Sequence number | `Version` | The first event is sequence 0 in Axon and version 1 in StreamRune |
 | Payload type and `@Revision` | `EventType` and a schema version | The stored name is one you register, not the class name. The version is a number the event store sets |
 | `CommandGateway`, `CommandBus` | `CommandBus` | In-process. `execute` returns the stored events and the version |
-| Event processor, `@ProcessingGroup` | One `Projection` with a name, a checkpoint and a delivery mode | The delivery mode has no default. One active consumer per name |
+| Event processor, `@ProcessingGroup` | One `Projection` with a name, a checkpoint and a delivery mode | The delivery mode has no default |
 | Tracking token | A global offset in a checkpoint table | One number, not a token per segment |
 | `@QueryHandler`, `QueryGateway` | `QueryHandler`, `QueryBus` | Point-to-point queries only |
 | `@Saga` | `SagaOrchestrator` or `SagaDecider` with a `SagaRunner` | One saga id per event instead of association values. Compensation is part of the interface |
@@ -80,7 +89,7 @@ A move to StreamRune copies the events or leaves them behind.
 | `MetaData` | `EventMetadata` | Typed fields, and a string map called baggage |
 | `AggregateTestFixture`, `SagaTestFixture` | `DeciderFixture`, `SagaFixture` | In `streamrune-test` |
 
-One pair of names is a trap. In Axon the
+One pair of names is easy to mix up. In Axon the
 [correlation data](https://docs.axoniq.io/axon-framework-reference/4.13/messaging-concepts/message-correlation/)
 of a message is `traceId`, the message that started the whole chain, and `correlationId`, the message
 that directly caused this one. In StreamRune the `correlationId` identifies the whole chain. Axon's
@@ -90,6 +99,15 @@ that directly caused this one. In StreamRune the `correlationId` identifies the 
 
 The example is a gift card. It is issued with an amount and pays for orders. Imports are left out
 where the type name is enough to find them.
+
+- [Aggregate to decider](#aggregate-to-decider)
+- [Command gateway to command bus](#command-gateway-to-command-bus)
+- [Event handlers to projections](#event-handlers-to-projections)
+- [Query handlers](#query-handlers)
+- [Saga](#saga)
+- [Upcasters](#upcasters) and [snapshots](#snapshots)
+- [Uniqueness across aggregates](#uniqueness-across-aggregates)
+- [Tests](#tests)
 
 ### Aggregate to decider
 
@@ -369,7 +387,7 @@ habits from Axon to check:
   [subscribing processor](https://docs.axoniq.io/axon-framework-reference/4.13/events/event-processors/subscribing/)
   runs on the thread that publishes the event. The nearest mode is `INLINE`, which also runs on the
   thread of the command, but after the append has committed. A failing projection cannot undo the
-  command.
+  command. `INLINE` has no checkpoint: a failure is logged and the events are not tried again.
 - **Errors.** By default Axon
   [logs an exception of an event handler and continues](https://docs.axoniq.io/axon-framework-reference/4.13/events/event-processors/#error-handling).
   The default in StreamRune is `HALT`: the projection retries the batch and stops when it keeps
@@ -556,7 +574,7 @@ public final class OrderPaymentSaga implements SagaOrchestrator<OrderPaymentSaga
 - **Start position.** An Axon saga processor
   [starts at the head of the stream](https://docs.axoniq.io/axon-framework-reference/4.13/events/event-processors/streaming/#_initial_tracking_token)
   by default. A new StreamRune saga subscription starts at the first event. That matters after an
-  import, see [Checkpoints](#checkpoints-start-from-zero).
+  import, see [Save the checkpoints before the first start](#save-the-checkpoints-before-the-first-start).
 
 The [saga guide](advanced/saga.md) shows how to wire the `SagaRunner` and explains its failure
 handling.
@@ -683,9 +701,13 @@ The [testing guide](testing.md) covers projections and integration tests too.
 
 ## Moving the event history
 
-StreamRune has no import tool. What it has is a public API that does the job: `EventStore.append`
-accepts envelopes you build yourself, with your event id and your timestamp. An importer is a small
-program that reads events with Axon and appends them with StreamRune.
+First decide whether you need the history. If you do not, append one opening event per aggregate,
+for example a card issued with its current balance. The old events then stay in the Axon store, and
+questions about the past are answered there.
+
+If you need it, you write an importer. StreamRune has no import tool, but `EventStore.append` accepts
+envelopes you build yourself, with your event id and your timestamp. The importer is a small program
+that reads events with Axon and appends them with StreamRune.
 
 Do not write to StreamRune's tables with SQL. The append assigns versions and global offsets, checks
 event names and encrypts fields. A row written past it can break the readers in ways that show up
@@ -860,22 +882,25 @@ Rules for running it:
   not a short one.
 - **Not after the switch.** Once StreamRune has added an event to an imported stream, an Axon event
   for the same position stops the importer with "another event is stored".
-- **Rehearse.** Run it on a copy of the production data. Measure the time, and read every imported
-  stream once. The import reads and appends one event at a time and is not fast by design.
-- **Java version.** The importer needs both libraries in one process on Java 25. Axon 4.13 is
-  [built for Java 17](https://docs.axoniq.io/axon-framework-reference/4.13/release-notes/major-releases/).
-  Read your own events there early. With XStream, start the importer with the `--add-opens` options
-  your Axon application runs with: without `--add-opens=java.base/java.util=ALL-UNNAMED`, for example,
-  XStream cannot read an event that holds a `List.of(...)`.
+- **Rehearse.** Run it on a copy of the production data and measure the time. The import reads and
+  appends one event at a time, so it is slow on a large store.
+- **Checkpoints.** After the import and before the first start of the application,
+  [save the checkpoints](#save-the-checkpoints-before-the-first-start) of sagas and external effects.
+
+### Reading old events on Java 25
+
+The importer needs both libraries in one process on Java 25. Axon 4.13 is
+[built for Java 17](https://docs.axoniq.io/axon-framework-reference/4.13/release-notes/major-releases/),
+so test early that it reads your events there. Two problems are known if you use XStream:
+
+- **JDK types.** Start the importer with the `--add-opens` options your Axon application runs with.
+  Without `--add-opens=java.base/java.util=ALL-UNNAMED`, for example, XStream cannot read an event
+  that holds a `List.of(...)`.
 - **Events that are Java records.** XStream 1.4.21, which Axon 4.13.2 uses by default, writes a record
   without an error and cannot read it back. On Java 25 the read ends with "can't get field offset on
   a record class", and `--add-opens` does not change that. If your store holds such events, register
   an XStream `Converter` for records in the serializer of the importer. The stored XML has one element
   per record component. Axon's `JacksonSerializer` reads the records it has written.
-
-If you do not need the history, append one opening event per aggregate instead, for example a card
-issued with its current balance. The old events then stay in the Axon store, and questions about the
-past are answered there.
 
 ### Encrypted and personal data
 
@@ -920,22 +945,21 @@ commandBus.execute(
     IdempotencyKey.scopedTo("sales-context", message.id()));
 ```
 
-### Checkpoints start from zero
+### Save the checkpoints before the first start
 
-Axon's tokens do not carry over. They describe positions in Axon's stream, and the offsets in
-StreamRune are new. Every consumer in StreamRune begins without a checkpoint and therefore at the
-first event.
+A new consumer in StreamRune has no checkpoint and starts at the first event. Axon's tokens do not
+carry over, because the offsets in StreamRune are new.
 
-For **projections** this is what you want. They read the imported history and build their read models
-from nothing. Plan the time this takes. It is also the best test of the import.
-
-For **sagas** it is dangerous. A saga subscription that reads the history starts a saga for every
+For **sagas** this is dangerous after an import. The saga reads the history, starts again for every
 order ever placed and dispatches commands for each. A decider that refuses the repeated command does
-not save you, because a refused command makes the saga compensate. With the gift card example, the
-card rejects the second payment of an old order, and the saga then refunds the card and cancels an
-order that was confirmed long ago. The same holds for an `EXTERNAL_EFFECT` projection, which would
-send every old mail again. Move their checkpoints to the end of the imported
-history before the application starts for the first time:
+not save you, because a refused command makes the saga compensate. In the gift card example the card
+rejects the second payment of an old order. The saga then refunds the card and cancels an order that
+was confirmed long ago.
+
+An **`EXTERNAL_EFFECT` projection** has the same problem. It would send every old mail again.
+
+Keep the application stopped after the import and move these checkpoints to the end of the imported
+history:
 
 ```java
 GlobalOffset head = eventStore.lastGlobalOffset();
@@ -947,9 +971,12 @@ new PostgresOffsetStore(dataSource).saveOffset(ProjectionName.of("order-payment"
 readModelStore.checkpoints().saveOffset(ProjectionName.of("card_mail"), head);
 ```
 
-Do this for every listener with its own subscription as well. Keep the application stopped until it is
-done. A checkpoint only moves forward, so saving it after a consumer has run does not undo what the
-consumer did.
+Do the same for every other listener that has its own subscription and must not see the history. Start
+the application only when all of them are saved. A checkpoint only moves forward, and saving it later
+does not undo what a consumer already did.
+
+For all other **projections** the start at the first event is what you want. They build their read
+models from the imported history. Plan the time this takes. It is also the best test of the import.
 
 ### Sagas in flight
 
@@ -972,13 +999,15 @@ For an import and switch, in this order:
 1. Start the import while Axon still serves traffic. It copies the history and then follows the new
    events. If traffic pauses for longer than the idle time, the call returns: call it again on the open
    stream, or choose a longer idle time.
-2. Stop the commands on the Axon side, let its processors reach the head, and drain the sagas.
+2. Stop accepting new commands on the Axon side. Let its processors reach the head and its open
+   [sagas](#sagas-in-flight) finish.
 3. Wait until the import has copied the last event and ends because the source is idle.
 4. Verify, as described below.
-5. Save the checkpoints of sagas and external effects at the head.
-6. Start StreamRune with its projections only, and wait until they have caught up. Compare the read
-   models.
-7. Open the command side.
+5. **[Save the checkpoints](#save-the-checkpoints-before-the-first-start) of sagas and external effects
+   at the head.** Do not start StreamRune before this is done.
+6. Start StreamRune without accepting commands, and wait until the projections have caught up. Compare
+   the read models.
+7. Accept commands in StreamRune.
 
 ### How to verify
 
@@ -990,8 +1019,8 @@ For an import and switch, in this order:
   plus one with the version of the stream.
 - **State.** Load the same aggregates with the decider and compare the state with the Axon aggregate.
 - **Read models.** Build them from the imported events and compare them with the ones Axon maintains:
-  row counts first, then sums such as the total balance, then row by row. A difference here is a
-  mistake in the mapping or in the projection, and you have found it before the switch.
+  row counts first, then sums such as the total balance, then row by row. A difference points to a
+  mistake in the mapping or in the projection.
 - **Reading everything.** One pass with `readGlobalStream` from start to end proves that every payload
   binds to its class.
 
@@ -1030,4 +1059,3 @@ Axon for that context. Both can run side by side.
 - [Concepts](concepts.md): the model behind commands, events and projections
 - [Getting Started](getting-started.md): a first aggregate in a new project
 - [Production](production.md): PostgreSQL setup, replicas and operations
-- [StreamRune vs Axon Framework](../comparison/axon.md): the comparison of the two designs

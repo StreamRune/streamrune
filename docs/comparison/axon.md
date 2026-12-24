@@ -11,9 +11,9 @@ changes several of the points below, see [Axon Framework 5](#axon-framework-5).
 - StreamRune domain code implements plain Java interfaces (`Decider`, `Projection`, `QueryHandler`) and is registered in code, or as beans with Spring Boot, Quarkus and Micronaut. Axon finds handlers through annotations (`@CommandHandler`, `@EventSourcingHandler`, `@EventHandler`). Axon [supports Spring and does not require it](https://docs.axoniq.io/axon-framework-reference/4.13/spring-boot-integration/).
 - By default Axon connects to [Axon Server](https://docs.axoniq.io/axon-framework-reference/4.13/events/infrastructure/#_axon_server_as_an_event_store), a separate server that stores events and routes messages. Axon can also run on a JPA or JDBC event store. StreamRune stores events in PostgreSQL, or in one SQLite file for a service with a single instance.
 - StreamRune's `Decider` is a set of pure functions (`decide(command, state) → events`, `evolve(state, event) → state`). An Axon aggregate is an object whose fields hold the state.
-- Axon can route commands and queries between application instances and process one event handler group in parallel. StreamRune has neither.
-- StreamRune requires Java 25. Axon Framework 4.13 [requires Java 17](https://docs.axoniq.io/axon-framework-reference/4.13/release-notes/major-releases/).
-- StreamRune is published under BSL 1.1, and each version converts to Apache 2.0 after four years. Axon Framework is Apache 2.0. Axon Server has [a license of its own](https://docs.axoniq.io/axon-server-reference/v2026.2/axon-server/administration/licensing/).
+- Axon can route commands and queries between application instances and process one event handler group in parallel. StreamRune does neither.
+- StreamRune requires Java 25, update 25.0.3 or later. Axon Framework 4.13 [requires Java 17](https://docs.axoniq.io/axon-framework-reference/4.13/release-notes/major-releases/).
+- StreamRune is published under BSL 1.1. It is [free for an organization with an annual gross revenue of up to USD 5 million](../../README.md#license), and larger ones need a commercial license. Each version converts to Apache 2.0 after four years. Axon Framework is Apache 2.0. Axon Server has [a license of its own](https://docs.axoniq.io/axon-server-reference/v2026.2/axon-server/administration/licensing/).
 
 ## Concept Mapping
 
@@ -50,16 +50,27 @@ graph LR
 ```
 
 **1. Annotations vs. registration.**
-In Axon you annotate handler methods, and the framework finds and calls them. With Spring Boot, aggregates, event handlers and sagas are discovered. Without Spring you register the classes through Axon's `Configurer`. In StreamRune you register each decider: `VirtualThreadCommandBus.builder().eventStore(eventStore).eventTypeRegistry(typeRegistry).register(ORDER, OrderCommand.class, cmd -> AggregateId.of(cmd.orderId()), new OrderDecider()).build()`, one registration for every command the sealed `OrderCommand` permits. StreamRune is not free of annotations. `@ProjectionConfig`, `@Encrypted` and `@Cacheable` exist, but no annotation decides which method handles a command or an event. Registration takes more lines. In return the compiler checks that a decider covers every command of a sealed type.
+In Axon you annotate handler methods, and the framework finds and calls them. With Spring Boot, aggregates, event handlers and sagas are discovered. Without Spring you register the classes through Axon's `Configurer`. In StreamRune you register each decider, once for all commands of its sealed type:
+
+```java
+CommandBus commandBus = VirtualThreadCommandBus.builder()
+    .eventStore(eventStore)
+    .eventTypeRegistry(typeRegistry)
+    .register(ORDER, OrderCommand.class,
+        cmd -> AggregateId.of(cmd.orderId()), new OrderDecider())
+    .build();
+```
+
+Registration takes more lines. In return the compiler checks that a decider covers every command of a sealed type. StreamRune has annotations too, such as `@ProjectionConfig`, `@Encrypted` and `@Cacheable`, but none of them decides which method handles a command or an event.
 
 **2. Aggregate model: object vs. functions.**
 An Axon aggregate is an object. Its `@EventSourcingHandler` methods change its fields when events are replayed, and its command handlers call `apply(...)`. A StreamRune `Decider` has no fields that change: `decide()` returns the new events, and `evolve()` returns the new state as a value.
 
 **3. Infrastructure.**
-Axon's default setup uses Axon Server for command routing, event storage and event distribution, which is a server to deploy and monitor. Without it, Axon runs on a JPA or JDBC event store. Its commands then stay in one process, unless you add an extension that distributes them. StreamRune needs a database and nothing else: PostgreSQL, or one SQLite file when the service runs as a single instance. Kafka and RabbitMQ are optional, for publishing events through the outbox. StreamRune has no message routing between instances at all, so what you save in servers you also lose in features.
+Axon's default setup uses Axon Server for command routing, event storage and event distribution. That is a server to deploy and monitor. Without it, Axon runs on a JPA or JDBC event store. Its commands then stay in one process, unless you add an extension that distributes them. StreamRune needs a database and nothing else: PostgreSQL, or one SQLite file when the service runs as a single instance. Kafka and RabbitMQ are optional, for publishing events through the outbox. In exchange StreamRune has no message routing between instances.
 
 **4. Threads.**
-Axon's [`SimpleCommandBus`](https://docs.axoniq.io/axon-framework-reference/4.13/axon-framework-commands/infrastructure/#SimpleCommandBus) handles a command on the thread that dispatches it, and its streaming processors run on threads of their own. The [Reactor extension](https://docs.axoniq.io/reactor-extension-reference/4.12/) adds reactive gateways. StreamRune's `execute()` also runs on the calling thread, and `executeAsync()` runs the command on a new virtual thread and returns a `CompletableFuture`. StreamRune has no reactive API.
+Axon's [`SimpleCommandBus`](https://docs.axoniq.io/axon-framework-reference/4.13/axon-framework-commands/infrastructure/#SimpleCommandBus) handles a command on the thread that dispatches it, and its [`AsynchronousCommandBus`](https://docs.axoniq.io/axon-framework-reference/4.13/axon-framework-commands/infrastructure/#AsynchronousCommandBus) hands it to a thread pool. Streaming event processors have threads of their own. Subscribing processors run on the thread that publishes the event. The [Reactor extension](https://docs.axoniq.io/reactor-extension-reference/4.12/) adds reactive gateways. StreamRune's `execute()` also runs on the calling thread, and `executeAsync()` runs the command on a new virtual thread and returns a `CompletableFuture`. StreamRune has no reactive API.
 
 **5. Testability.**
 Both can test domain logic with given events, a command and expected events, without Spring and without a database. Axon does it with [`AggregateTestFixture`](https://docs.axoniq.io/axon-framework-reference/4.13/testing/commands-events/) and [`SagaTestFixture`](https://docs.axoniq.io/axon-framework-reference/4.13/testing/sagas-1/). StreamRune has `DeciderFixture` and `SagaFixture` in `streamrune-test`. A decider can also be tested without any fixture, because it is an object with functions: `decider.decide(new PlaceOrder(...), OrderState.empty())` returns a list to assert on. See the [testing guide](../guide/testing.md).
@@ -161,6 +172,8 @@ public class OrderSummaryProjection extends BaseProjection {
 }
 ```
 
+In plain Java you pass the projection to `registerProjection(...)` with a name and a delivery mode. With Spring Boot, Quarkus and Micronaut you put both into a `@ProjectionConfig` annotation on the class. A projection bean without it is not started.
+
 ### Unit testing
 
 **Axon:**
@@ -192,14 +205,14 @@ void placeOrder() {
 
 - Aggregates become [event-sourced entities](https://docs.axoniq.io/axon-framework-reference/5.4/migration/paths/aggregates/). Handlers append events through an `EventAppender` parameter.
 - With Axon Server or the PostgreSQL event storage, the event store supports [dynamic consistency boundaries](https://docs.axoniq.io/axon-framework-reference/5.4/migration/paths/event-store/): a decision can read events selected by tags. The JPA event store keeps the aggregate-based approach. In StreamRune a decision reads one stream.
-- The core has [no saga construct](https://docs.axoniq.io/axon-framework-reference/5.4/migration/paths/sagas/). Workflows, and a module that runs existing sagas, belong to the commercial Axoniq Framework.
+- The core has [no saga construct](https://docs.axoniq.io/axon-framework-reference/5.4/migration/paths/sagas/). Workflows, and a module that runs existing sagas, belong to the [commercial Axoniq Framework](https://docs.axoniq.io/axon-framework-reference/5.4/framework-comparison/).
 - Axon Framework stays Apache 2.0. The connection to Axon Server, the PostgreSQL event storage and the sequenced dead-letter queue are [modules of Axoniq Framework](https://docs.axoniq.io/axon-framework-reference/5.4/framework-comparison/), which needs a license for production use.
 
 ## When to Choose StreamRune
 
 - You want domain logic as pure functions over immutable state.
 - You want command handling registered explicitly in code.
-- PostgreSQL is already in your stack, and you do not want to operate a separate event store or message router.
+- PostgreSQL is already in your stack and you do not want to operate a separate event store or message router.
 - You run on Spring Boot, Quarkus or Micronaut, and can use Java 25.
 - One active consumer per projection, and commands handled by the instance that receives them, are enough for your load.
 
