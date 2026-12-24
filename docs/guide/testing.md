@@ -685,6 +685,16 @@ page past an `int` offset, the field rule, `@Encrypted` components, and `declare
 `InMemoryProjectionRepository` and `JdbcProjectionRepository` both pass it; extend it, implementing
 `repository()`, to prove a repository of your own.
 
+`ProjectionRepositoryBulkContract` is the suite of `findAllById`, `saveAll` and `deleteAllById`: the
+order of the result, missing and repeated ids, empty input, refused arguments, a call of thousands
+of rows, and the rows, contents and versions the single-row calls would leave. Implement
+`repository()`; the other hooks are optional. `supportsBatches()` with `inBatch(name, work)` adds
+the commit and the rollback of a batch, and `runsInBatch()` runs every case on the batch's
+repository. `runsEachCallInOneTransaction()` (`false` by default) holds a repository to the promise
+that a failed `saveAll` leaves none of its rows, which the interface does not make.
+`supportsStorageOutage()` works as in [Proving a storage backend](#proving-a-storage-backend).
+`InMemoryProjectionRepository` passes it, and so does a decorator that inherits the three methods.
+
 ---
 
 ## Testing a listener that dispatches commands
@@ -1142,7 +1152,7 @@ A store whose storage the suite can fail overrides `supportsStorageOutage()` (`f
 and `storeWithFailingStorage(kind)` in `EventStoreContract`, `CommandInboxContract`,
 `OffsetStoreContract`, `OutboxStoreContract`, `SagaStoreContract`, `SagaDeadLetterStoreContract`,
 `DeadLetterQueueContract`, `ProjectionDeadLetterStoreContract`, `ProjectionRepositoryQueryContract`,
-`AuditStoreContract` and `EventAuditStoreContract`. The hook returns a store of its own, never one
+`ProjectionRepositoryBulkContract`, `AuditStoreContract` and `EventAuditStoreContract`. The hook returns a store of its own, never one
 that shares a data source, pool or handle with the store under test, whose every request for a
 connection fails as the `StorageFailure` names: `CHECKED` with an `SQLException`, `UNCHECKED` with
 an unchecked exception, as a closed pool or an application's routing data source throws. The cases
@@ -1198,6 +1208,7 @@ Every public type of `streamrune-test` (package `org.streamrune.test`):
 | `EventPayloadAssertions` | `assertRoundTrips(event)` and `assertUpcastBinds(...)`: an event that writes what it cannot read, or an upcaster that writes a misspelled key, fails the test instead of a read in production. |
 | `AtomicBatchProcessorContract` | The contract suite of a transactional, fencing `AtomicBatchProcessor` (`transactional()`, `fencesCheckpoint()`); extend it to prove a custom processor. |
 | `ProjectionRepositoryQueryContract` | The contract suite of a `ProjectionRepository`'s paged reads and index declaration: filter, numbers, code-point order with the id tiebreak, paging, totals, the field rule, `@Encrypted` components. |
+| `ProjectionRepositoryBulkContract` | The contract suite of a `ProjectionRepository`'s bulk methods `findAllById`, `saveAll` and `deleteAllById`: result order, versions, refused arguments, and the commit and rollback of a batch. |
 | `CommandBusProvenanceContract` | The contract suite of where a `CommandBus` takes an event's saga origin and causation id from; extend it for a custom bus. |
 | `OutboxStoreContract` | The contract suite of every `OutboxStore`: status transitions, both ordering modes, retention and replay. |
 | `SagaStoreContract` | The contract suite of every `SagaStore`: the recovery state a saga runner, step executor and replayer depend on. |

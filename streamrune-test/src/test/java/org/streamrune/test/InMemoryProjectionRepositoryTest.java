@@ -9,14 +9,18 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.streamrune.core.EventStoreException;
 import org.streamrune.core.LockMode;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.PageRequest;
@@ -77,6 +81,67 @@ class InMemoryProjectionRepositoryTest {
         repo);
     assertTrue(repo.findById(orders, "a", View.class).isEmpty(), "the delete committed");
     assertTrue(repo.findById(orders, "b", View.class).isEmpty(), "nothing was inserted");
+  }
+
+  @Test
+  void anEmptyBulkCallCreatesNoTable() {
+    repo.saveAll(orders, Map.of());
+    repo.deleteAllById(orders, List.of());
+    repo.executeReplay(orders, List.of(), tx -> tx.saveAll(orders, Map.of()));
+    assertFalse(repo.hasReadModels(orders));
+  }
+
+  @Test
+  void aBulkSaveThatFailsInsideABatchStagesNothing_soTheUpdaterMayGoOn() {
+    repo.executeReplay(
+        orders,
+        List.of(),
+        tx -> {
+          var rows = Map.of("a", new View("a", 1), "b", new View("\u0000", 1));
+          assertThrows(EventStoreException.class, () -> tx.saveAll(orders, rows));
+          assertEquals(Map.of(), tx.findAllById(orders, List.of("a", "b"), View.class));
+          tx.save(orders, "c", new View("c", 1));
+        });
+    assertEquals(List.of(new View("c", 1)), repo.findAll(orders, View.class));
+  }
+
+  @Test
+  void theViewOfAFinishedBatchRefusesTheBulkCalls_emptyOnesIncluded() {
+    var kept = new AtomicReference<ProjectionRepository>();
+    repo.executeReplay(orders, List.of(), kept::set);
+    var over = kept.get();
+    assertThrows(
+        IllegalStateException.class, () -> over.findAllById(orders, List.of(), View.class));
+    assertThrows(IllegalStateException.class, () -> over.saveAll(orders, Map.of()));
+    assertThrows(IllegalStateException.class, () -> over.deleteAllById(orders, List.of()));
+  }
+
+  /**
+   * One {@code saveAll} becomes visible as a whole, and one {@code findAllById} is one snapshot.
+   */
+  @Test
+  void aConcurrentReaderNeverSeesHalfABulkCall() throws Exception {
+    var ids = IntStream.range(0, 50).mapToObj(i -> "row-" + i).toList();
+    var done = new AtomicBoolean();
+    var writer =
+        Thread.ofPlatform()
+            .start(
+                () -> {
+                  for (int round = 0; round < 500; round++) {
+                    int n = round;
+                    repo.saveAll(
+                        orders,
+                        ids.stream().collect(Collectors.toMap(id -> id, id -> new View("", n))));
+                  }
+                  done.set(true);
+                });
+    while (!done.get() && writer.isAlive()) {
+      var seen = repo.findAllById(orders, ids, View.class);
+      assertTrue(seen.isEmpty() || seen.size() == ids.size(), "rows seen: " + seen.size());
+      assertTrue(Set.copyOf(seen.values()).size() <= 1, "rows of two calls: " + seen);
+    }
+    writer.join(TimeUnit.SECONDS.toMillis(10));
+    assertTrue(done.get(), "the writer finished");
   }
 
   @Test

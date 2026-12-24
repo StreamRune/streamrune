@@ -1,6 +1,8 @@
 package org.streamrune.core.projection;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.types.ProjectionName;
@@ -22,24 +24,24 @@ import org.streamrune.core.types.ProjectionName;
  * <p><b>Atomic offset checkpointing.</b> When a runner drives this projection through an {@link
  * AtomicBatchProcessor} it invokes {@link #process(List, ProjectionRepository)} with a
  * transaction-scoped repository. {@code BaseProjection} routes every inherited {@code
- * save()/findById()/delete()} call through that repository for the duration of the batch, so the
- * read-model write and the offset checkpoint commit — or roll back — together under the monotonic
- * guard. A re-delivered/already-applied batch (or a superseded split-brain leader) therefore rolls
- * the read-model write back instead of committing it a second time. Subclasses only implement
- * {@link #process(List)} and use the {@code save()/findById()/delete()} helpers; the routing is
- * transparent. When no transaction-scoped repository is supplied — an {@link
- * ProjectionDeliveryMode#AT_LEAST_ONCE_IDEMPOTENT} registration, the nonatomic processor, or a
- * direct call to {@code process(batch)} — the helpers write through the captured {@link
- * #repository}, autocommit, outside any checkpoint transaction.
+ * save()/findById()/delete()} call, and every {@code saveAll()/findAllById()/deleteAllById()} call,
+ * through that repository for the duration of the batch, so the read-model write and the offset
+ * checkpoint commit — or roll back — together under the monotonic guard. A
+ * re-delivered/already-applied batch (or a superseded split-brain leader) therefore rolls the
+ * read-model write back instead of committing it a second time. Subclasses only implement {@link
+ * #process(List)} and use these helpers; the routing is transparent. When no transaction-scoped
+ * repository is supplied — an {@link ProjectionDeliveryMode#AT_LEAST_ONCE_IDEMPOTENT} registration,
+ * the nonatomic processor, or a direct call to {@code process(batch)} — the helpers write through
+ * the captured {@link #repository}, autocommit, outside any checkpoint transaction.
  *
  * <p><b>Inside {@code process}, write only through the helpers.</b> The {@link #repository} field
- * is the captured repository, never the batch's transaction: a {@code repository.save(...)} or
- * {@code repository.delete(...)} call from {@code process} under a {@link
- * ProjectionDeliveryMode#TRANSACTIONAL_LOCAL} registration runs outside the transaction. It cannot
- * see the rows the batch has written but not yet committed, so a delete misses a row the same batch
- * inserted, and on JDBC it opens a second connection that can wait forever on a row lock the
- * batch's own transaction holds. Use the field outside a batch, for example for the query methods a
- * projection offers its read side.
+ * is the captured repository, never the batch's transaction: a {@code repository.save(...)}, {@code
+ * repository.saveAll(...)} or {@code repository.delete(...)} call from {@code process} under a
+ * {@link ProjectionDeliveryMode#TRANSACTIONAL_LOCAL} registration runs outside the transaction. It
+ * cannot see the rows the batch has written but not yet committed, so a delete misses a row the
+ * same batch inserted, and on JDBC it opens a second connection that can wait forever on a row lock
+ * the batch's own transaction holds. Use the field outside a batch, for example for the query
+ * methods a projection offers its read side.
  */
 public abstract class BaseProjection implements Projection {
 
@@ -105,9 +107,8 @@ public abstract class BaseProjection implements Projection {
   }
 
   /**
-   * The repository the {@code save()/findById()/delete()} helpers use: the transaction-scoped one
-   * bound by {@link #process(List, ProjectionRepository)} when present, else the captured {@link
-   * #repository}.
+   * The repository the read and write helpers use: the transaction-scoped one bound by {@link
+   * #process(List, ProjectionRepository)} when present, else the captured {@link #repository}.
    */
   private ProjectionRepository activeRepository() {
     ProjectionRepository bound = transactionalRepository.get();
@@ -116,17 +117,14 @@ public abstract class BaseProjection implements Projection {
 
   /**
    * Always {@code true}: the final {@link #process(List, ProjectionRepository)} above routes every
-   * {@code save()/findById()/delete()} call through the repository it is handed.
+   * helper call, single-row or bulk, through the repository it is handed.
    */
   @Override
   public boolean writesThroughRepository() {
     return true;
   }
 
-  /**
-   * The captured repository: what the {@code save()/findById()/delete()} helpers use outside a
-   * batch.
-   */
+  /** The captured repository: what the read and write helpers use outside a batch. */
   @Override
   public Optional<ProjectionRepository> writeTarget() {
     return Optional.ofNullable(repository);
@@ -148,6 +146,45 @@ public abstract class BaseProjection implements Projection {
    */
   protected void delete(String id) {
     activeRepository().delete(projectionName(), id);
+  }
+
+  /**
+   * Finds the read models of {@code ids} in one call, through the batch's transaction-scoped
+   * repository when one is bound (like {@link #findById(String, Class)}). A missing row is absent
+   * from the map, which iterates in the order of the ids; see {@link
+   * ProjectionRepository#findAllById}.
+   *
+   * @param ids the ids to find
+   * @param type the class type of the read model
+   * @param <T> the read-model type
+   * @return the read models found, by id
+   */
+  protected <T> Map<String, T> findAllById(Collection<String> ids, Class<T> type) {
+    return activeRepository().findAllById(projectionName(), ids, type);
+  }
+
+  /**
+   * Saves every read model under its id in one call, with upsert semantics, through the batch's
+   * transaction-scoped repository when one is bound (like {@link #save(String, Object)}). The call
+   * adds one to a row's {@code version}, however many events the read model takes in; see {@link
+   * ProjectionRepository#saveAll}.
+   *
+   * @param readModels the read models to save, by id
+   * @param <T> the read-model type
+   */
+  protected <T> void saveAll(Map<String, T> readModels) {
+    activeRepository().saveAll(projectionName(), readModels);
+  }
+
+  /**
+   * Deletes the read models of {@code ids} in one call, through the batch's transaction-scoped
+   * repository when one is bound (like {@link #delete(String)}). A missing id is skipped; see
+   * {@link ProjectionRepository#deleteAllById}.
+   *
+   * @param ids the ids to delete
+   */
+  protected void deleteAllById(Collection<String> ids) {
+    activeRepository().deleteAllById(projectionName(), ids);
   }
 
   /** Returns the projection name, the namespace of its read models in the repository. */
