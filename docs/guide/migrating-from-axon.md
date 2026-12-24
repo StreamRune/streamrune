@@ -867,6 +867,11 @@ Rules for running it:
   Read your own events there early. With XStream, start the importer with the `--add-opens` options
   your Axon application runs with: without `--add-opens=java.base/java.util=ALL-UNNAMED`, for example,
   XStream cannot read an event that holds a `List.of(...)`.
+- **Events that are Java records.** XStream 1.4.21, which Axon 4.13.2 uses by default, writes a record
+  without an error and cannot read it back. On Java 25 the read ends with "can't get field offset on
+  a record class", and `--add-opens` does not change that. If your store holds such events, register
+  an XStream `Converter` for records in the serializer of the importer. The stored XML has one element
+  per record component. Axon's `JacksonSerializer` reads the records it has written.
 
 If you do not need the history, append one opening event per aggregate instead, for example a card
 issued with its current balance. The old events then stay in the Axon store, and questions about the
