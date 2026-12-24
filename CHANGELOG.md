@@ -156,7 +156,9 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   **Who cannot be hit:** an application that has not run `ProjectionDeadLetterReplayer`, whose
   projections do not use the `DLQ` error strategy, whose read models are in SQLite, whose replayed
   projections are all `AT_LEAST_ONCE_IDEMPOTENT`, or whose `process` methods catch no exception of
-  the repository.
+  the repository. An `AT_LEAST_ONCE_IDEMPOTENT` projection is outside this defect, not safe to catch
+  in: it writes outside the replay's transaction, so when it catches the exception of a failed
+  write, that row is left out and the entry is discarded, by design and in this version too.
 
   **How to find out:** look in the PostgreSQL server log at the time of each replay for an `ERROR`
   of a statement on the projection's `<name>_view` table, and for `current transaction is aborted,
