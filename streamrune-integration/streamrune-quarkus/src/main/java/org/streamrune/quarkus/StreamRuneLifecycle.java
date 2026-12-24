@@ -189,79 +189,76 @@ public class StreamRuneLifecycle {
   // the constructor above.
   public void onStart(
       @Observes @Priority(Interceptor.Priority.LIBRARY_BEFORE + 100) StartupEvent event) {
+    // All of them first, so that stop() finds each one when this start is refused below, also a
+    // runner the application started itself and this method has not come to yet. A runner that
+    // cannot be built refuses the start before any runner has started.
     multiProjectionRunner =
         frameworkRunnerOrNull(
             multiProjectionRunnerInstance,
             MultiProjectionRunner.class,
             ProjectionProducer.FRAMEWORK_MULTI_RUNNER);
-    if (multiProjectionRunner != null) {
-      startRunner(multiProjectionRunner::start, MultiProjectionRunner.class);
-      logger.info("StreamRune: started MultiProjectionRunner");
-    }
-
     scheduledProjectionRunner =
         frameworkRunnerOrNull(
             scheduledProjectionRunnerInstance,
             ScheduledProjectionRunner.class,
             ProjectionProducer.FRAMEWORK_SCHEDULED_RUNNER);
-    if (scheduledProjectionRunner != null) {
-      startRunner(scheduledProjectionRunner::start, ScheduledProjectionRunner.class);
-      logger.info("StreamRune: started ScheduledProjectionRunner");
-    }
-
     outboxPoller =
         frameworkRunnerOrNull(
             outboxPollerInstance, OutboxPoller.class, StreamRuneProducers.FRAMEWORK_OUTBOX_POLLER);
-    if (outboxPoller != null) {
-      startRunner(outboxPoller::start, OutboxPoller.class);
-      logger.info("StreamRune: started OutboxPoller");
-    }
-
     outboxRetentionSweeper =
         frameworkRunnerOrNull(
             outboxRetentionSweeperInstance,
             OutboxRetentionSweeper.class,
             StreamRuneProducers.FRAMEWORK_OUTBOX_RETENTION_SWEEPER);
-    if (outboxRetentionSweeper != null) {
-      startRunner(outboxRetentionSweeper::start, OutboxRetentionSweeper.class);
-      logger.info("StreamRune: started OutboxRetentionSweeper");
-    }
-
     inboxRetentionSweeper =
         frameworkRunnerOrNull(
             inboxRetentionSweeperInstance,
             InboxRetentionSweeper.class,
             StreamRuneProducers.FRAMEWORK_INBOX_RETENTION_SWEEPER);
-    if (inboxRetentionSweeper != null) {
-      startRunner(inboxRetentionSweeper::start, InboxRetentionSweeper.class);
-      logger.info("StreamRune: started InboxRetentionSweeper");
-    }
-
     sagaDeadLetterRetentionSweeper =
         frameworkRunnerOrNull(
             sagaDeadLetterRetentionSweeperInstance,
             SagaDeadLetterRetentionSweeper.class,
             StreamRuneProducers.FRAMEWORK_SAGA_DEAD_LETTER_RETENTION_SWEEPER);
-    if (sagaDeadLetterRetentionSweeper != null) {
-      startRunner(sagaDeadLetterRetentionSweeper::start, SagaDeadLetterRetentionSweeper.class);
-      logger.info("StreamRune: started SagaDeadLetterRetentionSweeper");
-    }
-
     deadLetterRetentionSweeper =
         frameworkRunnerOrNull(
             deadLetterRetentionSweeperInstance,
             DeadLetterRetentionSweeper.class,
             StreamRuneProducers.FRAMEWORK_DEAD_LETTER_RETENTION_SWEEPER);
-    if (deadLetterRetentionSweeper != null) {
-      startRunner(deadLetterRetentionSweeper::start, DeadLetterRetentionSweeper.class);
-      logger.info("StreamRune: started DeadLetterRetentionSweeper");
-    }
-
     deadLetterRetryRunner =
         frameworkRunnerOrNull(
             deadLetterRetryRunnerInstance,
             DeadLetterRetryRunner.class,
             StreamRuneProducers.FRAMEWORK_DEAD_LETTER_RETRY_RUNNER);
+
+    if (multiProjectionRunner != null) {
+      startRunner(multiProjectionRunner::start, MultiProjectionRunner.class);
+      logger.info("StreamRune: started MultiProjectionRunner");
+    }
+    if (scheduledProjectionRunner != null) {
+      startRunner(scheduledProjectionRunner::start, ScheduledProjectionRunner.class);
+      logger.info("StreamRune: started ScheduledProjectionRunner");
+    }
+    if (outboxPoller != null) {
+      startRunner(outboxPoller::start, OutboxPoller.class);
+      logger.info("StreamRune: started OutboxPoller");
+    }
+    if (outboxRetentionSweeper != null) {
+      startRunner(outboxRetentionSweeper::start, OutboxRetentionSweeper.class);
+      logger.info("StreamRune: started OutboxRetentionSweeper");
+    }
+    if (inboxRetentionSweeper != null) {
+      startRunner(inboxRetentionSweeper::start, InboxRetentionSweeper.class);
+      logger.info("StreamRune: started InboxRetentionSweeper");
+    }
+    if (sagaDeadLetterRetentionSweeper != null) {
+      startRunner(sagaDeadLetterRetentionSweeper::start, SagaDeadLetterRetentionSweeper.class);
+      logger.info("StreamRune: started SagaDeadLetterRetentionSweeper");
+    }
+    if (deadLetterRetentionSweeper != null) {
+      startRunner(deadLetterRetentionSweeper::start, DeadLetterRetentionSweeper.class);
+      logger.info("StreamRune: started DeadLetterRetentionSweeper");
+    }
     if (deadLetterRetryRunner != null) {
       startRunner(deadLetterRetryRunner::start, DeadLetterRetryRunner.class);
       logger.info("StreamRune: started DeadLetterRetryRunner");

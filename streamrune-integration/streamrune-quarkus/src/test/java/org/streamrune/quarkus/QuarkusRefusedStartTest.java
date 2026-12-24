@@ -2,6 +2,8 @@ package org.streamrune.quarkus;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -247,13 +249,17 @@ class QuarkusRefusedStartTest {
     }
   }
 
-  /** A framework runner whose producer fails, after the lifecycle started the runners before it. */
+  /** A framework runner that fails to start, after the lifecycle started the runners before it. */
   public static class FailingDeadLetterRetryRunner {
     @Produces
     @Singleton
     @Named(StreamRuneProducers.FRAMEWORK_DEAD_LETTER_RETRY_RUNNER)
     public DeadLetterRetryRunner deadLetterRetryRunner() {
-      throw new IllegalStateException("the dead-letter retry runner cannot be built");
+      DeadLetterRetryRunner runner = mock(DeadLetterRetryRunner.class);
+      doThrow(new IllegalStateException("the dead-letter retry runner cannot start"))
+          .when(runner)
+          .start();
+      return runner;
     }
   }
 
@@ -325,12 +331,12 @@ class QuarkusRefusedStartTest {
   void aRunnerThatFailsMidStartLeavesNoneOfTheRunnersStartedBeforeIt() throws Exception {
     applicationConfig = config(Map.of());
 
-    // The lifecycle starts the retention sweepers before the dead-letter retry runner, whose
-    // producer fails. Whether the compensation-retry sweepers and the SSE feed started depends on
+    // The lifecycle starts the retention sweepers before the dead-letter retry runner, whose start
+    // fails. Whether the compensation-retry sweepers and the SSE feed started depends on
     // the order CDI notifies observers of one priority in, so only the sweepers are required.
     assertTheRefusedStartLeavesNoThread(
         beans(FailingDeadLetterRetryRunner.class),
-        "the dead-letter retry runner cannot be built",
+        "the dead-letter retry runner cannot start",
         List.of(
             RelayComponentNames.INBOX_RETENTION_SWEEPER,
             RelayComponentNames.SAGA_DEAD_LETTER_RETENTION_SWEEPER));

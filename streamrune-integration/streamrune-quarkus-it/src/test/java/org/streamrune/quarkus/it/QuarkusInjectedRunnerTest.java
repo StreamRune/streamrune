@@ -11,7 +11,6 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import java.io.IOException;
 import java.time.Duration;
-import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
 import org.assertj.core.api.SoftAssertions;
@@ -138,22 +137,25 @@ class QuarkusInjectedRunnerTest {
 
   @Test
   void aSecondStartIsRefused() throws Exception {
-    for (Runnable start :
-        List.<Runnable>of(
-            projectionRunner::start,
-            scheduledRunner::start,
-            outboxPoller::start,
-            outboxSweeper::start,
-            inboxSweeper::start,
-            sagaDeadLetterSweeper::start,
-            deadLetterSweeper::start,
-            retryRunner::start)) {
-      softly
-          .assertThat(catchThrowable(start::run))
-          .isInstanceOf(IllegalStateException.class)
-          // What StreamRuneLifecycle tells a runner the application started by.
-          .hasMessageContaining("already started");
-    }
+    // StreamRuneLifecycle recognises a runner the application started before it by "already
+    // started", so each of the eight has to say it.
+    Map<String, Runnable> starts =
+        Map.of(
+            "MultiProjectionRunner", projectionRunner::start,
+            "ScheduledProjectionRunner", scheduledRunner::start,
+            "OutboxPoller", outboxPoller::start,
+            "OutboxRetentionSweeper", outboxSweeper::start,
+            "InboxRetentionSweeper", inboxSweeper::start,
+            "SagaDeadLetterRetentionSweeper", sagaDeadLetterSweeper::start,
+            "DeadLetterRetentionSweeper", deadLetterSweeper::start,
+            "DeadLetterRetryRunner", retryRunner::start);
+    starts.forEach(
+        (runner, start) ->
+            softly
+                .assertThat(catchThrowable(start::run))
+                .as("second start of the %s", runner)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining(runner + " already started"));
     softly.assertThat(threads("projection-" + CONTINUOUS.value())).isEqualTo(1);
     softly.assertThat(threads("scheduled-projection-" + SCHEDULED.value())).isEqualTo(1);
     softly.assertThat(threads("outbox-poller")).isEqualTo(1);

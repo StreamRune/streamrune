@@ -404,7 +404,9 @@ public class FrameworkRunners {
                 + " cannot be looked up: another thread has been building a background runner of"
                 + " the framework for "
                 + wait
-                + ". It may be waiting for the bean this thread is creating. "
+                + ". Either that build is slow, on a database that does not answer for example, and the"
+                + " lookup succeeds once it has finished; or it waits for the bean this thread is"
+                + " creating. In the second case: "
                 + wayOut(name));
       }
     }

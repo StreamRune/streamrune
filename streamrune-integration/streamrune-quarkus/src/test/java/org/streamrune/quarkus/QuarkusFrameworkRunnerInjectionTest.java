@@ -31,6 +31,7 @@ import javax.sql.DataSource;
 import org.eclipse.microprofile.config.Config;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.ProjectionConfig;
@@ -58,12 +59,14 @@ class QuarkusFrameworkRunnerInjectionTest {
   private static final ProjectionName ORDERS = ProjectionName.of("injected_orders");
 
   static volatile MultiProjectionRunner injectedEarly;
+  static volatile ScheduledProjectionRunner scheduledEarly;
   static final AtomicInteger projectionsDestroyed = new AtomicInteger();
   static final AtomicInteger buildsToFail = new AtomicInteger();
 
   @BeforeEach
   void reset() {
     injectedEarly = null;
+    scheduledEarly = null;
     projectionsDestroyed.set(0);
     buildsToFail.set(0);
   }
@@ -304,28 +307,66 @@ class QuarkusFrameworkRunnerInjectionTest {
     }
   }
 
-  /** Starts the injected runner itself, before the framework's observer. */
+  @Dependent
+  @ProjectionConfig(
+      name = "injected_report",
+      mode = ProjectionConfig.Mode.SCHEDULED,
+      cron = "0 0 0 1 1 *",
+      deliveryMode = ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT)
+  public static class ReportProjection implements Projection {
+    @Override
+    public void process(List<EventEnvelope> batch) {}
+  }
+
+  /** Starts two injected runners itself, before the framework's observer. */
   @ApplicationScoped
   public static class EarlyStarter {
     public void onStart(
         @Observes @Priority(Interceptor.Priority.LIBRARY_BEFORE) StartupEvent event,
-        MultiProjectionRunner runner) {
+        MultiProjectionRunner runner,
+        ScheduledProjectionRunner scheduledRunner) {
       injectedEarly = runner;
+      scheduledEarly = scheduledRunner;
       runner.start();
+      scheduledRunner.start();
     }
   }
 
   @Test
   void aRunnerTheApplicationStartedFirstRefusesTheStartAndSaysWhoseCallToRemove() throws Exception {
-    try (var arc = boot(OrdersProjection.class, EarlyStarter.class)) {
+    try (var arc = boot(OrdersProjection.class, ReportProjection.class, EarlyStarter.class)) {
       assertThatThrownBy(() -> fire(arc, new StartupEvent()))
           .isInstanceOf(IllegalStateException.class)
           .hasMessageContaining("The application started the framework's MultiProjectionRunner")
           .hasMessageContaining("Remove the application's call to start()")
           .hasRootCauseMessage("MultiProjectionRunner already started");
     }
-    // The refused start's container stopped the runner the application had started.
+    // The refused start's container stopped both runners the application had started, the one that
+    // refused the start and the one the framework had yet to start: a reset is accepted.
     injectedEarly.reset(ORDERS);
+    scheduledEarly.reset(ProjectionName.of("injected_report"));
+  }
+
+  /** Its queue is needed by the last runners the framework builds, and cannot be created. */
+  @ApplicationScoped
+  public static class FailingDeadLetterQueue {
+    @Produces
+    @Singleton
+    public DeadLetterQueue queue() {
+      throw new IllegalStateException("the queue is not there");
+    }
+  }
+
+  @Test
+  void aRunnerThatCannotBeBuiltRefusesTheStartBeforeAnyRunnerHasStarted() throws Exception {
+    try (var arc =
+        boot(OrdersProjection.class, EarlyObserver.class, FailingDeadLetterQueue.class)) {
+      assertThatThrownBy(() -> fire(arc, new StartupEvent()))
+          .hasStackTraceContaining("the queue is not there");
+
+      // Not started: a reset, which a started runner refuses, is accepted.
+      injectedEarly.reset(ORDERS);
+    }
   }
 
   static volatile CountDownLatch beanBeingCreated;
@@ -390,6 +431,7 @@ class QuarkusFrameworkRunnerInjectionTest {
 
       assertThatThrownBy(() -> bean.get(30, TimeUnit.SECONDS))
           .hasStackTraceContaining("another thread has been building a background runner")
+          .hasStackTraceContaining("the lookup succeeds once it has finished")
           .hasStackTraceContaining("Instance<ScheduledProjectionRunner>");
       // Released, the build creates the bean on its own thread, where the runner is at hand.
       assertThat(build.get(30, TimeUnit.SECONDS)).isNotNull();
