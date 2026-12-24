@@ -6,6 +6,7 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.Produces;
 import jakarta.enterprise.inject.spi.Bean;
 import jakarta.enterprise.inject.spi.BeanManager;
+import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 import java.util.ArrayList;
@@ -37,6 +38,8 @@ import org.streamrune.integration.ProjectionDiscoveryMessages;
 import org.streamrune.integration.ProjectionRoutes;
 import org.streamrune.integration.ProjectionStoreRouting;
 import org.streamrune.integration.ReadModelStores;
+import org.streamrune.runtime.CacheAwareProjection;
+import org.streamrune.runtime.CacheInvalidator;
 import org.streamrune.runtime.InlineProjectionInterceptor;
 import org.streamrune.runtime.MultiProjectionRunner;
 import org.streamrune.runtime.ScheduledProjectionRunner;
@@ -68,6 +71,10 @@ import org.streamrune.runtime.TracingProjectionDecorator;
  * processor: every registration reads and commits through the pair it was routed to. An INLINE
  * registration must declare {@code AT_LEAST_ONCE_IDEMPOTENT}.
  *
+ * <p>A projection whose {@code ProjectionConfig.invalidatesQueryCache()} is {@code true} is
+ * registered, in every mode, inside a {@link CacheAwareProjection} over the application's {@link
+ * CacheInvalidator} bean; without such a bean it is registered as it is, and an INFO line says so.
+ *
  * <p>All three producers are dependent-scoped optional beans: they return {@code null} when no
  * projection of the relevant mode is registered (CDI permits a null product only for
  * {@code @Dependent} beans). The runners are materialized once, started, and stopped by {@link
@@ -90,6 +97,25 @@ public class ProjectionProducer {
    * Bean name of the framework-assembled scheduled runner (see {@link #FRAMEWORK_MULTI_RUNNER}).
    */
   static final String FRAMEWORK_SCHEDULED_RUNNER = "streamRuneScheduledProjectionRunner";
+
+  private final Instance<CacheInvalidator> cacheInvalidators;
+
+  /** A producer of an application without a {@link CacheInvalidator}. */
+  public ProjectionProducer() {
+    this(null);
+  }
+
+  /**
+   * The producer of a Quarkus application.
+   *
+   * @param cacheInvalidators the application's {@link CacheInvalidator}, resolved when a projection
+   *     that declares {@code invalidatesQueryCache} is registered and not before; {@code null} for
+   *     none
+   */
+  @Inject
+  public ProjectionProducer(Instance<CacheInvalidator> cacheInvalidators) {
+    this.cacheInvalidators = cacheInvalidators;
+  }
 
   static boolean autoDiscoveryEnabled(Config config) {
     return org.streamrune.integration.RelaxedBoolean.parse(
@@ -197,7 +223,7 @@ public class ProjectionProducer {
     for (var e : entries) {
       builder.register(
           ProjectionName.of(e.name()),
-          e.projection(),
+          registered(e),
           e.errorStrategy(),
           e.deliveryMode(),
           routes.target(e.name()));
@@ -288,7 +314,7 @@ public class ProjectionProducer {
     for (var e : entries) {
       builder.register(
           ProjectionName.of(e.name()),
-          e.projection(),
+          registered(e),
           e.cron(),
           e.errorStrategy(),
           e.deliveryMode(),
@@ -314,7 +340,8 @@ public class ProjectionProducer {
       Instance<StreamRuneMetrics> metricsInstance,
       StreamRuneTracing tracing) {
 
-    // Entered again while its discovery creates a projection: that one needs the bus.
+    // Entered again while its discovery creates a projection, or while the CacheInvalidator of one
+    // is resolved: that bean needs the bus.
     requireNoInlineCycle();
     // Honor the auto-discovery kill switch for INLINE too. Without this,
     // INLINE @ProjectionConfig projections keep running (the interceptor is picked up by the
@@ -346,10 +373,55 @@ public class ProjectionProducer {
       }
       ProjectionName name = ProjectionName.of(e.name());
       builder.register(
-          name, TracingProjectionDecorator.traced(name, e.projection(), inlineTracing));
+          name, TracingProjectionDecorator.traced(name, registeredInline(e), inlineTracing));
     }
 
     return builder.build();
+  }
+
+  /**
+   * The projection a registration runs: the discovered bean, inside a {@link CacheAwareProjection}
+   * when it declares {@code invalidatesQueryCache} and the application has a {@link
+   * CacheInvalidator}. The invalidator is resolved for such a projection only: it needs the caching
+   * query bus and, through it, the application's {@code QueryAuthorizer}.
+   *
+   * @throws IllegalStateException if several {@link CacheInvalidator} beans exist and none is
+   *     resolvable as the default
+   */
+  private Projection registered(DiscoveredEntry e) {
+    if (!e.invalidatesQueryCache()) {
+      return e.projection();
+    }
+    if (cacheInvalidators != null && cacheInvalidators.isAmbiguous()) {
+      throw new IllegalStateException(
+          "Multiple CacheInvalidator beans exist but none is resolvable as default — StreamRune"
+              + " cannot decide which one a projection that declares invalidatesQueryCache = true"
+              + " notifies; mark one @Default/@Priority or remove the extra bean");
+    }
+    CacheInvalidator invalidator =
+        cacheInvalidators == null ? null : resolveOrNull(cacheInvalidators);
+    if (invalidator == null) {
+      log.info(
+          ProjectionDiscoveryMessages.NO_CACHE_INVALIDATOR_INFO,
+          LogSanitizer.sanitizeForLog(e.name()));
+      return e.projection();
+    }
+    log.info(
+        ProjectionDiscoveryMessages.EVICTS_QUERY_CACHE_INFO, LogSanitizer.sanitizeForLog(e.name()));
+    return new CacheAwareProjection(e.projection(), invalidator);
+  }
+
+  /**
+   * As {@link #registered}, while the command bus is built: it marks the projection whose {@link
+   * CacheInvalidator} it resolves (see {@link #RESOLVING_THE_INVALIDATOR_OF}).
+   */
+  private Projection registeredInline(DiscoveredEntry e) {
+    RESOLVING_THE_INVALIDATOR_OF.set(e.name());
+    try {
+      return registered(e);
+    } finally {
+      RESOLVING_THE_INVALIDATOR_OF.remove();
+    }
   }
 
   /**
@@ -497,6 +569,14 @@ public class ProjectionProducer {
   private static final ThreadLocal<Bean<?>> CREATING_FOR_THE_BUS = new ThreadLocal<>();
 
   /**
+   * The name of the inline projection whose {@link CacheInvalidator} this thread is resolving, or
+   * {@code null}. Creating the invalidator can need the command bus, through the query cache's
+   * authorizer for example: the inline interceptor's producer is then entered again on the same
+   * thread, and refuses the start as for {@link #CREATING_FOR_THE_BUS}.
+   */
+  private static final ThreadLocal<String> RESOLVING_THE_INVALIDATOR_OF = new ThreadLocal<>();
+
+  /**
    * The registrations of {@code modes}. A bean whose class shows its {@code @ProjectionConfig} is
    * read from its class, and created only when that configuration is an enabled one of {@code
    * modes}; a bean whose class does not show one is created to read it from the instance.
@@ -556,7 +636,13 @@ public class ProjectionProducer {
 
       entries.add(
           new DiscoveredEntry(
-              name, bean, pc.cron(), strategy, pc.deliveryMode(), pc.readModelStore()));
+              name,
+              bean,
+              pc.cron(),
+              strategy,
+              pc.deliveryMode(),
+              pc.readModelStore(),
+              pc.invalidatesQueryCache()));
     }
 
     return entries;
@@ -595,9 +681,16 @@ public class ProjectionProducer {
 
   /**
    * Refuses the start when the inline interceptor is produced again while its discovery on this
-   * thread creates a projection bean: that bean needs the command bus.
+   * thread creates a projection bean, or while this thread resolves the {@link CacheInvalidator} of
+   * an inline projection: that bean needs the command bus.
    */
   private static void requireNoInlineCycle() {
+    String resolving = RESOLVING_THE_INVALIDATOR_OF.get();
+    if (resolving != null) {
+      throw new IllegalStateException(
+          ProjectionDiscoveryMessages.cacheInvalidatorNeedsTheCommandBus(
+              resolving, "inject Instance<CommandBus>"));
+    }
     Bean<?> creating = CREATING_FOR_THE_BUS.get();
     if (creating == null) {
       return;
@@ -659,5 +752,6 @@ public class ProjectionProducer {
       String cron,
       ProjectionErrorStrategy errorStrategy,
       ProjectionDeliveryMode deliveryMode,
-      String readModelStore) {}
+      String readModelStore,
+      boolean invalidatesQueryCache) {}
 }

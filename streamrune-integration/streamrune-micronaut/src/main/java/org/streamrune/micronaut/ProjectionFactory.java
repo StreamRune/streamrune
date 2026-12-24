@@ -48,6 +48,8 @@ import org.streamrune.integration.ProjectionDiscoveryMessages;
 import org.streamrune.integration.ProjectionRoutes;
 import org.streamrune.integration.ProjectionStoreRouting;
 import org.streamrune.integration.ReadModelStores;
+import org.streamrune.runtime.CacheAwareProjection;
+import org.streamrune.runtime.CacheInvalidator;
 import org.streamrune.runtime.InlineProjectionInterceptor;
 import org.streamrune.runtime.MultiProjectionRunner;
 import org.streamrune.runtime.ScheduledProjectionRunner;
@@ -81,6 +83,10 @@ import org.streamrune.runtime.TracingProjectionDecorator;
  * collection pattern, which also sees a store registered as a runtime singleton before the context
  * starts ({@code StreamRuneMicronautModule#readModelStores}). An INLINE registration must declare
  * {@code AT_LEAST_ONCE_IDEMPOTENT}.
+ *
+ * <p>A projection whose {@code ProjectionConfig.invalidatesQueryCache()} is {@code true} is
+ * registered, in every mode, inside a {@link CacheAwareProjection} over the application's {@link
+ * CacheInvalidator} bean; without such a bean it is registered as it is, and an INFO line says so.
  *
  * <p>Disabled when {@code streamrune.projections.auto-discovery.enabled=false} (or any other
  * canonical-false spelling — see {@code AutoDiscoveryEnabled}).
@@ -184,6 +190,8 @@ public class ProjectionFactory {
    * @param properties the StreamRune configuration properties
    * @param env the Micronaut environment for property access
    * @param tracing the tracing it starts its spans through
+   * @param invalidator the application's cache invalidator, resolved only for a projection that
+   *     declares {@code invalidatesQueryCache}
    * @return a new runner
    * @throws io.micronaut.context.exceptions.DisabledBeanException if no enabled CONTINUOUS
    *     projection is found: the bean is then absent
@@ -233,7 +241,8 @@ public class ProjectionFactory {
       StreamRuneMicronautProperties properties,
       Environment env,
       StreamRuneTracing tracing,
-      @Nullable AppendSignal appendSignal) {
+      @Nullable AppendSignal appendSignal,
+      BeanProvider<CacheInvalidator> invalidator) {
 
     var entries = discover(projections, env, ProjectionConfig.Mode.CONTINUOUS);
     if (entries.isEmpty()) {
@@ -298,7 +307,7 @@ public class ProjectionFactory {
     for (var e : entries) {
       builder.register(
           ProjectionName.of(e.name()),
-          e.projection(),
+          registered(e, () -> orNull(invalidator)),
           e.errorStrategy(),
           e.deliveryMode(),
           routed.target(e.name()));
@@ -325,6 +334,8 @@ public class ProjectionFactory {
    * @param healthContributor optional subscription health contributor
    * @param env the Micronaut environment for property access
    * @param tracing the tracing it starts its spans through
+   * @param invalidator the application's cache invalidator, resolved only for a projection that
+   *     declares {@code invalidatesQueryCache}
    * @return a new runner
    * @throws io.micronaut.context.exceptions.DisabledBeanException if no enabled SCHEDULED
    *     projection is found: the bean is then absent
@@ -352,7 +363,8 @@ public class ProjectionFactory {
       @Nullable ProjectionErrorClassifier classifier,
       @Nullable SubscriptionHealthContributor healthContributor,
       Environment env,
-      StreamRuneTracing tracing) {
+      StreamRuneTracing tracing,
+      BeanProvider<CacheInvalidator> invalidator) {
 
     var entries = discover(projections, env, ProjectionConfig.Mode.SCHEDULED);
     if (entries.isEmpty()) {
@@ -406,7 +418,7 @@ public class ProjectionFactory {
     for (var e : entries) {
       builder.register(
           ProjectionName.of(e.name()),
-          e.projection(),
+          registered(e, () -> orNull(invalidator)),
           e.cron(),
           e.errorStrategy(),
           e.deliveryMode(),
@@ -449,29 +461,36 @@ public class ProjectionFactory {
       @Nullable StreamRuneMetrics metrics,
       StreamRuneTracing tracing) {
 
-    // Entered again while its condition or discovery creates a projection: that one needs the bus.
+    // Entered again while its condition or discovery creates a projection, or while the
+    // CacheInvalidator of one is resolved: that bean needs the bus.
     requireNoInlineCycle();
     return buildInlineProjectionInterceptor(
-        candidatesWhileTheBusIsBuilt(context), env, metrics, tracing);
+        candidatesWhileTheBusIsBuilt(context),
+        env,
+        metrics,
+        tracing,
+        () -> context.findBean(CacheInvalidator.class).orElse(null));
   }
 
   /**
    * As {@link #inlineProjectionInterceptor(ApplicationContext, Environment, StreamRuneMetrics,
-   * StreamRuneTracing)}, over projection beans already created.
+   * StreamRuneTracing)}, over projection beans already created, without a {@link CacheInvalidator}.
    */
   InlineProjectionInterceptor inlineProjectionInterceptorOf(
       List<Projection> projections,
       Environment env,
       @Nullable StreamRuneMetrics metrics,
       StreamRuneTracing tracing) {
-    return buildInlineProjectionInterceptor(candidates(projections), env, metrics, tracing);
+    return buildInlineProjectionInterceptor(
+        candidates(projections), env, metrics, tracing, () -> null);
   }
 
   private static InlineProjectionInterceptor buildInlineProjectionInterceptor(
       List<Candidate> candidates,
       Environment env,
       @Nullable StreamRuneMetrics metrics,
-      StreamRuneTracing tracing) {
+      StreamRuneTracing tracing,
+      Supplier<@Nullable CacheInvalidator> invalidator) {
     var entries = discoverCandidates(candidates, env, EnumSet.of(ProjectionConfig.Mode.INLINE));
     if (entries.isEmpty()) {
       // The condition read a bean's declared type, and the container disabled the bean when the
@@ -493,10 +512,55 @@ public class ProjectionFactory {
       }
       ProjectionName name = ProjectionName.of(e.name());
       builder.register(
-          name, TracingProjectionDecorator.traced(name, e.projection(), inlineTracing));
+          name,
+          TracingProjectionDecorator.traced(name, registeredInline(e, invalidator), inlineTracing));
     }
 
     return builder.build();
+  }
+
+  /**
+   * The projection a registration runs: the discovered bean, inside a {@link CacheAwareProjection}
+   * when it declares {@code invalidatesQueryCache} and the application has a {@link
+   * CacheInvalidator}. The invalidator is resolved for such a projection only: it needs the caching
+   * query bus and, through it, the application's {@code QueryAuthorizer}.
+   *
+   * @param invalidator resolves the application's invalidator, {@code null} when there is none
+   */
+  private static Projection registered(
+      DiscoveredEntry e, Supplier<@Nullable CacheInvalidator> invalidator) {
+    if (!e.invalidatesQueryCache()) {
+      return e.projection();
+    }
+    CacheInvalidator resolved = invalidator.get();
+    if (resolved == null) {
+      log.info(
+          ProjectionDiscoveryMessages.NO_CACHE_INVALIDATOR_INFO,
+          LogSanitizer.sanitizeForLog(e.name()));
+      return e.projection();
+    }
+    log.info(
+        ProjectionDiscoveryMessages.EVICTS_QUERY_CACHE_INFO, LogSanitizer.sanitizeForLog(e.name()));
+    return new CacheAwareProjection(e.projection(), resolved);
+  }
+
+  /**
+   * As {@link #registered}, while the command bus is built: it marks the projection whose {@link
+   * CacheInvalidator} it resolves (see {@link #RESOLVING_THE_INVALIDATOR_OF}).
+   */
+  private static Projection registeredInline(
+      DiscoveredEntry e, Supplier<@Nullable CacheInvalidator> invalidator) {
+    RESOLVING_THE_INVALIDATOR_OF.set(e.name());
+    try {
+      return registered(e, invalidator);
+    } finally {
+      RESOLVING_THE_INVALIDATOR_OF.remove();
+    }
+  }
+
+  /** The provider's bean, or {@code null} without one; several beans fail as an injected one. */
+  private static @Nullable CacheInvalidator orNull(BeanProvider<CacheInvalidator> invalidator) {
+    return invalidator.isPresent() ? invalidator.get() : null;
   }
 
   /**
@@ -751,6 +815,14 @@ public class ProjectionFactory {
   private static final ThreadLocal<BeanDefinition<?>> CREATING_FOR_THE_BUS = new ThreadLocal<>();
 
   /**
+   * The name of the inline projection whose {@link CacheInvalidator} this thread is resolving, or
+   * {@code null}. Creating the invalidator can need the command bus, through the query cache's
+   * authorizer for example: the inline interceptor's condition or factory method is then entered
+   * again on the same thread, and refuses the start as for {@link #CREATING_FOR_THE_BUS}.
+   */
+  private static final ThreadLocal<String> RESOLVING_THE_INVALIDATOR_OF = new ThreadLocal<>();
+
+  /**
    * A projection bean discovery may register: the {@code @ProjectionConfig} its declared type
    * shows, if it shows one, and how to get the bean, or the beans of a container bean, each with
    * its order. The inline discovery does not create a bean whose declared type shows a disabled
@@ -848,9 +920,16 @@ public class ProjectionFactory {
 
   /**
    * Refuses the start when the inline interceptor's condition or factory method is entered while
-   * one of them creates a projection bean on this thread: that bean needs the command bus.
+   * one of them creates a projection bean on this thread, or while the factory method resolves the
+   * {@link CacheInvalidator} of an inline projection: that bean needs the command bus.
    */
   private static void requireNoInlineCycle() {
+    String resolving = RESOLVING_THE_INVALIDATOR_OF.get();
+    if (resolving != null) {
+      throw new IllegalStateException(
+          ProjectionDiscoveryMessages.cacheInvalidatorNeedsTheCommandBus(
+              resolving, INLINE_CYCLE_REMEDY));
+    }
     BeanDefinition<?> creating = CREATING_FOR_THE_BUS.get();
     if (creating == null) {
       return;
@@ -908,7 +987,8 @@ public class ProjectionFactory {
                     pc.cron(),
                     strategy,
                     pc.deliveryMode(),
-                    pc.readModelStore())));
+                    pc.readModelStore(),
+                    pc.invalidatesQueryCache())));
       }
     }
 
@@ -1001,5 +1081,6 @@ public class ProjectionFactory {
       String cron,
       ProjectionErrorStrategy errorStrategy,
       ProjectionDeliveryMode deliveryMode,
-      String readModelStore) {}
+      String readModelStore,
+      boolean invalidatesQueryCache) {}
 }

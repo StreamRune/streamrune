@@ -6,8 +6,8 @@ import org.streamrune.core.types.LogSanitizer;
 
 /**
  * The exception messages the three framework integrations raise when projection discovery rejects
- * an application's configuration, in one place so the wording and the sanitizing cannot drift
- * between Spring, Quarkus and Micronaut.
+ * an application's configuration, and the log lines on a projection's query-cache eviction, in one
+ * place so the wording and the sanitizing cannot drift between Spring, Quarkus and Micronaut.
  *
  * <p>Every application-supplied value interpolated here (a projection name from its {@code
  * ProjectionConfig}, an {@code error-strategy} string from the configuration, a bean's class name)
@@ -20,6 +20,24 @@ import org.streamrune.core.types.LogSanitizer;
  */
 @Internal
 public final class ProjectionDiscoveryMessages {
+
+  /**
+   * The INFO line for a projection registered with the query-cache eviction its {@code
+   * ProjectionConfig.invalidatesQueryCache()} declares; its argument is the projection's name.
+   */
+  public static final String EVICTS_QUERY_CACHE_INFO =
+      "Projection '{}' notifies the CacheInvalidator bean after each processed batch"
+          + " (invalidatesQueryCache = true)";
+
+  /**
+   * The INFO line for a projection that declares {@code ProjectionConfig.invalidatesQueryCache()}
+   * in an application without a {@code CacheInvalidator} bean; its argument is the projection's
+   * name.
+   */
+  public static final String NO_CACHE_INVALIDATOR_INFO =
+      "Projection '{}' declares invalidatesQueryCache = true and runs without eviction: there is no"
+          + " CacheInvalidator bean. streamrune.query-cache.enabled=true provides one (on Quarkus"
+          + " when it is set at build time)";
 
   private ProjectionDiscoveryMessages() {}
 
@@ -89,6 +107,29 @@ public final class ProjectionDiscoveryMessages {
         + " projections: neither can be built first, so the projection would never run. Resolve "
         + dependency
         + " when the projection uses it, not when it is built: "
+        + remedy
+        + ".";
+  }
+
+  /**
+   * Message for an {@code INLINE} projection that declares {@code
+   * ProjectionConfig.invalidatesQueryCache()} in an application whose {@code CacheInvalidator} bean
+   * needs, directly or through the beans it injects, the command bus: the bus carries the inline
+   * projection, which is registered with the invalidator, so the container can build neither first.
+   *
+   * @param name the projection's {@code @ProjectionConfig.name}
+   * @param remedy how an application of this integration resolves the command bus when a bean uses
+   *     it instead of when the container builds that bean; framework text
+   * @return the message
+   */
+  public static String cacheInvalidatorNeedsTheCommandBus(String name, String remedy) {
+    return "Projection '"
+        + LogSanitizer.sanitizeForLog(name)
+        + "' (INLINE) declares invalidatesQueryCache = true, and the CacheInvalidator bean needs"
+        + " CommandBus, directly or through a bean it injects (the QueryAuthorizer of the query"
+        + " cache, for example). CommandBus is built from the INLINE projections: neither can be"
+        + " built first. In the bean that needs it, resolve CommandBus when the bean uses it, not"
+        + " when it is built: "
         + remedy
         + ".";
   }

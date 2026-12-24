@@ -86,6 +86,30 @@ public @interface ProjectionConfig {
    */
   String readModelStore() default "";
 
+  /**
+   * Whether the integration notifies the application's {@code CacheInvalidator} bean of every batch
+   * this projection has processed, which evicts the cached results of the queries whose {@link
+   * Cacheable#invalidateOn()} lists one of the batch's event types. Default {@code false}: the
+   * projection's batches evict nothing.
+   *
+   * <p>The auto-registration of the Spring Boot, Quarkus and Micronaut integrations reads it, in
+   * all three modes: it registers the projection inside a {@code
+   * org.streamrune.runtime.CacheAwareProjection}, under the projection's own name, delivery mode
+   * and error strategy. The eviction follows a successful batch: under {@link
+   * ProjectionDeliveryMode#TRANSACTIONAL_LOCAL} and {@link ProjectionDeliveryMode#EXTERNAL_EFFECT}
+   * it runs after the batch's transaction has committed, and not at all when the transaction rolls
+   * back; under {@link ProjectionDeliveryMode#AT_LEAST_ONCE_IDEMPOTENT} it runs as soon as {@code
+   * process} has returned.
+   *
+   * <p>It has no effect when the application has no {@code CacheInvalidator} bean, as with the
+   * query cache switched off ({@code streamrune.query-cache.enabled}, default {@code false}): the
+   * projection runs without the eviction, and the start logs that at INFO. A runner the application
+   * builds itself does not read it: register a {@code CacheAwareProjection} there.
+   *
+   * @return {@code true} to evict cached query results after each processed batch
+   */
+  boolean invalidatesQueryCache() default false;
+
   enum Mode {
     /** Continuous polling — runs on {@code MultiProjectionRunner}. */
     CONTINUOUS,

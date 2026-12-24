@@ -9,6 +9,7 @@ import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.aop.support.AopUtils;
+import org.springframework.beans.factory.BeanCreationException;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -16,6 +17,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.ApplicationContext;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Condition;
 import org.springframework.context.annotation.ConditionContext;
@@ -45,6 +47,8 @@ import org.streamrune.integration.ProjectionDiscoveryMessages;
 import org.streamrune.integration.ProjectionRoutes;
 import org.streamrune.integration.ProjectionStoreRouting;
 import org.streamrune.integration.ReadModelStores;
+import org.streamrune.runtime.CacheAwareProjection;
+import org.streamrune.runtime.CacheInvalidator;
 import org.streamrune.runtime.InlineProjectionInterceptor;
 import org.streamrune.runtime.MultiProjectionRunner;
 import org.streamrune.runtime.ScheduledProjectionRunner;
@@ -69,6 +73,10 @@ import org.streamrune.runtime.TracingProjectionDecorator;
  * AtomicBatchProcessor#transactional()} for a transactional mode, {@link
  * AtomicBatchProcessor#fencesCheckpoint()} under real leadership — or the context does not start.
  * An INLINE registration must declare {@code AT_LEAST_ONCE_IDEMPOTENT}.
+ *
+ * <p>A projection whose {@code ProjectionConfig.invalidatesQueryCache()} is {@code true} is
+ * registered, in every mode, inside a {@link CacheAwareProjection} over the application's {@link
+ * CacheInvalidator} bean; without such a bean it is registered as it is, and an INFO line says so.
  *
  * <p>Disabled when {@code streamrune.projections.auto-discovery.enabled=false} (or any other
  * canonical-false spelling RelaxedBoolean accepts — see {@link AutoDiscoveryEnabledCondition}).
@@ -180,7 +188,7 @@ public class ProjectionAutoConfig {
     for (var e : entries) {
       builder.register(
           ProjectionName.of(e.name()),
-          e.projection(),
+          registered(e, ctx),
           e.errorStrategy(),
           e.deliveryMode(),
           routes.target(e.name()));
@@ -265,7 +273,7 @@ public class ProjectionAutoConfig {
     for (var e : entries) {
       builder.register(
           ProjectionName.of(e.name()),
-          e.projection(),
+          registered(e, ctx),
           e.cron(),
           e.errorStrategy(),
           e.deliveryMode(),
@@ -328,9 +336,56 @@ public class ProjectionAutoConfig {
       metricsProvider.ifAvailable(
           m -> m.recordProjectionDeliveryMode(ProjectionName.of(e.name()), e.deliveryMode()));
       ProjectionName name = ProjectionName.of(e.name());
-      builder.register(name, TracingProjectionDecorator.traced(name, e.projection(), tracing));
+      builder.register(
+          name, TracingProjectionDecorator.traced(name, registeredInline(e, ctx), tracing));
     }
     return builder.build();
+  }
+
+  /**
+   * The projection a registration runs: the discovered bean, inside a {@link CacheAwareProjection}
+   * when it declares {@code invalidatesQueryCache} and the context holds a {@link
+   * CacheInvalidator}. The invalidator is resolved for such a projection only: it needs the caching
+   * query bus and, through it, the application's {@code QueryAuthorizer}.
+   */
+  private static Projection registered(DiscoveredEntry e, ApplicationContext ctx) {
+    if (!e.invalidatesQueryCache()) {
+      return e.projection();
+    }
+    CacheInvalidator invalidator = ctx.getBeanProvider(CacheInvalidator.class).getIfAvailable();
+    if (invalidator == null) {
+      log.info(
+          ProjectionDiscoveryMessages.NO_CACHE_INVALIDATOR_INFO,
+          LogSanitizer.sanitizeForLog(e.name()));
+      return e.projection();
+    }
+    log.info(
+        ProjectionDiscoveryMessages.EVICTS_QUERY_CACHE_INFO, LogSanitizer.sanitizeForLog(e.name()));
+    return new CacheAwareProjection(e.projection(), invalidator);
+  }
+
+  /**
+   * As {@link #registered}, while the command bus is built. A {@link CacheInvalidator} that needs a
+   * bean in creation, the bus among them, refuses the start: the container's own failure would make
+   * the bus leave the inline interceptor out, and the projection would never run.
+   */
+  private static Projection registeredInline(DiscoveredEntry e, ApplicationContext ctx) {
+    try {
+      return registered(e, ctx);
+    } catch (BeanCreationException failure) {
+      if (!ProjectionCycleGuard.needsABeanInCreation(
+          failure, ((ConfigurableApplicationContext) ctx).getBeanFactory())) {
+        throw failure;
+      }
+      // Suppressed, not the cause: Spring Boot's analysis of a circular reference would replace
+      // the refusal's message in what the start prints.
+      var refusal =
+          new IllegalStateException(
+              ProjectionDiscoveryMessages.cacheInvalidatorNeedsTheCommandBus(
+                  e.name(), "inject ObjectProvider<CommandBus> or a @Lazy CommandBus"));
+      refusal.addSuppressed(failure);
+      throw refusal;
+    }
   }
 
   /** The {@link StreamRuneTracing} bean, or {@link StreamRuneTracing#NOOP} without one. */
@@ -453,7 +508,14 @@ public class ProjectionAutoConfig {
       String cron = pc.cron();
 
       entries.add(
-          new DiscoveredEntry(name, bean, cron, strategy, pc.deliveryMode(), pc.readModelStore()));
+          new DiscoveredEntry(
+              name,
+              bean,
+              cron,
+              strategy,
+              pc.deliveryMode(),
+              pc.readModelStore(),
+              pc.invalidatesQueryCache()));
     }
     return entries;
   }
@@ -578,5 +640,6 @@ public class ProjectionAutoConfig {
       String cron,
       ProjectionErrorStrategy errorStrategy,
       ProjectionDeliveryMode deliveryMode,
-      String readModelStore) {}
+      String readModelStore,
+      boolean invalidatesQueryCache) {}
 }

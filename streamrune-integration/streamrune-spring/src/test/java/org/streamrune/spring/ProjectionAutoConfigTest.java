@@ -440,13 +440,15 @@ class ProjectionAutoConfigTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"continuous", "scheduled"})
+  @ValueSource(strings = {"continuous", "scheduled", "evicting"})
   void aCglibProxiedBaseProjection_isRefusedAtStartup_naming_theBeanAndTheRemedy(String mode) {
     runner
         .withUserConfiguration(
-            "continuous".equals(mode)
-                ? CglibProxiedContinuousConfig.class
-                : CglibProxiedScheduledConfig.class)
+            switch (mode) {
+              case "continuous" -> CglibProxiedContinuousConfig.class;
+              case "scheduled" -> CglibProxiedScheduledConfig.class;
+              default -> CglibProxiedEvictingConfig.class;
+            })
         .withPropertyValues("streamrune.projections.auto-discovery.enabled=true")
         .run(
             ctx -> {
@@ -487,6 +489,35 @@ class ProjectionAutoConfigTest {
     @Bean
     SchedAloBaseBean proxiedProjection() {
       return cglibProxyOf(new SchedAloBaseBean(new InMemoryProjectionRepository()));
+    }
+  }
+
+  /** The refusal looks at the bean, not at the wrapper {@code invalidatesQueryCache} adds. */
+  @Configuration
+  static class CglibProxiedEvictingConfig {
+    @Bean
+    EvictingBaseBean proxiedProjection() {
+      return cglibProxyOf(new EvictingBaseBean(new InMemoryProjectionRepository()));
+    }
+
+    @Bean
+    org.streamrune.runtime.CacheInvalidator cacheInvalidator() {
+      return batch -> {};
+    }
+  }
+
+  @ProjectionConfig(
+      name = "evicting_base",
+      deliveryMode = ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT,
+      invalidatesQueryCache = true)
+  static class EvictingBaseBean extends BaseProjection {
+    public EvictingBaseBean(ProjectionRepository repo) {
+      super(repo, "evicting_base");
+    }
+
+    @Override
+    public void process(List<EventEnvelope> b) {
+      save("row", "v");
     }
   }
 

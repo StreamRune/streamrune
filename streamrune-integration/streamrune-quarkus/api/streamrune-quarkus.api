@@ -7,6 +7,7 @@ public class org.streamrune.quarkus.CryptoForgetListenHealthRegistrar
 
 public class org.streamrune.quarkus.ProjectionProducer
   public <init>()
+  public <init>(jakarta.enterprise.inject.Instance<org.streamrune.runtime.CacheInvalidator>)
   public org.streamrune.runtime.InlineProjectionInterceptor inlineProjectionInterceptor(jakarta.enterprise.inject.Instance<org.streamrune.core.projection.Projection>, org.eclipse.microprofile.config.Config, jakarta.enterprise.inject.Instance<org.streamrune.core.StreamRuneMetrics>, org.streamrune.core.tracing.StreamRuneTracing)
 
 public class org.streamrune.quarkus.QuarkusAuthenticatedUserResolver implements org.streamrune.integration.AuthenticatedUserResolver
