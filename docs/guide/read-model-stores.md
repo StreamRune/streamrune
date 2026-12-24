@@ -313,12 +313,15 @@ methods never call the store; the three helpers of `BaseProjection` do:
 | `loadMore(rows, ids)` | One more `findAllById`, for ids that only the first rows reveal. An id the batch already loaded, put or removed is not read again and keeps its state. |
 | `writeRows(rows)` | One `saveAll` of the rows whose last operation was `put`, then one `deleteAllById` of those whose last operation was `remove`. Throws an `IllegalStateException` for rows that were written. |
 
-`loadMore` is for ids that only a loaded row reveals, here the parents of some categories:
+`loadMore` is for ids that only a loaded row reveals, here the parents of some categories. A `null`
+id is refused, so a root category, which has no parent, is left out:
 
 ```java
 ReadModelRows<CategoryView> categories = loadRows(ids, CategoryView.class);
 var parents = new LinkedHashSet<String>();
-ids.forEach(id -> categories.get(id).ifPresent(c -> parents.add(c.parentId())));
+for (String id : ids) {
+  categories.get(id).map(CategoryView::parentId).ifPresent(parents::add);
+}
 loadMore(categories, parents);
 ```
 

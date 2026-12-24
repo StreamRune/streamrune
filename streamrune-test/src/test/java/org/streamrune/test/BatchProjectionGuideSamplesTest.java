@@ -215,7 +215,9 @@ class BatchProjectionGuideSamplesTest {
     public void process(List<EventEnvelope> batch) {
       ReadModelRows<CategoryView> categories = loadRows(ids, CategoryView.class);
       var parents = new LinkedHashSet<String>();
-      ids.forEach(id -> categories.get(id).ifPresent(c -> parents.add(c.parentId())));
+      for (String id : ids) {
+        categories.get(id).map(CategoryView::parentId).ifPresent(parents::add);
+      }
       loadMore(categories, parents);
       for (String parent : parents) {
         var row = categories.get(parent).orElseThrow();
@@ -228,13 +230,13 @@ class BatchProjectionGuideSamplesTest {
   @Test
   void loadMoreReadsTheRowsTheFirstOnesReveal() {
     var name = ProjectionName.of("categories");
-    repository.save(name, "root", new CategoryView("all", "root"));
+    repository.save(name, "root", new CategoryView("all", null));
     repository.save(name, "books", new CategoryView("books", "root"));
 
-    new ParentsInUpperCase(repository, Set.of("books")).process(List.of());
+    new ParentsInUpperCase(repository, Set.of("books", "root")).process(List.of());
 
     assertEquals(
-        Set.of(new CategoryView("ALL", "root"), new CategoryView("books", "root")),
+        Set.of(new CategoryView("ALL", null), new CategoryView("books", "root")),
         Set.copyOf(repository.findAll(name, CategoryView.class)));
   }
 
