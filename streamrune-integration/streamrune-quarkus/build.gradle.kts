@@ -66,7 +66,7 @@ dependencies {
     // The boot test of an at-least-once projection beside a TRANSACTIONAL_LOCAL one awaits its write.
     testImplementation(libs.awaitility)
     testImplementation(project(":streamrune-postgres"))
-    testImplementation(libs.quarkus.junit5)
+    testImplementation(libs.quarkus.junit)
     // Real-Arc container boot test (QuarkusBeanWiringTest): QuarkusUnitTest builds a synthetic
     // deployment in-process and boots a genuine Arc container, so @DefaultBean resolution,
     // @ConfigMapping binding, and app-bean-wins-over-default are actually exercised — the defect

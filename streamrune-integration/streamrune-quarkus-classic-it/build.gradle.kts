@@ -20,7 +20,7 @@ dependencies {
     testImplementation(libs.hikaricp)
     testImplementation(libs.quarkus.arc)
     testImplementation(libs.quarkus.resteasy)
-    testImplementation(libs.quarkus.junit5)
+    testImplementation(libs.quarkus.junit)
     testImplementation(libs.assertj.core)
 }
 

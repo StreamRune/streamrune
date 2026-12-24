@@ -31,7 +31,7 @@ dependencies {
     testImplementation(libs.quarkus.hibernate.validator)
     testImplementation(libs.quarkus.agroal)
     testImplementation(libs.quarkus.jdbc.postgresql)
-    testImplementation(libs.quarkus.junit5)
+    testImplementation(libs.quarkus.junit)
     testImplementation(libs.bundles.testcontainers.pg)
     testImplementation(libs.assertj.core)
 }

@@ -4,7 +4,6 @@ import io.vertx.core.Context;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServer;
 import io.vertx.ext.web.Router;
-import io.vertx.ext.web.RoutingContext;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.ext.ContextResolver;
 import jakarta.ws.rs.ext.ExceptionMapper;
@@ -13,8 +12,11 @@ import jakarta.ws.rs.ext.MessageBodyWriter;
 import jakarta.ws.rs.ext.Providers;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.lang.reflect.Type;
 import java.net.InetAddress;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -43,10 +45,9 @@ import org.jboss.resteasy.reactive.server.processor.scanning.AsyncReturnTypeScan
 import org.jboss.resteasy.reactive.server.processor.scanning.FeatureScanner;
 import org.jboss.resteasy.reactive.server.processor.util.GeneratedClass;
 import org.jboss.resteasy.reactive.server.processor.util.GeneratedClassOutput;
-import org.jboss.resteasy.reactive.server.spi.DefaultRuntimeConfiguration;
+import org.jboss.resteasy.reactive.server.spi.RuntimeConfiguration;
 import org.jboss.resteasy.reactive.server.vertx.ResteasyReactiveVertxHandler;
 import org.jboss.resteasy.reactive.server.vertx.VertxRequestContextFactory;
-import org.jboss.resteasy.reactive.server.vertx.VertxResteasyReactiveRequestContext;
 import org.jboss.resteasy.reactive.spi.BeanFactory;
 import org.jboss.resteasy.reactive.spi.ThreadSetupAction;
 
@@ -189,17 +190,7 @@ final class QuarkusRestTestServer implements AutoCloseable {
     try {
       ResteasyReactiveDeploymentManager.RunnableApplication application =
           prepared.createApplication(
-              new DefaultRuntimeConfiguration(
-                  Duration.ofMinutes(1),
-                  true,
-                  System.getProperty("java.io.tmpdir"),
-                  List.of(),
-                  StandardCharsets.UTF_8,
-                  OptionalLong.empty(),
-                  2048L,
-                  1000,
-                  8192,
-                  128),
+              new RequestLimits(),
               requestScope == null
                   ? new VertxRequestContextFactory()
                   : requestContexts(requestScope),
@@ -228,17 +219,115 @@ final class QuarkusRestTestServer implements AutoCloseable {
 
   /**
    * The request contexts of Quarkus REST on Vert.x, each running its request inside the CDI request
-   * context {@code requestScope} activates instead of the deployment's, which activates none.
+   * context {@code requestScope} activates instead of the deployment's, which activates none. A
+   * proxy over Quarkus REST's own factory that replaces that one argument: the other parameters of
+   * the factory method differ between Quarkus 3 and Quarkus 4, and the tests run on both.
    */
   private static RequestContextFactory requestContexts(ThreadSetupAction requestScope) {
-    return (deployment, context, ignored, handlerChain, abortHandlerChain) ->
-        new VertxResteasyReactiveRequestContext(
-            deployment,
-            (RoutingContext) context,
-            requestScope,
-            handlerChain,
-            abortHandlerChain,
-            null);
+    RequestContextFactory contexts = new VertxRequestContextFactory();
+    return (RequestContextFactory)
+        Proxy.newProxyInstance(
+            QuarkusRestTestServer.class.getClassLoader(),
+            new Class<?>[] {RequestContextFactory.class},
+            (_, method, arguments) -> {
+              Object[] forwarded = arguments == null ? new Object[0] : arguments.clone();
+              Class<?>[] types = method.getParameterTypes();
+              for (int i = 0; i < types.length; i++) {
+                if (types[i] == ThreadSetupAction.class) {
+                  forwarded[i] = requestScope;
+                }
+              }
+              try {
+                return method.invoke(contexts, forwarded);
+              } catch (InvocationTargetException e) {
+                throw e.getCause();
+              }
+            });
+  }
+
+  /**
+   * The limits Quarkus REST holds a request to. {@code fileSizeThreshold} and {@code
+   * maxMultipartFileSize} implement methods that only Quarkus 4 declares, so they carry no
+   * {@code @Override}: the class compiles and runs on Quarkus 3 and Quarkus 4 alike.
+   */
+  private static final class RequestLimits
+      implements RuntimeConfiguration,
+          RuntimeConfiguration.Body,
+          RuntimeConfiguration.Body.MultiPart,
+          RuntimeConfiguration.Limits {
+
+    @Override
+    public Duration readTimeout() {
+      return Duration.ofMinutes(1);
+    }
+
+    @Override
+    public RuntimeConfiguration.Body body() {
+      return this;
+    }
+
+    @Override
+    public RuntimeConfiguration.Limits limits() {
+      return this;
+    }
+
+    @Override
+    public boolean deleteUploadedFilesOnEnd() {
+      return true;
+    }
+
+    @Override
+    public String uploadsDirectory() {
+      return System.getProperty("java.io.tmpdir");
+    }
+
+    @Override
+    public Charset defaultCharset() {
+      return StandardCharsets.UTF_8;
+    }
+
+    @Override
+    public RuntimeConfiguration.Body.MultiPart multiPart() {
+      return this;
+    }
+
+    @Override
+    public List<String> fileContentTypes() {
+      return List.of();
+    }
+
+    public long fileSizeThreshold() {
+      return 0;
+    }
+
+    @Override
+    public OptionalLong maxBodySize() {
+      return OptionalLong.empty();
+    }
+
+    @Override
+    public long maxFormAttributeSize() {
+      return 2048;
+    }
+
+    @Override
+    public int maxParameters() {
+      return 1000;
+    }
+
+    @Override
+    public int maxMultipartPartHeaderSize() {
+      return 8192;
+    }
+
+    @Override
+    public int maxMultipartHeaderCount() {
+      return 128;
+    }
+
+    public OptionalLong maxMultipartFileSize() {
+      return OptionalLong.empty();
+    }
   }
 
   /**
