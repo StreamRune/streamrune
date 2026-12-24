@@ -246,6 +246,12 @@ public final class SqliteProjectionRepository
   /** The SQLSTATE of PostgreSQL's refusal of U+0000 in {@code jsonb}. */
   private static final String UNTRANSLATABLE_CHARACTER = "22P05";
 
+  /** The SQLSTATE of PostgreSQL's refusal of text that is not JSON. */
+  private static final String INVALID_TEXT_REPRESENTATION = "22P02";
+
+  /** The SQLSTATE of a refusal PostgreSQL does not make: a data exception with no finer code. */
+  private static final String DATA_EXCEPTION = "22000";
+
   private static final String NOT_JSON_REFUSAL =
       "the read model serializes to text that is not JSON, which PostgreSQL's jsonb refuses";
 
@@ -973,9 +979,9 @@ public final class SqliteProjectionRepository
    * &plusmn;{@value #NUMERIC_EXPONENT}, and a number with more digits than {@code numeric} stores.
    * So is a document nested deeper than {@value #MAX_NESTING_DEPTH} levels, which SQLite's JSON
    * functions cannot store. Every failure here is the database refusing the document, the failed
-   * INSERT on PostgreSQL, so the transaction-scoped repository aborts its batch on it. The refusal
-   * of U+0000 or of a number has an {@link SQLDataException} with PostgreSQL's SQLSTATE as its
-   * cause.
+   * INSERT on PostgreSQL, so the transaction-scoped repository aborts its batch on it. Every
+   * refusal has an {@link SQLDataException} as its cause, with PostgreSQL's SQLSTATE, or {@code
+   * 22000} for the nesting depth, which PostgreSQL does not refuse.
    *
    * @throws EventStoreException on every refusal and every failure, naming the read model
    */
@@ -990,9 +996,9 @@ public final class SqliteProjectionRepository
         tree = JSONB.readTree(json);
       }
     } catch (StreamConstraintsException e) {
-      throw new EventStoreException(what + ": " + constraintRefusal(e), e);
+      throw refused(what, constraintRefusal(e), DATA_EXCEPTION, e);
     } catch (IOException | RuntimeException e) {
-      throw new EventStoreException(what + ": " + NOT_JSON_REFUSAL, e);
+      throw refused(what, NOT_JSON_REFUSAL, INVALID_TEXT_REPRESENTATION, e);
     }
     SQLDataException refusal = refusal(exponentRefused, tree);
     if (refusal != null) {
@@ -1003,6 +1009,13 @@ public final class SqliteProjectionRepository
     } catch (JsonProcessingException | RuntimeException e) {
       throw new EventStoreException(what, e);
     }
+  }
+
+  /** The refusal of a document the parser failed on, with the parser's exception beneath it. */
+  private static EventStoreException refused(
+      String what, String reason, String sqlState, Exception parserFailure) {
+    return new EventStoreException(
+        what + ": " + reason, new SQLDataException(reason, sqlState, parserFailure));
   }
 
   /**

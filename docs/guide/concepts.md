@@ -573,12 +573,15 @@ dead-lettered only when the batch has failed 50 times in a row (up to about 45 m
 the projection processes nothing else); a `POISON` failure dead-letters the range at once. The
 default classifier separates a failure of the database from a row the database refuses:
 
-- An `SQLException` whose SQLSTATE class is `22` (a value too long, out of range or malformed) or
-  `23` (a unique, foreign key, not-null or check constraint), or whose type is `SQLDataException` or
-  `SQLIntegrityConstraintViolationException`, is `POISON`: the same row is refused again.
+- An `SQLException` whose SQLSTATE class is `22` (a value too long, out of range or malformed),
+  `23` (a unique, foreign key, not-null or check constraint) or `44` (a view's `WITH CHECK OPTION`),
+  or whose type is `SQLDataException` or `SQLIntegrityConstraintViolationException`, is `POISON`:
+  the same row is refused again.
 - Any other `SQLException` is `TRANSIENT`: a deadlock, a serialization failure, a lock or statement
   timeout, a lost connection, a full disk, and also a missing table or privilege, which a migration
-  or a `GRANT` heals. So is one without an SQLSTATE.
+  or a `GRANT` heals. So is one without an SQLSTATE. Two codes of class `22` are about the database
+  and not the row, and are `TRANSIENT` as well: `2200H`, a sequence at its limit, and `22P07`, a
+  stored composite value whose row type was altered.
 - An optimistic-lock conflict, a key store that does not answer and an `IOException` are
   `TRANSIENT`; an event of a forgotten subject, a payload that cannot be read, a read model the
   `ObjectMapper` cannot write (`ReadModelSerializationException`) and any exception the classifier

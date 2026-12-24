@@ -61,15 +61,19 @@ public interface ProjectionErrorClassifier {
    *       org.streamrune.core.crypto.CryptoMappingException}); the fourth is a read model the
    *       mapper cannot write, which fails again for the same events.
    *   <li>a {@link java.sql.SQLException} that reports the data of the statement ⇒ flag
-   *       <b>deterministic</b>, keep walking: its SQLSTATE class is {@code 22} (data exception) or
-   *       {@code 23} (integrity constraint violation), or it is a {@link java.sql.SQLDataException}
-   *       or a {@link java.sql.SQLIntegrityConstraintViolationException}. The same row is refused
-   *       again. The first {@code SQLException} of the chain that has an SQLSTATE, or is one of the
-   *       two types, decides, and the {@code SQLException}s below it are not looked at; for one
-   *       without an SQLSTATE its {@link java.sql.SQLException#getNextException()} chain is
-   *       searched the same way, so a {@link java.sql.BatchUpdateException} is judged by the
-   *       statement that failed. A unique or foreign key violation that a race with another writer
-   *       caused is deterministic by this rule too.
+   *       <b>deterministic</b>, keep walking: its SQLSTATE class is {@code 22} (data exception),
+   *       {@code 23} (integrity constraint violation) or {@code 44} (a view's {@code WITH CHECK
+   *       OPTION}), or it is a {@link java.sql.SQLDataException} or a {@link
+   *       java.sql.SQLIntegrityConstraintViolationException}. The same row is refused again. Two
+   *       codes of class {@code 22} report the state of the database instead, which an operator
+   *       heals, and are transient: {@code 2200H}, a sequence at its limit, and {@code 22P07}, a
+   *       stored composite value whose row type was altered. The first {@code SQLException} of the
+   *       chain that has an SQLSTATE, or is one of the two types, decides, and the {@code
+   *       SQLException}s below it are not looked at; for one without an SQLSTATE its {@link
+   *       java.sql.SQLException#getNextException()} chain is searched the same way, so a {@link
+   *       java.sql.BatchUpdateException} is judged by the statement that failed. A unique or
+   *       foreign key violation that a race with another writer caused is deterministic by this
+   *       rule too.
    *   <li>a bare {@link org.streamrune.core.crypto.CryptoOperationException} (i.e. NOT its {@code
    *       CryptoMappingException} subtype) or a deciding {@link java.sql.SQLException} of any other
    *       SQLSTATE ⇒ <b>TRANSIENT</b> (short-circuit). Engine/JDBC evidence outranks every
@@ -159,17 +163,29 @@ public interface ProjectionErrorClassifier {
   private static ProjectionErrorClass sqlVerdict(java.sql.SQLException failure) {
     java.sql.SQLException e = failure;
     for (int link = 0; e != null && link <= 16; link++, e = e.getNextException()) {
+      String sqlState = e.getSQLState();
+      if (isNotAboutTheRow(sqlState)) {
+        return ProjectionErrorClass.TRANSIENT;
+      }
       if (e instanceof java.sql.SQLDataException
           || e instanceof java.sql.SQLIntegrityConstraintViolationException) {
         return ProjectionErrorClass.POISON;
       }
-      String sqlState = e.getSQLState();
       if (sqlState != null && sqlState.length() >= 2) {
-        return sqlState.startsWith("22") || sqlState.startsWith("23")
+        return sqlState.startsWith("22") || sqlState.startsWith("23") || sqlState.startsWith("44")
             ? ProjectionErrorClass.POISON
             : ProjectionErrorClass.TRANSIENT;
       }
     }
     return null;
+  }
+
+  /**
+   * Whether {@code sqlState} is one of the codes that stand in a class about the data of the
+   * statement but report the state of the database: every row fails until an operator acts.
+   */
+  private static boolean isNotAboutTheRow(String sqlState) {
+    return "2200H".equals(sqlState) // sequence_generator_limit_exceeded
+        || "22P07".equals(sqlState); // datum_version_mismatch
   }
 }

@@ -406,7 +406,10 @@ The consequences:
   on as an `SQLIntegrityConstraintViolationException` and a value too big or of the wrong type as an
   `SQLDataException`, with the driver's exception as the cause: the default
   `ProjectionErrorClassifier` calls both `POISON`, as on PostgreSQL (see
-  [Delivery modes](concepts.md#delivery-modes--what-a-projection-promises)). SQL that a projection
+  [Delivery modes](concepts.md#delivery-modes--what-a-projection-promises)). A document the
+  repository refuses before the write is an `SQLDataException` too. A constraint that SQLite checks
+  at commit (a `DEFERRABLE INITIALLY DEFERRED` foreign key) is reported by the commit and stays
+  `TRANSIENT`. SQL that a projection
   runs on a connection of its own fails with the driver's exception, which the default takes for
   transient whatever it says. A classifier that reads the result code tells them apart:
 

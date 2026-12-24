@@ -648,7 +648,8 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
                 failure);
           }
           throw new EventStoreException(
-              "Failed to create projection index: " + LogSanitizer.sanitizeForLog(name), failure);
+              "Failed to create projection index: " + LogSanitizer.sanitizeForLog(name),
+              creationFailure(failure));
         }
         log.debug(
             "Projection index {} was created concurrently by another session; checking again",
@@ -955,6 +956,22 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
   }
 
   /**
+   * The cause to report for a creation that failed: a unique violation of the catalog, a race lost
+   * on the last attempt, as {@code 55006} (object in use) with {@code failure} beneath it; any
+   * other failure as it is. The violation is not about a row of the batch, and {@link
+   * org.streamrune.core.projection.ProjectionErrorClassifier#DEFAULT} would take {@code 23505} for
+   * one.
+   */
+  private static SQLException creationFailure(SQLException failure) {
+    return "23505".equals(failure.getSQLState())
+        ? new SQLException(
+            "Another session was creating the same object: " + failure.getMessage(),
+            "55006",
+            failure)
+        : failure;
+  }
+
+  /**
    * The statement the repository runs to create {@code projectionName}'s table: {@code CREATE TABLE
    * IF NOT EXISTS <projection>_view (…)}. The repository looks for the table first and runs this
    * statement only when it is missing, and PostgreSQL requires {@code CREATE} on the schema for the
@@ -1060,7 +1077,8 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
               + "\"))), or grant CREATE on the schema to the role",
           failure);
     }
-    return new EventStoreException("Failed to create projection table: " + table, failure);
+    return new EventStoreException(
+        "Failed to create projection table: " + table, creationFailure(failure));
   }
 
   /**

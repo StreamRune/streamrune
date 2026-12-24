@@ -3,6 +3,8 @@ package org.streamrune.sqlite;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.exc.StreamConstraintsException;
 import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.exc.InvalidDefinitionException;
 import com.fasterxml.jackson.databind.util.RawValue;
@@ -100,6 +102,24 @@ class SqliteProjectionErrorClassTest {
       assertRefused(
           tx -> tx.save(P, "n", Map.of("v", new RawValue(number))), SQLDataException.class);
     }
+  }
+
+  /** The mapper's exception stays beneath the refusal, for its position in the text. */
+  @Test
+  void aDocumentTheReReadRefusesIsPoison() {
+    assertRefusedDocument("{\"unclosed\":", "22P02", JsonProcessingException.class);
+    assertRefusedDocument("{} {}", "22P02", JsonProcessingException.class);
+    assertRefusedDocument(
+        "[".repeat(1_001) + "]".repeat(1_001), "22000", StreamConstraintsException.class);
+  }
+
+  private void assertRefusedDocument(
+      String json, String sqlState, Class<? extends Throwable> beneath) {
+    assertRefused(tx -> tx.save(P, "d", new RawValue(json)), SQLDataException.class);
+    assertThat(catchThrowable(() -> repo.save(P, "d", new RawValue(json))).getCause())
+        .hasCauseInstanceOf(beneath)
+        .isInstanceOfSatisfying(
+            SQLException.class, e -> assertThat(e.getSQLState()).isEqualTo(sqlState));
   }
 
   @Test

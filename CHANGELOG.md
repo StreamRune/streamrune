@@ -87,12 +87,14 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
 ### Changed
 
-- **`DLQ` dead-letters a row the database refuses at the first failure.** The default
+- **`DLQ` dead-letters a batch at once when the database refuses one of its rows.** The default
   `ProjectionErrorClassifier` calls an `SQLException` of SQLSTATE class `22` (a value too long, out
-  of range or malformed) or `23` (a violated constraint) `POISON`; in `1.0.0` it is `TRANSIENT`, and
-  the batch is dead-lettered after 50 attempts and about 45 minutes. Every other `SQLException`
-  stays `TRANSIENT`. The SQLite and in-memory read-model repositories report what they refuse so
-  that the default calls it `POISON` too. What an application with a `DLQ` projection notices:
+  of range or malformed), `23` (a violated constraint) or `44` (a view's `WITH CHECK OPTION`)
+  `POISON`; in `1.0.0` it is `TRANSIENT`, and the batch is dead-lettered after 50 attempts and about
+  45 minutes. Every other `SQLException` stays `TRANSIENT`, as do `2200H` (a sequence at its limit)
+  and `22P07` (a stored composite value whose row type was altered). The SQLite and in-memory
+  read-model repositories report what they refuse so that the default calls it `POISON` too. What an
+  application with a `DLQ` projection notices:
   - The dead-letter entry and `streamrune.projections.dead_lettered` appear at once, and the
     projection goes on with the next batch.
   - A unique or foreign key violation that a race with another writer caused is dead-lettered as

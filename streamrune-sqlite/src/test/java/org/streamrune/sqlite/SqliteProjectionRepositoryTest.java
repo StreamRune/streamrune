@@ -417,7 +417,8 @@ class SqliteProjectionRepositoryTest {
           .hasMessage(
               "Failed to save projection: invalid/i: the read model serializes to text that is"
                   + " not JSON, which PostgreSQL's jsonb refuses")
-          .hasCauseInstanceOf(com.fasterxml.jackson.core.JsonProcessingException.class);
+          .hasCauseInstanceOf(java.sql.SQLDataException.class)
+          .hasRootCauseInstanceOf(com.fasterxml.jackson.core.JsonProcessingException.class);
       assertThatThrownBy(() -> repo.save(name, "i", Map.of("v", new RawValue(notJson)), 0))
           .isExactlyInstanceOf(EventStoreException.class)
           .hasMessageStartingWith("Failed to save projection with version check: invalid/i: ");

@@ -295,7 +295,10 @@ class ProjectionErrorClassifierTest {
 
   @ParameterizedTest
   @ValueSource(
-      strings = {"22000", "22001", "22003", "22P02", "22P05", "23502", "23503", "23505", "23514"})
+      strings = {
+        "22000", "22001", "22003", "22023", "22P02", "22P04", "22P05", "23502", "23503", "23505",
+        "23514", "44000"
+      })
   void anSqlStateAboutTheData_isPoison(String sqlState) {
     assertThat(classifier.classify(new SQLException("refused", sqlState)))
         .isEqualTo(ProjectionErrorClass.POISON);
@@ -306,8 +309,9 @@ class ProjectionErrorClassifierTest {
   @EmptySource
   @ValueSource(
       strings = {
-        "2", "40001", "40P01", "55P03", "57014", "57P01", "08006", "53100", "58030", "25P02",
-        "28P01", "XX000", "42P01", "42501", "0A000", "54000", "21000", "2F000", "P0001", "44000"
+        "2", "2200H", "22P07", "40001", "40002", "40P01", "55P03", "57014", "57P01", "08006",
+        "53100", "58030", "25P02", "28P01", "XX000", "42P01", "42501", "0A000", "54000", "21000",
+        "2F000", "P0001"
       })
   void anyOtherSqlState_isTransient(String sqlState) {
     assertThat(classifier.classify(new SQLException("failed", sqlState)))
@@ -320,6 +324,12 @@ class ProjectionErrorClassifierTest {
         .isEqualTo(ProjectionErrorClass.POISON);
     assertThat(classifier.classify(new SQLIntegrityConstraintViolationException("duplicate")))
         .isEqualTo(ProjectionErrorClass.POISON);
+  }
+
+  @Test
+  void anExhaustedSequence_isTransientWhateverItsJdbcType() {
+    assertThat(classifier.classify(new SQLDataException("limit reached", "2200H")))
+        .isEqualTo(ProjectionErrorClass.TRANSIENT);
   }
 
   @Test
