@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.streamrune.test.StorageOutageAssertions.assertStoreFailure;
 
@@ -13,6 +14,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,6 +30,8 @@ import org.streamrune.core.Sort;
 import org.streamrune.core.SortDirection;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.types.ProjectionName;
+import org.streamrune.crypto.CryptoShreddingModule;
+import org.streamrune.test.ProjectionRepositoryQueryContract.SecretRow;
 
 /**
  * What {@code findAllById}, {@code saveAll} and {@code deleteAllById} of a {@link
@@ -38,8 +42,8 @@ import org.streamrune.core.types.ProjectionName;
  * first write; a call that failed can be repeated; and inside a batch the writes commit or roll
  * back with it.
  *
- * <p>Implement {@link #repository()} to run the suite on a repository. Three optional hooks add
- * what not every repository has:
+ * <p>Implement {@link #repository()} to run the suite on a repository. Four optional hooks add what
+ * not every repository has:
  *
  * <ul>
  *   <li>{@link #supportsBatches()} with {@link #inBatch}: the cases of a batch's transaction. With
@@ -48,6 +52,8 @@ import org.streamrune.core.types.ProjectionName;
  *   <li>{@link #runsEachCallInOneTransaction()}: the interface lets a failed call outside a batch
  *       leave some of its rows stored; a repository that applies all rows of a call or none says so
  *       here and is held to it.
+ *   <li>{@link #encryptsReadModels()} with {@link #forgetSubject}: a forgotten subject's component
+ *       is redacted in its own row only.
  *   <li>{@link #supportsStorageOutage()} with {@link #storeWithFailingStorage(StorageFailure)}: a
  *       storage failure is the store's exception, and neither an empty nor an illegal call reaches
  *       the storage.
@@ -63,6 +69,9 @@ public abstract class ProjectionRepositoryBulkContract {
 
   /** More rows than a store is likely to put into one statement. */
   private static final int MANY = 2_500;
+
+  /** How long a store's clock may show one time before a later save has to have a later one. */
+  private static final long CLOCK_TICK_LIMIT_NANOS = 2_000_000_000L;
 
   /** For a subclass that supplies the repository under test through the hooks. */
   protected ProjectionRepositoryBulkContract() {}
@@ -112,10 +121,37 @@ public abstract class ProjectionRepositoryBulkContract {
    * updated_at}, outside a batch too. {@code false} by default, because the interface does not
    * promise it: the inherited methods save row by row.
    *
+   * <p>The suite provokes the failure with a read model that holds U+0000, in a short call and as
+   * the last of thousands of rows. That proves the promise across the statements of a call only if
+   * the store finds the character while it writes, as PostgreSQL does; a store that refuses it
+   * before its first statement passes without proof. Nor can the suite make a {@code deleteAllById}
+   * fail. A test of the store itself has to cover both.
+   *
    * @return whether a call is one transaction
    */
   protected boolean runsEachCallInOneTransaction() {
     return false;
+  }
+
+  /**
+   * Whether the store encrypts {@code Encrypted} components of read models and {@link
+   * #forgetSubject} is implemented; {@code false} by default. The round trip of such a component is
+   * checked either way.
+   *
+   * @return whether a forgotten subject's component is redacted
+   */
+  protected boolean encryptsReadModels() {
+    return false;
+  }
+
+  /**
+   * Deletes the key of a subject, as an erasure does. Called only when {@link
+   * #encryptsReadModels()}, outside a batch.
+   *
+   * @param subjectId the subject
+   */
+  protected void forgetSubject(String subjectId) {
+    throw new UnsupportedOperationException("the suite cannot forget a subject of the store");
   }
 
   /**
@@ -219,6 +255,10 @@ public abstract class ProjectionRepositoryBulkContract {
           assertEquals(List.of("c", "a", "b"), List.copyOf(found.keySet()));
           assertEquals(rows("x", "a", "b", "c"), found);
           assertFalse(found.containsKey("missing"));
+          assertThrows(
+              UnsupportedOperationException.class,
+              () -> found.put("d", new BulkRow("d", "x")),
+              "the map is unmodifiable");
         });
     run(
         name,
@@ -368,6 +408,10 @@ public abstract class ProjectionRepositoryBulkContract {
     var withNullValue = new HashMap<>(rows("y", "a", "b"));
     withNullValue.put("z", null);
     refused("a null read model", () -> repo.saveAll(name, withNullValue));
+    var twice = new IdentityHashMap<String, BulkRow>();
+    twice.put(new String("a"), new BulkRow("a", "one"));
+    twice.put(new String("a"), new BulkRow("a", "two"));
+    refused("one id twice", () -> repo.saveAll(name, twice));
   }
 
   private static void refused(String what, Runnable call) {
@@ -397,12 +441,17 @@ public abstract class ProjectionRepositoryBulkContract {
     var name = freshName();
     var ids = new ArrayList<>(IntStream.range(0, MANY).mapToObj(i -> "row-" + i).toList());
     Collections.reverse(ids);
+    // Far enough apart to fall into different statements of a store that splits a call.
+    var asked = new ArrayList<>(ids);
+    asked.add(MANY / 2, "missing");
+    asked.add(ids.getFirst());
+    asked.add(ids.get(1));
     run(name, repo -> repo.saveAll(name, rows("first", ids)));
     run(name, repo -> repo.saveAll(name, rows("second", ids)));
     run(
         name,
         repo -> {
-          var found = repo.findAllById(name, ids, BulkRow.class);
+          var found = repo.findAllById(name, asked, BulkRow.class);
           assertEquals(ids, List.copyOf(found.keySet()));
           assertEquals(rows("second", ids), found);
         });
@@ -414,8 +463,74 @@ public abstract class ProjectionRepositoryBulkContract {
               .orElseThrow()
               .version());
     }
-    run(name, repo -> repo.deleteAllById(name, ids.subList(1, ids.size())));
+    var deleted = new ArrayList<>(asked);
+    deleted.removeIf(ids.getFirst()::equals);
+    run(name, repo -> repo.deleteAllById(name, deleted));
     assertContents(name, Map.of(ids.getFirst(), "second v1"));
+  }
+
+  /**
+   * Characters that mean something in SQL, in an array literal, in a pattern or in JSON are
+   * ordinary characters of an id and of a value, and ids that differ only in them are different
+   * rows.
+   */
+  @Test
+  public void metacharactersInIdsAndValuesAreOrdinaryCharacters() {
+    var bulk = freshName();
+    var single = freshName();
+    var ids =
+        List.of(
+            "a,b",
+            "a",
+            "b",
+            "\"q\"",
+            "q",
+            "back\\slash",
+            "backslash",
+            "\\",
+            "\"",
+            "{}",
+            "{a,b}",
+            "NULL",
+            "null",
+            " lead",
+            "lead",
+            "trail ",
+            "trail",
+            "it's",
+            "$1",
+            "?",
+            "%",
+            "_",
+            "[1]",
+            "new\nline",
+            "tab\tbed",
+            "(a)",
+            "::text",
+            "--",
+            "\\u0041",
+            "A");
+    var saved = new LinkedHashMap<String, BulkRow>();
+    ids.forEach(id -> saved.put(id, new BulkRow(id, id + " \"\\,{}'\n\t NULL \\\" " + id)));
+    run(single, repo -> saved.forEach((id, row) -> repo.save(single, id, row)));
+    run(
+        bulk,
+        repo -> {
+          repo.saveAll(bulk, saved);
+          var found = repo.findAllById(bulk, ids, BulkRow.class);
+          assertEquals(ids, List.copyOf(found.keySet()));
+          assertEquals(saved, found);
+        });
+    assertContents(bulk, contents(repository(), single));
+
+    var deleted =
+        List.of(
+            "a,b", "\"q\"", "back\\slash", "{}", "NULL", " lead", "trail ", "%", "_", "\\u0041");
+    run(single, repo -> deleted.forEach(id -> repo.delete(single, id)));
+    run(bulk, repo -> repo.deleteAllById(bulk, deleted));
+    Map<String, String> left = contents(repository(), single);
+    assertEquals(ids.size() - deleted.size(), left.size());
+    assertContents(bulk, left);
   }
 
   /**
@@ -444,6 +559,46 @@ public abstract class ProjectionRepositoryBulkContract {
                 readModels, repo.findAllById(name, List.of("a", "b", "c"), BulkRow.class)));
   }
 
+  /**
+   * A long call whose last row the store refuses leaves none of its rows, those of a statement that
+   * had succeeded included.
+   */
+  @Test
+  public void aLongSaveAllThatFailsAtItsLastRowLeavesNoRow() {
+    assumeTrue(
+        runsInBatch() || runsEachCallInOneTransaction(), "a call is not one transaction here");
+    var name = freshName();
+    run(name, repo -> repo.saveAll(name, rows("old", "row-0", "row-9")));
+    var readModels = rows("new", IntStream.range(0, MANY).mapToObj(i -> "row-" + i).toList());
+    readModels.put("zzz", new BulkRow("zzz", "U+0000: \u0000"));
+
+    assertThrows(RuntimeException.class, () -> run(name, repo -> repo.saveAll(name, readModels)));
+
+    assertContents(name, Map.of("row-0", "old v0", "row-9", "old v0"));
+  }
+
+  /** An update by {@code saveAll} is the row's last save, so it moves the row's updated_at. */
+  @Test
+  public void saveAllMovesTheUpdatedAtOfARowItUpdates() {
+    var name = freshName();
+    run(name, repo -> repo.saveAll(name, rows("old", "a", "b")));
+    // Until the store's clock has moved on, the two saves tie and the id orders the rows.
+    long deadline = System.nanoTime() + CLOCK_TICK_LIMIT_NANOS;
+    List<String> byLastSave;
+    do {
+      run(name, repo -> repo.saveAll(name, rows("new", "a")));
+      byLastSave = idsByUpdatedAt(name, SortDirection.ASC);
+    } while (!byLastSave.equals(List.of("b", "a")) && System.nanoTime() < deadline);
+    assertEquals(List.of("b", "a"), byLastSave);
+  }
+
+  private List<String> idsByUpdatedAt(ProjectionName name, SortDirection direction) {
+    var request = PageRequest.of(0, 10, Sort.by("updated_at", direction));
+    return repository().findAll(name, BulkRow.class, request).content().stream()
+        .map(BulkRow::id)
+        .toList();
+  }
+
   /** The rows of one call tie on {@code updated_at}, so a sort on it orders them by id. */
   @Test
   public void theRowsOfOneTransactionHaveOneUpdatedAt() {
@@ -451,13 +606,7 @@ public abstract class ProjectionRepositoryBulkContract {
         runsInBatch() || runsEachCallInOneTransaction(), "a call is not one transaction here");
     var name = freshName();
     run(name, repo -> repo.saveAll(name, rows("x", "b", "c", "a")));
-    var page =
-        repository()
-            .findAll(
-                name,
-                BulkRow.class,
-                PageRequest.of(0, 10, Sort.by("updated_at", SortDirection.DESC)));
-    assertEquals(List.of("a", "b", "c"), page.content().stream().map(BulkRow::id).toList());
+    assertEquals(List.of("a", "b", "c"), idsByUpdatedAt(name, SortDirection.DESC));
   }
 
   /** The batch reads its own bulk writes, and its rollback leaves the rows as they were. */
@@ -486,6 +635,95 @@ public abstract class ProjectionRepositoryBulkContract {
 
     assertSame(boom, thrown);
     assertEquals(Map.of("kept", "old v0", "deleted", "old v0"), contents(repository(), name));
+  }
+
+  /** Inside one batch each kind of call sees what the other kind wrote before it. */
+  @Test
+  public void bulkAndSingleCallsOfABatchSeeEachOthersWrites() {
+    assumeTrue(supportsBatches(), "the suite cannot run a batch on the store");
+    var name = freshName();
+    repository().saveAll(name, rows("old", "a", "b", "c", "d"));
+    var ids = List.of("a", "b", "c", "d", "e");
+    inBatch(
+        name,
+        repo -> {
+          repo.save(name, "a", new BulkRow("a", "single"));
+          repo.save(name, "e", new BulkRow("e", "single"));
+          repo.delete(name, "b");
+          var expected = rows("single", "a", "e");
+          expected.putAll(rows("old", "c", "d"));
+          assertEquals(expected, repo.findAllById(name, ids, BulkRow.class));
+
+          repo.saveAll(name, rows("bulk", "a", "b"));
+          repo.deleteAllById(name, List.of("c"));
+          assertEquals("bulk", repo.findById(name, "a", BulkRow.class).orElseThrow().value());
+          assertEquals("bulk", repo.findById(name, "b", BulkRow.class).orElseThrow().value());
+          assertTrue(repo.findById(name, "c", BulkRow.class).isEmpty());
+        });
+    assertEquals(
+        Map.of("a", "bulk v2", "b", "bulk v0", "d", "old v0", "e", "single v0"),
+        contents(repository(), name));
+  }
+
+  /** An {@code Encrypted} component survives the bulk calls, and the single-row calls read it. */
+  @Test
+  public void encryptedComponentsRoundTrip() {
+    var name = freshName();
+    var secrets = secrets();
+    var ids = List.copyOf(secrets.keySet());
+    run(
+        name,
+        repo -> {
+          repo.saveAll(name, secrets);
+          assertEquals(secrets, repo.findAllById(name, ids, SecretRow.class));
+        });
+    run(
+        name,
+        repo -> {
+          assertEquals(secrets, repo.findAllById(name, ids, SecretRow.class));
+          for (String id : ids) {
+            assertEquals(secrets.get(id), repo.findById(name, id, SecretRow.class).orElseThrow());
+          }
+        });
+  }
+
+  /**
+   * After one subject is forgotten, {@code findAllById} returns its row redacted, as {@code
+   * findById} does, and the rows of the other subjects unchanged.
+   */
+  @Test
+  public void aForgottenSubjectIsRedactedInItsOwnRowOnly() {
+    assumeTrue(encryptsReadModels(), "the store does not encrypt read models");
+    var name = freshName();
+    var secrets = secrets();
+    var ids = List.copyOf(secrets.keySet());
+    run(name, repo -> repo.saveAll(name, secrets));
+
+    forgetSubject(ids.get(1));
+
+    var expected = new LinkedHashMap<>(secrets);
+    expected.put(
+        ids.get(1),
+        new SecretRow(ids.get(1), CryptoShreddingModule.REDACTED, secrets.get(ids.get(1)).name()));
+    run(
+        name,
+        repo -> {
+          assertEquals(expected, repo.findAllById(name, ids, SecretRow.class));
+          assertEquals(
+              expected.get(ids.get(1)),
+              repo.findById(name, ids.get(1), SecretRow.class).orElseThrow());
+        });
+  }
+
+  /** Three rows of subjects no other test uses: a forgotten subject may stay forgotten. */
+  private static Map<String, SecretRow> secrets() {
+    var secrets = new LinkedHashMap<String, SecretRow>();
+    int n = NAMES.incrementAndGet();
+    for (String subject : List.of("c", "a", "b")) {
+      String id = "subject-" + n + "-" + subject;
+      secrets.put(id, new SecretRow(id, subject + "@example.com", "name of " + subject));
+    }
+    return secrets;
   }
 
   /** An after-commit action runs once, after the commit, and sees the rows of the bulk calls. */

@@ -81,7 +81,7 @@ public final class BulkArguments {
    * @param <T> the read-model type
    * @return the read models in ascending code-point order of their ids
    * @throws IllegalArgumentException if an argument is {@code null}, an id is {@code null} or
-   *     blank, or a read model is {@code null}
+   *     blank, a read model is {@code null}, or two entries have equal ids
    */
   public static <T> NavigableMap<String, T> readModelsToSave(
       ProjectionName projectionName, Map<String, T> readModels) {
@@ -92,7 +92,7 @@ public final class BulkArguments {
         (id, readModel) -> {
           requireId(id);
           require(readModel != null, "readModel cannot be null");
-          ascending.put(id, readModel);
+          require(ascending.put(id, readModel) == null, "readModels holds one id twice");
         });
     return ascending;
   }

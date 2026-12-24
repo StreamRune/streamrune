@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -168,6 +169,11 @@ class ProjectionRepositoryBulkDefaultsTest {
     var withNullValue = rows("a", "z");
     withNullValue.put("z", null);
     refused("readModel cannot be null", () -> repo.saveAll(ORDERS, withNullValue));
+    var twice = new IdentityHashMap<String, String>();
+    twice.put(new String("a"), "one");
+    twice.put(new String("a"), "two");
+    assertEquals(2, twice.size());
+    refused("readModels holds one id twice", () -> repo.saveAll(ORDERS, twice));
   }
 
   private static Collection<String> ids(String... ids) {

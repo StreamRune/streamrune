@@ -92,7 +92,7 @@ class InMemoryProjectionRepositoryTest {
   }
 
   @Test
-  void aBulkSaveThatFailsInsideABatchStagesNothing_soTheUpdaterMayGoOn() {
+  void aBulkSaveThatFailsInsideABatchStagesNoneOfItsRows() {
     repo.executeReplay(
         orders,
         List.of(),
@@ -100,9 +100,8 @@ class InMemoryProjectionRepositoryTest {
           var rows = Map.of("a", new View("a", 1), "b", new View("\u0000", 1));
           assertThrows(EventStoreException.class, () -> tx.saveAll(orders, rows));
           assertEquals(Map.of(), tx.findAllById(orders, List.of("a", "b"), View.class));
-          tx.save(orders, "c", new View("c", 1));
         });
-    assertEquals(List.of(new View("c", 1)), repo.findAll(orders, View.class));
+    assertEquals(List.of(), repo.findAll(orders, View.class));
   }
 
   @Test

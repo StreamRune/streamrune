@@ -691,7 +691,12 @@ of rows, and the rows, contents and versions the single-row calls would leave. I
 `repository()`; the other hooks are optional. `supportsBatches()` with `inBatch(name, work)` adds
 the commit and the rollback of a batch, and `runsInBatch()` runs every case on the batch's
 repository. `runsEachCallInOneTransaction()` (`false` by default) holds a repository to the promise
-that a failed `saveAll` leaves none of its rows, which the interface does not make.
+that a failed `saveAll` leaves none of its rows, which the interface does not make. The suite fails
+a call with a read model that holds U+0000, also as the last of thousands of rows: a store that
+splits a call and finds the character while it writes is held to the promise across its statements,
+one that refuses it before the first statement is not, and no case makes a `deleteAllById` fail.
+Cover both in a test of the store. `encryptsReadModels()` with `forgetSubject(subjectId)` adds the
+redaction of a forgotten subject.
 `supportsStorageOutage()` works as in [Proving a storage backend](#proving-a-storage-backend).
 `InMemoryProjectionRepository` passes it, and so does a decorator that inherits the three methods.
 
@@ -1152,10 +1157,10 @@ A store whose storage the suite can fail overrides `supportsStorageOutage()` (`f
 and `storeWithFailingStorage(kind)` in `EventStoreContract`, `CommandInboxContract`,
 `OffsetStoreContract`, `OutboxStoreContract`, `SagaStoreContract`, `SagaDeadLetterStoreContract`,
 `DeadLetterQueueContract`, `ProjectionDeadLetterStoreContract`, `ProjectionRepositoryQueryContract`,
-`ProjectionRepositoryBulkContract`, `AuditStoreContract` and `EventAuditStoreContract`. The hook returns a store of its own, never one
-that shares a data source, pool or handle with the store under test, whose every request for a
-connection fails as the `StorageFailure` names: `CHECKED` with an `SQLException`, `UNCHECKED` with
-an unchecked exception, as a closed pool or an application's routing data source throws. The cases
+`ProjectionRepositoryBulkContract`, `AuditStoreContract` and `EventAuditStoreContract`. The hook
+returns a store of its own, never one that shares a data source, pool or handle with the store under
+test, whose every request for a connection fails as the `StorageFailure` names: `CHECKED` with an
+`SQLException`, `UNCHECKED` with an unchecked exception, as a closed pool or an application's routing data source throws. The cases
 then check that each read and write throws `EventStoreException` (or a subtype) with an
 `SQLException` in its cause chain, the shape the retry classifiers of the framework read as a
 failure a retry may heal. The PostgreSQL and SQLite suites implement it; the in-memory stores have

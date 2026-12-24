@@ -35,8 +35,8 @@ import org.streamrune.core.types.ProjectionName;
  * the captured {@link #repository}, autocommit, outside any checkpoint transaction.
  *
  * <p><b>Inside {@code process}, write only through the helpers.</b> The {@link #repository} field
- * is the captured repository, never the batch's transaction: a {@code repository.save(...)}, {@code
- * repository.saveAll(...)} or {@code repository.delete(...)} call from {@code process} under a
+ * is the captured repository, never the batch's transaction: any write through it, such as {@code
+ * repository.save(...)} or {@code repository.deleteAllById(...)}, from {@code process} under a
  * {@link ProjectionDeliveryMode#TRANSACTIONAL_LOCAL} registration runs outside the transaction. It
  * cannot see the rows the batch has written but not yet committed, so a delete misses a row the
  * same batch inserted, and on JDBC it opens a second connection that can wait forever on a row lock
@@ -151,7 +151,7 @@ public abstract class BaseProjection implements Projection {
   /**
    * Finds the read models of {@code ids} in one call, through the batch's transaction-scoped
    * repository when one is bound (like {@link #findById(String, Class)}). A missing row is absent
-   * from the map, which iterates in the order of the ids; see {@link
+   * from the unmodifiable map, which iterates in the order of the ids; see {@link
    * ProjectionRepository#findAllById}.
    *
    * @param ids the ids to find

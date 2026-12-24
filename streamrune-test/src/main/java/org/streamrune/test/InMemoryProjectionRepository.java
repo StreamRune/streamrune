@@ -69,11 +69,16 @@ import org.streamrune.core.types.ProjectionName;
  * an after-commit action registered on it after the commit runs at once, one registered after a
  * rollback is discarded.
  *
- * <p>One deliberate difference: an after-commit action that throws a {@link RuntimeException}. Both
- * repositories still run the remaining actions and keep the batch and its checkpoint applied, but
- * where the JDBC repository logs the failure and returns normally, this one rethrows the first
- * failure from {@link #executeAtomically} once every action has run, so a test sees it. A runner
- * then reports that batch as failed although it is applied, which production never does.
+ * <p>Two deliberate differences. First, a read model that holds U+0000 is refused before anything
+ * is staged, so an updater that catches the exception can go on writing and commit. On PostgreSQL
+ * the database refuses it and the failed statement aborts the transaction: every later statement of
+ * the batch fails and nothing is committed. Let the exception leave the updater.
+ *
+ * <p>Second, an after-commit action that throws a {@link RuntimeException}. Both repositories still
+ * run the remaining actions and keep the batch and its checkpoint applied, but where the JDBC
+ * repository logs the failure and returns normally, this one rethrows the first failure from {@link
+ * #executeAtomically} once every action has run, so a test sees it. A runner then reports that
+ * batch as failed although it is applied, which production never does.
  *
  * <p>A reader on another thread sees a batch's rows and its checkpoint together, never one without
  * the other; it is not blocked while the updater runs, only while the batch is applied.

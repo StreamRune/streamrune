@@ -29,8 +29,10 @@ import org.streamrune.core.types.ProjectionName;
  * the rows of many ids in one call. Four rules hold for all three:
  *
  * <ul>
- *   <li><b>Arguments.</b> Every argument, every id and every read model is checked before the first
- *       read or write. Empty input reads and writes nothing.
+ *   <li><b>Arguments.</b> A {@code null} argument, id or read model, a blank id and a map that
+ *       holds one id twice are refused before the first read or write. A read model the store
+ *       cannot write is not among them: it fails the call as it fails {@code save}, possibly after
+ *       other rows were written. Empty input reads and writes nothing.
  *   <li><b>Atomicity.</b> Through a repository bound to a transaction (the one a transactional
  *       batch is handed) the writes commit or roll back with that transaction, as those of {@link
  *       #save(ProjectionName, String, Object)} do. Outside a transaction this interface promises
@@ -39,16 +41,19 @@ import org.streamrune.core.types.ProjectionName;
  *       same {@code saveAll} or {@code deleteAllById} call made again converges: afterwards every
  *       row is as the call asks, though a row the failed call had saved counts one more save in its
  *       {@code version}.
- *   <li><b>Row order.</b> Rows are read, saved and deleted in ascending order of their ids by
- *       Unicode code point, so that two overlapping calls lock their common rows in one order. Two
- *       bulk calls in one transaction, or one mixed with single-row writes, take their locks in
- *       call order.
+ *   <li><b>Lock order.</b> A repository that locks the rows it writes takes the locks of one {@code
+ *       saveAll} or {@code deleteAllById} call in ascending order of the ids by Unicode code point,
+ *       so two such calls that overlap do not deadlock on their common rows. Two bulk calls in one
+ *       transaction, or one mixed with single-row writes, take their locks in call order. {@code
+ *       findAllById} promises no order in which it reads.
  *   <li><b>Decorators.</b> The default methods call this repository's own single-row {@code
  *       findById}, {@code save} and {@code delete} once per row. A decorator that does not override
  *       them therefore stays correct: what it adds to the single-row methods applies to every row,
  *       and the wrapped repository gets one call per row. To hand the wrapped repository one call
  *       instead, override all three, apply to every row what the single-row methods add, and
- *       forward.
+ *       forward. A proxy that forwards every method ({@link java.lang.reflect.Proxy}, an
+ *       interceptor on {@code save}) forwards the bulk methods too, so what it adds to {@code save}
+ *       does not apply to the rows of a {@code saveAll}.
  * </ul>
  */
 public interface ProjectionRepository {
@@ -101,7 +106,7 @@ public interface ProjectionRepository {
    * @param type the class type of the read model
    * @param <T> the read-model type
    * @return the read models found, by id, iterating in the order in which the ids first occur in
-   *     {@code ids}; empty if none was found. Copy the map to change it: it may be unmodifiable
+   *     {@code ids}; empty if none was found. The map is unmodifiable
    * @throws IllegalArgumentException if an argument is {@code null}, or an id is {@code null} or
    *     blank
    */
@@ -131,7 +136,8 @@ public interface ProjectionRepository {
    * @param readModels the read models to save, by id
    * @param <T> the read-model type
    * @throws IllegalArgumentException if an argument is {@code null}, an id is {@code null} or
-   *     blank, or a read model is {@code null}
+   *     blank, a read model is {@code null}, or the map holds equal ids twice (an {@link
+   *     java.util.IdentityHashMap} can)
    */
   default <T> void saveAll(ProjectionName projectionName, Map<String, T> readModels) {
     BulkArguments.readModelsToSave(projectionName, readModels)

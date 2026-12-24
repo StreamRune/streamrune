@@ -262,21 +262,26 @@ Map<String, OrderView> orders = new HashMap<>(findAllById(orderIds, OrderView.cl
 saveAll(orders);
 ```
 
-- `findAllById` returns a map in the order in which the ids first occur in the argument. An id
-  without a row is absent, and a repeated id counts once.
+- `findAllById` returns an unmodifiable map in the order in which the ids first occur in the
+  argument. An id without a row is absent, and a repeated id counts once.
 - `saveAll` is one save of each row: `version` is 0 for a row it inserts and one higher for a row it
   updates, however many events the new value takes in. `version` counts saves, not events.
 - `deleteAllById` skips an id without a row.
-- A `null` argument, id or read model and a blank id are refused with an `IllegalArgumentException`
-  before the first read or write, and empty input does nothing.
-- In a `TRANSACTIONAL_LOCAL` batch the writes commit or roll back with the batch, as those of `save`
-  do. Outside a transaction, an `AT_LEAST_ONCE_IDEMPOTENT` batch included, a call that fails may
-  have written some of its rows; the same call made again converges. `InMemoryProjectionRepository` applies all rows of a call or none.
+- A `null` argument, id or read model, a blank id and a map that holds one id twice are refused with
+  an `IllegalArgumentException` before the first read or write, and empty input does nothing. A read
+  model the store cannot write fails the call as it fails `save`, possibly after other rows were
+  written.
+- In a `TRANSACTIONAL_LOCAL` or `EXTERNAL_EFFECT` batch the writes commit or roll back with the
+  batch, as those of `save` do. Outside a transaction, an `AT_LEAST_ONCE_IDEMPOTENT` batch included,
+  a call that fails may have written some of its rows; the same call made again converges.
+  `InMemoryProjectionRepository` applies all rows of a call or none.
 - `JdbcProjectionRepository` and `SqliteProjectionRepository` run one statement per row, the same
   ones `findById`, `save` and `delete` run.
 
 A repository decorator that does not override the three methods inherits them: they call its own
-`findById`, `save` and `delete` once per row, so whatever it adds there applies to every row.
+`findById`, `save` and `delete` once per row, so whatever it adds there applies to every row. A proxy
+that forwards every method (`java.lang.reflect.Proxy`, an interceptor on `save`) forwards the bulk
+methods too, so what it adds to `save` does not apply to the rows of a `saveAll`.
 
 **Projection names under `JdbcProjectionRepository`.** Each name is stored in its own table,
 `<name>_view`, created by the first read or write of that name through the repository, by
