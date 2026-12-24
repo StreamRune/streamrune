@@ -18,6 +18,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
+import org.streamrune.integration.AuthorizationExceptionMapping;
 import org.streamrune.integration.ListenNotifySetting;
 import org.streamrune.integration.tck.ConfigurationDocs;
 import org.streamrune.integration.tck.ConfigurationOracle;
@@ -62,6 +63,7 @@ class ConfigurationDocLintTest {
           new ReadElsewhere("streamrune.projections.<name>.error-strategy", null, "lookup"),
           new ReadElsewhere("streamrune.saga.subscriptions.<name>.parallelism", null, "lookup"),
           new ReadElsewhere(ListenNotifySetting.PROPERTY, "true", "lookup"),
+          new ReadElsewhere(AuthorizationExceptionMapping.PROPERTY, "true", "lookup"),
           new ReadElsewhere(ListenNotifySetting.MIN_INTERVAL_PROPERTY, "250ms", "lookup"));
 
   private static Map<String, String> oracle;

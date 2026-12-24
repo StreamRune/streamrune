@@ -5,6 +5,15 @@ import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServer;
 import io.vertx.ext.web.Router;
 import io.vertx.ext.web.RoutingContext;
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.ext.ContextResolver;
+import jakarta.ws.rs.ext.ExceptionMapper;
+import jakarta.ws.rs.ext.MessageBodyReader;
+import jakarta.ws.rs.ext.MessageBodyWriter;
+import jakarta.ws.rs.ext.Providers;
+import java.lang.annotation.Annotation;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Type;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -13,15 +22,27 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import org.jboss.jandex.AnnotationInstance;
+import org.jboss.jandex.DotName;
 import org.jboss.jandex.Index;
+import org.jboss.jandex.IndexView;
 import org.jboss.resteasy.reactive.common.core.BlockingOperationSupport;
+import org.jboss.resteasy.reactive.common.model.ResourceExceptionMapper;
+import org.jboss.resteasy.reactive.server.ServerExceptionMapper;
+import org.jboss.resteasy.reactive.server.core.CurrentRequestManager;
 import org.jboss.resteasy.reactive.server.core.RequestContextFactory;
 import org.jboss.resteasy.reactive.server.core.reflection.ReflectiveContextInjectedBeanFactory;
 import org.jboss.resteasy.reactive.server.processor.ResteasyReactiveDeploymentManager;
+import org.jboss.resteasy.reactive.server.processor.ScannedApplication;
+import org.jboss.resteasy.reactive.server.processor.generation.exceptionmappers.ServerExceptionMapperGenerator;
 import org.jboss.resteasy.reactive.server.processor.scanning.AsyncReturnTypeScanner;
+import org.jboss.resteasy.reactive.server.processor.scanning.FeatureScanner;
+import org.jboss.resteasy.reactive.server.processor.util.GeneratedClass;
+import org.jboss.resteasy.reactive.server.processor.util.GeneratedClassOutput;
 import org.jboss.resteasy.reactive.server.spi.DefaultRuntimeConfiguration;
 import org.jboss.resteasy.reactive.server.vertx.ResteasyReactiveVertxHandler;
 import org.jboss.resteasy.reactive.server.vertx.VertxRequestContextFactory;
@@ -45,7 +66,9 @@ import org.jboss.resteasy.reactive.spi.ThreadSetupAction;
  * its bean class and serves every request through the bean's contextual instance. The message body
  * readers and writers are the Quarkus REST built-ins plus the {@code @Provider} classes named by
  * the test — the stand-in for the JSON extension an application chooses. A provider that needs
- * collaborators (a request filter) is handed in as an instance.
+ * collaborators (a request filter) is handed in as an instance; so is a class with
+ * {@code @ServerExceptionMapper} methods, around which the mappers a Quarkus build generates are
+ * generated.
  *
  * <p><b>The CDI request context.</b> Started with a {@link ThreadSetupAction} — Quarkus REST's own
  * {@code ArcThreadSetupAction} over the Arc container's request context — each request runs inside
@@ -139,14 +162,20 @@ final class QuarkusRestTestServer implements AutoCloseable {
         ResteasyReactiveDeploymentManager.start(Index.of(indexed.toArray(Class<?>[]::new)));
     // The scanner Quarkus registers for reactive return types; it is what serves a Multi.
     scan.addMethodScanner(new AsyncReturnTypeScanner());
+    scan.addFeatureScanner(QuarkusRestTestServer::exceptionMapperMethods);
+    ResteasyReactiveDeploymentManager.ScanResult scanned = scan.scan();
+    GeneratedClasses generated = new GeneratedClasses(scanned.getGeneratedClasses());
     ResteasyReactiveDeploymentManager.PreparedApplication prepared =
-        scan.scan()
-            .prepare(
-                QuarkusRestTestServer.class.getClassLoader(),
-                className ->
-                    instances.containsKey(className)
-                        ? existingInstance(instances.get(className))
-                        : ReflectiveContextInjectedBeanFactory.STRING_FACTORY.apply(className));
+        scanned.prepare(
+            generated,
+            className -> {
+              if (instances.containsKey(className)) {
+                return existingInstance(instances.get(className));
+              }
+              return generated.holds(className)
+                  ? existingInstance(generated.create(className, instances))
+                  : ReflectiveContextInjectedBeanFactory.STRING_FACTORY.apply(className);
+            });
     prepared.addScannedSerializers();
     prepared.addBuiltinSerializers();
 
@@ -235,6 +264,106 @@ final class QuarkusRestTestServer implements AutoCloseable {
     } finally {
       application.close();
       workers.shutdownNow();
+    }
+  }
+
+  /**
+   * Generates and adds the mapper of each {@code @ServerExceptionMapper} method the way the Quarkus
+   * build does: the priority is set before the mapper is added, because adding it compares it with
+   * the other mapper of its exception type. The library's own {@code ServerExceptionMappingFeature}
+   * sets it afterwards, so the default priority would decide.
+   */
+  private static FeatureScanner.FeatureScanResult exceptionMapperMethods(
+      IndexView index, ScannedApplication application) {
+    GeneratedClassOutput output = new GeneratedClassOutput();
+    for (AnnotationInstance annotation :
+        index.getAnnotations(DotName.createSimple(ServerExceptionMapper.class))) {
+      ServerExceptionMapperGenerator.generateGlobalMapper(
+              annotation.target().asMethod(), output, Set.of(), Set.of(), _ -> false)
+          .forEach(
+              (exceptionType, mapperClass) -> {
+                ResourceExceptionMapper<Throwable> mapper = new ResourceExceptionMapper<>();
+                mapper.setClassName(mapperClass);
+                if (annotation.value("priority") != null) {
+                  mapper.setPriority(annotation.value("priority").asInt());
+                }
+                application.getExceptionMappers().addExceptionMapper(exceptionType, mapper);
+              });
+    }
+    return new FeatureScanner.FeatureScanResult(output.getOutput());
+  }
+
+  /**
+   * The classes Quarkus REST generates while it scans: the exception mapper around each
+   * {@code @ServerExceptionMapper} method, built with the instance the method is called on.
+   */
+  private static final class GeneratedClasses extends ClassLoader {
+
+    private final Map<String, byte[]> classes = new HashMap<>();
+
+    GeneratedClasses(List<GeneratedClass> generated) {
+      super(QuarkusRestTestServer.class.getClassLoader());
+      generated.forEach(c -> classes.put(c.getName(), c.getData()));
+    }
+
+    boolean holds(String className) {
+      return classes.containsKey(className);
+    }
+
+    Object create(String className, Map<String, Object> instances) {
+      try {
+        for (Constructor<?> constructor : loadClass(className).getConstructors()) {
+          if (constructor.getParameterCount() == 1) {
+            return constructor.newInstance(
+                instances.get(constructor.getParameterTypes()[0].getName()));
+          }
+        }
+      } catch (ReflectiveOperationException e) {
+        throw new IllegalStateException(e);
+      }
+      throw new IllegalStateException(className + " has no constructor that takes its delegate");
+    }
+
+    @Override
+    protected Class<?> findClass(String name) throws ClassNotFoundException {
+      byte[] data = classes.get(name);
+      if (data == null) {
+        throw new ClassNotFoundException(name);
+      }
+      return defineClass(name, data, 0, data.length);
+    }
+  }
+
+  /**
+   * The {@link Providers} of the deployment that serves the current request: the bean the Quarkus
+   * REST extension produces in a Quarkus application.
+   */
+  static class CurrentProviders implements Providers {
+
+    private static Providers current() {
+      return CurrentRequestManager.get().getProviders();
+    }
+
+    @Override
+    public <T> MessageBodyReader<T> getMessageBodyReader(
+        Class<T> type, Type genericType, Annotation[] annotations, MediaType mediaType) {
+      return current().getMessageBodyReader(type, genericType, annotations, mediaType);
+    }
+
+    @Override
+    public <T> MessageBodyWriter<T> getMessageBodyWriter(
+        Class<T> type, Type genericType, Annotation[] annotations, MediaType mediaType) {
+      return current().getMessageBodyWriter(type, genericType, annotations, mediaType);
+    }
+
+    @Override
+    public <T extends Throwable> ExceptionMapper<T> getExceptionMapper(Class<T> type) {
+      return current().getExceptionMapper(type);
+    }
+
+    @Override
+    public <T> ContextResolver<T> getContextResolver(Class<T> contextType, MediaType mediaType) {
+      return current().getContextResolver(contextType, mediaType);
     }
   }
 

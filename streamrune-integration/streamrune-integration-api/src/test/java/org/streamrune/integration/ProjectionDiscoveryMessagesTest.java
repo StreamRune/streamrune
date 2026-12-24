@@ -53,6 +53,18 @@ class ProjectionDiscoveryMessagesTest {
             FORGED, ProjectionConfig.Mode.INLINE, "CommandBus", "inject Provider<CommandBus>"));
     assertClean(
         ProjectionDiscoveryMessages.undeclaredProjectionNeedsTheCommandBus(FORGED, FORGED, "x"));
+    assertClean(ProjectionDiscoveryMessages.cacheInvalidatorNeedsTheCommandBus(FORGED, "x"));
+  }
+
+  @Test
+  void theInvalidatorRefusalNamesTheProjectionTheBusAndTheRemedy() {
+    String message =
+        ProjectionDiscoveryMessages.cacheInvalidatorNeedsTheCommandBus(
+            "orders", "inject Provider<CommandBus>");
+
+    assertTrue(message.startsWith("Projection 'orders' (INLINE)"), message);
+    assertTrue(message.contains("the CacheInvalidator bean needs CommandBus"), message);
+    assertTrue(message.endsWith("inject Provider<CommandBus>."), message);
   }
 
   @Test

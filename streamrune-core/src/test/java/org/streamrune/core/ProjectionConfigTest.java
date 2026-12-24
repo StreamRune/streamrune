@@ -27,7 +27,8 @@ class ProjectionConfigTest {
       errorStrategy = ProjectionErrorStrategy.DLQ,
       batchSize = 200,
       fetchSize = 500,
-      deliveryMode = ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT)
+      deliveryMode = ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT,
+      invalidatesQueryCache = true)
   static class FullyConfigured {}
 
   @Test
@@ -41,6 +42,7 @@ class ProjectionConfigTest {
     assertThat(cfg.batchSize()).isEqualTo(-1);
     assertThat(cfg.fetchSize()).isEqualTo(-1);
     assertThat(cfg.deliveryMode()).isEqualTo(ProjectionDeliveryMode.TRANSACTIONAL_LOCAL);
+    assertThat(cfg.invalidatesQueryCache()).isFalse();
   }
 
   @Test
@@ -59,6 +61,7 @@ class ProjectionConfigTest {
     assertThat(cfg.errorStrategy()).isEqualTo(ProjectionErrorStrategy.DLQ);
     assertThat(cfg.batchSize()).isEqualTo(200);
     assertThat(cfg.fetchSize()).isEqualTo(500);
+    assertThat(cfg.invalidatesQueryCache()).isTrue();
     assertThat(cfg.deliveryMode()).isEqualTo(ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT);
   }
 

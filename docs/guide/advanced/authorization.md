@@ -128,11 +128,12 @@ CommandAuthorizationPolicy.denyAll("Not allowed in tests")
 
 ## Configuration
 
-Authorization itself is code-based; the one property is where the request identity comes from. Defaults are written as the [configuration reference](../configuration.md#how-defaults-are-written) describes.
+Authorization itself is code-based; the properties set where the request identity comes from and how an unhandled denial is answered over HTTP. Defaults are written as the [configuration reference](../configuration.md#how-defaults-are-written) describes.
 
 | Property | Default | Meaning |
 |---|---|---|
 | `streamrune.security.trust-user-id-header` | `false` | `true` selects the trusted-gateway mode: `X-User-Id` is the identity. See [Where the identity comes from (security)](#where-the-identity-comes-from-security). |
+| `streamrune.web.authorization-exception-mapping.enabled` | `true` | `false` leaves an unhandled denial to the web framework, which answers `500`. See [HTTP status of a denial](#http-status-of-a-denial). |
 
 | Framework | Trigger | What happens |
 |---|---|---|
@@ -253,6 +254,82 @@ public void guard(OrderCommand command, OrderState state) {
 Both deny an unauthenticated caller and a `null` owner outside a saga, so branch on the creation command: `guard` also runs for it, on `initialState()`, where no owner is set yet.
 
 **A saga-dispatched command carries no user** (next section), so `requireOwner` denies it, with a message naming that cause. That denial is a permanent rejection: a forward command's rejection compensates the saga's flow, and a rejected compensation leaves the saga `FAILED` with its undo never run. `StreamRuneContext.isSagaDispatch()` reports whether a saga dispatched the current command, for a guard that needs its own branch.
+
+## HTTP status of a denial
+
+An `AuthorizationException` that leaves a controller or a resource method and that your application
+does not handle is answered by the Spring, Quarkus and Micronaut integrations, the same on the three:
+
+```
+HTTP/1.1 403 Forbidden
+Content-Type: text/plain;charset=UTF-8
+
+Forbidden
+```
+
+The message of the exception can name the role or the permission the caller lacks, so it is never
+part of the response. It is logged once, at `DEBUG`.
+
+**Your handler answers first.** An exception handler of your application that matches the exception
+answers instead: one for `AuthorizationException`, one for a supertype (`DomainException`,
+`RuntimeException`, `Exception`, `Throwable`) or one local to the controller.
+
+| Framework | Your handler |
+|---|---|
+| Spring | an `@ExceptionHandler` method of the controller or of a `@ControllerAdvice`, or a `HandlerExceptionResolver` bean |
+| Quarkus | an `ExceptionMapper` provider or a `@ServerExceptionMapper` method, whatever its priority |
+| Micronaut | an `ExceptionHandler` bean or an `@Error` method |
+
+So if you map `DomainException`, to `422` for example, a denial gets that status too, because
+`AuthorizationException` is a `DomainException`. Map `AuthorizationException` as well to tell the two
+apart:
+
+```java
+@RestControllerAdvice
+class ApiErrors {
+
+    @ExceptionHandler(DomainException.class)
+    ResponseEntity<String> rejected(DomainException e) {
+        return ResponseEntity.unprocessableEntity().body(e.getMessage());
+    }
+
+    @ExceptionHandler(AuthorizationException.class)
+    ResponseEntity<String> denied(AuthorizationException e) {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Forbidden");
+    }
+}
+```
+
+**Where it applies.** The answer is part of Spring MVC, Quarkus REST and the Micronaut HTTP server:
+
+- A Spring WebFlux application and a Quarkus application on RESTEasy Classic (`quarkus-resteasy`)
+  get no `403` from the integration. There an unhandled denial ends in the `500` of the web framework
+  unless you map it.
+- A denial thrown outside a controller or a resource method, in a servlet filter for example, is not
+  mapped.
+- Only the handlers in the table count as yours. Code that shapes an error response after them does
+  not see the denial, because the integration has answered it: a servlet filter that catches the
+  exception, Spring Boot's error page with its `ErrorController` and `ErrorAttributes`, Micronaut's
+  `ErrorResponseProcessor` and its `@Error(status = ...)` methods, a Vert.x failure handler. If you
+  shape a denial in one of these places, map the exception or turn the answer off.
+- The body is plain text, also when your application answers every other error as JSON. Map the
+  exception to give a denial the format of your other errors.
+
+**A caller without an identity gets `403` too.** "Authentication required" and "the role is missing"
+are the same exception type, so the integration cannot answer the first with `401`. Let your security
+layer refuse an unauthenticated request before it reaches the controller, or map the exception
+yourself.
+
+**Futures.** A returned `CompletableFuture` or `CompletionStage` that completes with a denial is
+answered like a thrown one. A method that waits for the result itself throws a wrapper around the
+denial: a `CompletionException` from `join()`, an `ExecutionException` from `get()`. Spring looks for
+the denial inside nested wrappers, Micronaut inside one. Quarkus REST does not look inside, so the
+answer there is `500`: return the stage instead of waiting for it.
+
+**Turning it off.** `streamrune.web.authorization-exception-mapping.enabled=false` leaves an unhandled
+denial to the web framework, which answers `500`. It is read when the application runs; an
+application processed by Spring's ahead-of-time engine, as every Spring native image is, takes the
+value of the build.
 
 ## Saga-dispatched commands run as the system principal
 

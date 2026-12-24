@@ -1,5 +1,6 @@
 package org.streamrune.micronaut;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -18,9 +19,12 @@ import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.Test;
+import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.EventTypeRegistry;
@@ -32,7 +36,14 @@ import org.streamrune.core.projection.Projection;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.projection.ReadModelStore;
+import org.streamrune.core.types.AggregateId;
+import org.streamrune.core.types.AggregateType;
+import org.streamrune.core.types.EventType;
+import org.streamrune.core.types.StreamId;
+import org.streamrune.core.types.Version;
+import org.streamrune.runtime.CacheInvalidator;
 import org.streamrune.runtime.MultiProjectionRunner;
+import org.streamrune.test.EventStoreFixture;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 import org.streamrune.test.InMemoryProjectionRepository;
@@ -49,7 +60,8 @@ import org.streamrune.test.InMemoryProjectionRepository;
  */
 class MicronautInterceptedProjectionWiringTest {
 
-  private static final EventTypeRegistry TYPES = SimpleEventTypeRegistry.builder().build();
+  private static final EventTypeRegistry TYPES =
+      SimpleEventTypeRegistry.builder().registerEvent(Happened.class).build();
 
   /** An application around advice, standing in for {@code @Transactional}, {@code @Timed}. */
   @Around
@@ -139,6 +151,38 @@ class MicronautInterceptedProjectionWiringTest {
     }
   }
 
+  /** As {@link InterceptedBaseProjection}, and evicts cached query results after its commit. */
+  @Singleton
+  @Observed
+  @Requires(property = "spec.name", value = "intercepted-evicting")
+  @ProjectionConfig(
+      name = "intercepted_evicting",
+      deliveryMode = ProjectionDeliveryMode.TRANSACTIONAL_LOCAL,
+      invalidatesQueryCache = true)
+  static class InterceptedEvictingProjection extends BaseProjection {
+    InterceptedEvictingProjection(ReadModelStore store) {
+      super(store.repository(), "intercepted_evicting");
+    }
+
+    @Override
+    public void process(List<EventEnvelope> batch) {
+      save("last", batch.getLast().globalOffset().value());
+    }
+  }
+
+  @Singleton
+  @Requires(property = "spec.name", value = "intercepted-evicting")
+  static class Recorder implements CacheInvalidator {
+    private final List<List<EventEnvelope>> batches = new CopyOnWriteArrayList<>();
+
+    @Override
+    public void onEventsProcessed(List<EventEnvelope> batch) {
+      batches.add(batch);
+    }
+  }
+
+  record Happened(String id) implements DomainEvent {}
+
   private static ApplicationContext run(String spec) {
     return ApplicationContext.run(
         Map.of("spec.name", spec, "streamrune.runner-lifecycle-enabled", "false"));
@@ -202,6 +246,36 @@ class MicronautInterceptedProjectionWiringTest {
   void anInterceptedProjectionThatDeclaresWriteThrough_boots() {
     try (var ctx = run("intercepted-declared")) {
       assertInstanceOf(MultiProjectionRunner.class, runnerOf(ctx));
+    }
+  }
+
+  /** The wrapper goes around the generated subclass: the advice and the write-through both stay. */
+  @Test
+  void anInterceptedProjectionThatInvalidatesTheQueryCache_evictsAfterItsBatch() throws Exception {
+    try (var ctx = run("intercepted-evicting")) {
+      assertTrue(
+          ctx.getBean(InterceptedEvictingProjection.class)
+              .getClass()
+              .getName()
+              .endsWith("$Intercepted"));
+      StreamId stream = StreamId.of(AggregateType.of("thing"), AggregateId.of("t-1"));
+      ctx.getBean(EventStore.class)
+          .append(
+              stream,
+              List.of(
+                  EventStoreFixture.event(
+                      stream, new Version(1), new EventType("Happened"), new Happened("t-1"))),
+              new Version(0));
+      MultiProjectionRunner runner = runnerOf(ctx);
+      runner.start();
+      Recorder recorder = ctx.getBean(Recorder.class);
+      long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+      while (recorder.batches.isEmpty() && System.nanoTime() < deadline) {
+        Thread.sleep(20);
+      }
+
+      assertEquals(1, recorder.batches.size(), "one notification for the one batch");
+      assertEquals(new Happened("t-1"), recorder.batches.getFirst().getFirst().event());
     }
   }
 

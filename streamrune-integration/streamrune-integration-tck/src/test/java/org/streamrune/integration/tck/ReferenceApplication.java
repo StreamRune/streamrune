@@ -1,5 +1,6 @@
 package org.streamrune.integration.tck;
 
+import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.OpenTelemetry;
@@ -22,6 +23,8 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import javax.sql.DataSource;
 import org.streamrune.core.AggregateLocker;
+import org.streamrune.core.AuthorizationException;
+import org.streamrune.core.CommandAuthorizationPolicy;
 import org.streamrune.core.CommandBus;
 import org.streamrune.core.CommandInbox;
 import org.streamrune.core.CommandInterceptor;
@@ -34,6 +37,7 @@ import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.ProjectionConfig;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.StreamRuneContext;
+import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.audit.AuditEntry;
 import org.streamrune.core.audit.AuditOutcome;
 import org.streamrune.core.crypto.CryptoEngine;
@@ -45,7 +49,9 @@ import org.streamrune.core.outbox.OutboxPublisher;
 import org.streamrune.core.outbox.OutboxStore;
 import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.OffsetStore;
+import org.streamrune.core.projection.Projection;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
+import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.projection.ReadModelStore;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.AppendSignal;
@@ -61,6 +67,7 @@ import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.core.types.Version;
+import org.streamrune.integration.AuthorizationExceptionMapping;
 import org.streamrune.integration.BackendSelection;
 import org.streamrune.integration.CommandDeadLetterRetentionValidator;
 import org.streamrune.integration.CommandNamesWiring;
@@ -76,16 +83,21 @@ import org.streamrune.integration.SingleActiveConsumerSetting;
 import org.streamrune.integration.SnapshotPurgeSetting;
 import org.streamrune.integration.SseAuthorizer;
 import org.streamrune.integration.SubscriptionLeadershipResolution;
+import org.streamrune.integration.tck.ContractBeans.ApplicationAuthorizationHandler;
+import org.streamrune.integration.tck.ContractBeans.ApplicationDomainExceptionHandler;
 import org.streamrune.integration.tck.ContractBeans.BackendOutboxStore;
-import org.streamrune.integration.tck.ContractBeans.BusContinuousProjection;
+import org.streamrune.integration.tck.ContractBeans.BusQueryAuthorizer;
 import org.streamrune.integration.tck.ContractBeans.ContractCommand;
 import org.streamrune.integration.tck.ContractBeans.ContractCommandRegistration;
-import org.streamrune.integration.tck.ContractBeans.ContractInlineProjection;
 import org.streamrune.integration.tck.ContractBeans.ContractProjection;
 import org.streamrune.integration.tck.ContractBeans.ContractScheduledProjection;
 import org.streamrune.integration.tck.ContractBeans.DefaultAliasProjection;
 import org.streamrune.integration.tck.ContractBeans.DispatchingRoute;
+import org.streamrune.integration.tck.ContractBeans.EvictingInlineProjection;
 import org.streamrune.integration.tck.ContractBeans.RecordingAuditStore;
+import org.streamrune.runtime.CacheAwareProjection;
+import org.streamrune.runtime.CacheInvalidator;
+import org.streamrune.runtime.CachingQueryBus;
 import org.streamrune.runtime.CommandConstraints;
 import org.streamrune.runtime.DeadLetterRetryRunner;
 import org.streamrune.runtime.DeciderRegistration;
@@ -104,6 +116,7 @@ import org.streamrune.runtime.SagaRunner;
 import org.streamrune.runtime.SagaTimeoutRunner;
 import org.streamrune.runtime.SagaTypeOwnership;
 import org.streamrune.runtime.ScheduledProjectionRunner;
+import org.streamrune.runtime.SimpleQueryBus;
 import org.streamrune.runtime.SseEventFeed;
 import org.streamrune.runtime.SseEventPublisher;
 import org.streamrune.runtime.TracingCommandInterceptor;
@@ -142,6 +155,10 @@ final class ReferenceApplication implements Application {
     RUNNERS_STOP_FIRST,
     DOCUMENTED_DEFAULTS,
     ROUTE_CALLER_AUDITED,
+    DENIAL_ANSWERS_403,
+    DENIAL_MAPPING_SWITCH,
+    APPLICATION_DENIAL_HANDLER_WINS,
+    APPLICATION_SUPERTYPE_HANDLER_WINS,
     BUS_ANSWERS_BY_RUNNER_RULES,
     JVM_CHECK_OPT_OUT_REACHES_THE_BUS,
     STORE_TRACED,
@@ -173,6 +190,15 @@ final class ReferenceApplication implements Application {
     STARTUP_LINE_COUNTS_RUNNING_PROJECTIONS,
     STARTUP_LINE_LEAVES_OUT_REPLACED_MODES,
     INLINE_PROJECTION_NEEDING_THE_BUS_REFUSED,
+    CONTINUOUS_PROJECTIONS_EVICT,
+    SCHEDULED_PROJECTIONS_EVICT,
+    INLINE_PROJECTIONS_EVICT,
+    EVICTING_KEEPS_THE_ERROR_STRATEGY,
+    MISSING_INVALIDATOR_STARTS,
+    EVICTS_THE_QUERY_CACHE,
+    ONE_CACHE_INVALIDATOR,
+    INVALIDATOR_NEEDING_THE_BUS_REFUSED,
+    CACHE_AWARE_PROJECTION_BEAN_IGNORED,
     APPENDS_WAKE_SUBSCRIPTIONS,
     APPENDS_WAKE_THE_RELAY,
     APPLICATION_APPEND_SIGNAL_WINS,
@@ -238,6 +264,7 @@ final class ReferenceApplication implements Application {
   // The append signal the integration hands its subscriptions and its relay.
   private AppendSignal signal = AppendSignal.NOOP;
   private MultiProjectionRunner projectionRunner;
+  private ScheduledProjectionRunner scheduledRunner;
   private SseEventFeed sseEventFeed;
   private OutboxPoller outboxPoller;
 
@@ -282,6 +309,7 @@ final class ReferenceApplication implements Application {
       if (beansOf(EventStore.class).isEmpty()) {
         beans.add(eventStore);
       }
+      openQueryBus(extraBeans);
       buildDeadLetterRetry();
       // An application that breaks the rule builds its bus when the first command needs it, which
       // the start never reaches: whatever its builder refuses is refused after the start.
@@ -373,6 +401,83 @@ final class ReferenceApplication implements Application {
     }
   }
 
+  /**
+   * The application's query bus: the plain one, or with the query cache on the caching one with its
+   * invalidator, unless the application declares its own. The caching bus needs the application's
+   * authorizer: an authorizer that needs the command bus leaves an inline projection that evicts no
+   * order to be built in.
+   */
+  private void openQueryBus(Set<Class<?>> extraBeans) {
+    if (!"true".equals(properties.get("streamrune.query-cache.enabled"))) {
+      beans.add(new SimpleQueryBus());
+      return;
+    }
+    List<Projection> evictingInline =
+        beansOf(Projection.class).stream()
+            .filter(p -> p instanceof EvictingInlineProjection)
+            .toList();
+    if (extraBeans.contains(BusQueryAuthorizer.class)
+        && !evictingInline.isEmpty()
+        && keeps(Rule.INVALIDATOR_NEEDING_THE_BUS_REFUSED)) {
+      throw new IllegalStateException(
+          ProjectionDiscoveryMessages.cacheInvalidatorNeedsTheCommandBus(
+              EvictingInlineProjection.NAME, "resolve it when it is used"));
+    }
+    CachingQueryBus caching = CachingQueryBus.builder().delegate(new SimpleQueryBus()).build();
+    beans.add(caching);
+    if (beansOf(CacheInvalidator.class).isEmpty()) {
+      CacheInvalidator nothing = _ -> {};
+      beans.add(keeps(Rule.EVICTS_THE_QUERY_CACHE) ? caching.cacheInvalidator() : nothing);
+    }
+  }
+
+  /**
+   * The projection an integration registers: the bean, inside a {@link CacheAwareProjection} when
+   * it declares {@code invalidatesQueryCache} and the application has a {@link CacheInvalidator},
+   * unless the rule of its mode is broken.
+   */
+  private Projection registered(Projection projection, Rule rule) {
+    ProjectionConfig config = projection.getClass().getAnnotation(ProjectionConfig.class);
+    if (!config.invalidatesQueryCache()) {
+      return projection;
+    }
+    List<CacheInvalidator> invalidators = beansOf(CacheInvalidator.class);
+    if (invalidators.isEmpty()) {
+      if (!keeps(Rule.MISSING_INVALIDATOR_STARTS)) {
+        throw new IllegalStateException("no CacheInvalidator bean");
+      }
+      logLines.add(
+          "INFO org.streamrune.reference.Projections: "
+              + ProjectionDiscoveryMessages.NO_CACHE_INVALIDATOR_INFO.replace("{}", config.name()));
+      return projection;
+    }
+    if (invalidators.size() > 1 && keeps(Rule.ONE_CACHE_INVALIDATOR)) {
+      throw new IllegalStateException("Multiple CacheInvalidator beans exist");
+    }
+    logLines.add(
+        "INFO org.streamrune.reference.Projections: "
+            + ProjectionDiscoveryMessages.EVICTS_QUERY_CACHE_INFO.replace("{}", config.name()));
+    return keeps(rule) ? new CacheAwareProjection(projection, invalidators.getFirst()) : projection;
+  }
+
+  /** The application's projection beans of {@code mode}, as the integration discovers them. */
+  private List<Projection> discovered(ProjectionConfig.Mode mode) {
+    return beansOf(Projection.class).stream()
+        .filter(
+            projection -> {
+              var config = projection.getClass().getAnnotation(ProjectionConfig.class);
+              return config != null && config.mode() == mode && runs(config);
+            })
+        .toList();
+  }
+
+  private ProjectionErrorStrategy errorStrategy(ProjectionConfig config) {
+    String override = properties.get("streamrune.projections." + config.name() + ".error-strategy");
+    return override == null || !keeps(Rule.EVICTING_KEEPS_THE_ERROR_STRATEGY)
+        ? config.errorStrategy()
+        : ProjectionErrorStrategy.valueOf(override);
+  }
+
   /** The integration's startup line, with the count of the projections it runs. */
   private void logStartupLine() {
     long projections =
@@ -380,6 +485,9 @@ final class ReferenceApplication implements Application {
             .map(bean -> bean.getClass().getAnnotation(ProjectionConfig.class))
             .filter(config -> config != null && runs(config))
             .count();
+    if (!keeps(Rule.CACHE_AWARE_PROJECTION_BEAN_IGNORED)) {
+      projections += beansOf(CacheAwareProjection.class).size();
+    }
     logLines.add(
         "INFO org.streamrune.integration.tck.ReferenceApplication: StreamRune vdev | EventStore:"
             + " present | Crypto: none | Projections: "
@@ -453,6 +561,8 @@ final class ReferenceApplication implements Application {
                 duration(value);
               } else if (key.equals(ListenNotifySetting.PROPERTY)) {
                 ListenNotifySetting.enabled(value);
+              } else if (key.equals(AuthorizationExceptionMapping.PROPERTY)) {
+                AuthorizationExceptionMapping.enabled(value);
               } else if (INTEGER_KEYS.contains(key)) {
                 Integer.parseInt(value);
               }
@@ -632,6 +742,7 @@ final class ReferenceApplication implements Application {
     return key.endsWith("enabled")
         && !key.equals("streamrune.subscription.single-active-consumer.enabled")
         && !key.equals(ListenNotifySetting.PROPERTY)
+        && !key.equals(AuthorizationExceptionMapping.PROPERTY)
         && !key.startsWith("streamrune.projections.");
   }
 
@@ -857,11 +968,13 @@ final class ReferenceApplication implements Application {
     if (!keeps(Rule.ONE_COMMAND_INTERCEPTOR) && !interceptors.isEmpty()) {
       interceptors.addFirst(new TracingCommandInterceptor(tracing));
     }
-    for (ContractInlineProjection inline : beansOf(ContractInlineProjection.class)) {
-      ProjectionName name = ProjectionName.of(ContractInlineProjection.NAME);
+    for (Projection inline : discovered(ProjectionConfig.Mode.INLINE)) {
+      ProjectionName name =
+          ProjectionName.of(inline.getClass().getAnnotation(ProjectionConfig.class).name());
+      Projection registered = registered(inline, Rule.INLINE_PROJECTIONS_EVICT);
       interceptors.add(
           InlineProjectionInterceptor.builder()
-              .register(name, TracingProjectionDecorator.traced(name, inline, tracing))
+              .register(name, TracingProjectionDecorator.traced(name, registered, tracing))
               .build());
     }
     bus.interceptors(interceptors);
@@ -970,11 +1083,32 @@ final class ReferenceApplication implements Application {
    * with the outbox enabled, both traced, as an integration builds them.
    */
   private void startTracedRunners() {
-    List<ContractProjection> contract = beansOf(ContractProjection.class);
-    List<BusContinuousProjection> busDependent = beansOf(BusContinuousProjection.class);
-    if (dataSource == null && (!contract.isEmpty() || !busDependent.isEmpty())) {
-      OffsetStore offsets = new InMemoryOffsetStore();
+    List<Projection> continuous = discovered(ProjectionConfig.Mode.CONTINUOUS);
+    List<Projection> scheduled = discovered(ProjectionConfig.Mode.SCHEDULED);
+    OffsetStore offsets = new InMemoryOffsetStore();
+    if (dataSource == null) {
       beans.add(offsets);
+    }
+    if (dataSource == null && !scheduled.isEmpty()) {
+      var runner =
+          ScheduledProjectionRunner.builder()
+              .eventStore(eventStore)
+              .offsetStore(offsets)
+              .tracing(tracing)
+              .atomicProcessor(AtomicBatchProcessor.nonAtomicAtLeastOnce());
+      for (Projection projection : scheduled) {
+        ProjectionConfig config = projection.getClass().getAnnotation(ProjectionConfig.class);
+        runner.register(
+            ProjectionName.of(config.name()),
+            registered(projection, Rule.SCHEDULED_PROJECTIONS_EVICT),
+            config.cron(),
+            errorStrategy(config),
+            config.deliveryMode());
+      }
+      scheduledRunner = runner.build();
+      scheduledRunner.start();
+    }
+    if (dataSource == null && !continuous.isEmpty()) {
       var runner =
           MultiProjectionRunner.builder()
               .eventStore(eventStore)
@@ -983,17 +1117,14 @@ final class ReferenceApplication implements Application {
                   new SubscriptionConfig(true, Duration.ofMillis(50), Duration.ofMillis(10)))
               .tracing(tracing)
               .atomicProcessor(AtomicBatchProcessor.nonAtomicAtLeastOnce());
-      for (ContractProjection projection : contract) {
+      beansOf(StreamRuneMetrics.class).forEach(runner::metrics);
+      for (Projection projection : continuous) {
+        ProjectionConfig config = projection.getClass().getAnnotation(ProjectionConfig.class);
         runner.register(
-            ProjectionName.of(ContractProjection.NAME),
-            projection,
-            ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT);
-      }
-      for (BusContinuousProjection projection : busDependent) {
-        runner.register(
-            ProjectionName.of(BusContinuousProjection.NAME),
-            projection,
-            ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT);
+            ProjectionName.of(config.name()),
+            registered(projection, Rule.CONTINUOUS_PROJECTIONS_EVICT),
+            errorStrategy(config),
+            config.deliveryMode());
       }
       projectionRunner = runner.build();
       projectionRunner.start();
@@ -1195,6 +1326,14 @@ final class ReferenceApplication implements Application {
               policy.resolve(
                   exchange.getRequestHeaders().get(RequestIdentityPolicy.USER_ID_HEADER),
                   (header, principal) -> {});
+          try {
+            for (CommandAuthorizationPolicy denying : beansOf(CommandAuthorizationPolicy.class)) {
+              denying.authorize(caller, new ContractCommand(id));
+            }
+          } catch (AuthorizationException denial) {
+            answer(exchange, denial);
+            return;
+          }
           // The command's audit row, as the integration's audit interceptor writes it: it names
           // the caller the request edge identified, unless the rule is broken.
           beansOf(RecordingAuditStore.class)
@@ -1215,6 +1354,34 @@ final class ReferenceApplication implements Application {
           exchange.close();
         });
     server.start();
+  }
+
+  /**
+   * Answers a denial: the application's handler of the exception or of its supertype, else the
+   * integration's fixed answer, else, switched off, the framework's {@code 500}.
+   */
+  private void answer(HttpExchange exchange, AuthorizationException denial) throws IOException {
+    int status = AuthorizationExceptionMapping.STATUS;
+    String body = AuthorizationExceptionMapping.BODY;
+    if (keeps(Rule.APPLICATION_DENIAL_HANDLER_WINS)
+        && !beansOf(ApplicationAuthorizationHandler.class).isEmpty()) {
+      status = ApplicationAuthorizationHandler.STATUS;
+    } else if (keeps(Rule.APPLICATION_SUPERTYPE_HANDLER_WINS)
+        && !beansOf(ApplicationDomainExceptionHandler.class).isEmpty()) {
+      status = ApplicationDomainExceptionHandler.STATUS;
+    } else if (keeps(Rule.DENIAL_MAPPING_SWITCH)
+        && !AuthorizationExceptionMapping.enabled(
+            properties.get(AuthorizationExceptionMapping.PROPERTY))) {
+      status = 500;
+      body = "Internal Server Error";
+    } else if (!keeps(Rule.DENIAL_ANSWERS_403)) {
+      body = denial.getMessage();
+    }
+    exchange.getResponseHeaders().add("Content-Type", AuthorizationExceptionMapping.CONTENT_TYPE);
+    byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+    exchange.sendResponseHeaders(status, bytes.length);
+    exchange.getResponseBody().write(bytes);
+    exchange.close();
   }
 
   @Override
@@ -1316,6 +1483,9 @@ final class ReferenceApplication implements Application {
     }
     if (projectionRunner != null) {
       projectionRunner.close();
+    }
+    if (scheduledRunner != null) {
+      scheduledRunner.close();
     }
     if (sseEventFeed != null) {
       sseEventFeed.close();

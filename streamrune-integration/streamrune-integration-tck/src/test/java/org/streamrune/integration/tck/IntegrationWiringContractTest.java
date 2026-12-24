@@ -130,6 +130,11 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
       case RUNNERS_STOP_FIRST -> this::shutdownStopsRunnersBeforeTheEventStoreCloses;
       case DOCUMENTED_DEFAULTS -> this::configurationDefaultsEqualTheOracle;
       case ROUTE_CALLER_AUDITED -> this::aCommandDispatchedFromARouteIsAuditedAsTheCaller;
+      case DENIAL_ANSWERS_403 -> this::aRefusedCommandAnswers403;
+      case DENIAL_MAPPING_SWITCH -> this::theMappingOfDenialsCanBeSwitchedOff;
+      case APPLICATION_DENIAL_HANDLER_WINS ->
+          this::anApplicationHandlerOfAuthorizationExceptionWins;
+      case APPLICATION_SUPERTYPE_HANDLER_WINS -> this::anApplicationHandlerOfASupertypeWins;
       case BUS_ANSWERS_BY_RUNNER_RULES ->
           this::theCommandBusAnswersAKeyedReSendByTheRetryRunnersRules;
       case JVM_CHECK_OPT_OUT_REACHES_THE_BUS -> this::theOptOutOfTheJvmCheckReachesTheCommandBus;
@@ -167,6 +172,17 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
           this::theStartupLineLeavesOutTheModeTheApplicationReplaced;
       case INLINE_PROJECTION_NEEDING_THE_BUS_REFUSED ->
           this::anInlineProjectionThatNeedsTheCommandBusRefusesStart;
+      case CONTINUOUS_PROJECTIONS_EVICT -> this::aProjectionThatDeclaresItEvictsAfterEachBatch;
+      case SCHEDULED_PROJECTIONS_EVICT ->
+          this::aScheduledProjectionThatDeclaresItEvictsAfterEachBatch;
+      case INLINE_PROJECTIONS_EVICT -> this::anInlineProjectionThatDeclaresItEvictsAfterEachBatch;
+      case EVICTING_KEEPS_THE_ERROR_STRATEGY -> this::aDeclaredProjectionKeepsItsRegistration;
+      case MISSING_INVALIDATOR_STARTS -> this::aDeclaredProjectionWithoutAnInvalidatorStartsAndRuns;
+      case EVICTS_THE_QUERY_CACHE -> this::aProjectionThatDeclaresItEvictsTheCachedAnswer;
+      case ONE_CACHE_INVALIDATOR -> this::twoCacheInvalidatorBeansRefuseStart;
+      case INVALIDATOR_NEEDING_THE_BUS_REFUSED ->
+          this::anInlineProjectionWhoseInvalidatorNeedsTheCommandBusRefusesStart;
+      case CACHE_AWARE_PROJECTION_BEAN_IGNORED -> this::aCacheAwareProjectionBeanIsNotDiscovered;
       case APPENDS_WAKE_SUBSCRIPTIONS -> this::anAppendWakesTheSubscriptions;
       case APPENDS_WAKE_THE_RELAY -> this::anAppendWakesTheOutboxRelay;
       case APPLICATION_APPEND_SIGNAL_WINS -> this::anApplicationsAppendSignalReplacesTheBackends;

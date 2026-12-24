@@ -103,9 +103,18 @@ long again = bus.dispatch(new GetOrderCount("c-1"));  // hit  → cache
 
 ## Event-driven invalidation
 
-TTL bounds staleness by time; `invalidateOn` bounds it by events. When any event of a listed type is processed, **all** cached entries for that query type are evicted as soon as the batch that processed it has committed. Both triggers apply when both are configured — an entry is evicted on whichever fires first. Type matching is assignable-from, so a supertype in `invalidateOn` matches its subtypes.
+TTL bounds staleness by time; `invalidateOn` bounds it by events. When any event of a listed type is processed, **all** cached entries for that query type are evicted as soon as the batch that processed it has committed, in the cache of the application instance that processed the batch (see [Several instances](#several-instances)). Both triggers apply when both are configured — an entry is evicted on whichever fires first. Type matching is assignable-from, so a supertype in `invalidateOn` matches its subtypes.
 
-Wire the bus's `cacheInvalidator()` into event processing so it is notified after each successful projection batch, once that batch's read-model writes are committed. The shipped decorator `CacheAwareProjection` does exactly that — it calls the invalidator after its delegate processes a batch without throwing and the batch has committed:
+With an integration (Spring Boot, Quarkus, Micronaut), declare it on the projection that feeds the cached query, and the integration notifies the cache of its own instance after each committed batch:
+
+```java
+@ProjectionConfig(name = "orders",
+    deliveryMode = ProjectionDeliveryMode.TRANSACTIONAL_LOCAL,
+    invalidatesQueryCache = true)
+public class OrderProjection extends BaseProjection { /* ... */ }
+```
+
+See [Framework integration](#framework-integration) for what that registers. For a runner you build yourself, wire the bus's `cacheInvalidator()` so it is notified after each successful projection batch, once that batch's read-model writes are committed. The shipped decorator `CacheAwareProjection` does exactly that — it calls the invalidator after its delegate processes a batch without throwing and the batch has committed. The integrations register the same decorator:
 
 ```java
 import org.streamrune.runtime.CacheAwareProjection;
@@ -125,7 +134,7 @@ invalidator.onEventsProcessed(batch);   // List<EventEnvelope>
 
 A query that is still loading when an eviction runs does not keep its answer: it may have read the rows from before the batch, so `CachingQueryBus` removes that answer once it is stored, and the next dispatch loads again.
 
-If the wrapped projection throws, the invalidator is not called — nothing was written, so there is nothing to invalidate. `CacheAwareProjection` forwards `process(batch, repository)` and `processDeadLetterReplay(batch, repository)` to its delegate (a dead-letter replay invalidates only when the delegate reports it applied something, and after the replay transaction's commit when it is handed a repository), so it is safe to wrap a transactional or self-fencing projection.
+If the wrapped projection throws, the invalidator is not called. For a transactional registration nothing was written: the batch rolls back, and the cache still matches the read model. An `AT_LEAST_ONCE_IDEMPOTENT` projection, which every `INLINE` one is, commits its writes one by one, so the writes it made before it threw stay in the read model while the cache keeps the older answers. A successful retry of the batch evicts them; if the batch is not retried (`SKIP`, `DLQ`, `INLINE`), they stay until the next matching event or the TTL. `CacheAwareProjection` forwards `process(batch, repository)` and `processDeadLetterReplay(batch, repository)` to its delegate (a dead-letter replay invalidates only when the delegate reports it applied something, and after the replay transaction's commit when it is handed a repository), so it is safe to wrap a transactional or self-fencing projection.
 
 The returned invalidator inspects each event's type and evicts every per-query-type cache whose `@Cacheable.invalidateOn` includes that type (or a supertype). It swallows all runtime exceptions and logs a warning, so a runtime failure in invalidation never propagates back into event processing. An `Error` is not swallowed: it propagates, and the projection runner stops and reports it as it would an `Error` from the projection itself. That holds when the batch's COMMIT failed too (its outcome unknown): the `Error` is still the one thrown, carrying the commit's failure as a suppressed exception. A restart reads the checkpoint again: it resumes after the batch if the COMMIT landed, and applies the batch again under the fence if it did not.
 
@@ -148,9 +157,34 @@ All three integrations auto-decorate the `QueryBus` — but **caching is off by 
 streamrune.query-cache.enabled=true
 ```
 
-With the property set, injecting `org.streamrune.core.QueryBus` gives you the caching bus, and a `CacheInvalidator` bean is available for wiring into your event/projection processing. The integrations produce that bean but do not call it: wrap the projections that feed cached queries in `CacheAwareProjection` (or call `onEventsProcessed(...)` yourself), or `invalidateOn` never fires and entries expire by TTL only. When the property is absent or `false`, no `CachingQueryBus` bean is created and the plain `SimpleQueryBus` is used — annotations on your queries have no effect until you enable the cache.
+With the property set, injecting `org.streamrune.core.QueryBus` gives you the caching bus, and the `CacheInvalidator` bean is what the integration notifies for a projection that declares `invalidatesQueryCache = true`. When the property is absent or `false`, no `CachingQueryBus` bean is created and the plain `SimpleQueryBus` is used — annotations on your queries have no effect until you enable the cache. On Quarkus the property is read when the application is built.
 
-**A wrapped projection is not auto-discovered.** Projection auto-discovery (Spring, Quarkus and Micronaut alike) runs a `Projection` bean only when its class or a superclass carries `@ProjectionConfig`. `CacheAwareProjection` is a final class without that annotation, so a `CacheAwareProjection` bean is never discovered, and an annotated delegate bean is discovered and run unwrapped, without the eviction. Register the wrapped projection with a runner of your own (for example a `ContinuousProjectionRunner`) and keep the delegate out of discovery: leave `@ProjectionConfig` off it, or set `streamrune.projections.<name>.enabled=false`. A `BaseProjection` cannot add the eviction itself, because its `process(batch, repository)` is final; a projection that implements `Projection` directly can, by registering `repository.afterCommit(() -> invalidator.onEventsProcessed(batch))` in its own `process`, or by calling `onEventsProcessed(batch)` directly when it is handed no repository.
+**Declare the projections that feed cached queries.** For a `@ProjectionConfig(invalidatesQueryCache = true)` projection the integration registers `new CacheAwareProjection(projection, cacheInvalidator)` under the projection's own name, delivery mode, error strategy and read-model store. Without the attribute, which is `false` by default, nothing calls the invalidator for that projection: `invalidateOn` never fires for its events and the entries expire by TTL only.
+
+- It applies in every mode. A `CONTINUOUS` projection evicts after each batch, a `SCHEDULED` one after each chunk it drains, an `INLINE` one after the events of a command, before the command returns.
+- The start logs one `INFO` line per declared projection: that it notifies the `CacheInvalidator`, or, with no `CacheInvalidator` bean (the cache switched off), that it runs without eviction. The start is not refused, so the cache can be switched off by configuration alone.
+- Your own `CacheInvalidator` bean replaces the integration's and is the one notified. To keep the event-driven eviction it must delegate: inject the `CachingQueryBus` bean (it exists only while the query cache is on) and call `cachingQueryBus.cacheInvalidator().onEventsProcessed(batch)`. Without that call `invalidateOn` evicts nothing, no log line says so, and entries expire by TTL only.
+- Your own bean must not throw: under `AT_LEAST_ONCE_IDEMPOTENT` its exception fails a batch whose writes are already applied, and the projection's error strategy decides what follows (an `INLINE` failure is logged; under a transactional delivery mode it is logged at `WARN`).
+- Several such beans with none of them the default refuse the start.
+- An `INLINE` projection is registered while the command bus is built. If its `CacheInvalidator` needs the `CommandBus`, for example through a `QueryAuthorizer` that injects it, the start is refused with a message that names the projection; resolve the bus when the bean uses it (`ObjectProvider<CommandBus>`, `Instance<CommandBus>`, `Provider<CommandBus>`).
+
+### Several instances
+
+**The cache lives in the memory of one application instance, and an eviction reaches only that instance.** The instance that processed the batch evicts. The others are not told: they keep answering from their own cache until `ttlSeconds` has passed. A `CONTINUOUS` or `SCHEDULED` projection runs on the instance that holds its lease, an `INLINE` one on the instance that executed the command, so with several instances most of them never evict on an event.
+
+With more than one instance:
+
+- Set `ttlSeconds` to the oldest answer you accept. `invalidateOn` does not shorten that for the instances that did not process the batch.
+- Leave `@Cacheable` off a query whose answer must be fresher than that.
+- If you need the eviction on every instance, provide your own `CacheInvalidator` bean that delegates as described above and also sends the batch's event types over a messaging channel you run. Each instance calls `CachingQueryBus.evict(...)` for the affected query types when it receives the message. Keep the TTL as the bound for a lost message, and send without blocking: the projection waits for the invalidator.
+
+### Projections you run yourself
+
+**A `CacheAwareProjection` bean is not discovered.** Projection auto-discovery runs a `Projection` bean only when its class or a superclass carries `@ProjectionConfig`, and `CacheAwareProjection` does not. Wrap by hand only for a runner you build yourself (for example a `ContinuousProjectionRunner`), and keep the delegate out of discovery: leave `@ProjectionConfig` off it, or set `streamrune.projections.<name>.enabled=false`. Do not set `invalidatesQueryCache` on a projection you also wrap: the attribute is read by the integrations' registration only.
+
+**A dead-letter replay evicts only if you wrap the projection.** `ProjectionDeadLetterReplayer.replay(...)` runs the projection you hand it, and the attribute has no effect there. Pass `new CacheAwareProjection(projection, cacheInvalidator)` for a projection that feeds a cached query.
+
+### Authorizer
 
 All three integrations also auto-detect an application-supplied `org.streamrune.core.QueryAuthorizer` bean and wire it into the caching bus when present — no separate property. Define no bean and caching runs with no authorization opinion of its own, exactly as described in [Authorization](#authorization--a-cache-hit-skips-the-handler) above.
 
@@ -162,8 +196,9 @@ If you are not using an integration, wire the bus manually as shown above.
 - Caching is opt-in per query type; a missing `@Cacheable` annotation means the query is never cached, even when the caching bus is in place.
 - `ttlSeconds` / `maxEntries` are validated on first dispatch, not at compile time — a non-positive value throws `IllegalStateException` then.
 - `Scope.GLOBAL` shares one entry across all callers. Never use it for handlers that read the ambient user, or results leak across users.
+- Event-driven invalidation reaches the instance that processed the batch only. On every other instance `ttlSeconds` is the bound; see [Several instances](#several-instances).
 - Event-driven invalidation evicts **all** entries for a query type when a matching event is seen — it is coarse-grained, not per-key.
-- `cacheInvalidator()` only evicts when it is actually called after event processing. You are responsible for that call in every setup — the integrations produce the `CacheInvalidator` bean but do not wire it into your projections; use `CacheAwareProjection` or invoke `onEventsProcessed(...)` yourself.
+- `cacheInvalidator()` only evicts when it is called after event processing. An integration calls it for the projections that declare `invalidatesQueryCache = true` and for no other; with a runner of your own, use `CacheAwareProjection` or invoke `onEventsProcessed(...)` yourself.
 
 ## Related guides
 

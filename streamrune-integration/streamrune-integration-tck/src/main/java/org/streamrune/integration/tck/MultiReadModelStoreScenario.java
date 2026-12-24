@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
@@ -50,6 +51,7 @@ import org.streamrune.integration.tck.ContractBeans.ContractCommandRegistration;
 import org.streamrune.integration.tck.ContractBeans.ContractEventTypes;
 import org.streamrune.postgres.JdbcProjectionRepository;
 import org.streamrune.postgres.PostgresReadModelStore;
+import org.streamrune.runtime.CacheInvalidator;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 
 /**
@@ -379,6 +381,43 @@ public abstract class MultiReadModelStoreScenario {
     }
   }
 
+  /**
+   * A {@code TRANSACTIONAL_LOCAL} projection that declares {@code invalidatesQueryCache} evicts
+   * after its batch's commit: at each notification another connection to database B reads the
+   * batch's rows and its checkpoint. The integration hands the projection the transaction's
+   * repository through the eviction, so the rows and the checkpoint commit together.
+   */
+  @Test
+  public void aTransactionalProjectionEvictsOnceItsBatchIsCommitted() {
+    DataSource a = postgresql();
+    DataSource b = postgresql();
+    SecondaryDatabase.use(b);
+    try (Application application =
+        start(
+            a,
+            PROPERTIES,
+            Set.of(
+                ContractEventTypes.class,
+                SecondaryStoreBean.class,
+                EvictingStoreProjection.class,
+                CommittedStateReader.class,
+                ContractCommandRegistration.class))) {
+      assertStarted(application);
+      long top = appendEvents(application, a, "evicting", 3);
+      awaitCheckpoint(b, READ_MODEL_CHECKPOINT, EvictingStoreProjection.NAME, top);
+      CommittedStateReader reader = application.bean(CommittedStateReader.class);
+      // The notification follows the commit the checkpoint shows.
+      await(() -> reader.lastNotified() == top, () -> "the last batch must evict: " + reader);
+
+      assertEquals(
+          List.of(), reader.uncommitted(), "every notification reads its batch's committed state");
+      assertEquals(
+          onceEach(eventOffsets(a)),
+          applied(SecondaryDatabase.store().repository(), EvictingStoreProjection.NAME),
+          "each event is applied once, in the transaction of its checkpoint");
+    }
+  }
+
   // ---- the application's beans --------------------------------------------------------------
 
   /**
@@ -401,6 +440,11 @@ public abstract class MultiReadModelStoreScenario {
     public static synchronized void use(DataSource database) {
       dataSource = database;
       store = null;
+    }
+
+    /** Database B, as the last {@link #use} named it. */
+    static synchronized DataSource database() {
+      return dataSource;
     }
 
     /**
@@ -504,6 +548,77 @@ public abstract class MultiReadModelStoreScenario {
     /** A projection on the current start's secondary store. */
     public SecondaryStoreProjection() {
       super(SecondaryDatabase.store().repository(), NAME);
+    }
+  }
+
+  /**
+   * A {@code TRANSACTIONAL_LOCAL} projection on the secondary store, as {@link
+   * SecondaryStoreProjection}, that declares {@code invalidatesQueryCache}.
+   */
+  @ProjectionConfig(
+      name = EvictingStoreProjection.NAME,
+      deliveryMode = ProjectionDeliveryMode.TRANSACTIONAL_LOCAL,
+      readModelStore = SECONDARY_STORE,
+      invalidatesQueryCache = true)
+  public static final class EvictingStoreProjection extends AppliedEventProjection {
+
+    /** The projection's name. */
+    public static final String NAME = "p5_evicting";
+
+    /** A projection on the current start's secondary store. */
+    public EvictingStoreProjection() {
+      super(SecondaryDatabase.store().repository(), NAME);
+    }
+  }
+
+  /**
+   * The application's {@link CacheInvalidator}, which reads on a connection of its own, at each
+   * notification, what {@link EvictingStoreProjection} has committed to database B.
+   */
+  public static final class CommittedStateReader implements CacheInvalidator {
+
+    private final List<String> uncommitted = new CopyOnWriteArrayList<>();
+    private volatile long lastNotified;
+
+    @Override
+    public void onEventsProcessed(List<EventEnvelope> batch) {
+      long last = batch.getLast().globalOffset().value();
+      DataSource database = SecondaryDatabase.database();
+      long committed = checkpoint(database, READ_MODEL_CHECKPOINT, EvictingStoreProjection.NAME);
+      if (committed < last) {
+        uncommitted.add("checkpoint " + committed + " at the notification of offset " + last);
+      }
+      Map<Long, Integer> rows =
+          applied(SecondaryDatabase.store().repository(), EvictingStoreProjection.NAME);
+      for (EventEnvelope envelope : batch) {
+        if (!rows.containsKey(envelope.globalOffset().value())) {
+          uncommitted.add("no row of offset " + envelope.globalOffset().value());
+        }
+      }
+      lastNotified = last;
+    }
+
+    /**
+     * What a notification did not find committed.
+     *
+     * @return one line per missing row or checkpoint; empty when every eviction followed its commit
+     */
+    public List<String> uncommitted() {
+      return List.copyOf(uncommitted);
+    }
+
+    /**
+     * The last event of the last batch it was notified of.
+     *
+     * @return its global offset, {@code 0} before any
+     */
+    public long lastNotified() {
+      return lastNotified;
+    }
+
+    @Override
+    public String toString() {
+      return "last notified " + lastNotified + ", uncommitted " + uncommitted;
     }
   }
 

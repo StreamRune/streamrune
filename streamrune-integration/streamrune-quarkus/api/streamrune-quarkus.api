@@ -282,6 +282,7 @@ public interface org.streamrune.quarkus.StreamRuneQuarkusProperties
   public abstract org.streamrune.quarkus.StreamRuneQuarkusProperties$SseConfig sse()
   public abstract org.streamrune.quarkus.StreamRuneQuarkusProperties$SubscriptionConfig subscription()
   public abstract org.streamrune.quarkus.StreamRuneQuarkusProperties$TracingConfig tracing()
+  public abstract org.streamrune.quarkus.StreamRuneQuarkusProperties$WebConfig web()
 
 public static interface org.streamrune.quarkus.StreamRuneQuarkusProperties$DeadLetterConfig
   public abstract boolean enabled()
@@ -382,6 +383,12 @@ public static interface org.streamrune.quarkus.StreamRuneQuarkusProperties$Traci
 
 public static interface org.streamrune.quarkus.StreamRuneQuarkusProperties$TracingConfig$AreaConfig
   public abstract boolean enabled()
+
+public static interface org.streamrune.quarkus.StreamRuneQuarkusProperties$WebConfig
+  public abstract org.streamrune.quarkus.StreamRuneQuarkusProperties$WebConfig$AuthorizationExceptionMappingConfig authorizationExceptionMapping()
+
+public static interface org.streamrune.quarkus.StreamRuneQuarkusProperties$WebConfig$AuthorizationExceptionMappingConfig
+  public abstract java.lang.String enabled()
 
 public final class org.streamrune.quarkus.StreamRuneReflectionConfig
   public <init>()

@@ -13,8 +13,8 @@ import org.streamrune.core.projection.ProjectionRepository;
  *
  * <p>If the delegate throws, or the read-model transaction rolls back, the invalidator is NOT
  * called — the cache remains valid with potentially stale data until TTL or the next successful
- * batch. This matches at-least-once delivery semantics: a failed projection batch means the read
- * model was not updated, so there is nothing to invalidate.
+ * batch. A batch that rolls back left the read model as it was. A failed at-least-once batch may
+ * have committed some of its writes, which the cache then does not show until one of the two.
  *
  * <pre>{@code
  * Projection projection = new MyOrderProjection(repo);

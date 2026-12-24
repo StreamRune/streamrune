@@ -17,8 +17,11 @@ import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.event.ApplicationEventListener;
 import io.micronaut.context.event.StartupEvent;
 import io.micronaut.core.order.Ordered;
+import io.micronaut.http.HttpRequest;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Post;
+import io.micronaut.http.annotation.Produces;
+import io.micronaut.http.server.exceptions.ExceptionHandler;
 import io.micronaut.runtime.server.EmbeddedServer;
 import jakarta.inject.Singleton;
 import java.io.IOException;
@@ -39,7 +42,9 @@ import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.slf4j.LoggerFactory;
+import org.streamrune.core.AuthorizationException;
 import org.streamrune.core.CommandBus;
+import org.streamrune.core.DomainException;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.backend.BackendStores;
@@ -122,6 +127,12 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
   static final String CONSTRAINED_COMMAND_REGISTRATION =
       "contract.constrained-command-registration";
 
+  /** The property that declares the {@link AuthorizationHandler} of a start. */
+  static final String AUTHORIZATION_HANDLER = "contract.authorization-handler";
+
+  /** The property that declares the {@link DomainExceptionHandler} of a start. */
+  static final String DOMAIN_EXCEPTION_HANDLER = "contract.domain-exception-handler";
+
   /** The property that declares the {@link DispatchingController} of a start. */
   static final String DISPATCHING_ROUTE = "contract.dispatching-route";
 
@@ -137,6 +148,9 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
 
   /** Declares the contract's {@link ContractBeans.BusContinuousProjection}. */
   static final String BUS_CONTINUOUS_PROJECTION = "contract.bus-continuous-projection";
+
+  /** Declares the contract's {@link ContractBeans.BusQueryAuthorizer}. */
+  static final String BUS_QUERY_AUTHORIZER = "contract.bus-query-authorizer";
 
   /** The property that declares the {@link StartedTier} of a start. */
   static final String STARTED_TIER = "contract.started-tier";
@@ -318,6 +332,12 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
     }
 
     @Singleton
+    @Requires(property = BUS_QUERY_AUTHORIZER, value = "true")
+    ContractBeans.BusQueryAuthorizer busQueryAuthorizer(CommandBus bus) {
+      return new ContractBeans.BusQueryAuthorizer(bus);
+    }
+
+    @Singleton
     @Requires(property = LOOKUP_PROJECTION, value = "true")
     LookupProjection lookupProjection(ProjectionRepository repository) {
       return new LookupProjection(repository);
@@ -354,6 +374,38 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
     io.micronaut.http.HttpResponse<String> dispatch(String id) {
       commandBus.execute(new ContractCommand(id));
       return io.micronaut.http.HttpResponse.ok("executed");
+    }
+  }
+
+  /** The contract's {@link ContractBeans.ApplicationAuthorizationHandler} on Micronaut. */
+  @Singleton
+  @Produces
+  @Requires(property = AUTHORIZATION_HANDLER, value = "true")
+  static class AuthorizationHandler
+      implements ExceptionHandler<AuthorizationException, io.micronaut.http.HttpResponse<?>> {
+
+    @Override
+    public io.micronaut.http.HttpResponse<?> handle(
+        HttpRequest request, AuthorizationException denial) {
+      return io.micronaut.http.HttpResponse.status(
+              ContractBeans.ApplicationAuthorizationHandler.STATUS, "refused")
+          .body("the application's answer");
+    }
+  }
+
+  /** The contract's {@link ContractBeans.ApplicationDomainExceptionHandler} on Micronaut. */
+  @Singleton
+  @Produces
+  @Requires(property = DOMAIN_EXCEPTION_HANDLER, value = "true")
+  static class DomainExceptionHandler
+      implements ExceptionHandler<DomainException, io.micronaut.http.HttpResponse<?>> {
+
+    @Override
+    public io.micronaut.http.HttpResponse<?> handle(
+        HttpRequest request, DomainException rejection) {
+      return io.micronaut.http.HttpResponse.status(
+              ContractBeans.ApplicationDomainExceptionHandler.STATUS, "rejected")
+          .body("the application's answer");
     }
   }
 
@@ -482,12 +534,18 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
         configuration.put(CONSTRAINED_COMMAND_REGISTRATION, "true");
       } else if (beanClass == DispatchingRoute.class) {
         configuration.put(DISPATCHING_ROUTE, "true");
+      } else if (beanClass == ContractBeans.ApplicationAuthorizationHandler.class) {
+        configuration.put(AUTHORIZATION_HANDLER, "true");
+      } else if (beanClass == ContractBeans.ApplicationDomainExceptionHandler.class) {
+        configuration.put(DOMAIN_EXCEPTION_HANDLER, "true");
       } else if (beanClass == DefaultStoreProjection.class) {
         configuration.put(DEFAULT_STORE_PROJECTION, "true");
       } else if (beanClass == ContractBeans.BusInlineProjection.class) {
         configuration.put(BUS_INLINE_PROJECTION, "true");
       } else if (beanClass == ContractBeans.BusContinuousProjection.class) {
         configuration.put(BUS_CONTINUOUS_PROJECTION, "true");
+      } else if (beanClass == ContractBeans.BusQueryAuthorizer.class) {
+        configuration.put(BUS_QUERY_AUTHORIZER, "true");
       } else if (beanClass == LookupProjection.class) {
         configuration.put(LOOKUP_PROJECTION, "true");
       } else if (beanClass == AtLeastOnceStoreProjection.class) {

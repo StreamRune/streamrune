@@ -86,6 +86,16 @@ public class StreamRuneConfigValidator implements ApplicationEventListener<Start
     } catch (IllegalArgumentException e) {
       throw new IllegalStateException(e.getMessage(), e);
     }
+    // streamrune.web.authorization-exception-mapping.enabled, parsed here for the same reason: the
+    // condition that reads it is evaluated when a request fails.
+    try {
+      org.streamrune.integration.AuthorizationExceptionMapping.enabled(
+          ctx.getProperty(
+                  org.streamrune.integration.AuthorizationExceptionMapping.PROPERTY, String.class)
+              .orElse(null));
+    } catch (IllegalArgumentException e) {
+      throw new IllegalStateException(e.getMessage(), e);
+    }
     if (properties.outboxEnabled()) {
       if (!ctx.containsBean(org.streamrune.core.outbox.OutboxStore.class)) {
         throw new IllegalStateException(org.streamrune.integration.OutboxWiringMessages.noStore());

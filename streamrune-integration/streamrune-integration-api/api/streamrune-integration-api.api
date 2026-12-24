@@ -3,6 +3,14 @@
 public interface org.streamrune.integration.AuthenticatedUserResolver
   public abstract java.util.Optional<org.streamrune.core.types.UserId> currentUser()
 
+public final class org.streamrune.integration.AuthorizationExceptionMapping
+  public static boolean enabled(java.lang.String)
+  public static final int STATUS = 403
+  public static final java.lang.String BODY = "Forbidden"
+  public static final java.lang.String CONTENT_TYPE = "text/plain;charset=UTF-8"
+  public static final java.lang.String PROPERTY = "streamrune.web.authorization-exception-mapping.enabled"
+  public static org.streamrune.core.AuthorizationException denialOf(java.lang.Throwable)
+
 public final class org.streamrune.integration.DeadLetterUnkeyedReplaySetting
   public static final java.lang.String PROPERTY = "streamrune.dead-letter.unkeyed-replay"
   public static org.streamrune.core.DeadLetterRetryPolicy$UnkeyedReplay parse(java.lang.String)

@@ -194,6 +194,12 @@ public class StreamRuneConfigValidator {
         () ->
             org.streamrune.integration.ListenNotifySetting.enabled(
                 properties.subscription().listenNotify().enabled()));
+    // streamrune.web.authorization-exception-mapping.enabled, parsed here for the same reason: the
+    // exception mapper reads it when a denial arrives.
+    failStartupIfInvalid(
+        () ->
+            org.streamrune.integration.AuthorizationExceptionMapping.enabled(
+                properties.web().authorizationExceptionMapping().enabled()));
     // streamrune.gdpr.snapshot-purge, parsed here for the same reason: the forget service that
     // reads it is a dependent bean built only when injected.
     failStartupIfInvalid(

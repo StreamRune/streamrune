@@ -334,6 +334,17 @@ yourself — and the mode is anonymous: add Spring Security (or an `Authenticate
 or set the trusted-gateway flag. See
 [Authorization](../../docs/guide/advanced/authorization.md#where-the-identity-comes-from-security).
 
+### Denied requests
+
+An `AuthorizationException` that no exception handler of your application matches is answered with
+`403 Forbidden`, content type `text/plain;charset=UTF-8` and the body `Forbidden`; the message of the
+exception is logged at `DEBUG` and is not in the response. Your own `@ExceptionHandler` method or
+`HandlerExceptionResolver` answers instead, for the exception or for a supertype such as
+`DomainException` or `RuntimeException`. It is an answer of Spring MVC: a WebFlux application does not
+get it, and a servlet filter or Spring Boot's error page does not see the denial.
+`streamrune.web.authorization-exception-mapping.enabled=false` turns the answer off. See
+[HTTP status of a denial](../../docs/guide/advanced/authorization.md#http-status-of-a-denial).
+
 ## Key Components
 
 | Component | Description |
@@ -357,6 +368,14 @@ nothing. This contract is identical across the Spring, Quarkus, and Micronaut in
 With auto-discovery on, your `@ProjectionConfig` declarations are still routed to read-model
 stores to place their `ProjectionIndex` beans, even when you own the runner: a declaration the
 routing would refuse fails the start.
+
+**Projections and the query cache.** A projection that declares
+`@ProjectionConfig(invalidatesQueryCache = true)` notifies the `CacheInvalidator` bean after each
+committed batch, so with `streamrune.query-cache.enabled=true` the
+cached answers its events invalidate are evicted on the application instance that processed the
+batch; other instances serve theirs until the TTL. Without a `CacheInvalidator` bean it runs without
+eviction and the start logs one `INFO` line. See
+[Query cache](../../docs/guide/advanced/query-cache.md#framework-integration).
 
 **Where each projection checkpoints.** With a `DataSource`, the integration registers the default
 read-model store, a `PostgresReadModelStore` named `postgres`, after the backend (a `ReadModelStore`

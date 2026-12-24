@@ -50,9 +50,29 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   integration starts, in a native image too. Run JDK 25.0.3 or later, and build native images with a
   GraalVM based on it. This applies to `1.0.0` as well, which logs no warning. See
   [Supported JVMs](docs/guide/production.md#supported-jvms).
+- **`@ProjectionConfig(invalidatesQueryCache = true)`.** The Spring Boot, Quarkus and Micronaut
+  integrations register such a projection inside a `CacheAwareProjection` over the application's
+  `CacheInvalidator` bean, in every mode (`CONTINUOUS`, `SCHEDULED`, `INLINE`), so with
+  `streamrune.query-cache.enabled=true` the answers of a query whose `@Cacheable.invalidateOn` names
+  one of its events are evicted after each committed batch, on the application instance that
+  processed the batch (other instances keep their cached answers until the TTL). The projection keeps its name, delivery
+  mode, error strategy and read-model store. Without a `CacheInvalidator` bean it runs without
+  eviction and the start logs one `INFO` line. The default is `false`; a `CacheAwareProjection` bean
+  is not discovered. See
+  [Query cache](docs/guide/advanced/query-cache.md#framework-integration).
 
 ### Changed
 
+- **A denied request is answered with `403`.** The Spring, Quarkus and Micronaut integrations answer
+  an `AuthorizationException` that no exception handler of the application matches with `403`,
+  `text/plain;charset=UTF-8` and the body `Forbidden`; in `1.0.0` it ends in the web framework's
+  `500`. A handler of the application answers instead, one for a supertype such as `DomainException`
+  included. The message of the exception is logged at `DEBUG` and is not in the response. The answer
+  is one of Spring MVC, Quarkus REST and Micronaut: WebFlux and RESTEasy Classic applications keep the
+  `500`, and an error page, a servlet filter or an `ErrorResponseProcessor` does not see the denial.
+  `streamrune.web.authorization-exception-mapping.enabled=false` (default `true`) leaves the denial
+  to the web framework. See
+  [HTTP status of a denial](docs/guide/advanced/authorization.md#http-status-of-a-denial).
 - The bean methods that produce the `AppendSignal` take more parameters:
   `StreamRuneAutoConfiguration.streamRuneAppendSignal` (Spring, a lazy bean started by the new
   `AppendSignalLifecycle` bean), `StreamRuneProducers.appendSignal` (Quarkus) and

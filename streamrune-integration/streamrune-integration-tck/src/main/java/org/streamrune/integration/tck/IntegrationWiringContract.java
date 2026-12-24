@@ -30,6 +30,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
@@ -39,9 +40,11 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.CommandInterceptor;
 import org.streamrune.core.EventStore;
+import org.streamrune.core.QueryBus;
 import org.streamrune.core.ValidationException;
 import org.streamrune.core.audit.AuditEntry;
 import org.streamrune.core.backend.BackendStores;
+import org.streamrune.core.metrics.MetricNames;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
 import org.streamrune.core.outbox.OutboxStatus;
@@ -59,14 +62,17 @@ import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.UserId;
+import org.streamrune.integration.AuthorizationExceptionMapping;
 import org.streamrune.integration.CommandNamesWiring;
 import org.streamrune.integration.EventTypeRegistryWiringMessages;
 import org.streamrune.integration.MisspelledPropertyNames;
 import org.streamrune.integration.OutboxWiringMessages;
+import org.streamrune.integration.ProjectionDiscoveryMessages;
 import org.streamrune.integration.RequestIdentityPolicy;
 import org.streamrune.integration.SnapshotPurgeSetting;
 import org.streamrune.integration.tck.ContractBeans.AcceptingOutboxPublisher;
 import org.streamrune.integration.tck.ContractBeans.ApplicationAppendSignal;
+import org.streamrune.integration.tck.ContractBeans.ApplicationAuthorizationHandler;
 import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBus;
 import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBusNamedOtherwise;
 import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBusOfAnotherContext;
@@ -76,6 +82,7 @@ import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBusWithBot
 import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBusWithTheNames;
 import org.streamrune.integration.tck.ContractBeans.ApplicationCommandInterceptor;
 import org.streamrune.integration.tck.ContractBeans.ApplicationContinuousRunner;
+import org.streamrune.integration.tck.ContractBeans.ApplicationDomainExceptionHandler;
 import org.streamrune.integration.tck.ContractBeans.ApplicationInlineInterceptor;
 import org.streamrune.integration.tck.ContractBeans.ApplicationLocker;
 import org.streamrune.integration.tck.ContractBeans.ApplicationScheduledRunner;
@@ -84,10 +91,13 @@ import org.streamrune.integration.tck.ContractBeans.BackendOutboxStore;
 import org.streamrune.integration.tck.ContractBeans.BothContextsCommandTypes;
 import org.streamrune.integration.tck.ContractBeans.BusContinuousProjection;
 import org.streamrune.integration.tck.ContractBeans.BusInlineProjection;
+import org.streamrune.integration.tck.ContractBeans.BusQueryAuthorizer;
+import org.streamrune.integration.tck.ContractBeans.CacheAwareProjectionBean;
 import org.streamrune.integration.tck.ContractBeans.CommandInboxBean;
 import org.streamrune.integration.tck.ContractBeans.ConstrainedCommand;
 import org.streamrune.integration.tck.ContractBeans.ConstrainedCommandRegistration;
 import org.streamrune.integration.tck.ContractBeans.ContractCommand;
+import org.streamrune.integration.tck.ContractBeans.ContractCommandExecuted;
 import org.streamrune.integration.tck.ContractBeans.ContractCommandNames;
 import org.streamrune.integration.tck.ContractBeans.ContractCommandRegistration;
 import org.streamrune.integration.tck.ContractBeans.ContractCommandTypes;
@@ -99,7 +109,12 @@ import org.streamrune.integration.tck.ContractBeans.ContractScheduledProjection;
 import org.streamrune.integration.tck.ContractBeans.CryptoEngineBean;
 import org.streamrune.integration.tck.ContractBeans.DeadLetterQueueBean;
 import org.streamrune.integration.tck.ContractBeans.DefaultAliasProjection;
+import org.streamrune.integration.tck.ContractBeans.DenyingPolicy;
 import org.streamrune.integration.tck.ContractBeans.DispatchingRoute;
+import org.streamrune.integration.tck.ContractBeans.EventsProcessed;
+import org.streamrune.integration.tck.ContractBeans.EvictingInlineProjection;
+import org.streamrune.integration.tck.ContractBeans.EvictingProjection;
+import org.streamrune.integration.tck.ContractBeans.EvictingScheduledProjection;
 import org.streamrune.integration.tck.ContractBeans.FirstLeadership;
 import org.streamrune.integration.tck.ContractBeans.IdentifiedCallers;
 import org.streamrune.integration.tck.ContractBeans.NameResolvingEventTypes;
@@ -110,8 +125,11 @@ import org.streamrune.integration.tck.ContractBeans.OtherContractCommandNames;
 import org.streamrune.integration.tck.ContractBeans.OtherContractCommandTypes;
 import org.streamrune.integration.tck.ContractBeans.OutboxStoreBean;
 import org.streamrune.integration.tck.ContractBeans.RecordingAuditStore;
+import org.streamrune.integration.tck.ContractBeans.RecordingCacheInvalidator;
+import org.streamrune.integration.tck.ContractBeans.RefusingEvictingProjection;
 import org.streamrune.integration.tck.ContractBeans.SagaWithBuilderParallelism;
 import org.streamrune.integration.tck.ContractBeans.SagaWithSubscription;
+import org.streamrune.integration.tck.ContractBeans.SecondCacheInvalidator;
 import org.streamrune.integration.tck.ContractBeans.SecondLeadership;
 import org.streamrune.integration.tck.ContractBeans.UngatedSagaRunner;
 import org.streamrune.runtime.CommandConstraints;
@@ -632,8 +650,9 @@ public abstract class IntegrationWiringContract {
   /**
    * A value the integration cannot read as the type of its property refuses the start, and the
    * refusal names the property and the value: no integration binds the property's default in its
-   * place. Durations, numbers, a duration bound outside the properties types and the switch of push
-   * delivery, whose reader is built only when something waits on it, alike.
+   * place. Durations, numbers, a duration bound outside the properties types, the switch of push
+   * delivery, whose reader is built only when something waits on it, and the switch of the answer
+   * to an unhandled denial, which some integrations read only on a denial, alike.
    */
   @Test
   public void anUnreadableValueRefusesStartNamingThePropertyAndTheValue() {
@@ -644,6 +663,7 @@ public abstract class IntegrationWiringContract {
             Map.entry("streamrune.saga.compensation-retry-interval", "often"),
             Map.entry("streamrune.subscription.listen-notify.min-interval", "shortly"),
             Map.entry("streamrune.subscription.listen-notify.enabled", "maybe"),
+            Map.entry(AuthorizationExceptionMapping.PROPERTY, "maybe"),
             Map.entry("streamrune.stripe-count", "many"))) {
       try (Application application =
           start(null, Map.of(unreadable.getKey(), unreadable.getValue()), Set.of())) {
@@ -944,6 +964,103 @@ public abstract class IntegrationWiringContract {
           entries.getFirst().userId(),
           () -> "the audit row must name the request's caller: " + entries);
     }
+  }
+
+  /**
+   * A command the authorization refuses, dispatched from a route of an application that handles no
+   * exception itself, answers {@code 403} with the fixed content type and body of {@link
+   * AuthorizationExceptionMapping}, and nothing in the response carries the message of the denial.
+   */
+  @Test
+  public void aRefusedCommandAnswers403() {
+    try (Application application = startDenying(Map.of())) {
+      HttpResponse response = dispatch(application);
+      assertEquals(
+          AuthorizationExceptionMapping.STATUS,
+          response.status(),
+          () -> "an unhandled denial must be answered with 403: " + response);
+      assertEquals(AuthorizationExceptionMapping.CONTENT_TYPE, response.header("Content-Type"));
+      assertEquals(AuthorizationExceptionMapping.BODY, response.body());
+      assertGivesNothingAway(response);
+    }
+  }
+
+  /**
+   * With {@code streamrune.web.authorization-exception-mapping.enabled=false} an unhandled denial
+   * ends as every unhandled exception of the framework does, in {@code 500}; every spelling {@code
+   * RelaxedBoolean} reads switches it off.
+   */
+  @Test
+  public void theMappingOfDenialsCanBeSwitchedOff() {
+    for (String off : List.of("false", "off")) {
+      try (Application application =
+          startDenying(Map.of(AuthorizationExceptionMapping.PROPERTY, off))) {
+        HttpResponse response = dispatch(application);
+        assertEquals(
+            500,
+            response.status(),
+            () -> "switched off by " + off + ", the framework must answer: " + response);
+        assertGivesNothingAway(response);
+      }
+    }
+  }
+
+  /** The application's handler for {@code AuthorizationException} answers a denial. */
+  @Test
+  public void anApplicationHandlerOfAuthorizationExceptionWins() {
+    try (Application application = startDenying(Map.of(), ApplicationAuthorizationHandler.class)) {
+      HttpResponse response = dispatch(application);
+      assertEquals(
+          ApplicationAuthorizationHandler.STATUS,
+          response.status(),
+          () -> "the application's own handler must answer: " + response);
+    }
+  }
+
+  /**
+   * The application's handler for {@code DomainException}, a supertype of {@code
+   * AuthorizationException}, answers a denial: the integration's answer is the last resort, not the
+   * most specific handler.
+   */
+  @Test
+  public void anApplicationHandlerOfASupertypeWins() {
+    try (Application application =
+        startDenying(Map.of(), ApplicationDomainExceptionHandler.class)) {
+      HttpResponse response = dispatch(application);
+      assertEquals(
+          ApplicationDomainExceptionHandler.STATUS,
+          response.status(),
+          () -> "the application's handler of the supertype must answer: " + response);
+    }
+  }
+
+  /**
+   * An application with a route whose command {@link DenyingPolicy} refuses. Behind a trusted
+   * gateway, because an application that authorizes without an identity source does not start.
+   */
+  private Application startDenying(Map<String, String> properties, Class<?>... handlers) {
+    Map<String, String> configuration = new HashMap<>(properties);
+    configuration.put(RequestIdentityPolicy.TRUST_USER_ID_HEADER_PROPERTY, "true");
+    Set<Class<?>> beans = new LinkedHashSet<>(List.of(handlers));
+    beans.addAll(
+        List.of(DispatchingRoute.class, ContractCommandRegistration.class, DenyingPolicy.class));
+    Application application = start(null, configuration, beans);
+    assertStarted(application);
+    return application;
+  }
+
+  private static HttpResponse dispatch(Application application) {
+    return application.http(
+        "POST",
+        DispatchingRoute.PATH + "/order-1",
+        Map.of(RequestIdentityPolicy.USER_ID_HEADER, "alice"),
+        null);
+  }
+
+  private static void assertGivesNothingAway(HttpResponse response) {
+    assertFalse(
+        response.toString().contains(DenyingPolicy.MARKER),
+        () -> "the response must not carry the message of the denial: " + response);
   }
 
   /**
@@ -1404,6 +1521,351 @@ public abstract class IntegrationWiringContract {
               .containsKey(ProjectionName.of(BusContinuousProjection.NAME)),
           "the projection runner must register the projection");
     }
+  }
+
+  // ---- projections that evict cached query results -------------------------------------------
+
+  /** Runners that poll often, without the lease an in-memory checkpoint cannot be fenced under. */
+  private static final Map<String, String> EVICTION =
+      Map.of(
+          "streamrune.polling-interval",
+          "50ms",
+          "streamrune.polling-jitter",
+          "10ms",
+          "streamrune.subscription.single-active-consumer.enabled",
+          "false");
+
+  /**
+   * A continuous projection that declares {@code invalidatesQueryCache} is registered once, under
+   * its own name, and the application's {@code CacheInvalidator} is notified once of the batch it
+   * processed. A projection that does not declare it processes the same event and notifies nobody.
+   */
+  @Test
+  public void aProjectionThatDeclaresItEvictsAfterEachBatch() throws InterruptedException {
+    try (Application application =
+        start(
+            null,
+            EVICTION,
+            Set.of(
+                EvictingProjection.class,
+                ContractProjection.class,
+                RecordingCacheInvalidator.class,
+                ContractCommandRegistration.class))) {
+      assertStarted(application);
+      assertProjectionsActive(application, 2);
+      assertLoggedOnce(
+          application,
+          ProjectionDiscoveryMessages.EVICTS_QUERY_CACHE_INFO,
+          EvictingProjection.NAME);
+      assertEquals(
+          0,
+          logged(
+              application,
+              ProjectionDiscoveryMessages.EVICTS_QUERY_CACHE_INFO,
+              ContractProjection.NAME));
+
+      application.bean(VirtualThreadCommandBus.class).execute(new ContractCommand("evict-1"));
+
+      awaitProcessed(application, EvictingProjection.NAME);
+      awaitProcessed(application, ContractProjection.NAME);
+      assertEquals(
+          List.of(List.of(new ContractCommandExecuted("evict-1"))),
+          application.bean(RecordingCacheInvalidator.class).batches(),
+          "one notification, for the batch of the projection that declares it");
+    }
+  }
+
+  /** The same for a {@code SCHEDULED} projection: a drained chunk is a batch. */
+  @Test
+  public void aScheduledProjectionThatDeclaresItEvictsAfterEachBatch() throws InterruptedException {
+    try (Application application =
+        start(
+            null,
+            EVICTION,
+            Set.of(
+                EvictingScheduledProjection.class,
+                RecordingCacheInvalidator.class,
+                ContractCommandRegistration.class))) {
+      assertStarted(application);
+      assertProjectionsActive(application, 1);
+      assertLoggedOnce(
+          application,
+          ProjectionDiscoveryMessages.EVICTS_QUERY_CACHE_INFO,
+          EvictingScheduledProjection.NAME);
+
+      application.bean(VirtualThreadCommandBus.class).execute(new ContractCommand("evict-2"));
+
+      awaitProcessed(application, EvictingScheduledProjection.NAME);
+      assertEquals(
+          List.of(new ContractCommandExecuted("evict-2")),
+          application.bean(RecordingCacheInvalidator.class).events(),
+          "one notification, for the chunk the schedule drained");
+    }
+  }
+
+  /**
+   * The same for an {@code INLINE} projection: the batch is the events of one command, and the
+   * invalidator has been notified when the command returns.
+   */
+  @Test
+  public void anInlineProjectionThatDeclaresItEvictsAfterEachBatch() {
+    try (Application application =
+        start(
+            null,
+            EVICTION,
+            Set.of(
+                EvictingInlineProjection.class,
+                ContractInlineProjection.class,
+                RecordingCacheInvalidator.class,
+                ContractCommandRegistration.class))) {
+      assertStarted(application);
+      assertProjectionsActive(application, 2);
+      assertLoggedOnce(
+          application,
+          ProjectionDiscoveryMessages.EVICTS_QUERY_CACHE_INFO,
+          EvictingInlineProjection.NAME);
+
+      application.bean(VirtualThreadCommandBus.class).execute(new ContractCommand("evict-3"));
+
+      assertEquals(
+          List.of(List.of(new ContractCommandExecuted("evict-3"))),
+          application.bean(RecordingCacheInvalidator.class).batches(),
+          "one notification, before the command returns");
+    }
+  }
+
+  /**
+   * A projection that declares {@code invalidatesQueryCache} keeps the registration of its bean:
+   * the checkpoint under its name, its delivery mode on the gauge, and its error strategy with the
+   * property override, here {@code SKIP} over the declared {@code HALT}: the runner moves past the
+   * batch the projection fails on, which evicts nothing, and goes on to the next.
+   */
+  @Test
+  public void aDeclaredProjectionKeepsItsRegistration() throws InterruptedException {
+    ContractBeans.ApplicationMetrics.reset();
+    Map<String, String> skipping = new LinkedHashMap<>(EVICTION);
+    skipping.put(
+        "streamrune.projections." + RefusingEvictingProjection.NAME + ".error-strategy", "SKIP");
+    try (Application application =
+        start(
+            null,
+            skipping,
+            Set.of(
+                RefusingEvictingProjection.class,
+                ContractBeans.ApplicationMetrics.class,
+                RecordingCacheInvalidator.class,
+                ContractCommandRegistration.class))) {
+      assertStarted(application);
+      VirtualThreadCommandBus bus = application.bean(VirtualThreadCommandBus.class);
+      bus.execute(new ContractCommand(RefusingEvictingProjection.REFUSED_ID));
+      awaitProcessed(application, RefusingEvictingProjection.NAME);
+      bus.execute(new ContractCommand("accepted"));
+
+      RecordingCacheInvalidator invalidator = application.bean(RecordingCacheInvalidator.class);
+      await(
+          () -> !invalidator.events().isEmpty(),
+          "the batch after the skipped one must reach the invalidator");
+      assertEquals(
+          List.of(new ContractCommandExecuted("accepted")),
+          invalidator.events(),
+          "the batch the projection failed on evicts nothing");
+      assertEquals(
+          java.util.OptionalLong.of(1),
+          ContractBeans.ApplicationMetrics.recorded()
+              .lastGauge(
+                  MetricNames.PROJECTIONS_DELIVERY_MODE,
+                  MetricNames.TAG_PROJECTION_NAME,
+                  RefusingEvictingProjection.NAME,
+                  MetricNames.TAG_DELIVERY_MODE,
+                  "AT_LEAST_ONCE_IDEMPOTENT"),
+          "the delivery mode is the one the projection declares");
+    } finally {
+      ContractBeans.ApplicationMetrics.reset();
+    }
+  }
+
+  /**
+   * Without a {@code CacheInvalidator} bean, as with the query cache switched off, projections that
+   * declare {@code invalidatesQueryCache} run without the eviction: the application starts, says so
+   * once per projection at {@code INFO}, and the projections process their events.
+   */
+  @Test
+  public void aDeclaredProjectionWithoutAnInvalidatorStartsAndRuns() throws InterruptedException {
+    try (Application application =
+        start(
+            null,
+            EVICTION,
+            Set.of(
+                EvictingProjection.class,
+                EvictingScheduledProjection.class,
+                EvictingInlineProjection.class,
+                ContractCommandRegistration.class))) {
+      assertStarted(application);
+      assertProjectionsActive(application, 3);
+      for (String name :
+          List.of(
+              EvictingProjection.NAME,
+              EvictingScheduledProjection.NAME,
+              EvictingInlineProjection.NAME)) {
+        assertLoggedOnce(application, ProjectionDiscoveryMessages.NO_CACHE_INVALIDATOR_INFO, name);
+        assertEquals(
+            0, logged(application, ProjectionDiscoveryMessages.EVICTS_QUERY_CACHE_INFO, name));
+      }
+
+      application.bean(VirtualThreadCommandBus.class).execute(new ContractCommand("evict-4"));
+
+      awaitProcessed(application, EvictingProjection.NAME);
+      awaitProcessed(application, EvictingScheduledProjection.NAME);
+    }
+  }
+
+  /**
+   * With the query cache on, the invalidator is the query bus's: a cached answer is served until
+   * the projection that declares {@code invalidatesQueryCache} has processed an event of the
+   * query's {@code invalidateOn}, and is computed again after that.
+   */
+  @Test
+  public void aProjectionThatDeclaresItEvictsTheCachedAnswer() throws InterruptedException {
+    Map<String, String> cached = new LinkedHashMap<>(EVICTION);
+    cached.put("streamrune.query-cache.enabled", "true");
+    try (Application application =
+        start(null, cached, Set.of(EvictingProjection.class, ContractCommandRegistration.class))) {
+      assertStarted(application);
+      EvictingProjection projection = application.bean(EvictingProjection.class);
+      AtomicInteger computed = new AtomicInteger();
+      QueryBus queries = application.bean(QueryBus.class);
+      queries.register(
+          EventsProcessed.class,
+          _ -> {
+            computed.incrementAndGet();
+            return projection.processed();
+          });
+      assertEquals(0L, queries.dispatch(new EventsProcessed()));
+      assertEquals(0L, queries.dispatch(new EventsProcessed()));
+      assertEquals(1, computed.get(), "the second answer is the cached one");
+
+      application.bean(VirtualThreadCommandBus.class).execute(new ContractCommand("evict-5"));
+
+      await(
+          () -> queries.dispatch(new EventsProcessed()) == 1L,
+          "the cached answer must be evicted once the projection has processed the event");
+    }
+  }
+
+  /**
+   * The same for an {@code INLINE} projection, whose invalidator, the query cache's own, is
+   * resolved while the command bus is built: the application starts, and the cached answer is
+   * evicted before the command returns.
+   */
+  @Test
+  public void anInlineProjectionThatDeclaresItEvictsTheCachedAnswer() {
+    Map<String, String> cached = new LinkedHashMap<>(EVICTION);
+    cached.put("streamrune.query-cache.enabled", "true");
+    try (Application application =
+        start(
+            null,
+            cached,
+            Set.of(EvictingInlineProjection.class, ContractCommandRegistration.class))) {
+      assertStarted(application);
+      AtomicInteger computed = new AtomicInteger();
+      QueryBus queries = application.bean(QueryBus.class);
+      queries.register(EventsProcessed.class, _ -> (long) computed.incrementAndGet());
+      assertEquals(1L, queries.dispatch(new EventsProcessed()));
+      assertEquals(1L, queries.dispatch(new EventsProcessed()), "the cached answer");
+
+      application.bean(VirtualThreadCommandBus.class).execute(new ContractCommand("evict-6"));
+
+      assertEquals(
+          2L, queries.dispatch(new EventsProcessed()), "evicted before the command returns");
+    }
+  }
+
+  /** Two {@code CacheInvalidator} beans, neither the default, leave the choice open: refused. */
+  @Test
+  public void twoCacheInvalidatorBeansRefuseStart() {
+    for (Class<?> projection :
+        List.of(
+            EvictingProjection.class,
+            EvictingScheduledProjection.class,
+            EvictingInlineProjection.class)) {
+      try (Application application =
+          start(
+              null,
+              EVICTION,
+              Set.of(projection, RecordingCacheInvalidator.class, SecondCacheInvalidator.class))) {
+        assertRefused(application, "CacheInvalidator");
+      }
+    }
+  }
+
+  /**
+   * An {@code INLINE} projection that declares {@code invalidatesQueryCache} is registered with the
+   * invalidator while the command bus is built. An invalidator that needs the bus, here through the
+   * query cache's {@code QueryAuthorizer}, can be built neither before nor after it: the start is
+   * refused, naming the projection and the bus. A {@code CONTINUOUS} projection has no such cycle.
+   */
+  @Test
+  public void anInlineProjectionWhoseInvalidatorNeedsTheCommandBusRefusesStart() {
+    Map<String, String> cached = new LinkedHashMap<>(EVICTION);
+    cached.put("streamrune.query-cache.enabled", "true");
+    try (Application application =
+        start(null, cached, Set.of(EvictingInlineProjection.class, BusQueryAuthorizer.class))) {
+      assertRefused(
+          application, "'" + EvictingInlineProjection.NAME + "'", "CacheInvalidator", "CommandBus");
+    }
+    try (Application application =
+        start(null, cached, Set.of(EvictingProjection.class, BusQueryAuthorizer.class))) {
+      assertStarted(application);
+    }
+  }
+
+  /**
+   * A {@code CacheAwareProjection} bean is not discovered, whatever it wraps: its class carries no
+   * {@code @ProjectionConfig}. An application registers one with a runner of its own.
+   */
+  @Test
+  public void aCacheAwareProjectionBeanIsNotDiscovered() {
+    assertTheStartupLineCounts(null, 0, Map.of(), Set.of(CacheAwareProjectionBean.class), null);
+  }
+
+  /** Waits until the projection's checkpoint has passed the first event. */
+  private void awaitProcessed(Application application, String projection)
+      throws InterruptedException {
+    // Three seconds more than a test's own patience: a cron that fires every second.
+    long deadline = System.nanoTime() + patience().plusSeconds(3).toNanos();
+    OffsetStore checkpoints = application.bean(OffsetStore.class);
+    while (checkpoints.getLastOffset(ProjectionName.of(projection)).value() == 0) {
+      if (System.nanoTime() > deadline) {
+        fail(projection + " must move its checkpoint, held under its own name, past the event");
+      }
+      Thread.sleep(20);
+    }
+  }
+
+  private static void assertProjectionsActive(Application application, int expected) {
+    List<String> lines = application.startupLogLines();
+    assertTrue(
+        lines.stream().anyMatch(line -> line.endsWith("| Projections: " + expected + " active")),
+        () -> "the startup line must count " + expected + ":\n  " + String.join("\n  ", lines));
+  }
+
+  private static void assertLoggedOnce(Application application, String line, String projection) {
+    assertEquals(
+        1,
+        logged(application, line, projection),
+        () ->
+            "the start must log once \""
+                + line.replace("{}", projection)
+                + "\"; it logged:\n  "
+                + String.join("\n  ", application.startupLogLines()));
+  }
+
+  /** How many {@code INFO} records of the start are {@code line} for {@code projection}. */
+  private static long logged(Application application, String line, String projection) {
+    String expected = line.replace("{}", projection);
+    return application.startupLogLines().stream()
+        .filter(logged -> logged.startsWith("INFO") && logged.endsWith(expected))
+        .count();
   }
 
   private static String disabling(String projectionName) {
