@@ -1,13 +1,20 @@
 import java.time.Duration
 
 plugins {
-    alias(libs.plugins.quarkus)
+    // No version: the root build script puts the plugin on the class path.
+    id("io.quarkus")
 }
 
 description =
     "StreamRune Quarkus bootstrap tests: a real Quarkus application, built and started by the " +
         "Quarkus Gradle plugin on streamrune-quarkus, Quarkus REST, Agroal and MicroProfile Health, " +
         "against PostgreSQL."
+
+// The Quarkus the application runs on, its BOM and its Gradle plugin alike: the version
+// streamrune-quarkus is compiled against or the one -PquarkusTestVersion names (settings.gradle.kts
+// gives the plugin that version). QuarkusVersionTest checks the one the test JVM runs on.
+val quarkusVersion =
+    providers.gradleProperty("quarkusTestVersion").getOrElse(libs.versions.quarkus.asProvider().get())
 
 // Test-only module: no main sources. The application under test is the test source set itself —
 // the Quarkus plugin augments it and @QuarkusTest starts it the way `quarkusBuild` and
@@ -17,7 +24,7 @@ description =
 // static initialization is given, and the container's shutdown after a start a startup observer
 // refuses (@QuarkusMainTest starts the application as its main method would).
 dependencies {
-    testImplementation(enforcedPlatform(libs.quarkus.bom))
+    testImplementation(enforcedPlatform("io.quarkus:quarkus-bom:$quarkusVersion"))
     testImplementation(project(":streamrune-integration:streamrune-quarkus"))
     testImplementation(libs.quarkus.rest)
     // The JSON mapper that writes what a resource returns (ExportResource).
@@ -55,6 +62,7 @@ tasks.withType<Test>().configureEach {
     // A key set as a system property of the JVM the application starts in, beside the file keys
     // of src/test/resources/application.properties.
     systemProperty("streamrune.projections.legacy-feed.enabled", "false")
+    systemProperty("expected-quarkus-version", quarkusVersion)
     // The application under test starts in the test JVM; JBoss LogManager is the Quarkus logging.
     systemProperty("java.util.logging.manager", "org.jboss.logmanager.LogManager")
     // The applications write their runtime log here; a test reads what a start logged.

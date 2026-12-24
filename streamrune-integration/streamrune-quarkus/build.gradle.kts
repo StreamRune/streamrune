@@ -89,6 +89,24 @@ dependencies {
     testImplementation(project(":streamrune-crypto:streamrune-sqlite-crypto"))
 }
 
+// The Quarkus version the tests run on: the one the module is compiled against and publishes or,
+// with -PquarkusTestVersion=<version>, a newer one, which the `quarkus-4` CI job names. Its BOM
+// raises the runtime classpath of the tests as a whole, as an application's BOM does. Compilation
+// and the published POM stay on the catalog's version. QuarkusVersionTest checks that the test JVM
+// runs on the version named here; as a system property it is a test-task input too.
+val quarkusTestVersion = providers.gradleProperty("quarkusTestVersion").orNull
+
+dependencies {
+    quarkusTestVersion?.let { testRuntimeOnly(platform("io.quarkus:quarkus-bom:$it")) }
+}
+
+tasks.withType<Test>().configureEach {
+    systemProperty(
+        "expected-quarkus-version",
+        quarkusTestVersion ?: libs.versions.quarkus.asProvider().get(),
+    )
+}
+
 // streamrune-sqlite's driver loads its native library and its instance guard calls flock(2)
 // through the Foreign Function and Memory API; enabling native access keeps the JVM's
 // restricted-method warnings out of the test output.

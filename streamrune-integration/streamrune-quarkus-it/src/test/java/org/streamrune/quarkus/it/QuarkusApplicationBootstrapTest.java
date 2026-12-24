@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.quarkus.test.common.QuarkusTestResource;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.enterprise.inject.spi.CDI;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import java.net.URI;
@@ -108,9 +109,16 @@ class QuarkusApplicationBootstrapTest {
     assertThat(log).contains("Request identity: TRUSTED_GATEWAY");
   }
 
-  /** Written by the JSON mapper quarkus-rest-jackson configures by default. */
+  /**
+   * Written by the JSON mapper quarkus-rest-jackson configures by default: a Jackson 2 mapper on
+   * Quarkus 3 and a Jackson 3 mapper on Quarkus 4, each the only mapper bean of the application.
+   */
   @Test
   void aResourceReturnsTheSubjectsDataOfASubjectExport() throws Exception {
+    boolean quarkus3 = System.getProperty("expected-quarkus-version").startsWith("3.");
+    assertThat(hasBean("com.fasterxml.jackson.databind.ObjectMapper")).isEqualTo(quarkus3);
+    assertThat(hasBean("tools.jackson.databind.ObjectMapper")).isEqualTo(!quarkus3);
+
     SubjectExportSample.assertIsTheSubjectsData(get(export));
   }
 
@@ -119,6 +127,17 @@ class QuarkusApplicationBootstrapTest {
   void aResourceReturnsTheOutcomeOfAnErasure() throws Exception {
     ForgetResultSample.assertIsPartial(get(forgottenInPart));
     ForgetResultSample.assertIsWithoutPurgers(get(forgottenWithoutPurgers));
+  }
+
+  /** Whether the application has a bean of the type; not if the type is not on the class path. */
+  private static boolean hasBean(String type) {
+    try {
+      return CDI.current()
+          .select(Class.forName(type, false, Thread.currentThread().getContextClassLoader()))
+          .isResolvable();
+    } catch (ClassNotFoundException _) {
+      return false;
+    }
   }
 
   private static String get(URI uri) throws Exception {
