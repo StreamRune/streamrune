@@ -394,8 +394,8 @@ that appended it has returned, so a read right after a command may not see it ye
 [Reading your own write](#reading-your-own-write)).
 
 This is the plain-Java wiring. In a Spring Boot, Quarkus or Micronaut application you build no
-runner and no offset store: the integration starts every projection bean it finds, and section 8
-shows one ([A read model](#a-read-model)).
+runner and no offset store: the integration starts every projection bean annotated `@ProjectionConfig`,
+and section 8 shows one ([A read model](#a-read-model)).
 
 ---
 
