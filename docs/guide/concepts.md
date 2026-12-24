@@ -287,7 +287,10 @@ runner's processor; and the default `processDeadLetterReplay`
 reports "applied" for a dead-lettered range a self-fencing delegate ignored, so the
 [dead-letter replayer](advanced/retry-and-resilience.md#projection-dead-letter-replay) discards the
 range's only record. The shipped decorators (`TracingProjectionDecorator`,
-`ValidatingProjectionDecorator`, `CacheAwareProjection`) forward all of them.
+`ValidatingProjectionDecorator`, `CacheAwareProjection`) forward all of them. An integration applies
+`CacheAwareProjection` itself to a projection that declares
+`@ProjectionConfig(invalidatesQueryCache = true)`, see
+[Query cache](advanced/query-cache.md#framework-integration).
 
 ### Reading read models: pages, filters and indexes
 

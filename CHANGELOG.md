@@ -50,6 +50,15 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   integration starts, in a native image too. Run JDK 25.0.3 or later, and build native images with a
   GraalVM based on it. This applies to `1.0.0` as well, which logs no warning. See
   [Supported JVMs](docs/guide/production.md#supported-jvms).
+- **`@ProjectionConfig(invalidatesQueryCache = true)`.** The Spring Boot, Quarkus and Micronaut
+  integrations register such a projection inside a `CacheAwareProjection` over the application's
+  `CacheInvalidator` bean, in every mode (`CONTINUOUS`, `SCHEDULED`, `INLINE`), so with
+  `streamrune.query-cache.enabled=true` the answers of a query whose `@Cacheable.invalidateOn` names
+  one of its events are evicted after each committed batch. The projection keeps its name, delivery
+  mode, error strategy and read-model store. Without a `CacheInvalidator` bean it runs without
+  eviction and the start logs one `INFO` line. The default is `false`; a `CacheAwareProjection` bean
+  is not discovered. See
+  [Query cache](docs/guide/advanced/query-cache.md#framework-integration).
 
 ### Changed
 
