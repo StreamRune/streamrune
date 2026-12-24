@@ -73,11 +73,11 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   can hold half of a surrogate pair, for example from a JSON body with `"\ud83d"` or from a text cut
   in the middle of an emoji. PostgreSQL, SQLite and the key stores write that half as `?`. Two
   `SubjectId`, `IdempotencyKey` or `AggregateId` values that are equal once each such half is
-  replaced by `?` therefore share one encryption key, one idempotency record or one stream. Forgetting
-  one subject destroys the key of the other for good, and a command with one of the idempotency keys
-  is answered as already applied after a command with the other. UUIDs, and ids of well-formed text
-  without a `?`, cannot collide. `1.0.0` behaves the same. The fix, which refuses such ids, is planned
-  for `1.1.0`.
+  replaced by `?` therefore share one encryption key, one idempotency record or one stream.
+  Forgetting one subject destroys the key of the other for good. A command with one of the
+  idempotency keys is answered as already applied after a command with the other, or refused as a
+  conflict when it goes to another stream. UUIDs, and ids of well-formed text without a `?`, cannot
+  collide. `1.0.0` behaves the same. The fix, which refuses such ids, is planned for `1.1.0`.
 
   Until then, refuse an id where it enters the application when
   `StandardCharsets.UTF_8.newEncoder().canEncode(id)` is `false`.
