@@ -448,7 +448,7 @@ public class OrderPaymentSaga {
 }
 ```
 
-The StreamRune version uses three messages of an order aggregate, which needs a decider like the one
+The StreamRune version uses these messages of an order aggregate, which needs a decider like the one
 above:
 
 ```java
@@ -464,6 +464,7 @@ public sealed interface OrderEvent extends DomainEvent {
 
     record OrderPlaced(String orderId, String cardId, int total) implements OrderEvent {}
     record OrderConfirmed(String orderId) implements OrderEvent {}
+    record OrderCancelled(String orderId) implements OrderEvent {}
 }
 ```
 
@@ -721,7 +722,7 @@ Decide what happens to three kinds of events before you write the importer:
 
 This importer is written against the Axon 4 API. It takes a stream opened with
 `axonEventStore.openStream(null)`, which starts at the first event and applies the configured
-upcasters.
+upcasters. Axon's snapshots do not shorten this stream.
 
 ```java
 public final class AxonImporter {
@@ -750,6 +751,7 @@ public final class AxonImporter {
     /** Imports until the source has had no new event for the given time. */
     public long importUntilIdle(BlockingStream<TrackedEventMessage<?>> source, int idleSeconds)
             throws InterruptedException {
+        previousId = null;
         long read = 0;
         while (source.hasNextAvailable(idleSeconds, TimeUnit.SECONDS)) {
             importOne(source.nextAvailable());
@@ -838,6 +840,8 @@ var importer = new AxonImporter(
 
 try (BlockingStream<TrackedEventMessage<?>> source = axonEventStore.openStream(null)) {
     long read = importer.importUntilIdle(source, 30);
+    // The stream is still open. A second call reads only what Axon has stored in the meantime.
+    long late = importer.importUntilIdle(source, 30);
 }
 ```
 
@@ -849,14 +853,20 @@ Rules for running it:
   event audit store. With a mapper, every historic event would be sent to your consumers.
 - **Same upcasters as the application.** If the application's event store has upcasters, give them to
   the importing store too. They set the schema version of what is stored.
-- **It can be repeated.** An event that is already stored is recognised by its position and its id. A
-  second run starts at the beginning, skips what is there and continues. The same run copies the
-  events written since the last one. An import that stopped on an error is repeated the same way.
+- **It can be repeated.** An event that is already stored is recognised by its position and its id, and
+  skipped. If the import stops in the middle, by an error or because its process is killed, the
+  events up to that point are stored and complete. Start it again without cleaning up. A new process
+  reads the Axon store from the first event and looks up every event it finds, so a repeated run is
+  not a short one.
+- **Not after the switch.** Once StreamRune has added an event to an imported stream, an Axon event
+  for the same position stops the importer with "another event is stored".
 - **Rehearse.** Run it on a copy of the production data. Measure the time, and read every imported
   stream once. The import reads and appends one event at a time and is not fast by design.
 - **Java version.** The importer needs both libraries in one process on Java 25. Axon 4.13 is
   [built for Java 17](https://docs.axoniq.io/axon-framework-reference/4.13/release-notes/major-releases/).
-  Check that your serializer works there before you plan around it.
+  Read your own events there early. With XStream, start the importer with the `--add-opens` options
+  your Axon application runs with: without `--add-opens=java.base/java.util=ALL-UNNAMED`, for example,
+  XStream cannot read an event that holds a `List.of(...)`.
 
 If you do not need the history, append one opening event per aggregate instead, for example a card
 issued with its current balance. The old events then stay in the Axon store, and questions about the
@@ -915,8 +925,11 @@ For **projections** this is what you want. They read the imported history and bu
 from nothing. Plan the time this takes. It is also the best test of the import.
 
 For **sagas** it is dangerous. A saga subscription that reads the history starts a saga for every
-order ever placed and dispatches commands for each. The same holds for an `EXTERNAL_EFFECT`
-projection, which would send every old mail again. Move their checkpoints to the end of the imported
+order ever placed and dispatches commands for each. A decider that refuses the repeated command does
+not save you, because a refused command makes the saga compensate. With the gift card example, the
+card rejects the second payment of an old order, and the saga then refunds the card and cancels an
+order that was confirmed long ago. The same holds for an `EXTERNAL_EFFECT` projection, which would
+send every old mail again. Move their checkpoints to the end of the imported
 history before the application starts for the first time:
 
 ```java
@@ -951,9 +964,11 @@ Deadlines scheduled in Axon belong to the same list. They fire in Axon or not at
 
 For an import and switch, in this order:
 
-1. Run the import while Axon still serves traffic. Repeat it until the rest is small.
+1. Start the import while Axon still serves traffic. It copies the history and then follows the new
+   events. If traffic pauses for longer than the idle time, the call returns: call it again on the open
+   stream, or choose a longer idle time.
 2. Stop the commands on the Axon side, let its processors reach the head, and drain the sagas.
-3. Run the import again. It ends when the source is idle.
+3. Wait until the import has copied the last event and ends because the source is idle.
 4. Verify, as described below.
 5. Save the checkpoints of sagas and external effects at the head.
 6. Start StreamRune with its projections only, and wait until they have caught up. Compare the read
