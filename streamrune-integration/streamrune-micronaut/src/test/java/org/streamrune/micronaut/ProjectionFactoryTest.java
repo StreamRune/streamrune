@@ -1206,7 +1206,22 @@ class ProjectionFactoryTest {
       var refused =
           assertThrows(
               IllegalStateException.class,
-              () -> routes(projections, noStores(), checkpoint, null, env).get());
+              () ->
+                  new ProjectionFactory()
+                      .multiProjectionRunner(
+                          projections,
+                          mock(EventStore.class),
+                          routes(projections, noStores(), checkpoint, null, env),
+                          Collections.emptyList(),
+                          null,
+                          null,
+                          null,
+                          null,
+                          StreamRuneMicronautProperties.withDefaults(),
+                          env,
+                          org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+                          null,
+                          noInvalidator()));
 
       assertTrue(refused.getMessage().endsWith("got: '0'"), refused.getMessage());
     }

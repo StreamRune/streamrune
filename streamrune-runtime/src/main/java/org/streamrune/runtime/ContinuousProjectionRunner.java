@@ -23,7 +23,7 @@ import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.CheckpointTarget;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.Projection;
-import org.streamrune.core.projection.ProjectionBatchSize;
+import org.streamrune.core.projection.ProjectionBatching;
 import org.streamrune.core.projection.ProjectionCheckpointSaveException;
 import org.streamrune.core.projection.ProjectionCommitFencedException;
 import org.streamrune.core.projection.ProjectionDeadLetterEntry;
@@ -2421,9 +2421,9 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
   public static final class Builder {
     private EventStore eventStore;
     private OffsetStore offsetStore;
-    private int fetchSize = ProjectionBatchSize.DEFAULT.fetchSize();
-    private int batchSize = ProjectionBatchSize.DEFAULT.batchSize();
-    private boolean warnsOfBatchSize = true;
+    private int fetchSize = ProjectionBatching.DEFAULT.fetchSize();
+    private int batchSize = ProjectionBatching.DEFAULT.batchSize();
+    private boolean warnsOfBatching = true;
     private SubscriptionConfig subscriptionConfig = SubscriptionConfig.DEFAULT;
     private SubscriptionFactory subscriptionFactory;
     private Consumer<Throwable> errorHandler;
@@ -2531,8 +2531,8 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     }
 
     /** For a runner that has compared the two sizes itself. */
-    Builder withoutBatchSizeWarning() {
-      this.warnsOfBatchSize = false;
+    Builder withoutBatchingWarning() {
+      this.warnsOfBatching = false;
       return this;
     }
 
@@ -2709,9 +2709,9 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       if (atomicProcessor != null) {
         ProjectionFencingPolicy.requireFencingCapable(leadership, atomicProcessor, RUNNER_NAME);
       }
-      if (warnsOfBatchSize && batchSize > fetchSize && fetchSize > 0) {
-        ProjectionBatchSizeWarning.log(
-            logger, RUNNER_NAME, new ProjectionBatchSize(batchSize, fetchSize));
+      if (warnsOfBatching && batchSize > fetchSize && fetchSize > 0) {
+        ProjectionBatchingWarning.log(
+            logger, RUNNER_NAME, new ProjectionBatching(batchSize, fetchSize));
       }
       return new ContinuousProjectionRunner(
           eventStore,

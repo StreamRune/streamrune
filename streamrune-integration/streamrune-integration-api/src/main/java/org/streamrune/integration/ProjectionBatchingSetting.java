@@ -1,9 +1,12 @@
 package org.streamrune.integration;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import org.streamrune.core.Internal;
 import org.streamrune.core.ProjectionConfig;
-import org.streamrune.core.projection.ProjectionBatchSize;
+import org.streamrune.core.projection.ProjectionBatching;
 import org.streamrune.core.types.LogSanitizer;
 
 /**
@@ -11,26 +14,28 @@ import org.streamrune.core.types.LogSanitizer;
  * read the same numbers and refuse the same values: {@code
  * streamrune.projections.<name>.batch-size} and {@code .fetch-size}, then {@link
  * ProjectionConfig#batchSize()} and {@link ProjectionConfig#fetchSize()}, then {@link
- * ProjectionBatchSize#DEFAULT}.
+ * ProjectionBatching#DEFAULT}.
  *
  * @hidden
  */
 @Internal
-public final class ProjectionBatchSizeSetting {
+public final class ProjectionBatchingSetting {
 
   private static final String PREFIX = "streamrune.projections.";
 
   /** The value of an annotation attribute that is not set. */
   private static final int UNSET = -1;
 
-  private ProjectionBatchSizeSetting() {}
+  private ProjectionBatchingSetting() {}
 
   /** A configured size and where it is written. */
   private record Sourced(int value, String source) {}
 
   /**
    * The sizes the projection runs with. One size given alone keeps the other at its default, unless
-   * the batch would then be larger than the page: the size that is not given follows.
+   * the batch would then be larger than the page: the size that is not given follows. Not for an
+   * {@link ProjectionConfig.Mode#INLINE} projection, which has no sizes: see {@link
+   * #warnOfInlineSizes}.
    *
    * @param config the projection's configuration
    * @param property the text of a configuration property by its name, {@code null} when it is not
@@ -40,20 +45,17 @@ public final class ProjectionBatchSizeSetting {
    *     and the batch size is above the fetch size; the message names the projection and where the
    *     sizes are written
    */
-  public static ProjectionBatchSize resolve(
+  public static ProjectionBatching resolve(
       ProjectionConfig config, UnaryOperator<String> property) {
     Sourced batch = size(config.name(), "batch-size", "batchSize", config.batchSize(), property);
     Sourced fetch = size(config.name(), "fetch-size", "fetchSize", config.fetchSize(), property);
     if (batch == null) {
-      return fetch == null
-          ? ProjectionBatchSize.DEFAULT
-          : ProjectionBatchSize.ofFetch(fetch.value());
+      return fetch == null ? ProjectionBatching.DEFAULT : ProjectionBatching.ofFetch(fetch.value());
     }
     if (fetch == null) {
-      return ProjectionBatchSize.ofBatch(batch.value());
+      return ProjectionBatching.ofBatch(batch.value());
     }
-    ProjectionBatchSize sizes = new ProjectionBatchSize(batch.value(), fetch.value());
-    if (!sizes.batchFitsThePage()) {
+    if (batch.value() > fetch.value()) {
       throw new IllegalStateException(
           "Projection '"
               + LogSanitizer.sanitizeForLog(config.name())
@@ -69,7 +71,40 @@ public final class ProjectionBatchSizeSetting {
               + " could be that large: raise the fetch size, or remove it to have it follow the"
               + " batch size.");
     }
-    return sizes;
+    return new ProjectionBatching(batch.value(), fetch.value());
+  }
+
+  /**
+   * Says that the sizes of an {@link ProjectionConfig.Mode#INLINE} projection do not apply, when
+   * its annotation or a property gives one, whatever its value.
+   *
+   * @param config the projection's configuration
+   * @param property as {@link #resolve}'s
+   * @param warn logs the one line at WARN
+   */
+  public static void warnOfInlineSizes(
+      ProjectionConfig config, UnaryOperator<String> property, Consumer<String> warn) {
+    List<String> given = new ArrayList<>();
+    if (config.batchSize() != UNSET) {
+      given.add("@ProjectionConfig.batchSize");
+    }
+    if (config.fetchSize() != UNSET) {
+      given.add("@ProjectionConfig.fetchSize");
+    }
+    for (String key : List.of("batch-size", "fetch-size")) {
+      String text = property.apply(PREFIX + config.name() + "." + key);
+      if (text != null && !text.isBlank()) {
+        given.add(PREFIX + LogSanitizer.sanitizeForLog(config.name()) + "." + key);
+      }
+    }
+    if (!given.isEmpty()) {
+      warn.accept(
+          "Projection '"
+              + LogSanitizer.sanitizeForLog(config.name())
+              + "': batchSize and fetchSize do not apply to an INLINE projection, whose batch is"
+              + " the events of one command. Not read: "
+              + String.join(", ", given));
+    }
   }
 
   private static Sourced size(

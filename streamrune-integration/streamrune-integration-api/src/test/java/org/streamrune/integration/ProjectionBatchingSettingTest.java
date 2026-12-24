@@ -3,17 +3,19 @@ package org.streamrune.integration;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.streamrune.core.ProjectionConfig;
-import org.streamrune.core.projection.ProjectionBatchSize;
+import org.streamrune.core.projection.ProjectionBatching;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 
-class ProjectionBatchSizeSettingTest {
+class ProjectionBatchingSettingTest {
 
   @ProjectionConfig(name = "p", deliveryMode = ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT)
   private static final class Plain {}
@@ -54,13 +56,13 @@ class ProjectionBatchSizeSettingTest {
     "' 7 ',' ',7,100"
   })
   void theSizesOfAProjectionThatDeclaresNone(String batch, String fetch, int size, int page) {
-    assertThat(resolve(Plain.class, batch, fetch)).isEqualTo(new ProjectionBatchSize(size, page));
+    assertThat(resolve(Plain.class, batch, fetch)).isEqualTo(new ProjectionBatching(size, page));
   }
 
   @ParameterizedTest
   @CsvSource({",,200,400", "300,,300,400", ",250,200,250", "10,20,10,20", "'','',200,400"})
   void aPropertyWinsOverTheAnnotation(String batch, String fetch, int size, int page) {
-    assertThat(resolve(Sized.class, batch, fetch)).isEqualTo(new ProjectionBatchSize(size, page));
+    assertThat(resolve(Sized.class, batch, fetch)).isEqualTo(new ProjectionBatching(size, page));
   }
 
   @Test
@@ -98,22 +100,69 @@ class ProjectionBatchSizeSettingTest {
         .hasMessageEndingWith("got: '-2'");
     assertThatThrownBy(() -> resolve(ZeroFetch.class, null, null))
         .hasMessageContaining("@ProjectionConfig.fetchSize must be");
-    assertThat(resolve(ZeroFetch.class, null, "60")).isEqualTo(new ProjectionBatchSize(50, 60));
+    assertThat(resolve(ZeroFetch.class, null, "60")).isEqualTo(new ProjectionBatching(50, 60));
   }
 
   @Test
   void whatTheApplicationWroteCannotForgeALogLine() {
     ProjectionConfig config = ForgedName.class.getAnnotation(ProjectionConfig.class);
-    assertThatThrownBy(() -> ProjectionBatchSizeSetting.resolve(config, _ -> "x\nforged"))
+    assertThatThrownBy(() -> ProjectionBatchingSetting.resolve(config, _ -> "x\nforged"))
         .message()
         .doesNotContain("\n");
   }
 
-  private static ProjectionBatchSize resolve(Class<?> projection, String batch, String fetch) {
+  @Test
+  void anInlineProjectionWithASizeIsNamedWithEveryPlaceOneIsWritten() {
+    assertThat(inlineWarnings(InlineSized.class, Map.of()))
+        .containsExactly(
+            "Projection 'i': batchSize and fetchSize do not apply to an INLINE projection, whose"
+                + " batch is the events of one command. Not read: @ProjectionConfig.batchSize,"
+                + " @ProjectionConfig.fetchSize");
+    assertThat(
+            inlineWarnings(
+                Inline.class,
+                Map.of(
+                    "streamrune.projections.i.batch-size", "many",
+                    "streamrune.projections.i.fetch-size", "0")))
+        .singleElement()
+        .asString()
+        .endsWith(
+            "Not read: streamrune.projections.i.batch-size, streamrune.projections.i.fetch-size");
+  }
+
+  @Test
+  void anInlineProjectionWithoutASizeIsNotWarnedOf() {
+    assertThat(inlineWarnings(Inline.class, Map.of())).isEmpty();
+    assertThat(inlineWarnings(Inline.class, Map.of("streamrune.projections.i.batch-size", " ")))
+        .isEmpty();
+  }
+
+  @ProjectionConfig(
+      name = "i",
+      mode = ProjectionConfig.Mode.INLINE,
+      deliveryMode = ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT)
+  private static final class Inline {}
+
+  @ProjectionConfig(
+      name = "i",
+      mode = ProjectionConfig.Mode.INLINE,
+      deliveryMode = ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT,
+      batchSize = 0,
+      fetchSize = 4)
+  private static final class InlineSized {}
+
+  private static List<String> inlineWarnings(Class<?> projection, Map<String, String> properties) {
+    List<String> lines = new ArrayList<>();
+    ProjectionBatchingSetting.warnOfInlineSizes(
+        projection.getAnnotation(ProjectionConfig.class), properties::get, lines::add);
+    return lines;
+  }
+
+  private static ProjectionBatching resolve(Class<?> projection, String batch, String fetch) {
     Map<String, String> properties = new HashMap<>();
     properties.put("streamrune.projections.p.batch-size", batch);
     properties.put("streamrune.projections.p.fetch-size", fetch);
-    return ProjectionBatchSizeSetting.resolve(
+    return ProjectionBatchingSetting.resolve(
         projection.getAnnotation(ProjectionConfig.class), properties::get);
   }
 }

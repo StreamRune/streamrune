@@ -701,7 +701,7 @@ A runner hands a projection its events in batches of at most `batchSize` (50 by 
 projection catches up, and on each tick of a `SCHEDULED` one, the runner reads a page of at most
 `fetchSize` events (100 by default) and cuts it into batches, so a batch holds at most the smaller
 of the two. Once a `CONTINUOUS` projection is live, only `batchSize` counts. An `INLINE` projection
-has neither: its batch is the events of one command.
+has neither: its batch is the events of one command, and a size written for it logs one `WARN`.
 
 With the Spring Boot, Quarkus and Micronaut integrations, set them per projection:
 
@@ -723,13 +723,13 @@ larger, the application does not start: no batch could reach that size during ca
 in memory.
 
 A runner you build yourself takes `batchSize(int)` and `fetchSize(int)`, and
-`MultiProjectionRunner` and `ScheduledProjectionRunner` also a `ProjectionBatchSize` for one
+`MultiProjectionRunner` and `ScheduledProjectionRunner` also a `ProjectionBatching` for one
 registration. A batch size above the fetch size logs one `WARN` there and runs.
 
-**The batch is the unit of `SKIP` and `DLQ`.** An event that makes `process` throw takes its whole
-batch with it: with a batch size of 500, `SKIP` leaves up to 500 events out of the read model, and
-`DLQ` records a range of up to 500 to replay. A larger batch also holds the projection's checkpoint
-row for longer.
+**The batch is the unit of `SKIP` and `DLQ`.** An event that the strategy gives up takes its
+whole batch with it, and a retry before that runs the whole batch again. With a batch size of 500,
+`SKIP` leaves up to 500 events out of the read model, and `DLQ` records a range of up to 500 to
+replay. A larger batch also holds the projection's checkpoint row for longer.
 
 ### When to rebuild
 

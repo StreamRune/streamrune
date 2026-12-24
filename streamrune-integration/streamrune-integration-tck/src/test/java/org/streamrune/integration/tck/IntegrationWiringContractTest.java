@@ -185,7 +185,8 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
       case ONE_SIZE_FOLLOWS_THE_OTHER -> this::aSizeThatIsNotGivenFollowsTheOther;
       case BATCH_ABOVE_THE_PAGE_REFUSED -> this::aBatchSizeAboveTheFetchSizeRefusesStart;
       case UNREADABLE_SIZES_REFUSED -> this::aSizeThatIsNoPositiveNumberRefusesStart;
-      case INLINE_SIZES_CHECKED -> this::theSizesOfAnInlineProjectionAreCheckedAndNotUsed;
+      case INLINE_SIZES_WARNED -> this::theSizesOfAnInlineProjectionAreNotReadAndTheStartSaysSo;
+      case DISABLED_SIZES_NOT_READ -> this::theSizesOfADisabledProjectionAreNotRead;
       case MISSING_INVALIDATOR_STARTS -> this::aDeclaredProjectionWithoutAnInvalidatorStartsAndRuns;
       case EVICTS_THE_QUERY_CACHE -> this::aProjectionThatDeclaresItEvictsTheCachedAnswer;
       case ONE_CACHE_INVALIDATOR -> this::twoCacheInvalidatorBeansRefuseStart;

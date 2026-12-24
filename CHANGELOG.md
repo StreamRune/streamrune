@@ -146,6 +146,10 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   advancing, retrying from checkpoint" (catch-up of a continuous runner) or "not advancing, retrying
   the tick" (scheduled runner) where `1.0.0` logs "not dead-lettering": adapt an alert on the old
   text. `SKIP` handles both in the same way.
+- **`MultiProjectionRunner` and `ScheduledProjectionRunner` refuse a size below 1 when they are
+  built.** `build()` throws an `IllegalArgumentException` for a `batchSize(int)` or
+  `fetchSize(int)` that is not positive. In `1.0.0` the first fails at `start()`, and the second
+  starts and hangs in a drain with a batch size of `0`.
 - **A denied request is answered with `403`.** The Spring, Quarkus and Micronaut integrations answer
   an `AuthorizationException` that no exception handler of the application matches with `403`,
   `text/plain;charset=UTF-8` and the body `Forbidden`; in `1.0.0` it ends in the web framework's
@@ -336,18 +340,18 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   annotation gives; in `1.0.0` they ignore both and run every projection with batches of 50 events
   and pages of 100, which stay the defaults. **An application that already sets one of them gets its
   value from this version on.** Check it before you upgrade: the batch is the unit of the commit and
-  of the `SKIP` and `DLQ` error strategies, so with `batchSize = 500` one failing event leaves up to
-  500 events out of the read model, or puts a range of up to 500 into the dead-letter store, where
-  `1.0.0` takes 50. A page is held in memory. The start is refused, naming the projection and where
-  the value is written, for a size below 1 (other than the annotation's `-1`) and for a batch size
-  above a fetch size that is given too.
+  of the `SKIP` and `DLQ` error strategies, so with `batchSize = 500` one event they give up leaves
+  up to 500 events out of the read model, or puts a range of up to 500 into the dead-letter store,
+  where `1.0.0` takes 50. A page is held in memory. The start is refused, naming the projection and
+  where the value is written, for a size below 1 (other than the annotation's `-1`) and for a batch
+  size above a fetch size that is given too. An `INLINE` projection has neither size: one written
+  for it is not read, and the start logs one `WARN`.
   - The new properties `streamrune.projections.<name>.batch-size` and `.fetch-size` win over the
     annotation. A batch size given alone raises the fetch size with it (`max(100, batchSize)`); a
     fetch size given alone below 50 lowers the batch size to it.
   - `MultiProjectionRunner.Builder.register` and `ScheduledProjectionRunner.Builder.register` take a
-    `ProjectionBatchSize` for one registration. The builders of the projection runners log one
-    `WARN` for a batch size above the fetch size, and `MultiProjectionRunner` and
-    `ScheduledProjectionRunner` refuse a size that is not positive when they are built.
+    `ProjectionBatching` for one registration. A projection runner logs one `WARN` when it is built
+    with a batch size above the fetch size.
   - See [Batch size and fetch size](docs/guide/concepts.md#batch-size-and-fetch-size).
 
 ## [1.0.0] — 2026-12-15

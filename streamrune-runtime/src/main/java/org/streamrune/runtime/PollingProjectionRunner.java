@@ -14,6 +14,7 @@ import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.CheckpointTarget;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.Projection;
+import org.streamrune.core.projection.ProjectionBatching;
 import org.streamrune.core.projection.ProjectionCheckpointSaveException;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ProjectionRunner;
@@ -81,7 +82,8 @@ public final class PollingProjectionRunner implements ProjectionRunner {
    * @param eventStore the event store to read from
    * @param offsetStore the offset store for checkpoint tracking
    * @param fetchSize how many events to fetch from the store per poll cycle
-   * @param batchSize how many events to group into a single batch for the projection
+   * @param batchSize how many events to group into a single batch for the projection; one above
+   *     {@code fetchSize} logs one WARN, because a batch holds at most the events of one fetch
    * @param atomicProcessor the atomic batch processor: a {@code JdbcProjectionRepository}, which
    *     runs a transactional projection's update and the offset save in one transaction, or {@link
    *     AtomicBatchProcessor#nonAtomicAtLeastOnce()} for a runner of {@code
@@ -104,7 +106,8 @@ public final class PollingProjectionRunner implements ProjectionRunner {
    * @param eventStore the event store to read from
    * @param offsetStore the offset store for checkpoint tracking
    * @param fetchSize how many events to fetch from the store per poll cycle
-   * @param batchSize how many events to group into a single batch for the projection
+   * @param batchSize how many events to group into a single batch for the projection; one above
+   *     {@code fetchSize} logs one WARN, because a batch holds at most the events of one fetch
    * @param atomicProcessor the atomic batch processor: a {@code JdbcProjectionRepository} or {@link
    *     AtomicBatchProcessor#nonAtomicAtLeastOnce()}
    * @param metrics the metrics collector; {@link StreamRuneMetrics#NOOP} records nothing, not
@@ -138,6 +141,8 @@ public final class PollingProjectionRunner implements ProjectionRunner {
     this.batchSize = batchSize;
     this.metrics =
         GuardedMetrics.of(Objects.requireNonNull(metrics, "metrics is required"), RUNNER_NAME);
+    ProjectionBatchingWarning.log(
+        logger, RUNNER_NAME, new ProjectionBatching(batchSize, fetchSize));
   }
 
   @Override

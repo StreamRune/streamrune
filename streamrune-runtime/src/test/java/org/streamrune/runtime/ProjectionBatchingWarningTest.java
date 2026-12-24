@@ -18,13 +18,13 @@ import org.streamrune.core.EventStore;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.Projection;
-import org.streamrune.core.projection.ProjectionBatchSize;
+import org.streamrune.core.projection.ProjectionBatching;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 
 /** The one WARN of a runner's builder for a batch size above the fetch size. */
-class ProjectionBatchSizeWarningTest {
+class ProjectionBatchingWarningTest {
 
   private static final Projection NOTHING = _ -> {};
   private static final String CRON = "0 0 0 1 1 *";
@@ -57,7 +57,18 @@ class ProjectionBatchSizeWarningTest {
   }
 
   @Test
+  void thePollingRunnerWarnsOnce() {
+    polling(100, 200);
+
+    assertThat(warnings())
+        .singleElement()
+        .asString()
+        .contains("PollingProjectionRunner", "(batchSize 200, fetchSize 100)");
+  }
+
+  @Test
   void aBatchThatFitsThePageWarnsOfNothing() {
+    polling(100, 100);
     continuous().build();
     continuous().batchSize(100).build();
     multi().register(name("a"), NOTHING, AT_LEAST_ONCE_IDEMPOTENT).build();
@@ -78,14 +89,14 @@ class ProjectionBatchSizeWarningTest {
                 HALT,
                 AT_LEAST_ONCE_IDEMPOTENT,
                 null,
-                new ProjectionBatchSize(500, 500))
+                new ProjectionBatching(500, 500))
             .register(
                 name("c"),
                 NOTHING,
                 HALT,
                 AT_LEAST_ONCE_IDEMPOTENT,
                 null,
-                new ProjectionBatchSize(30, 20))
+                new ProjectionBatching(30, 20))
             .build()) {
       runner.start();
     }
@@ -110,7 +121,7 @@ class ProjectionBatchSizeWarningTest {
             HALT,
             AT_LEAST_ONCE_IDEMPOTENT,
             null,
-            new ProjectionBatchSize(500, 500))
+            new ProjectionBatching(500, 500))
         .build();
 
     assertThat(warnings())
@@ -129,6 +140,15 @@ class ProjectionBatchSizeWarningTest {
     assertThatThrownBy(continuous::build).hasMessage("batchSize must be positive");
     assertThatThrownBy(multi::build).hasMessage("batchSize must be positive");
     assertThatThrownBy(scheduled::build).hasMessage("batchSize must be positive");
+  }
+
+  private void polling(int fetchSize, int batchSize) {
+    new PollingProjectionRunner(
+        events,
+        new InMemoryOffsetStore(),
+        fetchSize,
+        batchSize,
+        AtomicBatchProcessor.nonAtomicAtLeastOnce());
   }
 
   private ContinuousProjectionRunner.Builder continuous() {
