@@ -369,23 +369,24 @@ class ProjectionSkipTransientTest {
   }
 
   /** The WARN of the skip precedes the commit, so the WARN of a failed commit takes it back. */
-  @Test
-  void theWarnOfAFailedAdvanceNamesTheRangeAndSaysItWasNotSkipped() throws Exception {
+  @ParameterizedTest
+  @EnumSource(Path.class)
+  void theWarnOfAFailedAdvanceNamesTheRangeAndSaysItWasNotSkipped(Path path) throws Exception {
     batchSize = 2;
     failure.set(attempt -> new IllegalStateException("a bug"));
     failingSkips.set(1);
 
-    start(Path.CATCH_UP, RETRY_BOUND, FAST);
+    start(path, RETRY_BOUND, FAST);
 
     awaitCheckpoint(2);
     assertThat(logged(Level.WARN))
         .extracting(ILoggingEvent::getFormattedMessage)
         .satisfiesExactly(
-            skip -> assertThat(skip).contains("skipping batch [1-2]"),
+            skip -> assertThat(skip).contains("SKIP", "batch [1-2] of 2 event(s)"),
             failedAdvance ->
                 assertThat(failedAdvance)
-                    .contains("failed to advance the checkpoint", "[1-2]", "was not skipped"),
-            skip -> assertThat(skip).contains("skipping batch [1-2]"));
+                    .contains("failed to advance the checkpoint", "batch [1-2]", "was not skipped"),
+            skip -> assertThat(skip).contains("SKIP", "batch [1-2] of 2 event(s)"));
   }
 
   private List<ILoggingEvent> logged(Level level) {

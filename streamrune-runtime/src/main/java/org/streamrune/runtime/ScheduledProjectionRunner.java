@@ -951,9 +951,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
         // Route the checkpoint-only advance through the EPOCH-FENCED empty-batch commit
         // rather than a raw saveOffset — see advanceCheckpointFenced. A fence rejection means a
         // newer leader has taken over: abandon this drain WITHOUT advancing (return false).
-        boolean skipped =
-            advanceCheckpointFenced(
-                reg.name(), chunk.getLast().globalOffset(), lease.get().epoch());
+        boolean skipped = advanceCheckpointFenced(reg.name(), chunk, lease.get().epoch());
         if (skipped) {
           runnerMetrics.recordSkipped(reg.name());
         }
@@ -1031,7 +1029,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
         // fenced out, the dead-letter stays (idempotent upsert on (projection_name, from_offset),
         // so the next leader re-dead-letters as a no-op) but the checkpoint is NOT advanced by the
         // stale leader — abandon this drain (return false).
-        return advanceCheckpointFenced(reg.name(), toOffset, lease.get().epoch());
+        return advanceCheckpointFenced(reg.name(), chunk, lease.get().epoch());
       }
       default -> {
         return false;
@@ -1088,7 +1086,8 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
    * pre-existing at-least-once behavior.
    */
   private boolean advanceCheckpointFenced(
-      ProjectionName name, GlobalOffset toOffset, long fencingEpoch) {
+      ProjectionName name, List<EventEnvelope> chunk, long fencingEpoch) {
+    GlobalOffset toOffset = chunk.getLast().globalOffset();
     try {
       runHeldFromStop(
           name,
@@ -1112,6 +1111,15 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
             fenced.getMessage());
       }
       return false;
+    } catch (RuntimeException saveError) {
+      // Without the throwable: drainWithRetry logs it with its stack trace.
+      logger.warn(
+          "Projection '{}' failed to advance the checkpoint past the SKIP/DLQ'd batch [{}-{}] —"
+              + " transient infra failure; the batch was not skipped, retrying the tick",
+          name.value(),
+          chunk.getFirst().globalOffset().value(),
+          toOffset.value());
+      throw saveError;
     }
   }
 

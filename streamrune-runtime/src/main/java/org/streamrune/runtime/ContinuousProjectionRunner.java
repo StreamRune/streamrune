@@ -2003,8 +2003,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
               errors,
               e.getMessage(),
               e);
-          advanceLiveCheckpointFenced(
-              projectionName, events.getLast().globalOffset(), skipLease.get().epoch());
+          advanceLiveCheckpointFenced(projectionName, events, skipLease.get().epoch());
           runnerMetrics.recordSkipped(projectionName);
           consecutiveErrors.set(0);
         }
@@ -2063,8 +2062,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
           // Advance the checkpoint past the dead-lettered batch through the EPOCH-FENCED
           // empty-batch commit: a fence rejection stands by without advancing; on
           // success the subscription's own saveOffset to the same offset is a monotonic no-op.
-          advanceLiveCheckpointFenced(
-              projectionName, events.getLast().globalOffset(), dlqLease.get().epoch());
+          advanceLiveCheckpointFenced(projectionName, events, dlqLease.get().epoch());
           consecutiveErrors.set(0);
         }
         case HALT -> {
@@ -2110,7 +2108,8 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    * always commit.
    */
   private void advanceLiveCheckpointFenced(
-      ProjectionName projectionName, GlobalOffset toOffset, long fencingEpoch) {
+      ProjectionName projectionName, List<EventEnvelope> batch, long fencingEpoch) {
+    GlobalOffset toOffset = batch.getLast().globalOffset();
     try {
       RegistrationCheckpoints current = pair;
       current
@@ -2137,6 +2136,15 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
           fenced.guard(),
           fenced.getMessage());
       throw rejectedLiveCommitSignal(projectionName, fenced);
+    } catch (RuntimeException saveError) {
+      // Without the throwable: the subscription's retry loop logs it with its stack trace.
+      logger.warn(
+          "Projection '{}' failed to advance the checkpoint past the SKIP/DLQ'd live batch [{}-{}]"
+              + " — transient infra failure; the batch was not skipped, it is read again",
+          projectionName.value(),
+          batch.getFirst().globalOffset().value(),
+          toOffset.value());
+      throw saveError;
     }
   }
 
