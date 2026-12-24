@@ -239,9 +239,17 @@ public final class MetricNames {
   /**
    * Projection batches dead-lettered by the DLQ error strategy. Unlike {@link #PROJECTIONS_FAILED}
    * (a retryable processing failure), a dead-letter permanently advances the read model PAST the
-   * failed range — alert on this, it is the one projection path that skips data.
+   * failed range — alert on this.
    */
   public static final String PROJECTIONS_DEAD_LETTERED = "streamrune.projections.dead_lettered";
+
+  /**
+   * Projection batches given up under the SKIP error strategy, tagged {@link #TAG_PROJECTION_NAME}:
+   * counted once the checkpoint has moved past the batch. Unlike a dead-lettered range ({@link
+   * #PROJECTIONS_DEAD_LETTERED}) the batch is recorded nowhere, so there is nothing to replay.
+   * <b>Alert on any increase.</b>
+   */
+  public static final String PROJECTIONS_SKIPPED = "streamrune.projections.skipped";
 
   /**
    * Current projection dead-letter backlog — the total number of un-replayed dead-letter entries

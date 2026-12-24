@@ -72,6 +72,7 @@ class RecordingStreamRuneMetricsTest {
           entry("recordProjectionProcessed", MetricNames.PROJECTIONS_PROCESSED),
           entry("recordProjectionFailed", MetricNames.PROJECTIONS_FAILED),
           entry("recordProjectionDeadLettered", MetricNames.PROJECTIONS_DEAD_LETTERED),
+          entry("recordProjectionSkipped", MetricNames.PROJECTIONS_SKIPPED),
           entry("recordProjectionDuration", MetricNames.PROJECTIONS_DURATION),
           entry("recordProjectionDeadLetterBacklog", MetricNames.PROJECTIONS_DEAD_LETTER_BACKLOG),
           entry("recordProjectionDeliveryMode", MetricNames.PROJECTIONS_DELIVERY_MODE),
@@ -200,7 +201,7 @@ class RecordingStreamRuneMetricsTest {
   @Test
   void everyMethodOfTheInterfaceIsOverridden() {
     ForwardingDecoratorChecks.assertEveryMethodOverridden(
-        StreamRuneMetrics.class, RecordingStreamRuneMetrics.class, 101);
+        StreamRuneMetrics.class, RecordingStreamRuneMetrics.class, 102);
   }
 
   @Test

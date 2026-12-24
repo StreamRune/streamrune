@@ -395,12 +395,11 @@ The consequences:
   decides what follows.** A batch that does not get the write lock within `busy_timeout`, or whose
   updater makes a write that does not, fails like any other batch. `HALT` retries it from the
   checkpoint with backoff and stops the runner once it has failed a bounded number of times in a
-  row. `DLQ` treats it as transient: it retries from the checkpoint with backoff and dead-letters
-  the range only when the retries are used up; `ProjectionDeadLetterReplayer` applies it later.
-  `SKIP` moves the checkpoint past the batch at once, whatever the failure, and logs one WARN: the
-  batch's events are then missing from the read model. On PostgreSQL a store failure inside a batch
-  is rare; on SQLite a write-lock timeout is how contention shows. So do not use `SKIP` for a
-  projection whose read model must be complete; use `DLQ` or `HALT`.
+  row. `SKIP` and `DLQ` treat it as transient: they retry from the checkpoint with backoff and give
+  the batch up only when the retries are used up. `DLQ` then dead-letters the range, and
+  `ProjectionDeadLetterReplayer` applies it later; `SKIP` logs one WARN and records nothing, so the
+  batch's events are missing from the read model. Do not use `SKIP` for a projection whose read
+  model must be complete; use `DLQ` or `HALT`.
 - **A row SQLite refuses is not transient, when the write goes through the repository.** The driver
   reports no SQLSTATE, so the repository passes a violated constraint (a trigger's `RAISE` included)
   on as an `SQLIntegrityConstraintViolationException` and a value too big or of the wrong type as an

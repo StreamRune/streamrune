@@ -100,6 +100,10 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
   private final Duration readRetryInitialBackoff;
   private final Duration readRetryMaxBackoff;
   private final int maxReadPoisonRetries;
+  // Failures in a row of one batch before HALT stops the runner and SKIP or DLQ gives a transient
+  // failure up, and the unit of the waits between them.
+  private final int maxConsecutiveErrors;
+  private final Duration errorBackoffUnit;
   // The clock the builder was given (null: none), handed on to the live subscription, and the time
   // it gives: a dead-letter entry's timestamp, a batch's duration.
   private final Clock clock;
@@ -191,6 +195,8 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       Duration readRetryInitialBackoff,
       Duration readRetryMaxBackoff,
       int maxReadPoisonRetries,
+      int maxConsecutiveErrors,
+      Duration errorBackoffUnit,
       Clock clock,
       StreamRuneTracing tracing,
       String checkpointTargetName,
@@ -233,6 +239,8 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
         readRetryMaxBackoff != null ? readRetryMaxBackoff : READ_RETRY_MAX_BACKOFF;
     this.maxReadPoisonRetries =
         maxReadPoisonRetries > 0 ? maxReadPoisonRetries : DEFAULT_MAX_READ_POISON_RETRIES;
+    this.maxConsecutiveErrors = maxConsecutiveErrors;
+    this.errorBackoffUnit = errorBackoffUnit;
     this.clock = clock;
     this.time = TimeSource.of(clock);
     this.appendSignal = Objects.requireNonNull(appendSignal, "appendSignal is required");
@@ -500,7 +508,9 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     }
   }
 
-  private static final int MAX_CONSECUTIVE_ERRORS = 50;
+  private static final int DEFAULT_MAX_CONSECUTIVE_ERRORS = 50;
+  private static final Duration DEFAULT_ERROR_BACKOFF_UNIT = Duration.ofSeconds(1);
+  private static final int MAX_ERROR_BACKOFF_UNITS = 60;
   private static final Duration READ_RETRY_INITIAL_BACKOFF = Duration.ofSeconds(1);
   private static final Duration READ_RETRY_MAX_BACKOFF = Duration.ofSeconds(60);
   // Consecutive deterministic read-poison failures at the same checkpoint before the projection
@@ -964,15 +974,15 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
 
   /**
    * Applies the configured {@link ProjectionErrorStrategy} to a failed chunk during catch-up. SKIP
-   * advances the offset past the failed chunk only; DLQ classifies the error — a TRANSIENT infra
-   * blip under {@link #MAX_CONSECUTIVE_ERRORS} retries from the checkpoint with backoff (no
-   * dead-letter if it recovers), while a POISON error (or a TRANSIENT that exhausted the bound)
+   * and DLQ classify the error — a TRANSIENT infra blip under {@link #maxConsecutiveErrors} retries
+   * from the checkpoint with backoff (nothing is given up if it recovers). On a POISON error (or a
+   * TRANSIENT that exhausted the bound) SKIP advances the offset past the failed chunk only; DLQ
    * writes the failed range to the dead letter store, advances past it, and CONTINUES (no halt) so
    * a single bad batch never stops the whole projection — replay with {@link
    * ProjectionDeadLetterReplayer}. If that dead-letter WRITE itself fails (DLQ store down) the
    * offset is NOT advanced: the write failure is a TRANSIENT infra failure, retried from the
    * checkpoint with backoff so the range is never silently lost. HALT backs off and retries from
-   * the checkpoint, halting after {@link #MAX_CONSECUTIVE_ERRORS} consecutive failures.
+   * the checkpoint, halting after {@link #maxConsecutiveErrors} consecutive failures.
    */
   private ErrorAction handleBatchError(
       ProjectionName projectionName,
@@ -981,6 +991,9 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       int consecutiveErrors) {
     switch (errorStrategy) {
       case SKIP -> {
+        if (isRetried(classify(projectionName, e), consecutiveErrors)) {
+          return retryTransientError(projectionName, e, consecutiveErrors);
+        }
         // A SKIP advances the checkpoint FORWARD past the poison chunk, so the monotonic offset
         // guard cannot catch a stale leader here (a forward move is always accepted). Re-check
         // leadership before saving: if the lease was lost while this batch was processing, abandon
@@ -1001,13 +1014,22 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
         }
         GlobalOffset skipOffset = chunk.getLast().globalOffset();
         logger.warn(
-            "SKIP: Projection '{}' skipping batch ending at offset {} due to error: {}",
+            "SKIP: Projection '{}' skipping batch [{}-{}] of {} event(s) after {} failure(s) in a row"
+                + " due to error: {}",
             projectionName.value(),
+            chunk.getFirst().globalOffset().value(),
             skipOffset.value(),
+            chunk.size(),
+            consecutiveErrors,
             e.getMessage(),
             e);
-        return advanceCheckpointPastError(
-            projectionName, skipOffset, skipLease.get().epoch(), consecutiveErrors);
+        ErrorAction action =
+            advanceCheckpointPastError(
+                projectionName, skipOffset, skipLease.get().epoch(), consecutiveErrors);
+        if (action == ErrorAction.CONTINUE_NEXT_BATCH) {
+          runnerMetrics.recordSkipped(projectionName);
+        }
+        return action;
       }
       case DLQ -> {
         // Poison-vs-transient. A TRANSIENT infra blip under the retry bound is retried
@@ -1015,23 +1037,9 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
         // dead-letter if it recovers. A POISON error (or a TRANSIENT that exhausted the bound) is
         // dead-lettered and the runner CONTINUES past the range (no halt after a dead-letter),
         // matching ScheduledProjectionRunner and the enum javadoc ("persist ... and continue").
-        ProjectionErrorClass errorClass = classifier.classify(e);
-        if (errorClass == ProjectionErrorClass.TRANSIENT
-            && consecutiveErrors < MAX_CONSECUTIVE_ERRORS) {
-          long backoffMs = Math.min(1000L * (1L << Math.min(consecutiveErrors, 16)), 60_000L);
-          logger.warn(
-              "DLQ: Projection '{}' TRANSIENT error (attempt {}/{}, backoff {}ms) — retrying from"
-                  + " checkpoint, not dead-lettering: {}",
-              projectionName.value(),
-              consecutiveErrors,
-              MAX_CONSECUTIVE_ERRORS,
-              backoffMs,
-              e.getMessage(),
-              e);
-          if (!sleepQuietly(backoffMs)) {
-            return ErrorAction.STOP;
-          }
-          return ErrorAction.RETRY_FROM_CHECKPOINT;
+        ProjectionErrorClass errorClass = classify(projectionName, e);
+        if (isRetried(errorClass, consecutiveErrors)) {
+          return retryTransientError(projectionName, e, consecutiveErrors);
         }
         // POISON, or TRANSIENT bound exhausted: dead-letter the range and advance past it.
         if (errorClass == ProjectionErrorClass.TRANSIENT) {
@@ -1039,7 +1047,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
               "DLQ: Projection '{}' TRANSIENT error exhausted the retry bound ({}); dead-lettering"
                   + " and continuing",
               projectionName.value(),
-              MAX_CONSECUTIVE_ERRORS);
+              maxConsecutiveErrors);
         } else {
           logger.warn(
               "DLQ: Projection '{}' POISON error — dead-lettering after first failure and"
@@ -1070,13 +1078,13 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
           // checkpoint with the same capped-exponential backoff the transient path uses, so the
           // poison range is re-read and re-attempted and is NEVER silently lost from the read
           // model.
-          long backoffMs = Math.min(1000L * (1L << Math.min(consecutiveErrors, 16)), 60_000L);
+          long backoffMs = errorBackoffMs(consecutiveErrors);
           logger.warn(
               "DLQ: Projection '{}' dead-letter WRITE failed (attempt {}/{}, backoff {}ms) —"
                   + " transient infra failure; not advancing, retrying from checkpoint",
               projectionName.value(),
               consecutiveErrors,
-              MAX_CONSECUTIVE_ERRORS,
+              maxConsecutiveErrors,
               backoffMs);
           if (!sleepQuietly(backoffMs)) {
             return ErrorAction.STOP;
@@ -1094,15 +1102,15 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
             consecutiveErrors);
       }
       case HALT -> {
-        long backoffMs = Math.min(1000L * (1L << Math.min(consecutiveErrors, 16)), 60_000L);
+        long backoffMs = errorBackoffMs(consecutiveErrors);
         logger.warn(
             "Error processing batch for projection '{}' (attempt {}/{}, backoff {}ms). Events will be re-processed.",
             projectionName.value(),
             consecutiveErrors,
-            MAX_CONSECUTIVE_ERRORS,
+            maxConsecutiveErrors,
             backoffMs,
             e);
-        if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
+        if (consecutiveErrors >= maxConsecutiveErrors) {
           logger.error(
               "Projection '{}' halted after {} consecutive failures",
               projectionName.value(),
@@ -1204,7 +1212,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
           fenced.getMessage());
       return ErrorAction.STOP;
     } catch (RuntimeException saveError) {
-      long backoffMs = Math.min(1000L * (1L << Math.min(consecutiveErrors, 16)), 60_000L);
+      long backoffMs = errorBackoffMs(consecutiveErrors);
       logger.warn(
           "Projection '{}' failed to advance the checkpoint past a SKIP/DLQ'd batch ending at {}"
               + " (backoff {}ms) — transient infra failure; not advancing, retrying from checkpoint",
@@ -1293,6 +1301,71 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
             + " read again on the next start",
         LogSanitizer.sanitizeForLog(projectionName.value()));
     return ErrorAction.STOP;
+  }
+
+  /**
+   * Whether {@link ProjectionErrorStrategy#SKIP} and {@link ProjectionErrorStrategy#DLQ} retry the
+   * batch from the checkpoint instead of giving it up: its failure is transient and the bound on
+   * failures in a row is not reached.
+   */
+  private boolean isRetried(ProjectionErrorClass errorClass, int consecutiveErrors) {
+    return errorClass == ProjectionErrorClass.TRANSIENT && consecutiveErrors < maxConsecutiveErrors;
+  }
+
+  /** The class of a failed batch; see {@link ProjectionErrorClassification#classify}. */
+  private ProjectionErrorClass classify(ProjectionName projectionName, Exception failure) {
+    return ProjectionErrorClassification.classify(classifier, projectionName, failure, logger);
+  }
+
+  /**
+   * Backs off before a catch-up batch is read again from the checkpoint; see {@link #isRetried}.
+   * Returns {@link ErrorAction#STOP} when a stop cuts the wait short: nothing was written, and the
+   * next run reads the batch again.
+   */
+  private ErrorAction retryTransientError(
+      ProjectionName projectionName, Exception e, int consecutiveErrors) {
+    long backoffMs = errorBackoffMs(consecutiveErrors);
+    logger.warn(
+        "{}: Projection '{}' TRANSIENT error (attempt {}/{}, backoff {}ms) — not advancing, retrying"
+            + " from checkpoint: {}",
+        errorStrategy,
+        projectionName.value(),
+        consecutiveErrors,
+        maxConsecutiveErrors,
+        backoffMs,
+        e.getMessage(),
+        e);
+    return sleepQuietly(backoffMs) ? ErrorAction.RETRY_FROM_CHECKPOINT : ErrorAction.STOP;
+  }
+
+  /**
+   * Classifies a failed live batch for {@link ProjectionErrorStrategy#SKIP} and {@link
+   * ProjectionErrorStrategy#DLQ}. When the batch is to be retried ({@link #isRetried}) the failure
+   * is rethrown, so the subscription does not advance and delivers from the checkpoint again after
+   * its own backoff; otherwise the class is returned and the strategy gives the batch up.
+   */
+  private ProjectionErrorClass classifyOrRethrowForRetry(
+      ProjectionName projectionName, RuntimeException e, int consecutiveErrors) {
+    ProjectionErrorClass errorClass = classify(projectionName, e);
+    if (isRetried(errorClass, consecutiveErrors)) {
+      logger.warn(
+          "{}: Projection '{}' TRANSIENT error in live mode (attempt {}/{}) — not advancing, will"
+              + " retry the batch: {}",
+          errorStrategy,
+          projectionName.value(),
+          consecutiveErrors,
+          maxConsecutiveErrors,
+          e.getMessage(),
+          e);
+      throw e;
+    }
+    return errorClass;
+  }
+
+  /** The catch-up wait after a batch's {@code consecutiveErrors}-th failure in a row. */
+  private long errorBackoffMs(int consecutiveErrors) {
+    return errorBackoffUnit.toMillis()
+        * Math.min(1L << Math.min(consecutiveErrors, 16), MAX_ERROR_BACKOFF_UNITS);
   }
 
   /** Returns {@code false} if interrupted (the interrupt flag is restored). */
@@ -1828,15 +1901,15 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
   /**
    * Processes one live batch, applying the configured error strategy on failure. A clean batch
    * records a health success; ANY failure records a health error before the strategy runs, so the
-   * strategy's normal return never masks a lost batch. SKIP returns normally so the subscription
-   * advances its checkpoint past the failed batch; DLQ classifies the error (Task 7) — a TRANSIENT
-   * infra blip under the bound is rethrown to retry the batch (no dead-letter if it recovers), a
-   * POISON error (or a TRANSIENT that exhausted the bound) is dead-lettered and the runner returns
-   * normally so the subscription advances past and CONTINUES (no halt) — unless that dead-letter
-   * WRITE itself fails (DLQ store down), which is rethrown so the subscription does NOT advance and
-   * the batch is retried (a failed write is a transient infra failure, never a silent skip); HALT
-   * rethrows so the subscription retries the batch with backoff, halting the runner after {@link
-   * #MAX_CONSECUTIVE_ERRORS} consecutive failures.
+   * strategy's normal return never masks a lost batch. SKIP and DLQ classify the error: a TRANSIENT
+   * infra blip under the bound is rethrown to retry the batch (nothing is given up if it recovers).
+   * On a POISON error (or a TRANSIENT that exhausted the bound) SKIP returns normally so the
+   * subscription advances its checkpoint past the failed batch; DLQ dead-letters the batch and
+   * returns normally so the subscription advances past and CONTINUES (no halt) — unless that
+   * dead-letter WRITE itself fails (DLQ store down), which is rethrown so the subscription does NOT
+   * advance and the batch is retried (a failed write is a transient infra failure, never a silent
+   * skip); HALT rethrows so the subscription retries the batch with backoff, halting the runner
+   * after {@link #maxConsecutiveErrors} consecutive failures.
    */
   private void processLiveBatch(
       ProjectionName projectionName,
@@ -1900,10 +1973,12 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       recordHealthError(projectionName);
       switch (errorStrategy) {
         case SKIP -> {
-          // PollingEventSubscription would otherwise advance its checkpoint
-          // FORWARD past this batch via a RAW post-delivery saveOffset — a forward move the
-          // monotonic guard cannot reject, so a stale leader could silently skip events a newer
-          // leader has not applied. Re-check leadership first: if the lease was lost while this
+          classifyOrRethrowForRetry(projectionName, e, errors);
+          // Not transient, or the retry bound is exhausted. PollingEventSubscription would
+          // otherwise advance its checkpoint FORWARD past this batch via a RAW post-delivery
+          // saveOffset — a forward move the monotonic guard cannot reject, so a stale leader could
+          // silently skip events a newer leader has not applied. Re-check leadership first: if the
+          // lease was lost while this
           // batch was processing, rethrow LeadershipLostException so the subscription does NOT
           // advance. Otherwise advance the checkpoint ourselves through the EPOCH-FENCED
           // empty-batch commit — a fence rejection (newer leader) throws LeadershipLostException
@@ -1920,13 +1995,18 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
             throw new LeadershipLostException(projectionName.value());
           }
           logger.warn(
-              "SKIP: Projection '{}' skipping live batch ending at offset {} due to error: {}",
+              "SKIP: Projection '{}' skipping live batch [{}-{}] of {} event(s) after {} failure(s)"
+                  + " in a row due to error: {}",
               projectionName.value(),
+              events.getFirst().globalOffset().value(),
               events.getLast().globalOffset().value(),
+              events.size(),
+              errors,
               e.getMessage(),
               e);
           advanceLiveCheckpointFenced(
               projectionName, events.getLast().globalOffset(), skipLease.get().epoch());
+          runnerMetrics.recordSkipped(projectionName);
           consecutiveErrors.set(0);
         }
         case DLQ -> {
@@ -1935,19 +2015,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
           // the batch with backoff — no dead-letter if it recovers. A POISON error (or a TRANSIENT
           // that exhausted the bound) is dead-lettered, and we return normally so the subscription
           // advances past the range and CONTINUES (a live DLQ does not halt).
-          ProjectionErrorClass errorClass = classifier.classify(e);
-          if (errorClass == ProjectionErrorClass.TRANSIENT && errors < MAX_CONSECUTIVE_ERRORS) {
-            logger.warn(
-                "DLQ: Projection '{}' TRANSIENT error in live mode (attempt {}/{}) — not advancing,"
-                    + " will retry the batch: {}",
-                projectionName.value(),
-                errors,
-                MAX_CONSECUTIVE_ERRORS,
-                e.getMessage(),
-                e);
-            // Rethrow so the subscription retries with backoff without advancing the checkpoint.
-            throw e;
-          }
+          ProjectionErrorClass errorClass = classifyOrRethrowForRetry(projectionName, e, errors);
           // POISON, or TRANSIENT bound exhausted: dead-letter and advance past the range.
           // Re-check leadership first: advancing the checkpoint is a forward move the monotonic
           // guard cannot reject, so a stale leader must NOT advance. Capture the held
@@ -1966,7 +2034,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
                 "DLQ: Projection '{}' TRANSIENT error exhausted the retry bound ({}) in live mode;"
                     + " dead-lettering and continuing",
                 projectionName.value(),
-                MAX_CONSECUTIVE_ERRORS);
+                maxConsecutiveErrors);
           } else {
             logger.warn(
                 "DLQ: Projection '{}' POISON error in live mode — dead-lettering after first"
@@ -1987,7 +2055,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
                     + " transient infra failure; not advancing, will retry the batch",
                 projectionName.value(),
                 errors,
-                MAX_CONSECUTIVE_ERRORS);
+                maxConsecutiveErrors);
             throw e;
           }
           // Make the backlog gauge reflect this write immediately rather than at the
@@ -2001,7 +2069,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
           consecutiveErrors.set(0);
         }
         case HALT -> {
-          if (errors >= MAX_CONSECUTIVE_ERRORS) {
+          if (errors >= maxConsecutiveErrors) {
             logger.error(
                 "Projection '{}' halted after {} consecutive failures",
                 projectionName.value(),
@@ -2017,7 +2085,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
                 "Error processing live batch for projection '{}' (attempt {}/{}). Events will be re-processed.",
                 projectionName.value(),
                 errors,
-                MAX_CONSECUTIVE_ERRORS,
+                maxConsecutiveErrors,
                 e);
           }
           // Rethrow so the subscription does not advance the checkpoint and retries with backoff.
@@ -2360,6 +2428,8 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     private Duration readRetryInitialBackoff = READ_RETRY_INITIAL_BACKOFF;
     private Duration readRetryMaxBackoff = READ_RETRY_MAX_BACKOFF;
     private int maxReadPoisonRetries = DEFAULT_MAX_READ_POISON_RETRIES;
+    private int maxConsecutiveErrors = DEFAULT_MAX_CONSECUTIVE_ERRORS;
+    private Duration errorBackoffUnit = DEFAULT_ERROR_BACKOFF_UNIT;
     private Clock clock;
     private StreamRuneTracing tracing = StreamRuneTracing.NOOP;
     private String checkpointTargetName;
@@ -2395,6 +2465,19 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
      */
     Builder maxReadPoisonRetries(int n) {
       this.maxReadPoisonRetries = n;
+      return this;
+    }
+
+    /**
+     * Test-only: overrides how many failures in a row of one batch the error strategy bounds, and
+     * the unit of the catch-up backoff between them (the first wait is two units, the longest
+     * {@link #MAX_ERROR_BACKOFF_UNITS}). Production uses {@link #DEFAULT_MAX_CONSECUTIVE_ERRORS}
+     * and {@link #DEFAULT_ERROR_BACKOFF_UNIT}. Package-private so a test can exhaust the bound
+     * without three quarters of an hour of real backoff.
+     */
+    Builder errorRetry(int maxConsecutiveErrors, Duration backoffUnit) {
+      this.maxConsecutiveErrors = maxConsecutiveErrors;
+      this.errorBackoffUnit = backoffUnit;
       return this;
     }
 
@@ -2509,11 +2592,12 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     }
 
     /**
-     * Sets the projection error classifier consulted by the {@link ProjectionErrorStrategy#DLQ}
-     * strategy to distinguish a TRANSIENT infra blip (retry with backoff, dead-letter only if the
-     * bound is exhausted) from a POISON batch (dead-letter after the first failure). Optional;
-     * defaults to {@link ProjectionErrorClassifier#DEFAULT} (infrastructure/SQL/IO failures are
-     * transient, everything else poison). Not consulted by SKIP or HALT.
+     * Sets the projection error classifier consulted by the {@link ProjectionErrorStrategy#SKIP}
+     * and {@link ProjectionErrorStrategy#DLQ} strategies to distinguish a TRANSIENT infra blip
+     * (retry with backoff, skip or dead-letter only if the bound is exhausted) from a POISON batch
+     * (skip or dead-letter after the first failure). Optional; defaults to {@link
+     * ProjectionErrorClassifier#DEFAULT} (infrastructure/SQL/IO failures are transient, a row the
+     * database refuses and everything else poison). Not consulted by HALT.
      */
     public Builder classifier(ProjectionErrorClassifier classifier) {
       this.classifier = classifier != null ? classifier : ProjectionErrorClassifier.DEFAULT;
@@ -2613,6 +2697,8 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
           readRetryInitialBackoff,
           readRetryMaxBackoff,
           maxReadPoisonRetries,
+          maxConsecutiveErrors,
+          errorBackoffUnit,
           clock,
           GuardedTracing.of(tracing, metrics),
           checkpointTargetName,

@@ -78,6 +78,11 @@ final class ProjectionRunnerMetrics {
     of(projectionName).recordProjectionDeadLettered(projectionName);
   }
 
+  /** Records a batch given up under SKIP; called once the checkpoint has moved past it. */
+  void recordSkipped(ProjectionName projectionName) {
+    of(projectionName).recordProjectionSkipped(projectionName);
+  }
+
   /** Records a batch's duration. */
   void recordDuration(ProjectionName projectionName, long durationNanos) {
     of(projectionName).recordProjectionDuration(projectionName, durationNanos);

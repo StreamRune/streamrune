@@ -90,6 +90,11 @@ class ProjectionRunnerMetricsTest {
     }
 
     @Override
+    public void recordProjectionSkipped(ProjectionName projectionName) {
+      record("skipped:" + projectionName.value());
+    }
+
+    @Override
     public void recordProjectionDuration(ProjectionName projectionName, long durationNanos) {
       record("duration:" + projectionName.value() + ":" + durationNanos);
     }
@@ -149,6 +154,7 @@ class ProjectionRunnerMetricsTest {
     metrics.recordFailed(ORDERS);
     metrics.recordDeliveryMode(ORDERS, AT_LEAST_ONCE_IDEMPOTENT);
     metrics.recordDeadLettered(ORDERS);
+    metrics.recordSkipped(ORDERS);
     metrics.recordDuration(ORDERS, 42L);
 
     assertThat(sink.calls)
@@ -158,6 +164,7 @@ class ProjectionRunnerMetricsTest {
             "failed:orders",
             "mode:orders:" + AT_LEAST_ONCE_IDEMPOTENT,
             "deadLettered:orders",
+            "skipped:orders",
             "duration:orders:42");
     assertThat(log.list).isEmpty();
   }

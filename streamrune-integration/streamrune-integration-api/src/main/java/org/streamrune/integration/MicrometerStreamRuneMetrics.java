@@ -849,6 +849,15 @@ public final class MicrometerStreamRuneMetrics implements StreamRuneMetrics {
   }
 
   @Override
+  public void recordProjectionSkipped(ProjectionName projectionName) {
+    Counter.builder(meter(MetricNames.PROJECTIONS_SKIPPED))
+        .tag(MetricNames.TAG_PROJECTION_NAME, projectionName.value())
+        .description("Projection batches skipped (read model advanced past the failure)")
+        .register(registry)
+        .increment();
+  }
+
+  @Override
   public void recordProjectionDuration(ProjectionName projectionName, long durationNanos) {
     Timer.builder(meter(MetricNames.PROJECTIONS_DURATION))
         .tag(MetricNames.TAG_PROJECTION_NAME, projectionName.value())

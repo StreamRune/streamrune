@@ -459,6 +459,12 @@ public final class GuardedMetrics implements StreamRuneMetrics {
   }
 
   @Override
+  public void recordProjectionSkipped(ProjectionName projectionName) {
+    sampleWith(
+        "recordProjectionSkipped", projectionName, StreamRuneMetrics::recordProjectionSkipped);
+  }
+
+  @Override
   public void recordProjectionDuration(long durationNanos) {
     sampleLong(
         "recordProjectionDuration", durationNanos, StreamRuneMetrics::recordProjectionDuration);

@@ -398,6 +398,15 @@ public interface StreamRuneMetrics {
   }
 
   /**
+   * Records a projection batch given up under the SKIP error strategy, after the checkpoint moved
+   * past it: the batch is missing from the read model and recorded nowhere. See {@link
+   * org.streamrune.core.metrics.MetricNames#PROJECTIONS_SKIPPED}.
+   *
+   * @param projectionName the projection's registered name
+   */
+  default void recordProjectionSkipped(ProjectionName projectionName) {}
+
+  /**
    * Records projection processing duration.
    *
    * @param durationNanos duration in nanoseconds

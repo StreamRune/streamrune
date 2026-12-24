@@ -1742,7 +1742,8 @@ class ContinuousProjectionRunnerTest {
     // A projection's OWN versioned-save conflict (findById(OPTIMISTIC) + save(id, model,
     // expectedVersion)) throws a plain OptimisticLockException from INSIDE process() — a user
     // version conflict, NOT a framework epoch-fence/CAS rejection. It must reach the configured
-    // error strategy (here SKIP -> advance past the failed batch), not be swallowed as a
+    // error strategy (here SKIP -> retry, then advance past the failed batch), not be swallowed as
+    // a
     // leadership/CAS signal, which would abandon-and-re-read forever and silently freeze the
     // projection. Only the framework subtype ProjectionCommitFencedException is the fence signal.
     var name = ProjectionName.of("user-ole");
@@ -1776,6 +1777,7 @@ class ContinuousProjectionRunnerTest {
             .fetchSize(1)
             .batchSize(1)
             .errorStrategy(ProjectionErrorStrategy.SKIP)
+            .errorRetry(3, Duration.ofMillis(1)) // the conflict is transient: retried, then skipped
             .deadLetterStore(new InMemoryProjectionDeadLetterStore())
             .subscriptionConfig(fastConfig())
             .build();

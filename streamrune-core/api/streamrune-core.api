@@ -669,6 +669,7 @@ public interface org.streamrune.core.StreamRuneMetrics
   public default void recordProjectionFailed(org.streamrune.core.types.ProjectionName)
   public default void recordProjectionProcessed()
   public default void recordProjectionProcessed(org.streamrune.core.types.ProjectionName)
+  public default void recordProjectionSkipped(org.streamrune.core.types.ProjectionName)
   public default void recordQueryCacheHit(java.lang.String)
   public default void recordQueryCacheMiss(java.lang.String)
   public default void recordQueryDispatched(java.lang.String)
@@ -1051,6 +1052,7 @@ public final class org.streamrune.core.metrics.MetricNames
   public static final java.lang.String PROJECTIONS_DURATION = "streamrune.projections.duration"
   public static final java.lang.String PROJECTIONS_FAILED = "streamrune.projections.failed"
   public static final java.lang.String PROJECTIONS_PROCESSED = "streamrune.projections.processed"
+  public static final java.lang.String PROJECTIONS_SKIPPED = "streamrune.projections.skipped"
   public static final java.lang.String QUERIES_CACHE_HITS = "streamrune.queries.cache.hits"
   public static final java.lang.String QUERIES_CACHE_MISSES = "streamrune.queries.cache.misses"
   public static final java.lang.String QUERIES_DISPATCHED = "streamrune.queries.dispatched"
