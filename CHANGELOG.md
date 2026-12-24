@@ -128,6 +128,11 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
     and that form reads it: the stream of `"a\ud83d"` is the stream of `"a?"`.
   - **To erase such a subject, forget the `?` form** (`SubjectId.of("a?")`): the original id is
     refused. The key is shared by every subject whose id has that form, so the call erases them all.
+- **`InMemoryEventStore` stores half of a surrogate pair in a text as `?`,** as PostgreSQL and SQLite
+  do. In `1.0.0` it keeps the half, so a test can pass on text production does not store. Do not
+  compare, hash or sign such text before it is stored; the guide says
+  [what is stored](docs/guide/getting-started.md#text-and-numbers-the-event-store-refuses).
+  `EventStoreContract` has a case for it.
 - **The keepalive of the Micronaut SSE endpoint is a comment on Micronaut 5.3 too.** On Micronaut 5.2
   and 5.3 `GET /api/sse/{aggregateType}/{aggregateId}` writes the opening frame and every keepalive as
   `: keepalive` alone, the frame the Spring and Quarkus integrations write, and a client dispatches no

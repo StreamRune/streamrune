@@ -5,6 +5,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -994,8 +995,8 @@ public final class InMemoryEventStore implements EventStore {
       String payloadJson;
       String metadataJson;
       try {
-        payloadJson = storable.payloadJson(event, shownStream);
-        metadataJson = storable.metadataJson(event, shownStream);
+        payloadJson = asUtf8(storable.payloadJson(event, shownStream));
+        metadataJson = asUtf8(storable.metadataJson(event, shownStream));
       } catch (JsonProcessingException e) {
         throw new EventStoreException("Failed to serialize event for stream: " + shownStream, e);
       }
@@ -1011,6 +1012,14 @@ public final class InMemoryEventStore implements EventStore {
               schemaVersion));
     }
     return templates;
+  }
+
+  /**
+   * {@code json} as it reads back from a database, whose driver writes text as UTF-8: half of a
+   * surrogate pair becomes {@code ?}.
+   */
+  private static String asUtf8(String json) {
+    return new String(json.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8);
   }
 
   /**
@@ -1158,7 +1167,7 @@ public final class InMemoryEventStore implements EventStore {
     String shownStream = LogSanitizer.sanitizeForLog(streamId.value());
     String stateJson;
     try {
-      stateJson = storable.snapshotJson(state, shownStream);
+      stateJson = asUtf8(storable.snapshotJson(state, shownStream));
     } catch (JsonProcessingException e) {
       throw new EventStoreException(
           "Failed to serialize snapshot for stream: "

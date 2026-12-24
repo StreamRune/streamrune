@@ -175,6 +175,9 @@ import org.streamrune.core.upcasting.EventUpcaster;
  *       subject is no {@link SubjectId}: a blank one, or one that holds half of a surrogate pair. A
  *       snapshot save of such a state is refused and the earlier snapshot kept. The six characters
  *       {@code \\u0000} are text and are stored.
+ *   <li><b>Text UTF-8 cannot write.</b> Half of a surrogate pair in a text of an event, of its
+ *       metadata, of an {@code @Encrypted} field or of a snapshot state is stored as {@code ?}; it
+ *       is not refused.
  *   <li><b>Null arguments.</b> {@code append}, {@code load}, {@code readStream}, {@code
  *       readGlobalStream} and {@code saveSnapshot} refuse a {@code null} stream, event list,
  *       version or offset with {@link NullPointerException}, and {@code saveSnapshot} a {@code
@@ -4084,6 +4087,48 @@ public abstract class EventStoreContract {
                 Version.initial()));
 
     assertFalse(crypto.isKeyAvailable(first), "no event of a refused append creates a key");
+  }
+
+  /**
+   * Half of a surrogate pair in a text is stored as {@code ?}, one for each half, and a whole pair
+   * as it is: in an event, in its metadata, in an encrypted field and in a snapshot.
+   */
+  @Test
+  public void halfASurrogatePairInATextIsStoredAsAQuestionMark() {
+    store = newStore(secretTypes(new InMemoryCryptoEngine()));
+    String text = "a\uD83Db\uDE00\uD83D c\uD83D\uDE00";
+    String stored = "a?b?? c\uD83D\uDE00";
+    EventEnvelope event = named(A, 1, EVENT_TYPE, new ContractEvent(text));
+    EventMetadata metadata = event.metadata();
+    store.append(
+        A,
+        List.of(
+            new EventEnvelope(
+                event.globalOffset(),
+                A,
+                event.version(),
+                EVENT_TYPE,
+                event.event(),
+                new EventMetadata(
+                    metadata.eventId(),
+                    metadata.commandId(),
+                    null,
+                    metadata.correlationId(),
+                    null,
+                    null,
+                    metadata.timestamp(),
+                    Map.of("note", text)))),
+        Version.initial());
+    store.append(B, List.of(secret(B, text)), Version.initial());
+
+    EventEnvelope read = stored(A).getFirst();
+    assertEquals(new ContractEvent(stored), read.event());
+    assertEquals(Map.of("note", stored), read.metadata().baggage());
+    assertEquals(new SecretEvent(SUBJECT, stored), stored(B).getFirst().event());
+    if (supportsSnapshots()) {
+      store.saveSnapshot(A, new Version(1), new ContractState(text));
+      assertEquals(new ContractState(stored), store.load(A).snapshotState());
+    }
   }
 
   // ── Identifiers outside ASCII ───────────────────────────────────────────────────────────────

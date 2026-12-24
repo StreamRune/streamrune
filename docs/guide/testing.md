@@ -181,7 +181,9 @@ refuses a registry that holds an `@Encrypted` type when it has no crypto engine:
 an `IllegalStateException` naming the field, because the field would be stored as plaintext. The
 check scans the types the registry lists, so a hand-written `EventTypeRegistry` must override
 `registeredTypes()`: without an engine, a registry that does not is refused with that method's
-`UnsupportedOperationException`.
+`UnsupportedOperationException`. Text with half of a surrogate pair, which UTF-8 cannot write, reads
+back with `?` in its place, as from the databases; a test that compares, hashes or signs such text
+before it is stored fails here as it does in production.
 
 ```java
 package com.example.order;

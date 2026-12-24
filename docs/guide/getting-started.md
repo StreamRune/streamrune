@@ -367,6 +367,15 @@ Pointer (`The payload of event 1 of 1 for stream 'order:o-1' cannot be stored: t
 classes declare appear in the pointer, a map key is shown as `*`, and a refused key is not shown at
 all. The six characters `\u0000` written as text are a string like any other and are stored.
 
+**Text with half of a surrogate pair is stored with `?` in its place, not refused.** A Java string
+can hold half of a character that UTF-16 writes as a pair, such as an emoji: a request body with
+`"\ud83d"` alone in a string, or text a client cut at a fixed length. UTF-8 cannot write it, so
+PostgreSQL, SQLite and the in-memory store keep `?` for each half, in events, metadata, snapshots
+and `@Encrypted` fields. The state rebuilt from the log then holds `?` where `decide` saw the half,
+so do not compare, hash or sign such text before it is stored. If your application must keep client
+text exactly, refuse it where it enters (`StandardCharsets.UTF_8.newEncoder().canEncode(text)`).
+Identifiers are held to a stricter rule: they [refuse such text](production.md#security-checklist).
+
 ---
 
 ## Execute Commands and Inspect Results
