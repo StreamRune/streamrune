@@ -36,6 +36,9 @@ dependencies {
     // The Validator bean the command validation startup check holds the registered commands'
     // constraints against (QuarkusCommandIndexTest).
     testImplementation(libs.quarkus.hibernate.validator)
+    // Its HTTP server metrics take part in the end of a request (SseHttp2DisconnectTest); the other
+    // applications switch the extension off.
+    testImplementation(libs.quarkus.micrometer.prometheus)
     testImplementation(libs.quarkus.agroal)
     testImplementation(libs.quarkus.jdbc.postgresql)
     testImplementation(libs.quarkus.junit)
