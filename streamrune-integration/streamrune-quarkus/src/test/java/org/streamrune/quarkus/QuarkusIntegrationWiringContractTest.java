@@ -28,6 +28,8 @@ import jakarta.interceptor.Interceptor;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
+import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.ext.ExceptionMapper;
 import jakarta.ws.rs.ext.Provider;
 import java.io.PrintWriter;
 import java.lang.reflect.Method;
@@ -61,7 +63,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.streamrune.core.AuthorizationException;
 import org.streamrune.core.CommandBus;
+import org.streamrune.core.DomainException;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
@@ -92,15 +96,16 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * supplied one a synthetic bean of the type it supplies.
  *
  * <p>The HTTP endpoints are served by Quarkus REST over HTTP ({@link QuarkusRestTestServer}) as a
- * Quarkus application serves them: the resource and the request filter are the container's beans —
- * the {@link SseController} bean, which exists when the build-time condition {@code
- * streamrune.sse.enabled=true} holds, and the {@link StreamRuneRequestFilter} provider, which
- * Quarkus REST registers as a bean ({@link #REST_PROVIDERS}) — and each request runs inside a CDI
- * request context of its own, active on every thread the request runs on, so the filter writes the
- * request-scoped holder the resource reads. The runtime value of {@code streamrune.sse.enabled},
- * which the controller injects, comes from the configuration ({@link ConfigPropertyValues}). The
- * contract's {@link ContractBeans.DispatchingRoute} is {@link DispatchingResource}, served the same
- * way. The health check is the container's {@link StreamRuneHealthCheck} bean.
+ * Quarkus application serves them: the resource and the providers are the container's beans — the
+ * {@link SseController} bean, which exists when the build-time condition {@code
+ * streamrune.sse.enabled=true} holds, and the {@link StreamRuneRequestFilter} and {@link
+ * AuthorizationExceptionMapper} providers, which Quarkus REST registers as beans ({@link
+ * #REST_PROVIDERS}) — and each request runs inside a CDI request context of its own, active on
+ * every thread the request runs on, so the filter writes the request-scoped holder the resource
+ * reads. The runtime value of {@code streamrune.sse.enabled}, which the controller injects, comes
+ * from the configuration ({@link ConfigPropertyValues}). The contract's {@link
+ * ContractBeans.DispatchingRoute} is {@link DispatchingResource}, served the same way. The health
+ * check is the container's {@link StreamRuneHealthCheck} bean.
  *
  * <p>Arc is one container per JVM, and {@link ApplicationInfrastructure} hands it the current
  * start's configuration through static fields: the tests run one start at a time, in one thread.
@@ -116,7 +121,7 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
 
   /**
    * Every class of the module's main sources that Quarkus makes a bean, other than the JAX-RS
-   * provider Quarkus REST registers ({@link #REST_PROVIDERS}). The {@link SseController} resource
+   * providers Quarkus REST registers ({@link #REST_PROVIDERS}). The {@link SseController} resource
    * is a bean of an application whose build-time configuration enables SSE.
    */
   static final List<Class<?>> FRAMEWORK_BEANS =
@@ -151,7 +156,8 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
           StreamRuneRequestContextHolder.class);
 
   /** The module's JAX-RS providers, which Quarkus REST registers as {@code Singleton} beans. */
-  static final List<Class<?>> REST_PROVIDERS = List.of(StreamRuneRequestFilter.class);
+  static final List<Class<?>> REST_PROVIDERS =
+      List.of(StreamRuneRequestFilter.class, AuthorizationExceptionMapper.class);
 
   /**
    * Started by the first behaviour that needs PostgreSQL, stopped after the class; the multi-store
@@ -387,12 +393,17 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
     List<Class<?>> classes = new ArrayList<>();
     List<RealArcTestContainer.SyntheticBean> supplied = new ArrayList<>();
     boolean dispatchingRoute = false;
+    List<Class<?>> applicationMappers = new ArrayList<>();
     for (Class<?> beanClass : extraBeans) {
       if (beanClass == ContractBeans.NoEventTypeRegistry.class) {
         continue;
       }
       if (beanClass == ContractBeans.DispatchingRoute.class) {
         dispatchingRoute = true;
+      } else if (beanClass == ContractBeans.ApplicationAuthorizationHandler.class) {
+        applicationMappers.add(ApplicationAuthorizationMapper.class);
+      } else if (beanClass == ContractBeans.ApplicationDomainExceptionHandler.class) {
+        applicationMappers.add(ApplicationDomainExceptionMapper.class);
       } else if (beanClass == ContractBeans.BackendOutboxStore.class) {
         beans.add(BackendOutboxProducer.class);
       } else if (Supplier.class.isAssignableFrom(beanClass)) {
@@ -426,11 +437,16 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
               ? new DispatchingResource(arc.container().instance(CommandBus.class).get())
               : sse.isAvailable() ? sse.get() : null;
       if (resource != null) {
+        List<Object> providers = new ArrayList<>();
+        for (Class<?> provider : REST_PROVIDERS) {
+          providers.add(arc.container().instance(provider).get());
+        }
         server =
             QuarkusRestTestServer.start(
                 resource,
-                List.of(arc.container().instance(StreamRuneRequestFilter.class).get()),
-                new ArcThreadSetupAction(arc.container().requestContext()));
+                providers,
+                new ArcThreadSetupAction(arc.container().requestContext()),
+                applicationMappers.toArray(Class<?>[]::new));
       }
       return new QuarkusApplication(arc, server, null, log.close());
     } catch (Throwable failure) {
@@ -514,6 +530,32 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
     public String dispatch(@PathParam("id") String id) {
       commandBus.execute(new ContractBeans.ContractCommand(id));
       return "executed";
+    }
+  }
+
+  /** The contract's {@link ContractBeans.ApplicationAuthorizationHandler} as a JAX-RS mapper. */
+  @Provider
+  public static final class ApplicationAuthorizationMapper
+      implements ExceptionMapper<AuthorizationException> {
+
+    @Override
+    public Response toResponse(AuthorizationException denial) {
+      return Response.status(ContractBeans.ApplicationAuthorizationHandler.STATUS)
+          .entity("the application's answer")
+          .build();
+    }
+  }
+
+  /** The contract's {@link ContractBeans.ApplicationDomainExceptionHandler} as a JAX-RS mapper. */
+  @Provider
+  public static final class ApplicationDomainExceptionMapper
+      implements ExceptionMapper<DomainException> {
+
+    @Override
+    public Response toResponse(DomainException rejection) {
+      return Response.status(ContractBeans.ApplicationDomainExceptionHandler.STATUS)
+          .entity("the application's answer")
+          .build();
     }
   }
 

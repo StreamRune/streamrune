@@ -93,6 +93,7 @@ streamrune.circuit-breaker-failure-threshold=5
 streamrune.circuit-breaker-cooldown=PT30S
 streamrune.validation-enabled=true
 streamrune.security.trust-user-id-header=false
+streamrune.web.authorization-exception-mapping.enabled=true
 # streamrune.metadata.baggage-allowlist=
 # true starts on a JVM the startup check refuses (one that runs the Graal JIT, or a GraalVM runtime
 # whose options it cannot read), at your own risk; see production.md "Supported JVMs"
@@ -452,6 +453,16 @@ yourself — and the mode is anonymous: add Quarkus Security (or an `Authenticat
 bean), or set the trusted-gateway flag. An
 application without Quarkus REST derives no identities from HTTP requests and is not checked. See
 [Authorization](../../docs/guide/advanced/authorization.md#where-the-identity-comes-from-security).
+
+### Denied requests
+
+An `AuthorizationException` that no exception handler of your application matches is answered with
+`403 Forbidden`, content type `text/plain;charset=UTF-8` and the body `Forbidden`; the message of the
+exception is logged at `DEBUG` and is not in the response. Your own mapper answers instead, a JAX-RS
+`ExceptionMapper` or a `@ServerExceptionMapper` method, for the exception or for a supertype such as
+`DomainException` or `RuntimeException`.
+`streamrune.web.authorization-exception-mapping.enabled=false` turns the answer off. See
+[HTTP status of a denial](../../docs/guide/advanced/authorization.md#http-status-of-a-denial).
 
 ## Command interceptors
 

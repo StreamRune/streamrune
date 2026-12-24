@@ -21,7 +21,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Supplier;
 import org.streamrune.core.AggregateLocker;
 import org.streamrune.core.AggregateState;
+import org.streamrune.core.AuthorizationException;
 import org.streamrune.core.Command;
+import org.streamrune.core.CommandAuthorizationPolicy;
 import org.streamrune.core.CommandBus;
 import org.streamrune.core.CommandInbox;
 import org.streamrune.core.CommandNames;
@@ -75,6 +77,7 @@ import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
+import org.streamrune.core.types.UserId;
 import org.streamrune.integration.SseAuthorizer;
 import org.streamrune.runtime.DeciderRegistration;
 import org.streamrune.runtime.InlineProjectionInterceptor;
@@ -292,6 +295,44 @@ public final class ContractBeans {
 
     /** The path of the route; the id of the command follows it. */
     public static final String PATH = "/contract/commands";
+  }
+
+  /**
+   * A {@code CommandAuthorizationPolicy} that refuses every command, with a message that holds
+   * {@value #MARKER}: a response that carries the word gives the message away.
+   */
+  public static final class DenyingPolicy implements CommandAuthorizationPolicy {
+
+    /** A word of the message that no answer of an application carries. */
+    public static final String MARKER = "vault-keeper";
+
+    @Override
+    public void authorize(UserId userId, Command command) {
+      throw new AuthorizationException("Required role: " + MARKER);
+    }
+  }
+
+  /**
+   * A handler of the application for {@code AuthorizationException}, answering {@value #STATUS}.
+   * The class marks the handler in a start's beans: an adapter declares in its place the handler an
+   * application of its framework writes — a {@code @RestControllerAdvice}, an {@code
+   * ExceptionMapper}, an {@code ExceptionHandler}.
+   */
+  public static final class ApplicationAuthorizationHandler {
+
+    /** The status the handler answers. */
+    public static final int STATUS = 418;
+  }
+
+  /**
+   * A handler of the application for {@code DomainException}, the supertype of {@code
+   * AuthorizationException}, answering {@value #STATUS}: a marker, as {@link
+   * ApplicationAuthorizationHandler} is.
+   */
+  public static final class ApplicationDomainExceptionHandler {
+
+    /** The status the handler answers. */
+    public static final int STATUS = 422;
   }
 
   /** The command {@link DispatchingRoute} executes, on the aggregate its id names. */

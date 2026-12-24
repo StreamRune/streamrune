@@ -59,6 +59,7 @@ import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.UserId;
+import org.streamrune.integration.AuthorizationExceptionMapping;
 import org.streamrune.integration.CommandNamesWiring;
 import org.streamrune.integration.EventTypeRegistryWiringMessages;
 import org.streamrune.integration.MisspelledPropertyNames;
@@ -67,6 +68,7 @@ import org.streamrune.integration.RequestIdentityPolicy;
 import org.streamrune.integration.SnapshotPurgeSetting;
 import org.streamrune.integration.tck.ContractBeans.AcceptingOutboxPublisher;
 import org.streamrune.integration.tck.ContractBeans.ApplicationAppendSignal;
+import org.streamrune.integration.tck.ContractBeans.ApplicationAuthorizationHandler;
 import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBus;
 import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBusNamedOtherwise;
 import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBusOfAnotherContext;
@@ -76,6 +78,7 @@ import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBusWithBot
 import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBusWithTheNames;
 import org.streamrune.integration.tck.ContractBeans.ApplicationCommandInterceptor;
 import org.streamrune.integration.tck.ContractBeans.ApplicationContinuousRunner;
+import org.streamrune.integration.tck.ContractBeans.ApplicationDomainExceptionHandler;
 import org.streamrune.integration.tck.ContractBeans.ApplicationInlineInterceptor;
 import org.streamrune.integration.tck.ContractBeans.ApplicationLocker;
 import org.streamrune.integration.tck.ContractBeans.ApplicationScheduledRunner;
@@ -99,6 +102,7 @@ import org.streamrune.integration.tck.ContractBeans.ContractScheduledProjection;
 import org.streamrune.integration.tck.ContractBeans.CryptoEngineBean;
 import org.streamrune.integration.tck.ContractBeans.DeadLetterQueueBean;
 import org.streamrune.integration.tck.ContractBeans.DefaultAliasProjection;
+import org.streamrune.integration.tck.ContractBeans.DenyingPolicy;
 import org.streamrune.integration.tck.ContractBeans.DispatchingRoute;
 import org.streamrune.integration.tck.ContractBeans.FirstLeadership;
 import org.streamrune.integration.tck.ContractBeans.IdentifiedCallers;
@@ -632,8 +636,9 @@ public abstract class IntegrationWiringContract {
   /**
    * A value the integration cannot read as the type of its property refuses the start, and the
    * refusal names the property and the value: no integration binds the property's default in its
-   * place. Durations, numbers, a duration bound outside the properties types and the switch of push
-   * delivery, whose reader is built only when something waits on it, alike.
+   * place. Durations, numbers, a duration bound outside the properties types, the switch of push
+   * delivery, whose reader is built only when something waits on it, and the switch of the answer
+   * to an unhandled denial, which some integrations read only on a denial, alike.
    */
   @Test
   public void anUnreadableValueRefusesStartNamingThePropertyAndTheValue() {
@@ -644,6 +649,7 @@ public abstract class IntegrationWiringContract {
             Map.entry("streamrune.saga.compensation-retry-interval", "often"),
             Map.entry("streamrune.subscription.listen-notify.min-interval", "shortly"),
             Map.entry("streamrune.subscription.listen-notify.enabled", "maybe"),
+            Map.entry(AuthorizationExceptionMapping.PROPERTY, "maybe"),
             Map.entry("streamrune.stripe-count", "many"))) {
       try (Application application =
           start(null, Map.of(unreadable.getKey(), unreadable.getValue()), Set.of())) {
@@ -944,6 +950,103 @@ public abstract class IntegrationWiringContract {
           entries.getFirst().userId(),
           () -> "the audit row must name the request's caller: " + entries);
     }
+  }
+
+  /**
+   * A command the authorization refuses, dispatched from a route of an application that handles no
+   * exception itself, answers {@code 403} with the fixed content type and body of {@link
+   * AuthorizationExceptionMapping}, and nothing in the response carries the message of the denial.
+   */
+  @Test
+  public void aRefusedCommandAnswers403() {
+    try (Application application = startDenying(Map.of())) {
+      HttpResponse response = dispatch(application);
+      assertEquals(
+          AuthorizationExceptionMapping.STATUS,
+          response.status(),
+          () -> "an unhandled denial must be answered with 403: " + response);
+      assertEquals(AuthorizationExceptionMapping.CONTENT_TYPE, response.header("Content-Type"));
+      assertEquals(AuthorizationExceptionMapping.BODY, response.body());
+      assertGivesNothingAway(response);
+    }
+  }
+
+  /**
+   * With {@code streamrune.web.authorization-exception-mapping.enabled=false} an unhandled denial
+   * ends as every unhandled exception of the framework does, in {@code 500}; every spelling {@code
+   * RelaxedBoolean} reads switches it off.
+   */
+  @Test
+  public void theMappingOfDenialsCanBeSwitchedOff() {
+    for (String off : List.of("false", "off")) {
+      try (Application application =
+          startDenying(Map.of(AuthorizationExceptionMapping.PROPERTY, off))) {
+        HttpResponse response = dispatch(application);
+        assertEquals(
+            500,
+            response.status(),
+            () -> "switched off by " + off + ", the framework must answer: " + response);
+        assertGivesNothingAway(response);
+      }
+    }
+  }
+
+  /** The application's handler for {@code AuthorizationException} answers a denial. */
+  @Test
+  public void anApplicationHandlerOfAuthorizationExceptionWins() {
+    try (Application application = startDenying(Map.of(), ApplicationAuthorizationHandler.class)) {
+      HttpResponse response = dispatch(application);
+      assertEquals(
+          ApplicationAuthorizationHandler.STATUS,
+          response.status(),
+          () -> "the application's own handler must answer: " + response);
+    }
+  }
+
+  /**
+   * The application's handler for {@code DomainException}, a supertype of {@code
+   * AuthorizationException}, answers a denial: the integration's answer is the last resort, not the
+   * most specific handler.
+   */
+  @Test
+  public void anApplicationHandlerOfASupertypeWins() {
+    try (Application application =
+        startDenying(Map.of(), ApplicationDomainExceptionHandler.class)) {
+      HttpResponse response = dispatch(application);
+      assertEquals(
+          ApplicationDomainExceptionHandler.STATUS,
+          response.status(),
+          () -> "the application's handler of the supertype must answer: " + response);
+    }
+  }
+
+  /**
+   * An application with a route whose command {@link DenyingPolicy} refuses. Behind a trusted
+   * gateway, because an application that authorizes without an identity source does not start.
+   */
+  private Application startDenying(Map<String, String> properties, Class<?>... handlers) {
+    Map<String, String> configuration = new HashMap<>(properties);
+    configuration.put(RequestIdentityPolicy.TRUST_USER_ID_HEADER_PROPERTY, "true");
+    Set<Class<?>> beans = new LinkedHashSet<>(List.of(handlers));
+    beans.addAll(
+        List.of(DispatchingRoute.class, ContractCommandRegistration.class, DenyingPolicy.class));
+    Application application = start(null, configuration, beans);
+    assertStarted(application);
+    return application;
+  }
+
+  private static HttpResponse dispatch(Application application) {
+    return application.http(
+        "POST",
+        DispatchingRoute.PATH + "/order-1",
+        Map.of(RequestIdentityPolicy.USER_ID_HEADER, "alice"),
+        null);
+  }
+
+  private static void assertGivesNothingAway(HttpResponse response) {
+    assertFalse(
+        response.toString().contains(DenyingPolicy.MARKER),
+        () -> "the response must not carry the message of the denial: " + response);
   }
 
   /**

@@ -42,8 +42,9 @@ names the property and the value:
   accepted; quoted (`'yes'`), it stays text and is refused. Spring and Micronaut refuse an empty switch
   too; Quarkus reads it as not set. The per-projection switches
   (`streamrune.projections.<name>.enabled`, `streamrune.projections.auto-discovery.enabled`),
-  `streamrune.subscription.single-active-consumer.enabled` and
-  `streamrune.subscription.listen-notify.enabled` are read by one parser on all three, for the
+  `streamrune.subscription.single-active-consumer.enabled`,
+  `streamrune.subscription.listen-notify.enabled` and
+  `streamrune.web.authorization-exception-mapping.enabled` are read by one parser on all three, for the
   setting and the bean condition alike, which takes `true`/`false`, `on`/`off`, `yes`/`no`,
   `y`/`n`, `t`/`f` and `1`/`0` in any case.
 - **A name that reads like a property but is none.** Quarkus refuses every `streamrune.` name its
@@ -132,6 +133,7 @@ The connection settings, the instance guard and everything else that differs are
 | `streamrune.circuit-breaker-cooldown` | `30s` | How long an open circuit waits before it lets a probe through. |
 | `streamrune.validation-enabled` | `true` | Whether the Bean Validation command interceptor is registered. Constraints that would not be checked refuse the start, naming the command: on Spring and Quarkus a registered command that declares Jakarta constraints while no Bean Validation provider is on the classpath (`spring-boot-starter-validation`, `quarkus-hibernate-validator`); on Quarkus one whose constraints the validator of the command validation interceptor (the framework's or the application's) does not know of, which is a command outside Quarkus' index or one inheriting its constraints from a supertype outside it (index their modules with `quarkus.index-dependency.<name>.group-id` and `.artifact-id`); on Micronaut one that declares them without a bean introspection (`@Introspected`), one with a constraint or cascade on a type argument (`List<@NotBlank String>`) or one inherited from an interface compiled without `micronaut-validation-processor`, and one with a constrained field its introspection exposes as no property. Without such a command, the start goes on; on Spring and Quarkus without a provider it logs one `INFO` line that command validation has nothing to check, or one `WARN` naming the registered interfaces and abstract classes that are not sealed, whose subtypes the check cannot see. The check inspects each registered command type and the permitted subtypes of a sealed one. In a native image the check reads only what the image registers for reflection: a command type whose fields are not registered is treated as declaring no constraint. Keep a provider there, or register the command types for reflection. `false` runs every command without its constraints checked. |
 | `streamrune.security.trust-user-id-header` | `false` | `true` takes the identity from `X-User-Id`: only behind a gateway that authenticates every caller and sets it. |
+| `streamrune.web.authorization-exception-mapping.enabled` | `true` | Whether an `AuthorizationException` that no exception handler of the application matches is answered with `403` and the text `Forbidden`. `false` leaves it to the web framework, which answers `500`. See [HTTP status of a denial](advanced/authorization.md#http-status-of-a-denial). |
 | `streamrune.metadata.baggage-allowlist` | — | OpenTelemetry baggage keys a request may carry into event metadata; none by default. |
 
 ## Event store, projections and subscriptions

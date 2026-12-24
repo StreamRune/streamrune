@@ -130,6 +130,9 @@ public interface StreamRuneQuarkusProperties {
    */
   SubscriptionConfig subscription();
 
+  /** HTTP configuration, {@code streamrune.web.*}. */
+  WebConfig web();
+
   /**
    * Every key under {@code streamrune.projections.}, as written after that prefix, to its text:
    * {@code streamrune.projections.orders.enabled=false} is the entry {@code orders.enabled} with
@@ -646,6 +649,32 @@ public interface StreamRuneQuarkusProperties {
     @WithDefault("false")
     @WithConverter(StrictBooleanConverter.class)
     boolean trustUserIdHeader();
+  }
+
+  /** HTTP section, {@code streamrune.web.*}. */
+  interface WebConfig {
+
+    /**
+     * The answer to an unhandled denial, {@code streamrune.web.authorization-exception-mapping.*}.
+     */
+    AuthorizationExceptionMappingConfig authorizationExceptionMapping();
+
+    /**
+     * The answer to an unhandled denial, {@code streamrune.web.authorization-exception-mapping.*}.
+     */
+    interface AuthorizationExceptionMappingConfig {
+
+      /**
+       * Whether an {@code AuthorizationException} that no exception mapper of the application
+       * matches is answered with {@code 403} and the text {@code Forbidden} (Quarkus REST
+       * applications). {@code false} leaves it to Quarkus, which answers {@code 500}. Read when a
+       * request ends with a denial. Text, parsed by {@link
+       * org.streamrune.integration.AuthorizationExceptionMapping#enabled} with the spellings Spring
+       * and Micronaut accept; an unknown spelling fails startup naming the property.
+       */
+      @WithDefault("true")
+      String enabled();
+    }
   }
 
   /** JVM section, {@code streamrune.jvm.*}. */
