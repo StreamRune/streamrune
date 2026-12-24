@@ -101,6 +101,10 @@ public @interface ProjectionConfig {
    * back; under {@link ProjectionDeliveryMode#AT_LEAST_ONCE_IDEMPOTENT} it runs as soon as {@code
    * process} has returned.
    *
+   * <p>The query cache lives in one JVM: only the application instance that processed the batch
+   * evicts, and the others answer from their own cache until {@link Cacheable#ttlSeconds()} has
+   * passed. With several instances set {@code ttlSeconds} to the oldest answer you accept.
+   *
    * <p>It has no effect when the application has no {@code CacheInvalidator} bean, as with the
    * query cache switched off ({@code streamrune.query-cache.enabled}, default {@code false}): the
    * projection runs without the eviction, and the start logs that at INFO. A runner the application

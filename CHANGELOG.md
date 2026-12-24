@@ -54,7 +54,8 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   integrations register such a projection inside a `CacheAwareProjection` over the application's
   `CacheInvalidator` bean, in every mode (`CONTINUOUS`, `SCHEDULED`, `INLINE`), so with
   `streamrune.query-cache.enabled=true` the answers of a query whose `@Cacheable.invalidateOn` names
-  one of its events are evicted after each committed batch. The projection keeps its name, delivery
+  one of its events are evicted after each committed batch, on the application instance that
+  processed the batch (other instances keep their cached answers until the TTL). The projection keeps its name, delivery
   mode, error strategy and read-model store. Without a `CacheInvalidator` bean it runs without
   eviction and the start logs one `INFO` line. The default is `false`; a `CacheAwareProjection` bean
   is not discovered. See

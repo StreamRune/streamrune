@@ -361,7 +361,8 @@ routing would refuse fails the start.
 **Projections and the query cache.** A projection that declares
 `@ProjectionConfig(invalidatesQueryCache = true)` notifies the `CacheInvalidator` bean after each
 committed batch, so with `streamrune.query-cache.enabled=true` the
-cached answers its events invalidate are evicted. Without a `CacheInvalidator` bean it runs without
+cached answers its events invalidate are evicted on the application instance that processed the
+batch; other instances serve theirs until the TTL. Without a `CacheInvalidator` bean it runs without
 eviction and the start logs one `INFO` line. See
 [Query cache](../../docs/guide/advanced/query-cache.md#framework-integration).
 

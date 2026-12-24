@@ -218,9 +218,10 @@ public class OrderSummaryProjection extends BaseProjection {
 `public record OrderSummary(String orderId, String productId, int quantity, String status) {}`.
 
 If a `@Cacheable` query reads this projection's rows, add `invalidatesQueryCache = true` to its
-`@ProjectionConfig`: the integration then evicts the cached answers after each committed batch
-([Query cache](advanced/query-cache.md#framework-integration)). It works the same with Spring Boot
-and Micronaut.
+`@ProjectionConfig`: the integration then evicts the cached answers after each committed batch,
+on the application instance that processed it; other instances answer from their cache until the TTL
+([Query cache](advanced/query-cache.md#several-instances)). It works the same with Spring Boot and
+Micronaut.
 
 **Declare a projection that extends `BaseProjection` `@Singleton`, not `@ApplicationScoped`.** A
 normal-scoped bean (`@ApplicationScoped`) is reached through a client proxy, and Quarkus can only
