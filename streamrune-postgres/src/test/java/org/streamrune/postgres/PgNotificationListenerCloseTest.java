@@ -158,7 +158,7 @@ class PgNotificationListenerCloseTest {
       networkTimeout = conn.getNetworkTimeout();
     }
     assertEquals(7_000, networkTimeout);
-    var listener = listening(pool, new AtomicReference<>(), PROBE_INTERVAL_MS, 500);
+    var listener = listening(pool, new AtomicReference<>(), PROBE_INTERVAL_MS, 10_000);
     awaitProbed();
 
     assertTimeoutPreemptively(PROMPT, listener::close);

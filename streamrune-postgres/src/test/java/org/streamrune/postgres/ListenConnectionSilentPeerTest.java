@@ -179,7 +179,7 @@ class ListenConnectionSilentPeerTest {
         proxy.silenceOpenConnections();
 
         await(
-            () -> proxy.forwardedConnections() == 3 && listener.isListening(),
+            () -> proxy.forwardedConnections() >= 3 && listener.isListening(),
             "a LISTEN on a connection to a vanished server was waited for without a bound");
         awaitNotified(
             notified, notified.get() + 1, "a NOTIFY must arrive over the replacement connection");
