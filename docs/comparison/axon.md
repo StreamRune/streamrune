@@ -1,5 +1,8 @@
 # StreamRune vs Axon Framework
 
+If you already run an Axon application, [Migrating from Axon Framework](../guide/migrating-from-axon.md)
+covers the decision, the code, the event history and the switch.
+
 ## At a Glance
 
 - StreamRune uses plain Java interfaces (`Decider`, `EventStore`) with explicit builder wiring; Axon uses annotation-driven Spring magic (`@Aggregate`, `@CommandHandler`, `@EventSourcingHandler`).
