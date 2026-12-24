@@ -19,6 +19,7 @@ import org.streamrune.core.EventDeserializationException;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.LockException;
 import org.streamrune.core.OptimisticLockException;
+import org.streamrune.core.ReadModelSerializationException;
 import org.streamrune.core.UnknownEventTypeException;
 import org.streamrune.core.crypto.CryptoMappingException;
 import org.streamrune.core.crypto.CryptoOperationException;
@@ -224,6 +225,27 @@ class ProjectionErrorClassifierTest {
             new EventDeserializationException(
                 "unmappable stored payload", new IOException("unrecognized field")));
     assertThat(classifier.classify(chain)).isEqualTo(ProjectionErrorClass.POISON);
+  }
+
+  @Test
+  void aReadModelTheMapperCannotWrite_isPoison_unlessItsCauseSaysOtherwise() {
+    assertThat(classifier.classify(unwritable(new IOException("no serializer"))))
+        .isEqualTo(ProjectionErrorClass.POISON);
+    assertThat(classifier.classify(new RuntimeException("process failed", unwritable(null))))
+        .isEqualTo(ProjectionErrorClass.POISON);
+    assertThat(
+            classifier.classify(
+                unwritable(
+                    new IOException("mapping", new CryptoOperationException("key store down")))))
+        .isEqualTo(ProjectionErrorClass.TRANSIENT);
+    assertThat(
+            classifier.classify(
+                unwritable(new IOException("mapping", new SubjectForgottenException("forgotten")))))
+        .isEqualTo(ProjectionErrorClass.POISON);
+  }
+
+  private static ReadModelSerializationException unwritable(Throwable cause) {
+    return new ReadModelSerializationException("Failed to save projection: orders/1", cause);
   }
 
   @Test

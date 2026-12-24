@@ -21,6 +21,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.LockMode;
 import org.streamrune.core.Page;
@@ -751,6 +752,36 @@ public abstract class ProjectionRepositoryQueryContract {
     assertEquals(ProjectionErrorClass.POISON, ProjectionErrorClassifier.DEFAULT.classify(refusal));
     assertTrue(
         repository().findById(name, "z1", ContractRow.class).isEmpty(), "nothing was stored");
+  }
+
+  /**
+   * A read model the mapper cannot write is refused at save, and the refusal tells a projection
+   * runner that a retry cannot help: {@link ProjectionErrorClassifier#DEFAULT} calls it {@link
+   * ProjectionErrorClass#POISON}.
+   */
+  @Test
+  public void aReadModelTheMapperCannotWriteIsPoison() {
+    var name = freshName();
+    var row = new UnwritableRow("u1");
+
+    for (Executable save :
+        List.<Executable>of(
+            () -> repository().save(name, "u1", row),
+            () -> repository().save(name, "u1", row, 0))) {
+      var refusal = assertThrows(EventStoreException.class, save);
+      assertEquals(
+          ProjectionErrorClass.POISON, ProjectionErrorClassifier.DEFAULT.classify(refusal));
+    }
+    assertTrue(
+        repository().findById(name, "u1", ContractRow.class).isEmpty(), "nothing was stored");
+  }
+
+  /** A read model with a component whose accessor throws, so no mapper can write it. */
+  private record UnwritableRow(String id) {
+    @Override
+    public String id() {
+      throw new IllegalStateException("no id");
+    }
   }
 
   /** {@code declareIndex(null)} and a declaration inside a transaction are refused. */

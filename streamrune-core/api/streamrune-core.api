@@ -459,6 +459,9 @@ public interface org.streamrune.core.QueryBus
 public interface org.streamrune.core.QueryHandler<Q extends org.streamrune.core.Query<R>, R>
   public abstract R handle(Q)
 
+public class org.streamrune.core.ReadModelSerializationException extends org.streamrune.core.EventStoreException
+  public <init>(java.lang.String, java.lang.Throwable)
+
 @Retention(java.lang.annotation.RetentionPolicy.RUNTIME) @Target({java.lang.annotation.ElementType.TYPE}) public @interface org.streamrune.core.RequirePermission
   public abstract java.lang.String[] value()
 

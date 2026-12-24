@@ -64,6 +64,8 @@ public interface ProjectionRepository {
    * @param projectionName the name of the projection
    * @param id the unique identifier of the read model
    * @param readModel the read model to save
+   * @throws org.streamrune.core.ReadModelSerializationException if the read model cannot be written
+   *     as JSON
    */
   <T> void save(ProjectionName projectionName, String id, T readModel);
 
@@ -261,6 +263,8 @@ public interface ProjectionRepository {
    * @param readModel the read model to save
    * @param expectedVersion the version expected to be in the store
    * @throws OptimisticLockException if the current version does not match expectedVersion
+   * @throws org.streamrune.core.ReadModelSerializationException if the read model cannot be written
+   *     as JSON
    */
   <T> void save(ProjectionName projectionName, String id, T readModel, long expectedVersion);
 

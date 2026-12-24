@@ -3,6 +3,8 @@ package org.streamrune.postgres;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
+import com.fasterxml.jackson.databind.JsonMappingException;
+import com.fasterxml.jackson.databind.exc.InvalidDefinitionException;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -12,11 +14,17 @@ import java.util.function.Consumer;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.streamrune.core.ReadModelSerializationException;
+import org.streamrune.core.crypto.CryptoEngine;
+import org.streamrune.core.crypto.CryptoOperationException;
+import org.streamrune.core.crypto.Encrypted;
+import org.streamrune.core.crypto.SubjectForgottenException;
 import org.streamrune.core.projection.ProjectionErrorClass;
 import org.streamrune.core.projection.ProjectionErrorClassifier;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
+import org.streamrune.core.types.SubjectId;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -67,6 +75,85 @@ class JdbcProjectionErrorClassTest {
   @Test
   void aValueTheColumnCannotHoldIsPoison() {
     assertClassified(tx -> tx.save(P, "x".repeat(256), ROW), ProjectionErrorClass.POISON, "22001");
+  }
+
+  @Test
+  void aReadModelTheMapperCannotWriteIsPoison() {
+    assertUnwritable(
+        repo,
+        Map.of("v", new Object()),
+        InvalidDefinitionException.class,
+        ProjectionErrorClass.POISON);
+  }
+
+  /** The crypto layer's failure stays in the cause chain, so it decides. */
+  @Test
+  void aReadModelThatCannotBeEncryptedIsClassifiedByTheCryptoFailure() {
+    assertUnwritable(
+        encryptingWith(new CryptoOperationException("key store down")),
+        new Secret("s", "a@example.com"),
+        CryptoOperationException.class,
+        ProjectionErrorClass.TRANSIENT);
+    assertUnwritable(
+        encryptingWith(new SubjectForgottenException("subject forgotten")),
+        new Secret("s", "a@example.com"),
+        SubjectForgottenException.class,
+        ProjectionErrorClass.POISON);
+  }
+
+  private record Secret(String id, @Encrypted(subjectId = "id") String email) {}
+
+  private static JdbcProjectionRepository encryptingWith(RuntimeException failure) {
+    return new JdbcProjectionRepository(
+        dataSource, JdbcProjectionRepository.createObjectMapper(failingWith(failure)));
+  }
+
+  private static void assertUnwritable(
+      JdbcProjectionRepository target,
+      Object readModel,
+      Class<? extends Throwable> cause,
+      ProjectionErrorClass expected) {
+    for (Throwable refusal :
+        List.of(
+            catchThrowable(() -> target.save(P, "u", readModel)),
+            catchThrowable(() -> target.save(P, "u", readModel, 0)),
+            catchThrowable(
+                () ->
+                    target.executeAtomically(
+                        P,
+                        List.of(),
+                        GlobalOffset.of(1),
+                        0L,
+                        tx -> tx.save(P, "u", readModel),
+                        null)))) {
+      assertThat(refusal)
+          .isExactlyInstanceOf(ReadModelSerializationException.class)
+          .hasCauseInstanceOf(JsonMappingException.class)
+          .hasRootCauseInstanceOf(cause);
+      assertThat(ProjectionErrorClassifier.DEFAULT.classify(refusal)).isEqualTo(expected);
+    }
+  }
+
+  private static CryptoEngine failingWith(RuntimeException failure) {
+    return new CryptoEngine() {
+      @Override
+      public byte[] encrypt(SubjectId subjectId, byte[] plaintext) {
+        throw failure;
+      }
+
+      @Override
+      public byte[] decrypt(SubjectId subjectId, byte[] ciphertext) {
+        throw failure;
+      }
+
+      @Override
+      public void deleteKey(SubjectId subjectId) {}
+
+      @Override
+      public boolean isKeyAvailable(SubjectId subjectId) {
+        return true;
+      }
+    };
   }
 
   @Test

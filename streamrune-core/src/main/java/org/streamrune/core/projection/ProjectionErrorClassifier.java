@@ -50,14 +50,16 @@ public interface ProjectionErrorClassifier {
    *       fine once the replica is upgraded, so it is never quarantined, whatever frame wraps it.
    *   <li>{@link org.streamrune.core.EventDeserializationException} / {@link
    *       org.streamrune.core.UnknownEventTypeException} / {@link
-   *       org.streamrune.core.crypto.CryptoMappingException} ⇒ flag <b>deterministic</b>, keep
+   *       org.streamrune.core.crypto.CryptoMappingException} / {@link
+   *       org.streamrune.core.ReadModelSerializationException} ⇒ flag <b>deterministic</b>, keep
    *       walking. The first is the store's typed frame for a stored payload that deterministically
    *       cannot be bound (it extends {@code EventStoreException}, so a rule that stops at the
    *       first {@code EventStoreException} frame would bin it TRANSIENT); the second is a registry
    *       lookup that re-fails identically; the third is the crypto layer's deterministic verdict,
    *       raised both by {@code CryptoShreddingModule} (a mapping refusal) and by every shipped
    *       {@code CryptoEngine} (a verdict on the blob itself — see {@link
-   *       org.streamrune.core.crypto.CryptoMappingException}).
+   *       org.streamrune.core.crypto.CryptoMappingException}); the fourth is a read model the
+   *       mapper cannot write, which fails again for the same events.
    *   <li>a {@link java.sql.SQLException} that reports the data of the statement ⇒ flag
    *       <b>deterministic</b>, keep walking: its SQLSTATE class is {@code 22} (data exception) or
    *       {@code 23} (integrity constraint violation), or it is a {@link java.sql.SQLDataException}
@@ -116,7 +118,8 @@ public interface ProjectionErrorClassifier {
       }
       if (t instanceof org.streamrune.core.EventDeserializationException
           || t instanceof org.streamrune.core.UnknownEventTypeException
-          || t instanceof org.streamrune.core.crypto.CryptoMappingException) {
+          || t instanceof org.streamrune.core.crypto.CryptoMappingException
+          || t instanceof org.streamrune.core.ReadModelSerializationException) {
         sawDeterministic = true;
       } else if (t instanceof java.sql.SQLException sql) {
         sawSql = true;

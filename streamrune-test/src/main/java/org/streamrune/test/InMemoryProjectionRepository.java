@@ -33,6 +33,7 @@ import org.streamrune.core.LockMode;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.Page;
 import org.streamrune.core.PageRequest;
+import org.streamrune.core.ReadModelSerializationException;
 import org.streamrune.core.Sort;
 import org.streamrune.core.SortDirection;
 import org.streamrune.core.Versioned;
@@ -526,7 +527,7 @@ public final class InMemoryProjectionRepository
     try {
       tree = fieldReader.readTree(fieldMapper.writeValueAsBytes(readModel));
     } catch (java.io.IOException e) {
-      throw new EventStoreException(saveFailure(name, id), e);
+      throw new ReadModelSerializationException(saveFailure(name, id), e);
     }
     if (holdsNul(tree)) {
       String reason = "a string holds U+0000, which PostgreSQL jsonb cannot store";

@@ -1124,6 +1124,7 @@ public abstract class org.streamrune.test.ProjectionRepositoryQueryContract
   public void aNullIndexAndAnIndexDeclaredInsideATransactionAreRefused()
   public void aNumberFieldFiltersAndSortsAsText()
   public void aPagePastAnIntOffsetIsEmptyAndCarriesTheTotal()
+  public void aReadModelTheMapperCannotWriteIsPoison()
   public void aSortedReadBreaksTiesById()
   public void aStorageOutageIsAStoreFailure_whenTheDataSourceThrowsUnchecked()
   public void aStorageOutageIsAStoreFailure_whenTheStorageThrowsAnSqlException()

@@ -3,6 +3,8 @@ package org.streamrune.sqlite;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
+import com.fasterxml.jackson.databind.JsonMappingException;
+import com.fasterxml.jackson.databind.exc.InvalidDefinitionException;
 import com.fasterxml.jackson.databind.util.RawValue;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -24,12 +26,18 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.sqlite.SQLiteErrorCode;
 import org.sqlite.SQLiteException;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.ReadModelSerializationException;
 import org.streamrune.core.StreamRuneMetrics;
+import org.streamrune.core.crypto.CryptoEngine;
+import org.streamrune.core.crypto.CryptoOperationException;
+import org.streamrune.core.crypto.Encrypted;
+import org.streamrune.core.crypto.SubjectForgottenException;
 import org.streamrune.core.projection.ProjectionErrorClass;
 import org.streamrune.core.projection.ProjectionErrorClassifier;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
+import org.streamrune.core.types.SubjectId;
 
 /**
  * What {@link ProjectionErrorClassifier#DEFAULT} makes of a failed write of a SQLite read model: a
@@ -92,6 +100,87 @@ class SqliteProjectionErrorClassTest {
       assertRefused(
           tx -> tx.save(P, "n", Map.of("v", new RawValue(number))), SQLDataException.class);
     }
+  }
+
+  @Test
+  void aReadModelTheMapperCannotWriteIsPoison() {
+    assertUnwritable(
+        repo,
+        Map.of("v", new Object()),
+        InvalidDefinitionException.class,
+        ProjectionErrorClass.POISON);
+  }
+
+  /** The crypto layer's failure stays in the cause chain, so it decides. */
+  @Test
+  void aReadModelThatCannotBeEncryptedIsClassifiedByTheCryptoFailure() {
+    assertUnwritable(
+        encryptingWith(new CryptoOperationException("key store down")),
+        new Secret("s", "a@example.com"),
+        CryptoOperationException.class,
+        ProjectionErrorClass.TRANSIENT);
+    assertUnwritable(
+        encryptingWith(new SubjectForgottenException("subject forgotten")),
+        new Secret("s", "a@example.com"),
+        SubjectForgottenException.class,
+        ProjectionErrorClass.POISON);
+  }
+
+  private record Secret(String id, @Encrypted(subjectId = "id") String email) {}
+
+  private SqliteProjectionRepository encryptingWith(RuntimeException failure) {
+    return new SqliteProjectionRepository(
+        database,
+        SqliteProjectionRepository.createObjectMapper(failingWith(failure), StreamRuneMetrics.NOOP),
+        new SqliteReadModelCheckpoints(database));
+  }
+
+  private static void assertUnwritable(
+      SqliteProjectionRepository target,
+      Object readModel,
+      Class<? extends Throwable> cause,
+      ProjectionErrorClass expected) {
+    for (Throwable refusal :
+        List.of(
+            catchThrowable(() -> target.save(P, "u", readModel)),
+            catchThrowable(() -> target.save(P, "u", readModel, 0)),
+            catchThrowable(
+                () ->
+                    target.executeAtomically(
+                        P,
+                        List.of(),
+                        GlobalOffset.of(1),
+                        0L,
+                        tx -> tx.save(P, "u", readModel),
+                        null)))) {
+      assertThat(refusal)
+          .isExactlyInstanceOf(ReadModelSerializationException.class)
+          .hasCauseInstanceOf(JsonMappingException.class)
+          .hasRootCauseInstanceOf(cause);
+      assertThat(ProjectionErrorClassifier.DEFAULT.classify(refusal)).isEqualTo(expected);
+    }
+  }
+
+  private static CryptoEngine failingWith(RuntimeException failure) {
+    return new CryptoEngine() {
+      @Override
+      public byte[] encrypt(SubjectId subjectId, byte[] plaintext) {
+        throw failure;
+      }
+
+      @Override
+      public byte[] decrypt(SubjectId subjectId, byte[] ciphertext) {
+        throw failure;
+      }
+
+      @Override
+      public void deleteKey(SubjectId subjectId) {}
+
+      @Override
+      public boolean isKeyAvailable(SubjectId subjectId) {
+        return true;
+      }
+    };
   }
 
   @Test

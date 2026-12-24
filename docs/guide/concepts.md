@@ -580,13 +580,13 @@ default classifier separates a failure of the database from a row the database r
   timeout, a lost connection, a full disk, and also a missing table or privilege, which a migration
   or a `GRANT` heals. So is one without an SQLSTATE.
 - An optimistic-lock conflict, a key store that does not answer and an `IOException` are
-  `TRANSIENT`; an event of a forgotten subject, a payload that cannot be read and any exception
-  the classifier does not know, such as a `NullPointerException` of the projection, are `POISON`.
+  `TRANSIENT`; an event of a forgotten subject, a payload that cannot be read, a read model the
+  `ObjectMapper` cannot write (`ReadModelSerializationException`) and any exception the classifier
+  does not know, such as a `NullPointerException` of the projection, are `POISON`.
 
-Some failures that a retry does not clear stay `TRANSIENT` and wait all of the retries out: a read
-model the `ObjectMapper` cannot serialize, the `25P02` of a PostgreSQL transaction whose first
-failure the projection swallowed, the `54000` of a document over a PostgreSQL limit, and the `P0001`
-a trigger raises. A violation of class `23` is `POISON` even when a race with another writer caused
+Some failures that a retry does not clear stay `TRANSIENT` and wait all of the retries out: the
+`25P02` of a PostgreSQL transaction whose first failure the projection swallowed, the `54000` of a
+document over a PostgreSQL limit, and the `P0001` a trigger raises. A violation of class `23` is `POISON` even when a race with another writer caused
 it and a retry would succeed. An application that knows better replaces the classifier, with a
 `ProjectionErrorClassifier` bean or `classifier(...)` on a runner's builder, and leaves the rest to
 the default. This one keeps a unique violation transient:

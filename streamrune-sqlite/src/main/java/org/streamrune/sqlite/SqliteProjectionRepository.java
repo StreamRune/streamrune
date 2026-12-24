@@ -43,6 +43,7 @@ import org.streamrune.core.LockMode;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.Page;
 import org.streamrune.core.PageRequest;
+import org.streamrune.core.ReadModelSerializationException;
 import org.streamrune.core.Sort;
 import org.streamrune.core.SortDirection;
 import org.streamrune.core.StreamRuneMetrics;
@@ -958,7 +959,8 @@ public final class SqliteProjectionRepository
     try {
       return objectMapper.writeValueAsString(readModel);
     } catch (JsonProcessingException e) {
-      throw new EventStoreException(failure + ReadModelRules.shown(projectionName, id), e);
+      throw new ReadModelSerializationException(
+          failure + ReadModelRules.shown(projectionName, id), e);
     }
   }
 
