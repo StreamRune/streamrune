@@ -123,6 +123,31 @@ class SqliteProjectionErrorClassTest {
   }
 
   @Test
+  void aStringHoldingUPlus0000IsPoison() {
+    assertRefused(tx -> tx.save(P, "nul", Map.of("v", "\u0000")), SQLDataException.class);
+  }
+
+  /** The batch fails with the refusal its updater caught, also after a further write. */
+  @Test
+  void aBatchThatCaughtTheRefusalOfARowIsPoison() {
+    for (boolean goesOn : List.of(false, true)) {
+      Throwable failure =
+          catchThrowable(
+              () ->
+                  batch(
+                      tx -> {
+                        assertThat(catchThrowable(() -> tx.save(P, TOO_LONG, ROW))).isNotNull();
+                        if (goesOn) {
+                          assertThat(catchThrowable(() -> tx.save(P, "later", ROW))).isNotNull();
+                        }
+                      }));
+      assertThat(failure).isInstanceOf(EventStoreException.class);
+      assertThat(ProjectionErrorClassifier.DEFAULT.classify(failure))
+          .isEqualTo(ProjectionErrorClass.POISON);
+    }
+  }
+
+  @Test
   void aReadModelTheMapperCannotWriteIsPoison() {
     assertUnwritable(
         repo,

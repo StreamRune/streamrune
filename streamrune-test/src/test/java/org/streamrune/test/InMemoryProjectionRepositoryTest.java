@@ -24,7 +24,10 @@ import org.streamrune.core.EventStoreException;
 import org.streamrune.core.LockMode;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.PageRequest;
+import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.ProjectionCommitFencedException;
+import org.streamrune.core.projection.ProjectionErrorClass;
+import org.streamrune.core.projection.ProjectionErrorClassifier;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
@@ -112,6 +115,46 @@ class InMemoryProjectionRepositoryTest {
                   assertThrows(EventStoreException.class, () -> tx.saveAll(orders, Map.of()));
                 }));
     assertEquals(List.of(), repo.findAll(orders, View.class));
+  }
+
+  @Test
+  void aRefusedReadModelIsPoison_onBothFaces_andAlsoWhenTheUpdaterCaughtIt() {
+    var nul = new View("\u0000", 1);
+    for (var refused : List.of(nul, new Unwritable("u"))) {
+      assertPoison(() -> repo.save(orders, "a", refused));
+      assertPoison(() -> repo.save(orders, "a", refused, 0));
+      assertPoison(() -> batch(tx -> tx.save(orders, "a", refused)));
+    }
+    assertPoison(
+        () ->
+            batch(tx -> assertThrows(EventStoreException.class, () -> tx.save(orders, "a", nul))));
+    assertPoison(
+        () ->
+            batch(
+                tx -> {
+                  assertThrows(EventStoreException.class, () -> tx.save(orders, "a", nul));
+                  assertThrows(
+                      EventStoreException.class, () -> tx.save(orders, "b", new View("b", 1)));
+                }));
+    assertEquals(List.of(), repo.findAll(orders, View.class));
+  }
+
+  /** A read model with a component whose accessor throws, so no mapper can write it. */
+  record Unwritable(String id) {
+    @Override
+    public String id() {
+      throw new IllegalStateException("no id");
+    }
+  }
+
+  private void batch(AtomicBatchProcessor.ProjectionUpdater updater) {
+    repo.executeAtomically(
+        orders, AtomicBatchProcessorContract.batch(1, 1), GlobalOffset.of(1), 0L, updater, repo);
+  }
+
+  private static void assertPoison(Executable write) {
+    var refusal = assertThrows(EventStoreException.class, write);
+    assertEquals(ProjectionErrorClass.POISON, ProjectionErrorClassifier.DEFAULT.classify(refusal));
   }
 
   @Test

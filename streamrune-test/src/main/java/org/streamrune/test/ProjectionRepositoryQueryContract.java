@@ -21,7 +21,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.function.Executable;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.LockMode;
 import org.streamrune.core.Page;
@@ -31,8 +30,6 @@ import org.streamrune.core.SortDirection;
 import org.streamrune.core.crypto.Encrypted;
 import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.FieldEquals;
-import org.streamrune.core.projection.ProjectionErrorClass;
-import org.streamrune.core.projection.ProjectionErrorClassifier;
 import org.streamrune.core.projection.ProjectionIndex;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.types.ProjectionName;
@@ -739,49 +736,23 @@ public abstract class ProjectionRepositoryQueryContract {
   }
 
   /**
-   * A string holding U+0000 is refused at save, as PostgreSQL's jsonb refuses it, and the refusal
-   * tells a projection runner that a retry cannot help: {@link ProjectionErrorClassifier#DEFAULT}
-   * calls it {@link ProjectionErrorClass#POISON}.
+   * A string holding U+0000 is refused at save, as PostgreSQL's jsonb refuses it.
+   *
+   * <p>The suite does not ask how a projection runner classifies the refusal. For {@code SKIP} and
+   * {@code DLQ} to give such a batch up at the first failure, throw an {@link EventStoreException}
+   * whose cause is a {@link java.sql.SQLDataException}, on any storage technology, and for a read
+   * model your mapper cannot write a {@link org.streamrune.core.ReadModelSerializationException}:
+   * {@link org.streamrune.core.projection.ProjectionErrorClassifier#DEFAULT} calls both {@code
+   * POISON}. A plain {@link EventStoreException} is transient, and the batch is retried first.
    */
   @Test
   public void aStringHoldingUPlus0000IsRefusedAtSave() {
     var name = freshName();
     var row = new ContractRow("z1", "a\0b", null, null);
 
-    var refusal = assertThrows(EventStoreException.class, () -> repository().save(name, "z1", row));
-    assertEquals(ProjectionErrorClass.POISON, ProjectionErrorClassifier.DEFAULT.classify(refusal));
+    assertThrows(EventStoreException.class, () -> repository().save(name, "z1", row));
     assertTrue(
         repository().findById(name, "z1", ContractRow.class).isEmpty(), "nothing was stored");
-  }
-
-  /**
-   * A read model the mapper cannot write is refused at save, and the refusal tells a projection
-   * runner that a retry cannot help: {@link ProjectionErrorClassifier#DEFAULT} calls it {@link
-   * ProjectionErrorClass#POISON}.
-   */
-  @Test
-  public void aReadModelTheMapperCannotWriteIsPoison() {
-    var name = freshName();
-    var row = new UnwritableRow("u1");
-
-    for (Executable save :
-        List.<Executable>of(
-            () -> repository().save(name, "u1", row),
-            () -> repository().save(name, "u1", row, 0))) {
-      var refusal = assertThrows(EventStoreException.class, save);
-      assertEquals(
-          ProjectionErrorClass.POISON, ProjectionErrorClassifier.DEFAULT.classify(refusal));
-    }
-    assertTrue(
-        repository().findById(name, "u1", ContractRow.class).isEmpty(), "nothing was stored");
-  }
-
-  /** A read model with a component whose accessor throws, so no mapper can write it. */
-  private record UnwritableRow(String id) {
-    @Override
-    public String id() {
-      throw new IllegalStateException("no id");
-    }
   }
 
   /** {@code declareIndex(null)} and a declaration inside a transaction are refused. */

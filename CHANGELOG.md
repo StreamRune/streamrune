@@ -107,6 +107,10 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
     `@Encrypted` component whose key store does not answer stays `TRANSIENT`.
   - An application's own classifier keeps its answers; one that delegates to
     `ProjectionErrorClassifier.DEFAULT` gets the new ones.
+  - A `ProjectionRepository` of your own needs no change: a plain `EventStoreException` stays
+    `TRANSIENT`, and the contract suites do not ask for a class. To have `DLQ` give a refused read
+    model up at once, throw an `EventStoreException` with a `java.sql.SQLDataException` as its cause,
+    whatever the storage, or a `ReadModelSerializationException` for one the mapper cannot write.
 
   See [Delivery modes](docs/guide/concepts.md#delivery-modes--what-a-projection-promises).
 - **A denied request is answered with `403`.** The Spring, Quarkus and Micronaut integrations answer

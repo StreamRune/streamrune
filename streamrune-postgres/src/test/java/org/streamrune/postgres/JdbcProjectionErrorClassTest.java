@@ -78,6 +78,11 @@ class JdbcProjectionErrorClassTest {
   }
 
   @Test
+  void aStringHoldingUPlus0000IsPoison() {
+    assertClassified(tx -> tx.save(P, "nul", Map.of("v", "\u0000")), POISON, "22P05");
+  }
+
+  @Test
   void aReadModelTheMapperCannotWriteIsPoison() {
     assertUnwritable(repo, Map.of("v", new Object()), InvalidDefinitionException.class, POISON);
   }
