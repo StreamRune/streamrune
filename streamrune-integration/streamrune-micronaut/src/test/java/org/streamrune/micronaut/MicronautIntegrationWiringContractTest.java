@@ -149,6 +149,9 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
   /** Declares the contract's {@link ContractBeans.BusContinuousProjection}. */
   static final String BUS_CONTINUOUS_PROJECTION = "contract.bus-continuous-projection";
 
+  /** Declares the contract's {@link ContractBeans.BusQueryAuthorizer}. */
+  static final String BUS_QUERY_AUTHORIZER = "contract.bus-query-authorizer";
+
   /** The property that declares the {@link StartedTier} of a start. */
   static final String STARTED_TIER = "contract.started-tier";
 
@@ -326,6 +329,12 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
     @Requires(property = BUS_CONTINUOUS_PROJECTION, value = "true")
     ContractBeans.BusContinuousProjection busContinuousProjection(CommandBus bus) {
       return new ContractBeans.BusContinuousProjection(bus);
+    }
+
+    @Singleton
+    @Requires(property = BUS_QUERY_AUTHORIZER, value = "true")
+    ContractBeans.BusQueryAuthorizer busQueryAuthorizer(CommandBus bus) {
+      return new ContractBeans.BusQueryAuthorizer(bus);
     }
 
     @Singleton
@@ -535,6 +544,8 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
         configuration.put(BUS_INLINE_PROJECTION, "true");
       } else if (beanClass == ContractBeans.BusContinuousProjection.class) {
         configuration.put(BUS_CONTINUOUS_PROJECTION, "true");
+      } else if (beanClass == ContractBeans.BusQueryAuthorizer.class) {
+        configuration.put(BUS_QUERY_AUTHORIZER, "true");
       } else if (beanClass == LookupProjection.class) {
         configuration.put(LOOKUP_PROJECTION, "true");
       } else if (beanClass == AtLeastOnceStoreProjection.class) {

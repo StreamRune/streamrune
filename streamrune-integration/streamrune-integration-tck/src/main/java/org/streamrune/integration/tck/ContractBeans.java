@@ -18,10 +18,12 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import org.streamrune.core.AggregateLocker;
 import org.streamrune.core.AggregateState;
 import org.streamrune.core.AuthorizationException;
+import org.streamrune.core.Cacheable;
 import org.streamrune.core.Command;
 import org.streamrune.core.CommandAuthorizationPolicy;
 import org.streamrune.core.CommandBus;
@@ -35,6 +37,8 @@ import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.ProjectionConfig;
+import org.streamrune.core.Query;
+import org.streamrune.core.QueryAuthorizer;
 import org.streamrune.core.SimpleCommandTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.StreamRuneContext;
@@ -79,6 +83,8 @@ import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.UserId;
 import org.streamrune.integration.SseAuthorizer;
+import org.streamrune.runtime.CacheAwareProjection;
+import org.streamrune.runtime.CacheInvalidator;
 import org.streamrune.runtime.DeciderRegistration;
 import org.streamrune.runtime.InlineProjectionInterceptor;
 import org.streamrune.runtime.LocalStripedLocker;
@@ -1232,6 +1238,177 @@ public final class ContractBeans {
 
     @Override
     public void process(List<EventEnvelope> batch) {}
+  }
+
+  /**
+   * The application's own {@link CacheInvalidator}: it evicts nothing and records each batch it is
+   * notified of.
+   */
+  public static final class RecordingCacheInvalidator implements CacheInvalidator {
+
+    private final List<List<DomainEvent>> batches = new CopyOnWriteArrayList<>();
+
+    @Override
+    public void onEventsProcessed(List<EventEnvelope> batch) {
+      batches.add(batch.stream().map(EventEnvelope::event).toList());
+    }
+
+    /**
+     * The batches it was notified of.
+     *
+     * @return the events of each batch, in the order of the notifications
+     */
+    public List<List<DomainEvent>> batches() {
+      return List.copyOf(batches);
+    }
+
+    /**
+     * The events of every batch it was notified of.
+     *
+     * @return the events, one entry per notification that carried the event
+     */
+    public List<DomainEvent> events() {
+      return batches.stream().flatMap(List::stream).toList();
+    }
+  }
+
+  /** A second {@link CacheInvalidator} of the application: with both, none is the default. */
+  public static final class SecondCacheInvalidator implements CacheInvalidator {
+    @Override
+    public void onEventsProcessed(List<EventEnvelope> batch) {}
+  }
+
+  /**
+   * The application's {@link QueryAuthorizer}, which needs the command bus when the container
+   * creates it. The query cache's {@link CacheInvalidator} needs the caching query bus and, through
+   * it, this bean. It is a constructor-injected bean ({@link #injected(Class)}).
+   */
+  public static final class BusQueryAuthorizer implements QueryAuthorizer {
+
+    /**
+     * An authorizer on the application's command bus.
+     *
+     * @param bus the application's command bus
+     */
+    public BusQueryAuthorizer(CommandBus bus) {
+      java.util.Objects.requireNonNull(bus, "bus");
+    }
+
+    @Override
+    public void authorize(UserId user, Query<?> query) {}
+  }
+
+  /**
+   * How many events {@link EvictingProjection} has processed: cached for an hour for every caller,
+   * and evicted by {@link ContractCommandExecuted}.
+   */
+  @Cacheable(
+      ttlSeconds = 3600,
+      scope = Cacheable.Scope.GLOBAL,
+      invalidateOn = ContractCommandExecuted.class)
+  public record EventsProcessed() implements Query<Long> {}
+
+  /**
+   * A continuous projection, named {@value #NAME}, that declares {@link
+   * ProjectionConfig#invalidatesQueryCache()}. It counts the events it processes.
+   */
+  @ProjectionConfig(
+      name = EvictingProjection.NAME,
+      deliveryMode = ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT,
+      invalidatesQueryCache = true)
+  public static final class EvictingProjection implements Projection {
+
+    /** The projection's name. */
+    public static final String NAME = "contract_evicting_projection";
+
+    private final AtomicLong processed = new AtomicLong();
+
+    @Override
+    public void process(List<EventEnvelope> batch) {
+      processed.addAndGet(batch.size());
+    }
+
+    /**
+     * How many events it has processed.
+     *
+     * @return the count
+     */
+    public long processed() {
+      return processed.get();
+    }
+  }
+
+  /**
+   * A scheduled projection, named {@value #NAME}, that declares {@link
+   * ProjectionConfig#invalidatesQueryCache()}. Its cron fires every second; it keeps nothing.
+   */
+  @ProjectionConfig(
+      name = EvictingScheduledProjection.NAME,
+      mode = ProjectionConfig.Mode.SCHEDULED,
+      cron = "* * * * * *",
+      deliveryMode = ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT,
+      invalidatesQueryCache = true)
+  public static final class EvictingScheduledProjection implements Projection {
+
+    /** The projection's name. */
+    public static final String NAME = "contract_evicting_scheduled_projection";
+
+    @Override
+    public void process(List<EventEnvelope> batch) {}
+  }
+
+  /**
+   * An inline projection, named {@value #NAME}, that declares {@link
+   * ProjectionConfig#invalidatesQueryCache()}. It keeps nothing.
+   */
+  @ProjectionConfig(
+      name = EvictingInlineProjection.NAME,
+      mode = ProjectionConfig.Mode.INLINE,
+      deliveryMode = ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT,
+      invalidatesQueryCache = true)
+  public static final class EvictingInlineProjection implements Projection {
+
+    /** The projection's name. */
+    public static final String NAME = "contract_evicting_inline_projection";
+
+    @Override
+    public void process(List<EventEnvelope> batch) {}
+  }
+
+  /**
+   * A continuous projection, named {@value #NAME}, that declares {@link
+   * ProjectionConfig#invalidatesQueryCache()} and the default error strategy, {@code HALT}, and
+   * fails on each batch that carries the event of the command {@value #REFUSED_ID}.
+   */
+  @ProjectionConfig(
+      name = RefusingEvictingProjection.NAME,
+      deliveryMode = ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT,
+      invalidatesQueryCache = true)
+  public static final class RefusingEvictingProjection implements Projection {
+
+    /** The projection's name. */
+    public static final String NAME = "contract_refusing_evicting_projection";
+
+    /** The id of the command whose event it fails on. */
+    public static final String REFUSED_ID = "refused";
+
+    @Override
+    public void process(List<EventEnvelope> batch) {
+      if (batch.stream().anyMatch(e -> new ContractCommandExecuted(REFUSED_ID).equals(e.event()))) {
+        throw new IllegalStateException("the projection refuses the event of " + REFUSED_ID);
+      }
+    }
+  }
+
+  /**
+   * A {@link CacheAwareProjection} the application declares as a bean, around an {@link
+   * EvictingProjection} that is no bean of its own.
+   */
+  public static final class CacheAwareProjectionBean implements Supplier<CacheAwareProjection> {
+    @Override
+    public CacheAwareProjection get() {
+      return new CacheAwareProjection(new EvictingProjection(), batch -> {});
+    }
   }
 
   /**
