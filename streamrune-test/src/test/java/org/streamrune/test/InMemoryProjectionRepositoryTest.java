@@ -91,16 +91,26 @@ class InMemoryProjectionRepositoryTest {
     assertFalse(repo.hasReadModels(orders));
   }
 
+  /** As on PostgreSQL, whose failed statement aborts the transaction. */
   @Test
-  void aBulkSaveThatFailsInsideABatchStagesNoneOfItsRows() {
-    repo.executeReplay(
-        orders,
-        List.of(),
-        tx -> {
-          var rows = Map.of("a", new View("a", 1), "b", new View("\u0000", 1));
-          assertThrows(EventStoreException.class, () -> tx.saveAll(orders, rows));
-          assertEquals(Map.of(), tx.findAllById(orders, List.of("a", "b"), View.class));
-        });
+  void aCaughtBulkSaveFailureFailsTheReplay_andEveryLaterCallOnItsView() {
+    assertThrows(
+        EventStoreException.class,
+        () ->
+            repo.executeReplay(
+                orders,
+                List.of(),
+                tx -> {
+                  tx.save(orders, "before", new View("before", 1));
+                  var rows = Map.of("a", new View("a", 1), "b", new View("\u0000", 1));
+                  assertThrows(EventStoreException.class, () -> tx.saveAll(orders, rows));
+                  assertThrows(
+                      EventStoreException.class,
+                      () -> tx.findAllById(orders, List.of("a"), View.class));
+                  assertThrows(
+                      EventStoreException.class, () -> tx.save(orders, "c", new View("c", 1)));
+                  assertThrows(EventStoreException.class, () -> tx.saveAll(orders, Map.of()));
+                }));
     assertEquals(List.of(), repo.findAll(orders, View.class));
   }
 

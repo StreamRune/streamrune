@@ -1,20 +1,27 @@
 package org.streamrune.postgres;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.streamrune.core.projection.ProjectionDeliveryMode.TRANSACTIONAL_LOCAL;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import io.agroal.api.AgroalDataSource;
+import io.agroal.api.configuration.supplier.AgroalDataSourceConfigurationSupplier;
+import io.agroal.api.security.NamePrincipal;
+import io.agroal.api.security.SimplePassword;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.BiFunction;
 import javax.sql.DataSource;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -61,43 +68,56 @@ class SwallowedStatementFailureIT {
 
   static PGSimpleDataSource plain;
   static HikariDataSource pooled;
+  static AgroalDataSource agroal;
 
   /** Where the store's connections come from. */
   enum Source {
     PLAIN,
     HIKARI,
-    /** Connections that hide the driver's connection from {@code isWrapperFor}. */
-    OPAQUE;
+    /** The pool of Quarkus. */
+    AGROAL,
+    /** Connections whose {@code isWrapperFor} denies the driver's connection. */
+    OPAQUE,
+    /** Connections whose {@code isWrapperFor} throws. */
+    WRAPPER_CHECK_THROWS,
+    /** Connections that claim to wrap the driver's connection and whose {@code unwrap} throws. */
+    UNWRAP_THROWS;
 
     DataSource dataSource() {
       return switch (this) {
         case PLAIN -> plain;
         case HIKARI -> pooled;
-        case OPAQUE -> opaque();
+        case AGROAL -> agroal;
+        case OPAQUE -> wrapped("isWrapperFor", () -> false);
+        case WRAPPER_CHECK_THROWS -> wrapped("isWrapperFor", Source::refuse);
+        case UNWRAP_THROWS -> wrapped("unwrap", Source::refuse);
       };
     }
 
-    private static DataSource opaque() {
-      return proxy(
-          DataSource.class,
-          plain,
-          (method, result) ->
-              method.equals("getConnection")
-                  ? proxy(
-                      Connection.class,
-                      (Connection) result,
-                      (called, value) -> called.equals("isWrapperFor") ? false : value)
-                  : result);
+    private static Object refuse() throws SQLException {
+      throw new SQLException("this wrapper does not unwrap");
     }
 
-    private static <T> T proxy(Class<T> type, T target, BiFunction<String, Object, Object> after) {
+    private static DataSource wrapped(String replaced, Callable<?> answer) {
+      return forwarding(
+          DataSource.class,
+          plain,
+          "getConnection",
+          () -> forwarding(Connection.class, plain.getConnection(), replaced, answer));
+    }
+
+    /** {@code target} behind a proxy that answers the method {@code replaced} itself. */
+    private static <T> T forwarding(Class<T> type, T target, String replaced, Callable<?> answer) {
       return type.cast(
           Proxy.newProxyInstance(
               type.getClassLoader(),
               new Class<?>[] {type},
               (_, method, args) -> {
+                if (method.getName().equals(replaced)) {
+                  return answer.call();
+                }
                 try {
-                  return after.apply(method.getName(), method.invoke(target, args));
+                  return method.invoke(target, args);
                 } catch (InvocationTargetException e) {
                   throw e.getCause();
                 }
@@ -106,7 +126,7 @@ class SwallowedStatementFailureIT {
   }
 
   @BeforeAll
-  static void init() {
+  static void init() throws SQLException {
     plain = CrashItSupport.dataSource(PG, "swallow-it");
     org.flywaydb.core.Flyway.configure()
         .dataSource(plain)
@@ -119,12 +139,27 @@ class SwallowedStatementFailureIT {
     config.setDataSource(plain);
     config.setMaximumPoolSize(2);
     pooled = new HikariDataSource(config);
+    agroal =
+        AgroalDataSource.from(
+            new AgroalDataSourceConfigurationSupplier()
+                .connectionPoolConfiguration(
+                    pool ->
+                        pool.maxSize(2)
+                            .connectionFactoryConfiguration(
+                                factory ->
+                                    factory
+                                        .jdbcUrl(PG.getJdbcUrl())
+                                        .principal(new NamePrincipal(PG.getUsername()))
+                                        .credential(new SimplePassword(PG.getPassword())))));
   }
 
   @AfterAll
   static void closePool() {
     if (pooled != null) {
       pooled.close();
+    }
+    if (agroal != null) {
+      agroal.close();
     }
   }
 
@@ -242,20 +277,28 @@ class SwallowedStatementFailureIT {
     List<EventEnvelope> batch = events().readGlobalStream(GlobalOffset.of(0), 10);
     repository.prepareReadModel(NAME);
 
-    assertThatThrownBy(
-            () ->
-                repository.executeAtomically(
-                    NAME,
-                    batch,
-                    GlobalOffset.of(2),
-                    0L,
-                    tx -> projection.process(batch, tx),
-                    new PostgresReadModelCheckpoints(source.dataSource())))
-        .isInstanceOf(EventStoreException.class);
+    ThrowingCallable runBatch =
+        () ->
+            repository.executeAtomically(
+                NAME,
+                batch,
+                GlobalOffset.of(2),
+                0L,
+                tx -> projection.process(batch, tx),
+                new PostgresReadModelCheckpoints(source.dataSource()));
+
+    assertThatThrownBy(runBatch).isInstanceOf(EventStoreException.class);
 
     assertThat(projection.failures).hasValue(1);
     assertThat(count("SELECT count(*) FROM swallow_view")).isZero();
     assertThat(count("SELECT coalesce(max(last_offset), 0) FROM readmodel_checkpoint")).isZero();
     assertThat(projection.committed).hasValue(0);
+
+    // The cause is corrected: the batch and its checkpoint are committed.
+    projection.replacement = "corrected";
+    assertThatCode(runBatch).doesNotThrowAnyException();
+    assertThat(count("SELECT count(*) FROM swallow_view")).isEqualTo(2);
+    assertThat(count("SELECT max(last_offset) FROM readmodel_checkpoint")).isEqualTo(2);
+    assertThat(projection.committed).hasValue(1);
   }
 }

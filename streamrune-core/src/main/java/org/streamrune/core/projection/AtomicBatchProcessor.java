@@ -305,7 +305,7 @@ public interface AtomicBatchProcessor {
    *
    * <p>An exception from {@code projectionUpdater} propagates unchanged, the same instance; a
    * transactional implementation rolls the range back first. A transactional implementation also
-   * throws when a write through the handed repository failed and the updater caught the exception:
+   * throws when a statement of the handed repository failed and the updater caught the exception:
    * returning normally means that the whole range is committed, and the caller then discards the
    * range's dead-letter entry.
    *

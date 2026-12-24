@@ -147,13 +147,30 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   counted in `ReplayResult.failed()`. In `1.0.0` the replay returns normally, so
   `ProjectionDeadLetterReplayer` discards the entry and counts it as replayed although nothing of
   the range is applied. The events are safe in the event store; the read model misses the range.
-  Live batches, at-least-once projections and SQLite are not affected.
+  A live batch is not affected: it fails at its checkpoint write, on `1.0.0` too. That is also how
+  such a range comes to be dead-lettered and then replayed.
 
-  An application on `1.0.0` lets exceptions of the repository propagate from `process` during a
-  replay. If a projection that catches them was replayed on `1.0.0`, rebuild its read model unless
-  the application's log or the PostgreSQL server log shows that no statement of the replay failed:
-  the discarded entry was the only record of the range. See
+  **What to do on `1.0.0`:** do not catch an exception of `save`, `findById` or `delete` in
+  `process`; let it propagate.
+
+  **Who cannot be hit:** an application that has not run `ProjectionDeadLetterReplayer`, whose
+  projections do not use the `DLQ` error strategy, whose read models are in SQLite, whose replayed
+  projections are all `AT_LEAST_ONCE_IDEMPOTENT`, or whose `process` methods catch no exception of
+  the repository.
+
+  **How to find out:** look in the PostgreSQL server log at the time of each replay for an `ERROR`
+  of a statement on the projection's `<name>_view` table, and for `current transaction is aborted,
+  commands ignored until end of transaction block` (SQLSTATE `25P02`), which follows when the
+  projection goes on after the first failure. PostgreSQL logs both with its default settings. With
+  either, the range was not applied. The application's log shows it too if the projection's `catch`
+  block writes to it. The database itself keeps no trace, because the entry is deleted. So rebuild
+  the read model of a replayed projection unless the log shows neither. See
   [Projection dead-letter replay](docs/guide/advanced/retry-and-resilience.md#projection-dead-letter-replay).
+- **`InMemoryProjectionRepository` discards a transaction with a caught write failure.** When an
+  updater catches the exception of a `save` or `saveAll` refused for U+0000, `executeAtomically` and
+  `executeReplay` throw an `EventStoreException` and apply nothing, as `JdbcProjectionRepository`
+  does. A test in memory therefore shows the failure. `AtomicBatchProcessorContract` has a case for
+  it, `aCaughtWriteFailureCommitsNothing`.
 
 ## [1.0.0] — 2026-12-15
 
