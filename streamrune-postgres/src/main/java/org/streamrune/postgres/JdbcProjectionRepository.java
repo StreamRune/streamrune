@@ -16,6 +16,9 @@ import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.sql.DataSource;
+import org.postgresql.core.TransactionState;
+import org.postgresql.jdbc.PgConnection;
+import org.postgresql.util.PSQLState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventEnvelope;
@@ -1726,12 +1729,35 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
       deleteOn(conn, projectionName, id);
     }
 
+    /**
+     * Fails a bulk call without rows as the statement of one with rows would fail, with the same
+     * SQL state, so that an updater cannot take its success for a sign that the transaction lives.
+     * Asks the driver only: no round trip.
+     *
+     * @throws EventStoreException if a statement of the transaction has failed, or the batch or
+     *     replay has ended and its connection was returned
+     */
+    private void requireLiveTransaction(String failure, ProjectionName projectionName) {
+      try {
+        // The first call fails on a connection that was closed or given back to its pool.
+        if (conn.isWrapperFor(PgConnection.class)
+            && conn.unwrap(PgConnection.class).getTransactionState() == TransactionState.FAILED) {
+          throw new SQLException(
+              "The projection transaction is aborted by an earlier failure",
+              PSQLState.IN_FAILED_SQL_TRANSACTION.getState());
+        }
+      } catch (SQLException e) {
+        throw new EventStoreException(failure + ReadModelRules.shown(projectionName), e);
+      }
+    }
+
     @Override
     public <T> Map<String, T> findAllById(
         ProjectionName projectionName, Collection<String> ids, Class<T> type) {
       Set<String> distinct = BulkArguments.idsToFind(projectionName, ids, type);
       ReadModelRules.tableName(projectionName); // an illegal name is refused with no ids too
       if (distinct.isEmpty()) {
+        requireLiveTransaction("Failed to find projections by id: ", projectionName);
         return Map.of();
       }
       ensureTableOnConnection(projectionName);
@@ -1744,6 +1770,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
       var rows = BulkArguments.readModelsToSave(projectionName, readModels);
       ReadModelRules.tableName(projectionName);
       if (rows.isEmpty()) {
+        requireLiveTransaction("Failed to save projections: ", projectionName);
         return;
       }
       ensureTableOnConnection(projectionName);
@@ -1755,6 +1782,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
       var ascending = BulkArguments.idsToDelete(projectionName, ids);
       ReadModelRules.tableName(projectionName);
       if (ascending.isEmpty()) {
+        requireLiveTransaction("Failed to delete projections: ", projectionName);
         return;
       }
       ensureTableOnConnection(projectionName);

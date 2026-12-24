@@ -3,6 +3,7 @@ package org.streamrune.postgres;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.zaxxer.hikari.HikariDataSource;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
@@ -18,6 +19,7 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import javax.sql.DataSource;
@@ -463,6 +465,73 @@ class JdbcProjectionRepositoryBulkTest {
     try (var conn = dataSource.getConnection()) {
       assertThat(column(conn, "SELECT to_regclass('" + name.value() + "_view')"))
           .containsExactly((String) null);
+    }
+  }
+
+  /**
+   * An updater that swallowed a failure does not read the success of an empty call as a sign that
+   * its transaction still lives: the call fails as one with a row does.
+   */
+  @Test
+  void anEmptyCallInAFailedTransactionFails() {
+    var name = freshName();
+    var repo = new JdbcProjectionRepository(dataSource);
+    repo.saveAll(name, views("old", List.of("a")));
+
+    assertThatThrownBy(
+            () ->
+                repo.executeAtomically(
+                    name,
+                    List.of(),
+                    GlobalOffset.of(1),
+                    0L,
+                    tx -> {
+                      tx.saveAll(name, Map.of());
+                      assertThatThrownBy(() -> tx.saveAll(name, views("U+0000: \0", List.of("a"))))
+                          .isInstanceOf(EventStoreException.class);
+                      assertEmptyCallsFailAsCallsWithARow(tx, name, "25P02");
+                    },
+                    null))
+        .isInstanceOf(EventStoreException.class);
+    assertThat(repo.findAllById(name, List.of("a"), View.class))
+        .isEqualTo(views("old", List.of("a")));
+  }
+
+  @Test
+  void anEmptyCallOnARepositoryKeptAfterItsBatchFails() {
+    assertEmptyCallsFailAsCallsWithARow(keptAfterItsBatch(dataSource), KEPT, "08003");
+    try (var pool = new HikariDataSource()) {
+      pool.setDataSource(dataSource);
+      // HikariCP's closed connection names no SQL state.
+      assertEmptyCallsFailAsCallsWithARow(keptAfterItsBatch(pool), KEPT, null);
+    }
+  }
+
+  private static final ProjectionName KEPT = ProjectionName.of("bulk_kept");
+
+  private static ProjectionRepository keptAfterItsBatch(DataSource source) {
+    var repo = new JdbcProjectionRepository(source);
+    var kept = new AtomicReference<ProjectionRepository>();
+    repo.executeReplay(KEPT, List.of(), kept::set);
+    repo.prepareReadModel(KEPT);
+    return kept.get();
+  }
+
+  private static void assertEmptyCallsFailAsCallsWithARow(
+      ProjectionRepository tx, ProjectionName name, String sqlState) {
+    for (var ids : List.of(List.<String>of(), List.of("a"))) {
+      var calls =
+          List.<Runnable>of(
+              () -> tx.findAllById(name, ids, View.class),
+              () -> tx.saveAll(name, views("new", ids)),
+              () -> tx.deleteAllById(name, ids));
+      for (Runnable call : calls) {
+        assertThatThrownBy(call::run)
+            .isInstanceOf(EventStoreException.class)
+            .cause()
+            .isInstanceOfSatisfying(
+                SQLException.class, e -> assertThat(e.getSQLState()).isEqualTo(sqlState));
+      }
     }
   }
 
