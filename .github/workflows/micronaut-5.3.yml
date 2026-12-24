@@ -1,0 +1,59 @@
+name: Micronaut 5.3
+
+# The Micronaut integration on the Micronaut line after the one it is built for. The Build workflow
+# compiles streamrune-micronaut against micronaut-core 5.2, the version its POM asks for, and tests
+# it there; this workflow runs the same classes and the same tests on micronaut-core 5.3
+# (-PmicronautTestVersion raises the test runtime classpath and nothing else). MicronautVersionTest
+# fails when the tests run on another version than the one named here.
+#
+# A workflow of its own, not a job of build.yml: publish-snapshot.yml waits for the whole Build
+# workflow, so a job there would decide whether a snapshot is published.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: micronaut-5.3-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # A job id cannot contain a dot; the check carries the name.
+  micronaut-5-3:
+    name: micronaut-5.3
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      # ubuntu-latest ships a Docker daemon; the tests need it for Testcontainers.
+      - name: Verify Docker available
+        run: docker info
+
+      - name: Micronaut integration tests on micronaut-core 5.3.3
+        run: >-
+          ./gradlew
+          :streamrune-integration:streamrune-micronaut:test
+          :streamrune-integration:streamrune-micronaut:openTelemetryAbsentTest
+          :streamrune-integration:streamrune-micronaut:sqliteCryptoAbsentTest
+          :streamrune-integration:streamrune-micronaut:validationProcessorTest
+          -PmicronautTestVersion=5.3.3 --no-daemon --console=plain
+
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-reports-micronaut-5.3
+          path: '**/build/reports/tests/'
+          if-no-files-found: ignore

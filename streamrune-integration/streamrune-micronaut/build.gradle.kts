@@ -84,6 +84,24 @@ dependencies {
     testImplementation(project(":streamrune-crypto:streamrune-sqlite-crypto"))
 }
 
+// The micronaut-core version the tests run on: the one the module is compiled against and publishes
+// or, with -PmicronautTestVersion=<version>, a newer one, which the `micronaut-5.3` CI job names.
+// Its BOM raises the runtime classpath of the tests as a whole, as an application's BOM does.
+// Compilation and the published POM stay on the catalog's version. MicronautVersionTest checks that
+// the test JVM runs on the version named here; as a system property it is a test-task input too.
+val micronautTestVersion = providers.gradleProperty("micronautTestVersion").orNull
+
+dependencies {
+    micronautTestVersion?.let { testRuntimeOnly(platform("io.micronaut:micronaut-core-bom:$it")) }
+}
+
+tasks.withType<Test>().configureEach {
+    systemProperty(
+        "streamrune.test.micronaut-version",
+        micronautTestVersion ?: libs.versions.micronaut.asProvider().get(),
+    )
+}
+
 // streamrune-sqlite's driver loads its native library and its instance guard calls flock(2)
 // through the Foreign Function and Memory API; enabling native access keeps the JVM's
 // restricted-method warnings out of the test output.

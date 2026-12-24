@@ -74,6 +74,17 @@ container a test constructs itself, or on a module outside the PostgreSQL-backed
 `build.gradle.kts` (`postgresBackedModules`) that starts a PostgreSQL container — add the module
 there, and `.github/workflows/build.yml`'s `postgres-17` job picks it up through `postgresTest`.
 
+### Micronaut versions
+
+`streamrune-micronaut` is compiled against micronaut-core 5.2 and its POM asks for that version. The
+`micronaut-5.3` job (`.github/workflows/micronaut-5.3.yml`) runs the same compiled classes and tests on
+micronaut-core 5.3. To run them on another version locally (Docker required):
+
+    ./gradlew :streamrune-integration:streamrune-micronaut:test -PmicronautTestVersion=5.3.3
+
+The property raises the runtime classpath of the module's tests and nothing else: neither the
+compile classpath nor the published POM changes.
+
 ### Benchmarks
 
 Three modules have JMH benchmarks in `src/jmh`: `streamrune-runtime`, `streamrune-postgres` and

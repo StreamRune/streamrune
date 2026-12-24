@@ -60,6 +60,7 @@ Gradle provisions the Java 25 toolchain; running Gradle itself needs JDK 17 or n
 | `./gradlew :streamrune-core:test --tests "DeadLetterRetryPolicyTest"` | One test class; `--tests` also takes a pattern such as `"*RetryPolicy*"` | |
 | `./gradlew :streamrune-integration:streamrune-spring:test` | A nested module's tests | |
 | `./gradlew postgresTest -PpostgresImage=postgres:17-alpine` | The PostgreSQL-backed suites on another server version, as the `postgres-17` check runs them | |
+| `./gradlew :streamrune-integration:streamrune-micronaut:test -PmicronautTestVersion=5.3.3` | The Micronaut integration's tests on a newer micronaut-core than the one it is compiled against, as the `micronaut-5.3` job runs them | |
 | `./gradlew :streamrune-integration:streamrune-e2e:brokerTest` | The Kafka and RabbitMQ end-to-end suite, which is not part of `check` | |
 | `./gradlew docLintTest` | The doc-lint tests of every module (section 5); `check` and `quickCheck` run them too | seconds |
 | `./gradlew apiDump` | Rewrites each published module's `api/<module>.api` from its compiled public API, after a deliberate API change (section 3) | seconds |

@@ -18,9 +18,13 @@ it is on Maven Central, add the snapshot repository and use the version that
 |---|---|---|
 | Spring Boot | `streamrune-spring` | Spring Boot 4.2.0 |
 | Quarkus | `streamrune-quarkus` | Quarkus 3.40.1 |
-| Micronaut | `streamrune-micronaut` | Micronaut 5.2 (compiled against micronaut-core 5.2.27; a later 5.2 patch works, and the 5.2.10 platform of the build file below resolves 5.2.30) |
+| Micronaut | `streamrune-micronaut` | Micronaut 5.2 (compiled against micronaut-core 5.2.27; a later 5.2 patch works, and the 5.2.10 platform of the build file below resolves 5.2.30); the version after `1.0.0` is tested on micronaut-core 5.3.3 as well |
 
-Use the same minor line in your application. Each module brings the rest of the framework with it
+Use the same minor line in your application. On Micronaut 5.3, take every `io.micronaut:micronaut-*`
+core module at one version by importing `io.micronaut:micronaut-core-bom`; the tests run there with
+Micronaut Security 5.4.0, Validation 5.2.1 and Serde 3.2.6. `1.0.0` is tested on Micronaut 5.2 only,
+and on 5.3 its SSE keepalive reaches a client as an empty message (see the
+[changelog](../../CHANGELOG.md)). Each module brings the rest of the framework with it
 (core, runtime, the PostgreSQL event store and the crypto engines), so it is the only StreamRune
 dependency the application declares besides `streamrune-test`.
 
