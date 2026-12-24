@@ -274,9 +274,16 @@ saveAll(orders);
 - In a `TRANSACTIONAL_LOCAL` or `EXTERNAL_EFFECT` batch the writes commit or roll back with the
   batch, as those of `save` do. Outside a transaction, an `AT_LEAST_ONCE_IDEMPOTENT` batch included,
   a call that fails may have written some of its rows; the same call made again converges.
-  `InMemoryProjectionRepository` applies all rows of a call or none.
-- `JdbcProjectionRepository` and `SqliteProjectionRepository` run one statement per row, the same
-  ones `findById`, `save` and `delete` run.
+  `JdbcProjectionRepository` and `InMemoryProjectionRepository` apply all rows of a call or none.
+- `JdbcProjectionRepository` runs one statement per 1,000 rows; a `saveAll` also starts another
+  statement when the ids and the JSON of one exceed 8 MB. The statements of one `saveAll` or
+  `deleteAllById` are one transaction and lock their rows in ascending id order, so two such calls on
+  the same rows wait for each other and do not deadlock. A transaction that makes several calls, a
+  batch included, holds the locks of all of them: the order holds within each call only.
+- `SqliteProjectionRepository` runs one statement per row, the same ones `findById`, `save` and
+  `delete` run.
+- An `@Encrypted` component costs one call of the crypto engine per value, in a bulk call as in
+  `save` and `findById`: with a remote key service, one round trip per value that no cache answers.
 
 A repository decorator that does not override the three methods inherits them: they call its own
 `findById`, `save` and `delete` once per row, so whatever it adds there applies to every row. A proxy

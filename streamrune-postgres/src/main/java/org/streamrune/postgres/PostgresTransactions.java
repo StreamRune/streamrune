@@ -120,6 +120,62 @@ final class PostgresTransactions {
   }
 
   /**
+   * As {@link #onBorrowed}, for a work of several statements that must commit together: on a
+   * connection in autocommit it switches autocommit off for the work and restores it after the
+   * commit or a successful rollback. A failure to restore it is logged, never thrown.
+   *
+   * @param dataSource the pool to borrow from
+   * @param storeLog the store's logger, for the WARN of a cleanup that fails after the commit
+   * @param transaction what the work is, for the log records of a failed cleanup (a constant, never
+   *     an id)
+   * @param work the statements, run in one transaction
+   * @param <T> the work's result
+   * @return the work's result
+   * @throws SQLException if borrowing the connection, the work or the commit fails
+   */
+  static <T> T inOneTransaction(
+      DataSource dataSource, Logger storeLog, String transaction, ConnectionWork<T> work)
+      throws SQLException {
+    return runAndClose(
+        dataSource,
+        storeLog,
+        transaction,
+        conn -> {
+          if (!conn.getAutoCommit()) {
+            return commitIfManual(conn, transaction, work);
+          }
+          conn.setAutoCommit(false);
+          boolean committed = false;
+          try {
+            T result = work.run(conn);
+            conn.commit();
+            committed = true;
+            return result;
+          } finally {
+            // After a failed rollback the connection is aborted and autocommit left alone: pgjdbc's
+            // setAutoCommit(true) would commit the open transaction.
+            if (committed) {
+              restoreAutoCommitAfterCommit(conn, true, storeLog, transaction);
+            } else if (rollbackOrAbort(conn, transaction)) {
+              restoreAutoCommitAfterRollback(conn, transaction);
+            }
+          }
+        });
+  }
+
+  private static void restoreAutoCommitAfterRollback(Connection conn, String transaction) {
+    try {
+      conn.setAutoCommit(true);
+    } catch (SQLException | RuntimeException restoreFailure) {
+      log.debug(
+          "Restoring autoCommit after the rollback of a {} transaction failed; the pool resets it"
+              + " on return: {}",
+          transaction,
+          restoreFailure.toString());
+    }
+  }
+
+  /**
    * Borrows a connection from {@code dataSource}, runs {@code work} on it and closes it, for a work
    * that commits its writes itself and returns only once they are committed (a reading statement
    * after the commit is part of the work). Once the work returned, its result is returned: a {@link
