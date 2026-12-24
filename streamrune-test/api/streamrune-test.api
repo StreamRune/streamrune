@@ -1113,6 +1113,7 @@ public abstract class org.streamrune.test.ProjectionRepositoryBulkContract
   public void aForgottenSubjectIsRedactedInItsOwnRowOnly()
   public void aLongSaveAllThatFailsAtItsLastRowLeavesNoRow()
   public void aProjectionWithoutRowsFindsAndDeletesNothing()
+  public void aSingleRowCallRefusesAnIdWithHalfASurrogatePair()
   public void aStorageOutageIsAStoreFailure_whenTheDataSourceThrowsUnchecked()
   public void aStorageOutageIsAStoreFailure_whenTheStorageThrowsAnSqlException()
   public void anAfterCommitActionRunsOnceAndSeesTheBulkWrites()

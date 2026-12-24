@@ -234,9 +234,7 @@ public final class InMemoryProjectionRepository
 
   private static void validateInputs(ProjectionName name, String id) {
     validateName(name);
-    if (id == null || id.isBlank()) {
-      throw new IllegalArgumentException("id cannot be null or blank");
-    }
+    BulkArguments.requireId(id);
   }
 
   private static void validateWrite(ProjectionName name, String id, Object readModel) {
