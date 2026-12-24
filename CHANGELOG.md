@@ -140,6 +140,20 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   answered, like the liveness probe. Without that bound, a pool that lent another connection to the
   same server left the listener without notifications until TCP gave up, often after more than
   15 minutes; a `HybridEventSubscription` only polled meanwhile. `1.0.0` is affected.
+- **A dead-letter replay with a caught write failure keeps its entry (PostgreSQL).** When the
+  projection catches the exception of a failed statement on the repository the replay hands it
+  (`TRANSACTIONAL_LOCAL`, `EXTERNAL_EFFECT`), PostgreSQL discards the transaction, and
+  `JdbcProjectionRepository.executeReplay` throws an `EventStoreException`: the entry is kept and
+  counted in `ReplayResult.failed()`. In `1.0.0` the replay returns normally, so
+  `ProjectionDeadLetterReplayer` discards the entry and counts it as replayed although nothing of
+  the range is applied. The events are safe in the event store; the read model misses the range.
+  Live batches, at-least-once projections and SQLite are not affected.
+
+  An application on `1.0.0` lets exceptions of the repository propagate from `process` during a
+  replay. If a projection that catches them was replayed on `1.0.0`, rebuild its read model unless
+  the application's log or the PostgreSQL server log shows that no statement of the replay failed:
+  the discarded entry was the only record of the range. See
+  [Projection dead-letter replay](docs/guide/advanced/retry-and-resilience.md#projection-dead-letter-replay).
 
 ## [1.0.0] — 2026-12-15
 

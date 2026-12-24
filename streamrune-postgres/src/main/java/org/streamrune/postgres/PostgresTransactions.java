@@ -4,6 +4,9 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.function.Predicate;
 import javax.sql.DataSource;
+import org.postgresql.core.TransactionState;
+import org.postgresql.jdbc.PgConnection;
+import org.postgresql.util.PSQLState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.runtime.jdbc.CommittedWrites;
@@ -189,6 +192,38 @@ final class PostgresTransactions {
       }
     }
     return result;
+  }
+
+  /**
+   * Refuses to go on with a transaction in which a statement failed, for a transaction that runs
+   * application code: the code may have caught the failure and returned. PostgreSQL answers the
+   * COMMIT of such a transaction with a ROLLBACK, and pgjdbc's {@code commit()} returns normally,
+   * so the caller would take the discarded writes for committed. The driver keeps the state the
+   * server last reported, so this costs no round trip. A statement that failed and was undone by a
+   * rollback to a savepoint does not count.
+   *
+   * <p>On a connection that does not unwrap to pgjdbc's the state is asked of the server: any
+   * statement fails there in a failed transaction.
+   *
+   * @param conn the transaction's connection, before its {@code commit()}
+   * @param transaction what the transaction is (a constant, never an id)
+   * @throws SQLException with SQLState {@code 25P02} if the transaction has failed
+   */
+  static void requireNotFailed(Connection conn, String transaction) throws SQLException {
+    if (!conn.isWrapperFor(PgConnection.class)) {
+      try (var statement = conn.createStatement()) {
+        statement.execute("SELECT 1");
+      }
+      return;
+    }
+    if (conn.unwrap(PgConnection.class).getTransactionState() == TransactionState.FAILED) {
+      throw new SQLException(
+          "A statement of the "
+              + transaction
+              + " transaction failed and its exception was caught, so PostgreSQL discards the whole"
+              + " transaction. Let the exception of a failed read or write propagate",
+          PSQLState.IN_FAILED_SQL_TRANSACTION.getState());
+    }
   }
 
   /**

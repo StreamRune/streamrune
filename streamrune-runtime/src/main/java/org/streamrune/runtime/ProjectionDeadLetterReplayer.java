@@ -84,6 +84,13 @@ import org.streamrune.core.types.ProjectionName;
  *       do.
  * </ul>
  *
+ * <p><b>Let a failed write propagate.</b> The entry is discarded when the feed returned and the
+ * replay committed. Under {@code TRANSACTIONAL_LOCAL} and {@code EXTERNAL_EFFECT} a failed
+ * statement on the handed repository fails the replay even if the projection catches its exception:
+ * the range is rolled back, and the entry is kept and counted in {@link ReplayResult#failed()}.
+ * Under {@code AT_LEAST_ONCE_IDEMPOTENT} the projection writes outside the replay's transaction, so
+ * an exception it catches is not seen here and the entry is discarded.
+ *
  * <p>The checkpoint is not written at any of these points, so a rerun starts from the same
  * dead-letter store and converges on a read model with the range applied and no entry.
  *

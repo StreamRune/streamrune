@@ -1225,6 +1225,9 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
    * <p>Crash and failure points:
    *
    * <ul>
+   *   <li>A statement on the handed repository failed and the updater caught the exception and
+   *       returned: PostgreSQL has discarded the transaction, so this method rolls it back and
+   *       throws an {@link EventStoreException}, and the caller keeps its dead-letter entry.
    *   <li>Before the COMMIT (an updater throw, a lost connection, a killed process): the
    *       transaction rolls back. The writes through the handed repository are gone, the checkpoint
    *       row is as it was, and the lock is released.
@@ -1303,13 +1306,12 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
           // The body locks the checkpoint row first, so every batch and every replay of this
           // projection serializes there.
           body.run(conn, transactionScopedRepository);
-
-          // From here on the outcome may be "committed" even if commit() throws (see
-          // AfterCommitActions), so the after-commit actions run whatever commit() reports.
-          afterCommitActions.commitIssued();
           // Tables created inside the transaction survive only after commit
           return () -> tablesChecked.addAll(transactionScopedRepository.tablesEnsuredInTransaction);
-        });
+        },
+        // From here on the outcome may be "committed" even if commit() throws (see
+        // AfterCommitActions), so the after-commit actions run whatever commit() reports.
+        afterCommitActions::commitIssued);
   }
 
   /**
