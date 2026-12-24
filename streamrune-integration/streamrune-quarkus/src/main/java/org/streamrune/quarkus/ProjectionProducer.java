@@ -111,7 +111,9 @@ public class ProjectionProducer {
    * @param cacheInvalidators the application's {@link CacheInvalidator}, resolved when a projection
    *     that declares {@code invalidatesQueryCache} is registered and not before; {@code null} for
    *     none
+   * @hidden
    */
+  @org.streamrune.core.Internal
   @Inject
   public ProjectionProducer(Instance<CacheInvalidator> cacheInvalidators) {
     this.cacheInvalidators = cacheInvalidators;

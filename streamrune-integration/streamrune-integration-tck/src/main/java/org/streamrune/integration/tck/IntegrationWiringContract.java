@@ -1649,6 +1649,34 @@ public abstract class IntegrationWiringContract {
     }
   }
 
+  /**
+   * The same for an {@code INLINE} projection, whose invalidator, the query cache's own, is
+   * resolved while the command bus is built: the application starts, and the cached answer is
+   * evicted before the command returns.
+   */
+  @Test
+  public void anInlineProjectionThatDeclaresItEvictsTheCachedAnswer() {
+    Map<String, String> cached = new LinkedHashMap<>(EVICTION);
+    cached.put("streamrune.query-cache.enabled", "true");
+    try (Application application =
+        start(
+            null,
+            cached,
+            Set.of(EvictingInlineProjection.class, ContractCommandRegistration.class))) {
+      assertStarted(application);
+      AtomicInteger computed = new AtomicInteger();
+      QueryBus queries = application.bean(QueryBus.class);
+      queries.register(EventsProcessed.class, _ -> (long) computed.incrementAndGet());
+      assertEquals(1L, queries.dispatch(new EventsProcessed()));
+      assertEquals(1L, queries.dispatch(new EventsProcessed()), "the cached answer");
+
+      application.bean(VirtualThreadCommandBus.class).execute(new ContractCommand("evict-6"));
+
+      assertEquals(
+          2L, queries.dispatch(new EventsProcessed()), "evicted before the command returns");
+    }
+  }
+
   /** Two {@code CacheInvalidator} beans, neither the default, leave the choice open: refused. */
   @Test
   public void twoCacheInvalidatorBeansRefuseStart() {
