@@ -56,6 +56,31 @@ final class ListenConnectionProbe {
     this.timeoutMs = (int) timeoutMs;
   }
 
+  /**
+   * Registers {@code channel} on a new connection and starts its silence clock. The server has to
+   * answer within the probe timeout: a pool may lend a connection whose host has vanished.
+   *
+   * @throws SQLException if the registration failed or was not answered in time; the connection is
+   *     unusable and must be replaced
+   */
+  void listen(Connection conn, String channel) throws SQLException {
+    int previousTimeoutMs = conn.getNetworkTimeout();
+    try {
+      conn.setNetworkTimeout(CALLING_THREAD, timeoutMs);
+      try (var stmt = conn.createStatement()) {
+        stmt.execute("LISTEN \"" + channel + "\"");
+      }
+      if (!conn.getAutoCommit()) {
+        // LISTEN takes effect at commit, and the listener has no other statement that would end the
+        // transaction opened above: the backend would never register the channel.
+        conn.commit();
+      }
+    } finally {
+      restoreNetworkTimeout(conn, previousTimeoutMs);
+    }
+    connected();
+  }
+
   /** Starts the silence clock for a newly established LISTEN connection. */
   void connected() {
     lastHeardNanos = System.nanoTime();

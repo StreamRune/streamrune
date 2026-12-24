@@ -79,6 +79,30 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   `StreamRuneMicronautModule.appendSignal` (Micronaut, with the new `AppendSignalLifecycle`). These
   are wiring, not API.
 
+### Fixed
+
+- **An application on an Agroal pool, as on Quarkus, stops promptly while it listens.** Closing the
+  `LISTEN/NOTIFY` listener (`PgNotificationListener`, `HybridEventSubscription`,
+  `PostgresAppendSignal`) could hang until the next notification once the channel had been quiet for
+  10 s. After the liveness probe, Agroal resets the network timeout of the connection it gets back,
+  which took the timeout off the wait the listener was still in. The listener's own thread gives the
+  connection back, and `close()` waits for it: about half a second at most when the server answers,
+  a few seconds when it does not. This affects a `HybridEventSubscription` or a
+  `PgNotificationListener` in `1.0.0` over an Agroal pool, or over another pool that resets the
+  network timeout of a returned connection; HikariCP pools and plain data sources do not hang.
+  There, give the builder a `DataSource` of its own, such as a `PGSimpleDataSource`, or let the
+  `HybridEventSubscription` only poll (`SubscriptionConfig.pollingOnly`).
+- **A pool gets a borrowed `LISTEN` connection back without its registration.** The listener runs
+  `UNLISTEN` before it returns the connection, and closes a connection that cannot run it.
+- **A `LISTEN/NOTIFY` listener that waits to reconnect holds no connection and says so.**
+  `PgNotificationListener.isListening()` answers `false` during the wait, and the failed connection
+  goes back to its pool before it.
+- **A listener on a borrowed connection recovers when its pool holds more connections to a vanished
+  server.** The `LISTEN` that `PgNotificationListener` runs on a new connection gets 5 s to be
+  answered, like the liveness probe. Without that bound, a pool that lent another connection to the
+  same server left the listener without notifications until TCP gave up, often after more than
+  15 minutes; a `HybridEventSubscription` only polled meanwhile. `1.0.0` is affected.
+
 ## [1.0.0] — 2026-12-15
 
 The first release of StreamRune, a CQRS / Event Sourcing framework for Java 25: PostgreSQL-native,
