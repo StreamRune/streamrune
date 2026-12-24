@@ -214,6 +214,11 @@ public final class SqliteProjectionRepository
           + " WHERE id = ? AND version = ?";
 
   private static final String SELECT_BY_ID = "SELECT data FROM %1$s WHERE id = ?";
+
+  /** The ids are one JSON array, so one statement reads any number of them. */
+  private static final String SELECT_BY_IDS =
+      "SELECT id, data FROM %1$s WHERE id IN (SELECT value FROM json_each(?))";
+
   private static final String SELECT_BY_ID_VERSIONED =
       "SELECT data, version FROM %1$s WHERE id = ?";
   private static final String SELECT_ALL = "SELECT data FROM %1$s";
@@ -533,9 +538,8 @@ public final class SqliteProjectionRepository
   /**
    * {@inheritDoc}
    *
-   * <p>One select per id, one prepared statement on one connection, in autocommit: a write that
-   * commits meanwhile can show in the rows read after it. Inside a batch every row comes from the
-   * batch's transaction. The rows are deserialised after the connection is returned.
+   * <p>One statement however many ids, so one snapshot of all of them; inside a batch, the batch's
+   * transaction. The rows are deserialised after the connection is returned.
    */
   @Override
   public <T> Map<String, T> findAllById(
@@ -562,15 +566,16 @@ public final class SqliteProjectionRepository
 
   private static Map<String, String> findJsonByIds(
       Connection conn, ProjectionName projectionName, Set<String> ids) throws SQLException {
+    // Not the application's mapper, whose string serialiser could write an id differently.
+    ArrayNode array = JsonNodeFactory.instance.arrayNode(ids.size());
+    ids.forEach(array::add);
     var documents = new HashMap<String, String>();
     try (PreparedStatement ps =
-        conn.prepareStatement(String.format(SELECT_BY_ID, tableName(projectionName)))) {
-      for (String id : ids) {
-        ps.setString(1, id);
-        try (ResultSet rs = ps.executeQuery()) {
-          if (rs.next()) {
-            documents.put(id, rs.getString(1));
-          }
+        conn.prepareStatement(String.format(SELECT_BY_IDS, tableName(projectionName)))) {
+      ps.setString(1, array.toString());
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) {
+          documents.put(rs.getString(1), rs.getString(2));
         }
       }
     }
@@ -620,10 +625,7 @@ public final class SqliteProjectionRepository
         "projection bulk save",
         "bulk save of projection " + ReadModelRules.shown(projectionName),
         SAVE_ALL_FAILED_PREFIX + ReadModelRules.shown(projectionName),
-        conn -> {
-          upsertAll(conn, projectionName, documents, now);
-          return null;
-        });
+        conn -> writeRows(() -> upsertAll(conn, projectionName, documents, now)));
   }
 
   /**
@@ -676,10 +678,25 @@ public final class SqliteProjectionRepository
         "projection bulk delete",
         "bulk delete of projection " + ReadModelRules.shown(projectionName),
         DELETE_ALL_FAILED_PREFIX + ReadModelRules.shown(projectionName),
-        conn -> {
-          deleteRows(conn, projectionName, ascending);
-          return null;
-        });
+        conn -> writeRows(() -> deleteRows(conn, projectionName, ascending)));
+  }
+
+  /**
+   * Runs the rows of a bulk write outside a batch. A row that SQLite refuses for a lock fails with
+   * SQLite's own exception, which {@link SqliteWriter#write} reports as it does for {@link #save}
+   * and {@link #delete}; any other failure names the row.
+   */
+  private static Void writeRows(Runnable rows) throws SQLException {
+    try {
+      rows.run();
+      return null;
+    } catch (EventStoreException e) {
+      if (e.getCause() instanceof SQLException refusal
+          && SqliteEventStore.lockFailure(refusal, "bulk write") != null) {
+        throw refusal;
+      }
+      throw e;
+    }
   }
 
   /**
@@ -1991,10 +2008,10 @@ public final class SqliteProjectionRepository
         ProjectionName projectionName, Collection<String> ids, Class<T> type) {
       Set<String> distinct = BulkArguments.idsToFind(projectionName, ids, type);
       tableName(projectionName); // a name outside the rule is refused with no ids too
+      requireNotAborted();
       if (distinct.isEmpty()) {
         return Map.of();
       }
-      requireNotAborted();
       ensureTable(projectionName);
       Map<String, String> documents;
       try {
@@ -2012,10 +2029,10 @@ public final class SqliteProjectionRepository
     public <T> void saveAll(ProjectionName projectionName, Map<String, T> readModels) {
       var rows = BulkArguments.readModelsToSave(projectionName, readModels);
       tableName(projectionName);
+      requireNotAborted();
       if (rows.isEmpty()) {
         return;
       }
-      requireNotAborted();
       ensureTable(projectionName);
       var documents = new LinkedHashMap<String, String>();
       rows.forEach(
@@ -2032,10 +2049,10 @@ public final class SqliteProjectionRepository
     public void deleteAllById(ProjectionName projectionName, Collection<String> ids) {
       SortedSet<String> ascending = BulkArguments.idsToDelete(projectionName, ids);
       tableName(projectionName);
+      requireNotAborted();
       if (ascending.isEmpty()) {
         return;
       }
-      requireNotAborted();
       ensureTable(projectionName);
       try {
         deleteRows(conn, projectionName, ascending);

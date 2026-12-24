@@ -221,6 +221,48 @@ class SqliteCryptoBulkReadModelsTest {
         .isEqualTo(views("a", "b"));
   }
 
+  /**
+   * With the keys in another file, a batch mints them there while it holds the lock of its own
+   * file: the keys commit on their own and stay when the batch rolls back.
+   */
+  @Test
+  void aBatchMintsItsKeysInAnotherFile() throws Exception {
+    database = migrated(SqliteFiles.dataSource(dir.resolve("rows.db"), "busy_timeout=300"));
+    try (var keys = migrated(SqliteFiles.dataSource(dir.resolve("keys.db"), "busy_timeout=300"))) {
+      var repo = repository(database, SqliteCryptoEngine.builder().database(keys).build());
+
+      assertThatThrownBy(
+              () ->
+                  repo.executeReplay(
+                      P,
+                      List.of(),
+                      tx -> {
+                        tx.saveAll(P, views("a", "b"));
+                        throw new IllegalStateException("after the mints");
+                      }))
+          .isExactlyInstanceOf(IllegalStateException.class);
+      assertThat(repo.findAll(P, CustomerView.class)).isEmpty();
+      assertThat(SqliteFiles.query(keys.dataSource(), "SELECT count(*) FROM encryption_keys"))
+          .containsExactly(List.of(2));
+
+      repo.executeReplay(
+          P,
+          List.of(),
+          tx -> {
+            tx.saveAll(P, views("a", "b", "c"));
+            assertThat(tx.findAllById(P, List.of("a", "b", "c"), CustomerView.class))
+                .isEqualTo(views("a", "b", "c"));
+            tx.deleteAllById(P, List.of("c"));
+          });
+      assertThat(repo.findAllById(P, List.of("a", "b", "c"), CustomerView.class))
+          .isEqualTo(views("a", "b"));
+      assertThat(SqliteFiles.query(keys.dataSource(), "SELECT count(*) FROM encryption_keys"))
+          .containsExactly(List.of(3));
+    }
+    assertThat(SqliteFiles.query(database.dataSource(), "SELECT count(*) FROM encryption_keys"))
+        .containsExactly(List.of(0));
+  }
+
   /** The keys of a call whose rows roll back stay, as the key of a failed single save does. */
   @Test
   void aSaveAllThatRollsBackKeepsTheKeysItMinted_andTheRepetitionUsesThem() throws Exception {

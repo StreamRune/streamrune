@@ -282,9 +282,10 @@ saveAll(orders);
   `deleteAllById` are one transaction and lock their rows in ascending id order, so two such calls on
   the same rows wait for each other and do not deadlock. A transaction that makes several calls, a
   batch included, holds the locks of all of them: the order holds within each call only.
-- `SqliteProjectionRepository` runs one statement per row, the same ones `findById`, `save` and
-  `delete` run. A `saveAll` or `deleteAllById` outside a batch is one write transaction, so one
-  commit, and holds the file's write lock until its last row is written.
+- `SqliteProjectionRepository` reads all ids of a `findAllById` with one statement, so from one
+  snapshot. A write runs one statement per row, the same ones `save` and `delete` run. A `saveAll`
+  or `deleteAllById` outside a batch is one write transaction, so one commit, and holds the file's
+  write lock until its last row is written.
 - An `@Encrypted` component costs one call of the crypto engine per value, in a bulk call as in
   `save` and `findById`: with a remote key service, one round trip per value that no cache answers.
   The PostgreSQL key store reads the key of each value too, see

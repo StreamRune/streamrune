@@ -2,6 +2,7 @@ package org.streamrune.sqlite;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -14,13 +15,22 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.stream.IntStream;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.sqlite.SQLiteErrorCode;
+import org.sqlite.SQLiteException;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.StreamRuneMetrics;
@@ -121,7 +131,7 @@ class SqliteProjectionRepositoryBulkTest {
     assertThat(repo.findAllById(P, ids, Row.class)).isEqualTo(rows("new", ids));
     assertThat(recording.sql())
         .singleElement()
-        .satisfies(select -> assertThat(select).startsWith("SELECT data FROM bulk_view"));
+        .satisfies(select -> assertThat(select).startsWith("SELECT id, data FROM bulk_view"));
 
     recording.clear();
     repo.deleteAllById(P, ids);
@@ -155,6 +165,180 @@ class SqliteProjectionRepositoryBulkTest {
           tx.findAllById(P, List.of(), Row.class);
           assertThat(recording.transcript()).isEmpty();
         });
+  }
+
+  /**
+   * An updater that swallowed a failure does not read the success of an empty call as a sign that
+   * its transaction still lives.
+   */
+  @Test
+  void anEmptyCallIsRefusedOnceTheTransactionIsAbortedOrEnded_andOnAnotherThread() {
+    open();
+    var kept = new AtomicReference<ProjectionRepository>();
+    assertThatThrownBy(
+            () ->
+                repo.executeReplay(
+                    P,
+                    List.of(),
+                    tx -> {
+                      kept.set(tx);
+                      assertEmptyCallsThrow(
+                          call ->
+                              CompletableFuture.runAsync(
+                                      call, SqliteProjectionRepositoryBulkTest::joinedThread)
+                                  .join(),
+                          tx,
+                          CompletionException.class,
+                          "own thread only");
+                      tx.saveAll(P, Map.of());
+                      assertThatThrownBy(() -> tx.save(P, TOO_LONG, new Row("z", "refused")))
+                          .isInstanceOf(EventStoreException.class);
+                      assertEmptyCallsThrow(
+                          Runnable::run,
+                          tx,
+                          EventStoreException.class,
+                          "aborted by an earlier failure");
+                    }))
+        .isInstanceOf(EventStoreException.class);
+
+    assertEmptyCallsThrow(Runnable::run, kept.get(), IllegalStateException.class, "has ended");
+  }
+
+  private static void joinedThread(Runnable runnable) {
+    try {
+      Thread.ofPlatform().start(runnable).join();
+    } catch (InterruptedException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  private static void assertEmptyCallsThrow(
+      Consumer<Runnable> on,
+      ProjectionRepository tx,
+      Class<? extends RuntimeException> type,
+      String message) {
+    var calls =
+        List.<Runnable>of(
+            () -> tx.findAllById(P, List.of(), Row.class),
+            () -> tx.saveAll(P, Map.of()),
+            () -> tx.deleteAllById(P, List.of()));
+    for (Runnable call : calls) {
+      assertThatThrownBy(() -> on.accept(call)).isInstanceOf(type).hasMessageContaining(message);
+    }
+  }
+
+  // ---- the read ----
+
+  /** The ids travel as one JSON array; each one must match the row that findById finds. */
+  @Test
+  void findAllByIdFindsWhatFindByIdFinds() {
+    open();
+    var ids =
+        List.of(
+            "a,b",
+            "a",
+            "A",
+            "\"q\"",
+            "'q'",
+            "back\\slash",
+            "\\",
+            "\\u0041",
+            "\\n",
+            "\"",
+            "[]",
+            "[\"a\"]",
+            "{}",
+            "null",
+            "NULL",
+            "true",
+            "1",
+            "1.0",
+            "01",
+            " lead",
+            "trail ",
+            "%",
+            "_",
+            "new\nline",
+            "tab\tbed",
+            "\u0001",
+            "x\u001f",
+            "\u007f",
+            "x\u2028",
+            "\u00e9",
+            "e\u0301",
+            "\uffff",
+            "\ud83d\ude00",
+            "\ud83d\ude00\ud83d\ude01",
+            "\udbff\udfff",
+            "$",
+            "?1",
+            "it's",
+            "y".repeat(255),
+            "\ud83d\ude00".repeat(100));
+    ids.forEach(id -> repo.save(P, id, new Row(id, "of " + id)));
+    var asked = new ArrayList<String>();
+    for (String id : ids) {
+      asked.add(id);
+      asked.add(id + "!");
+    }
+
+    var expected = new LinkedHashMap<String, Row>();
+    for (String id : asked) {
+      repo.findById(P, id, Row.class).ifPresent(row -> expected.put(id, row));
+    }
+    assertThat(expected).containsOnlyKeys(ids);
+    assertThat(repo.findAllById(P, asked, Row.class)).containsExactlyEntriesOf(expected);
+    for (String id : ids) {
+      assertThat(repo.findAllById(P, List.of(id), Row.class)).containsOnlyKeys(id);
+    }
+    repo.executeReplay(
+        P,
+        List.of(),
+        tx -> assertThat(tx.findAllById(P, asked, Row.class)).containsExactlyEntriesOf(expected));
+  }
+
+  /** SQLite's own text functions stop at U+0000; an id that holds one is found whole. */
+  @ParameterizedTest
+  @ValueSource(strings = {"\u0000", "a\u0000b", "a\u0000"})
+  void anIdWithU0000IsFoundAsFindByIdFindsIt(String id) {
+    open();
+    repo.saveAll(P, rows("stored", List.of("a", "ab", "b")));
+    assertThat(repo.findAllById(P, List.of(id, "ab"), Row.class)).containsOnlyKeys("ab");
+
+    repo.save(P, id, new Row("id", "with U+0000"));
+
+    assertThat(repo.findById(P, id, Row.class)).contains(new Row("id", "with U+0000"));
+    assertThat(repo.findAllById(P, List.of(id), Row.class))
+        .isEqualTo(Map.of(id, new Row("id", "with U+0000")));
+  }
+
+  /**
+   * One {@code saveAll} becomes visible as a whole, and one {@code findAllById} is one snapshot.
+   */
+  @Test
+  void aConcurrentReaderNeverSeesHalfABulkCall() throws Exception {
+    open();
+    var ids = ids(50);
+    repo.saveAll(P, rows("round 0", ids));
+    try (var executor = Executors.newSingleThreadExecutor()) {
+      var writer =
+          executor.submit(
+              () -> {
+                for (int round = 1; round <= 300; round++) {
+                  repo.saveAll(P, rows("round " + round, ids));
+                }
+              });
+      int reads = 0;
+      while (!writer.isDone() || reads == 0) {
+        var seen = repo.findAllById(P, ids, Row.class);
+        reads++;
+        assertThat(seen).hasSize(ids.size());
+        assertThat(seen.values())
+            .extracting(Row::value)
+            .containsOnly(seen.get("row-00000").value());
+      }
+      writer.get(10, TimeUnit.SECONDS);
+    }
   }
 
   /** As every single-row call does, although an empty call does nothing. */
@@ -283,10 +467,15 @@ class SqliteProjectionRepositoryBulkTest {
     execute(
         "CREATE TRIGGER refuse BEFORE DELETE ON bulk_view WHEN OLD.id = 'zzz'"
             + " BEGIN SELECT RAISE(ABORT, 'refused'); END");
+    // SQLite ends the transaction itself; a later statement would commit on its own.
+    execute(
+        "CREATE TRIGGER end_transaction BEFORE UPDATE ON bulk_view WHEN OLD.id = 'zzz'"
+            + " BEGIN SELECT RAISE(ROLLBACK, 'refused'); END");
     List<ThrowingWrite> writes =
         List.of(
             tx -> tx.saveAll(P, rows("new", List.of("a", TOO_LONG))),
             tx -> tx.deleteAllById(P, List.of("a", "zzz")),
+            tx -> tx.saveAll(P, rows("new", List.of("a", "zzz"))),
             // Any refused document aborts, as the refused INSERT does on PostgreSQL.
             tx -> tx.saveAll(P, Map.of("a", new Row("a", "\0"))));
     for (ThrowingWrite write : writes) {
@@ -368,5 +557,51 @@ class SqliteProjectionRepositoryBulkTest {
     }
     repo.saveAll(P, rows("new", ids(10)));
     assertThat(repo.findAllById(P, ids(10), Row.class)).isEqualTo(rows("new", ids(10)));
+  }
+
+  /** What {@code save} reports for a statement SQLite refuses for a lock, a bulk write reports. */
+  @ParameterizedTest
+  @EnumSource(names = {"SQLITE_BUSY", "SQLITE_LOCKED"})
+  void aLockFailureOfARowIsReportedAsSaveAndDeleteReportIt(SQLiteErrorCode code) {
+    var recording = new RecordingDataSource(TestDatabases.dataSource(dir.resolve("locked.db")));
+    open(recording);
+    repo.save(P, "a", new Row("a", "old"));
+    var calls =
+        Map.<String, List<Runnable>>of(
+            "INSERT INTO bulk_view",
+            List.of(
+                () -> repo.save(P, "a", new Row("a", "new")),
+                () -> repo.saveAll(P, rows("new", List.of("a")))),
+            "DELETE FROM bulk_view",
+            List.of(() -> repo.delete(P, "a"), () -> repo.deleteAllById(P, List.of("a"))));
+    calls.forEach(
+        (statement, singleThenBulk) -> {
+          var failures = new ArrayList<Throwable>();
+          for (Runnable call : singleThenBulk) {
+            recording.beforePrepare(
+                statement,
+                conn -> {
+                  throw new SQLiteException("refused", code);
+                });
+            failures.add(catchThrowable(call::run));
+          }
+          assertThat(failures.getLast())
+              .hasSameClassAs(failures.getFirst())
+              .hasMessageContaining(" of projection bulk")
+              .hasCauseInstanceOf(SQLiteException.class);
+          assertThat(
+                  failures
+                      .getLast()
+                      .getMessage()
+                      .replace("bulk save of projection bulk", "")
+                      .replace("bulk delete of projection bulk", ""))
+              .isEqualTo(
+                  failures
+                      .getFirst()
+                      .getMessage()
+                      .replace("save of projection bulk/a", "")
+                      .replace("delete of projection bulk/a", ""));
+        });
+    assertThat(repo.findById(P, "a", Row.class)).contains(new Row("a", "old"));
   }
 }
