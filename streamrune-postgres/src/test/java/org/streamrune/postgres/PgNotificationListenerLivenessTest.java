@@ -55,8 +55,33 @@ class PgNotificationListenerLivenessTest {
       await(listener::isListening, "the listener did not listen on the replacement connection");
       assertEquals(1, metrics.reconnects.get(), "a failed liveness probe is a lost connection");
       assertTrue(listener.isRunning());
-      verify(dead).setNetworkTimeout(any(), eq((int) PROBE_TIMEOUT_MS));
+      // Once for the LISTEN, once for the probe.
+      verify(dead, times(2)).setNetworkTimeout(any(), eq((int) PROBE_TIMEOUT_MS));
       verify(dead).close();
+    }
+  }
+
+  @Test
+  void theListenAndItsCommitRunUnderTheProbeTimeoutAndTheConnectionsOwnIsRestored()
+      throws Exception {
+    Connection conn = idleConnection(null);
+    when(conn.getNetworkTimeout()).thenReturn(1_234);
+    var listener =
+        PgNotificationListener.builder()
+            .dataSource(new ScriptedDataSource(conn))
+            .onNotification(() -> {})
+            .livenessProbe(60_000, PROBE_TIMEOUT_MS)
+            .build();
+
+    listener.start();
+    try (listener) {
+      await(listener::isListening, "the listener never listened");
+      Statement stmt = conn.createStatement();
+      var order = inOrder(conn, stmt);
+      order.verify(conn).setNetworkTimeout(any(), eq((int) PROBE_TIMEOUT_MS));
+      order.verify(stmt).execute("LISTEN \"streamrune_events\"");
+      order.verify(conn).commit();
+      order.verify(conn).setNetworkTimeout(any(), eq(1_234));
     }
   }
 

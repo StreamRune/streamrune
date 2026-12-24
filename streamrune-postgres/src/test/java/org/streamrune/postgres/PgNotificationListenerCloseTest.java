@@ -64,8 +64,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * thread spends its life inside the driver's timed wait for notifications, and a pool resets a
  * connection that is handed back to it: a connection handed back by another thread during that wait
  * has its network timeout replaced under the read, which then never times out while it holds the
- * driver's lock. Agroal resets the timeout once a liveness probe has changed it, so the tests close
- * a listener whose connection has been probed.
+ * driver's lock. Agroal resets the timeout once the listener has changed it, which it does for the
+ * LISTEN and for each liveness probe.
  */
 @Testcontainers
 @Timeout(180)
@@ -130,6 +130,18 @@ class PgNotificationListenerCloseTest {
     assertTimeoutPreemptively(PROMPT, listener::close);
 
     assertFalse(listener.isRunning());
+    assertFalse(listenThread.get().isAlive(), "close() returned before the listen thread ended");
+  }
+
+  @ParameterizedTest
+  @EnumSource(Source.class)
+  void closeIsPromptOnAConnectionThatWasNeverProbed(Source source) throws Exception {
+    var listenThread = new AtomicReference<Thread>();
+    var listener = listening(open(source, 0), listenThread, OUT_OF_REACH_MS, OUT_OF_REACH_MS);
+    awaitInFrame(listenThread.get(), "getNotifications", "the listener never waited");
+
+    assertTimeoutPreemptively(PROMPT, listener::close);
+
     assertFalse(listenThread.get().isAlive(), "close() returned before the listen thread ended");
   }
 

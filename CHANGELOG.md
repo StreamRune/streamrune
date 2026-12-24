@@ -77,6 +77,11 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 - **A `LISTEN/NOTIFY` listener that waits to reconnect holds no connection and says so.**
   `PgNotificationListener.isListening()` answers `false` during the wait, and the failed connection
   goes back to its pool before it.
+- **A listener on a borrowed connection recovers when its pool holds more connections to a vanished
+  server.** The `LISTEN` that `PgNotificationListener` runs on a new connection gets 5 s to be
+  answered, like the liveness probe. Without that bound, a pool that lent another connection to the
+  same server left the listener without notifications until TCP gave up, often after more than
+  15 minutes; a `HybridEventSubscription` only polled meanwhile. `1.0.0` is affected.
 
 ## [1.0.0] — 2026-12-15
 

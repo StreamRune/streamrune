@@ -45,7 +45,8 @@ import org.streamrune.runtime.GuardedMetrics;
  * connection, under a 5 s network timeout. A connection that cannot answer fails the probe and is
  * replaced through the reconnect path above, so a silent loss is noticed within about 15 s and
  * counts as a reconnect. A busy channel proves the connection alive with every notification and is
- * never probed.
+ * never probed. The {@code LISTEN} on a new connection runs under the same 5 s, because a pool may
+ * lend another connection to the vanished host.
  *
  * <p><b>The listen thread alone uses its connection, and gives it back itself.</b> {@link #close()}
  * asks the thread to stop and waits for it; the thread leaves its wait for notifications within 500
@@ -489,16 +490,7 @@ public final class PgNotificationListener implements AutoCloseable {
         if (state.get() != State.RUNNING) {
           break; // closed while it connected
         }
-        probe.connected();
-        try (var stmt = conn.createStatement()) {
-          stmt.execute("LISTEN \"" + channel + "\"");
-        }
-        if (!conn.getAutoCommit()) {
-          // LISTEN takes effect at commit. On an autoCommit=false connection the statement above
-          // opened a transaction that nothing else in this loop would end, so the backend would
-          // never register the channel.
-          conn.commit();
-        }
+        probe.listen(conn, channel);
         if (consecutiveFailures > 0) {
           log.info("Reconnected to PostgreSQL, listening on channel '{}'", channel);
         }
