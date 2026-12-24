@@ -50,6 +50,7 @@ import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
+import org.streamrune.test.InMemoryProjectionDeadLetterStore;
 import org.streamrune.test.RecordingStreamRuneMetrics;
 import org.streamrune.test.ScriptedSubscriptionLeadership;
 
@@ -113,9 +114,13 @@ class ProjectionSkipTransientTest {
   /** How many commits that move the checkpoint without a batch fail before one succeeds. */
   private final AtomicInteger failingSkips = new AtomicInteger();
 
+  private final InMemoryProjectionDeadLetterStore deadLetters =
+      new InMemoryProjectionDeadLetterStore();
+
   private final ListAppender<ILoggingEvent> log = new ListAppender<>();
 
   private int batchSize = 1;
+  private ProjectionErrorStrategy strategy = ProjectionErrorStrategy.SKIP;
   private ProjectionErrorClassifier classifier;
   private AutoCloseable runner;
 
@@ -389,6 +394,27 @@ class ProjectionSkipTransientTest {
             skip -> assertThat(skip).contains("SKIP", "batch [1-2] of 2 event(s)"));
   }
 
+  @ParameterizedTest
+  @EnumSource(Path.class)
+  void theWarnOfAFailedAdvancePastADeadLetteredBatchNamesTheRange(Path path) throws Exception {
+    batchSize = 2;
+    strategy = ProjectionErrorStrategy.DLQ;
+    failure.set(attempt -> new IllegalStateException("a bug"));
+    failingSkips.set(1);
+
+    start(path, RETRY_BOUND, FAST);
+
+    awaitCheckpoint(2);
+    assertThat(logged(Level.WARN))
+        .extracting(ILoggingEvent::getFormattedMessage)
+        .satisfiesExactly(
+            deadLettered -> assertThat(deadLettered).contains("DLQ", "POISON"),
+            failedAdvance ->
+                assertThat(failedAdvance)
+                    .contains("failed to advance the checkpoint", "batch [1-2]", "was not skipped"),
+            deadLettered -> assertThat(deadLettered).contains("DLQ", "POISON"));
+  }
+
   private List<ILoggingEvent> logged(Level level) {
     return log.list.stream().filter(event -> event.getLevel() == level).toList();
   }
@@ -441,14 +467,10 @@ class ProjectionSkipTransientTest {
               .leadership(leadership)
               .healthContributor(health)
               .classifier(classifier)
+              .deadLetterStore(deadLetters)
               .drainRetryBackoff(backoff, backoff.multipliedBy(6))
               .maxTransientRetries(retryBound)
-              .register(
-                  NAME,
-                  projection,
-                  "* * * * * *",
-                  ProjectionErrorStrategy.SKIP,
-                  AT_LEAST_ONCE_IDEMPOTENT)
+              .register(NAME, projection, "* * * * * *", strategy, AT_LEAST_ONCE_IDEMPOTENT)
               .build();
       runner = scheduled;
       scheduled.start();
@@ -461,7 +483,8 @@ class ProjectionSkipTransientTest {
             .offsetStore(offsets)
             .fetchSize(batchSize)
             .batchSize(batchSize)
-            .errorStrategy(ProjectionErrorStrategy.SKIP)
+            .errorStrategy(strategy)
+            .deadLetterStore(deadLetters)
             .subscriptionConfig(new SubscriptionConfig(false, Duration.ofMillis(50), FAST))
             .metrics(metrics)
             .leadership(leadership)

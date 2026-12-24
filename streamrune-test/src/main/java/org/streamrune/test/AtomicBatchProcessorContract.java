@@ -34,6 +34,7 @@ import org.streamrune.core.IdGenerator;
 import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.ProjectionCommitFencedException;
+import org.streamrune.core.projection.ProjectionErrorClassifier;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
@@ -729,6 +730,52 @@ public abstract class AtomicBatchProcessorContract {
     assertTrue(readFromOutside(name, "a").isEmpty(), "nothing was committed");
     assertEquals(GlobalOffset.initial(), committedOffset(name));
     assertFalse(afterCommitRan.get(), "an after-commit action of a discarded transaction ran");
+  }
+
+  /**
+   * Catching a refused write does not change what {@code SKIP} and {@code DLQ} do: {@link
+   * ProjectionErrorClassifier#DEFAULT} classifies the batch's failure as it classifies the refusal
+   * itself. So a store keeps the refusal, or the cause that classifies it, in the cause chain of
+   * the exception the batch fails with. What the class is, is the store's matter. A write after the
+   * refusal may be refused as well or be accepted: the batch commits neither.
+   */
+  @Test
+  public void aCaughtRefusalIsClassifiedAsIfItHadPropagated() {
+    var name = freshName();
+    processor().prepareReadModel(name);
+    for (boolean goesOn : List.of(false, true)) {
+      var refusal = new AtomicReference<EventStoreException>();
+      var failure =
+          assertThrows(
+              EventStoreException.class,
+              () ->
+                  processor()
+                      .executeAtomically(
+                          name,
+                          batch(1, 1),
+                          GlobalOffset.of(1),
+                          0L,
+                          repo -> {
+                            refusal.set(
+                                assertThrows(
+                                    EventStoreException.class,
+                                    () -> repo.save(name, "b", new ContractView("b", "\u0000"))));
+                            if (goesOn) {
+                              try {
+                                repo.save(name, "c", new ContractView("c", "v"));
+                              } catch (EventStoreException _) {
+                                // A store may refuse every write after the failed one.
+                              }
+                            }
+                          },
+                          offsetStore()));
+
+      assertEquals(
+          ProjectionErrorClassifier.DEFAULT.classify(refusal.get()),
+          ProjectionErrorClassifier.DEFAULT.classify(failure));
+      assertTrue(readFromOutside(name, "c").isEmpty(), "nothing was committed");
+      assertEquals(GlobalOffset.initial(), committedOffset(name));
+    }
   }
 
   /**

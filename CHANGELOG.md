@@ -108,9 +108,12 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   - An application's own classifier keeps its answers; one that delegates to
     `ProjectionErrorClassifier.DEFAULT` gets the new ones.
   - A `ProjectionRepository` of your own needs no change: a plain `EventStoreException` stays
-    `TRANSIENT`, and the contract suites do not ask for a class. To have `DLQ` give a refused read
-    model up at once, throw an `EventStoreException` with a `java.sql.SQLDataException` as its cause,
-    whatever the storage, or a `ReadModelSerializationException` for one the mapper cannot write.
+    `TRANSIENT`, and the contract suites do not ask for a class. To have `SKIP` and `DLQ` give a
+    refused read model up at once, throw an `EventStoreException` with a `java.sql.SQLDataException`
+    as its cause, whatever the storage, or a `ReadModelSerializationException` for one the mapper
+    cannot write. An `AtomicBatchProcessor` of your own then keeps a refusal the updater caught in
+    the cause chain of the batch's failure: `AtomicBatchProcessorContract` checks it with
+    `aCaughtRefusalIsClassifiedAsIfItHadPropagated`.
 
   See [Delivery modes](docs/guide/concepts.md#delivery-modes--what-a-projection-promises).
 - **`ProjectionErrorStrategy.SKIP` retries a transient failure before it skips.** A batch that fails
