@@ -184,9 +184,11 @@ class FlywayNativeImageMetadataTest {
     Set<String> expected = new LinkedHashSet<>(Set.of(FlywayUnderTest.LOG_CREATOR));
     Set<String> copied = new LinkedHashSet<>();
     for (FlywayUnderTest flyway : FlywayUnderTest.all()) {
-      expected.addAll(flyway.plugins());
-      expected.addAll(flyway.typesOfTheCopy());
-      copied.addAll(flyway.reflectivelyCopiedExtensions());
+      try (flyway) {
+        expected.addAll(flyway.plugins());
+        expected.addAll(flyway.typesOfTheCopy());
+        copied.addAll(flyway.reflectivelyCopiedExtensions());
+      }
     }
 
     assertThat(reflectionEntries().keySet()).containsExactlyInAnyOrderElementsOf(expected);

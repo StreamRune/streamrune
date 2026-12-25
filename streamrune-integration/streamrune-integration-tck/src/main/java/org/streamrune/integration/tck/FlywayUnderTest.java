@@ -28,9 +28,10 @@ import java.util.stream.Stream;
  *
  * <p>An application runs the version its build resolves, which is not always the one the framework
  * is built with: an enforced framework BOM, or Maven's {@code dependencyManagement}, takes the
- * version that BOM manages. {@link #all()} returns both.
+ * version that BOM manages. {@link #all()} returns both. JUnit closes one that is the argument of a
+ * parameterized test.
  */
-public final class FlywayUnderTest {
+public final class FlywayUnderTest implements AutoCloseable {
 
   /** The interface of a plugin that holds settings, which Flyway copies with its configuration. */
   public static final String CONFIGURATION_EXTENSION =
@@ -263,6 +264,14 @@ public final class FlywayUnderTest {
   private static Stream<Class<?>> allInterfaces(Class<?> type) {
     return Stream.of(type.getInterfaces())
         .flatMap(parent -> Stream.concat(Stream.of(parent), allInterfaces(parent)));
+  }
+
+  /** Closes the jars of a Flyway that comes from a BOM; the class path of the tests stays open. */
+  @Override
+  public void close() throws IOException {
+    if (loader instanceof URLClassLoader jars && jars != FlywayUnderTest.class.getClassLoader()) {
+      jars.close();
+    }
   }
 
   /** The version and where it comes from, for the name of a test. */

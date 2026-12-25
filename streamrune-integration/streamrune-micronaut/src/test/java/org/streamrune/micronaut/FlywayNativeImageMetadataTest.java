@@ -143,7 +143,9 @@ class FlywayNativeImageMetadataTest {
   void registersNothingButWhatTheCopyOfTheExtensionsNeedsAndTheLogCreator() throws Exception {
     Set<String> expected = new LinkedHashSet<>(Set.of(FlywayUnderTest.LOG_CREATOR));
     for (FlywayUnderTest flyway : FlywayUnderTest.all()) {
-      expected.addAll(flyway.typesOfTheCopy());
+      try (flyway) {
+        expected.addAll(flyway.typesOfTheCopy());
+      }
     }
     JsonNode metadata = metadata();
 

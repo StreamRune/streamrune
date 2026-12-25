@@ -124,7 +124,8 @@ listOfNotNull(libs.versions.quarkus.asProvider().get(), quarkusTestVersion).dist
         }
     }
     dependencies {
-        flyway(enforcedPlatform("io.quarkus:quarkus-bom:$version"))
+        // The BOM of the build file in docs/guide/frameworks.md.
+        flyway(enforcedPlatform("io.quarkus.platform:quarkus-bom:$version"))
         flyway("org.flywaydb:flyway-core")
         flyway("org.flywaydb:flyway-database-postgresql")
     }

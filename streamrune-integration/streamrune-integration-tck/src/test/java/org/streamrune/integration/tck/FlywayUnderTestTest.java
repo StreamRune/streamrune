@@ -39,14 +39,28 @@ class FlywayUnderTestTest {
 
     assertEquals(2, flyways.size());
     var framework = flyways.get(0);
-    var managed = flyways.get(1);
-    assertTrue(framework.toString().endsWith(" of the framework"), framework.toString());
-    assertTrue(managed.toString().endsWith(" of a-bom"), managed.toString());
-    assertSame(Flyway.class, framework.type(Flyway.class.getName()));
-    assertNotSame(Flyway.class, managed.type(Flyway.class.getName()));
-    assertTrue(managed.plugins().contains(POSTGRES_EXTENSION));
-    assertTrue(framework.plugins().containsAll(managed.plugins()));
-    assertEquals(framework.typesOfTheCopy(), managed.typesOfTheCopy());
+    try (var managed = flyways.get(1)) {
+      assertTrue(framework.toString().endsWith(" of the framework"), framework.toString());
+      assertTrue(managed.toString().endsWith(" of a-bom"), managed.toString());
+      assertSame(Flyway.class, framework.type(Flyway.class.getName()));
+      assertNotSame(Flyway.class, managed.type(Flyway.class.getName()));
+      assertTrue(managed.plugins().contains(POSTGRES_EXTENSION));
+      assertTrue(framework.plugins().containsAll(managed.plugins()));
+      assertEquals(framework.typesOfTheCopy(), managed.typesOfTheCopy());
+    }
+  }
+
+  @Test
+  void aClosedFlywayOfABomLoadsNothingMore() throws Exception {
+    System.setProperty(PROPERTY, jarOf(Flyway.class.getName()));
+    var flyways = FlywayUnderTest.all();
+
+    for (var flyway : flyways) {
+      flyway.close();
+    }
+
+    assertSame(Flyway.class, flyways.get(0).type(Flyway.class.getName()));
+    assertThrows(ClassNotFoundException.class, () -> flyways.get(1).type(Flyway.class.getName()));
   }
 
   @Test

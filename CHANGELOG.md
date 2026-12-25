@@ -298,10 +298,9 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
     application on the JVM, one with a plain Gradle `platform`, which resolves 13.13.0, and one that
     switches `streamrune.event-store.schema.auto-initialize` off and does not run Flyway itself are
     not.
-  - **On `1.0.0`,** run Flyway 13.13.0, or register the two classes the list lacks in a
-    `reachability-metadata.json` of the application: `PublishingConfigurationExtension` with its
-    constructor, fields, getters and setters, and
-    `org.flywaydb.core.internal.jdbc.ErrorOverrideInitializerStub` with its constructor.
+  - **On `1.0.0`,** register the two classes the list lacks in a `reachability-metadata.json` of the
+    application. The Quarkus README has
+    [the file](streamrune-integration/streamrune-quarkus/README.md#native-image-on-100).
   - The metadata covers both versions. The Micronaut platform manages Flyway 12.11.0, and the
     metadata of `streamrune-micronaut` covers it as well; a Micronaut native image of `1.0.0` starts
     with that version.
