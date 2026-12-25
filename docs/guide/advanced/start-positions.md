@@ -151,12 +151,18 @@ runner decides as in the second row once they do.
 
 - **Nothing changes for a consumer that has a checkpoint above 0.** It goes on from there. A row at
   `0` counts as begun at the first event, because the migration `V002` records that for every row.
-- **An `EXTERNAL_EFFECT` projection that has never committed a page counts as new**, for example a
-  scheduled one that has not fired, or a disabled one that you switch on. On history it does not
-  begin, and an application that registers it with an integration does not start until its start is
-  stated. The property `streamrune.projections.<name>.start-at`, set to `head` or `beginning`, is
-  enough: it needs no change of the code and no new build. A saga whose subscription has never saved
-  a checkpoint is new in the same way.
+- **An `EXTERNAL_EFFECT` projection without a row in the checkpoint table counts as new**: a
+  scheduled one that has not fired, a disabled one that you switch on, or one that failed at every
+  attempt on `1.0.0` without a lease. On history it does not begin, and an application that
+  registers it with an integration does not start until its start is stated. The property
+  `streamrune.projections.<name>.start-at`, set to `head` or `beginning`, is enough: it needs no
+  change of the code and no new build. A saga whose subscription has no row is new in the same way.
+- **Look for the row before you upgrade.** The table is the one the consumer commits to:
+  `readmodel_checkpoint` for a projection in a read-model store, `subscription_checkpoint` for any
+  other projection and for a saga. `SELECT projection_name, last_offset FROM
+  subscription_checkpoint` lists the names. One with a row at `0` has begun, for example one that
+  failed at every attempt under a lease: it handles the whole history, and a stated `HEAD` does not
+  change that.
 - **Finish the rollout first.** Deploy a new saga, a new `EXTERNAL_EFFECT` projection or a stated
   `HEAD` only when no `1.0.0` instance runs. That release knows no start: an instance of it that
   takes the lease handles the whole history. Do not reset a checkpoint from a `1.0.0` instance in

@@ -16,6 +16,109 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
 ## [Unreleased]
 
+### Upgrading from 1.0.0
+
+An application that changes nothing compiles against `1.1.0` and runs, with the exceptions listed
+here. Read them in this order.
+
+**Before you deploy**
+
+1. **JDK.** Run JDK 25.0.3 or later, and build native images with a GraalVM based on it. On an
+   earlier 25 a subscription can stand still without an error; `1.1.0` logs a `WARN` there.
+2. **The database migration `V002`.** It adds the column `start_offset` to `subscription_checkpoint`
+   and `readmodel_checkpoint`, on PostgreSQL and SQLite. With schema auto-initialization (the
+   default) the first instance of `1.1.0` applies it. With it off, apply it before you start
+   `1.1.0`, for the event store and for the read models, through the Flyway run that applied `V001`,
+   with the jars of `1.1.0` on the class path of that run. Do not run the script by hand beside a
+   Flyway history table; the guide has the way out if you did. The entry *The migration `V002`*
+   under Added has the details. `1.0.0` runs on the migrated database, so a rolling deployment needs
+   no downtime. On PostgreSQL the migration waits for the open projection batches and pauses the
+   projections of all instances until it is done.
+3. **One more connection per instance on PostgreSQL.** Each instance opens a `LISTEN` connection
+   (`streamrune-events-listen`): count it in `max_connections`. Behind a pooler in transaction or
+   statement mode set `streamrune.subscription.listen-notify.enabled=false`.
+4. **Quarkus.** `streamrune-quarkus` asks for Quarkus 3.40.2.1, a security release. Import the
+   Quarkus BOM with `enforcedPlatform` (Gradle) or `dependencyManagement` (Maven) and raise it to
+   3.40.2.1; a plain Gradle `platform` of an older patch gives a mix of two Quarkus versions.
+   Micronaut and Spring Boot are the versions of `1.0.0`; on Micronaut the same holds for a plain
+   `platform` older than micronaut-core 5.2.27.
+5. **A Quarkus native image** that takes Flyway from the BOM does not start on `1.0.0` and starts on
+   `1.1.0`. If your application has
+   [the metadata file](streamrune-integration/streamrune-quarkus/README.md#native-image-on-100) that
+   works around it, remove its two entries.
+
+**What can stop the application from compiling or starting**
+
+6. **A subclass of `BaseProjection`, or an implementation of `ProjectionRepository`, with a method
+   named `saveAll`, `findAllById`, `deleteAllById`, `loadRows`, `loadMore` or `writeRows`**
+   overrides the new method of that name or does not compile. Rename it.
+7. **An `EXTERNAL_EFFECT` projection without a row in the checkpoint table**, on a database whose
+   oldest event was recorded more than an hour before the process started: with the Spring Boot,
+   Quarkus and Micronaut integrations the application does not start. That is a new projection, a
+   scheduled one that has not fired, or one that failed at every attempt on `1.0.0` without a lease.
+   Before you upgrade, look for its name in `projection_name` of the table it commits to:
+   `readmodel_checkpoint` for one in a read-model store, otherwise `subscription_checkpoint`. A row
+   at `0` counts as begun. Without a row, set `streamrune.projections.<name>.start-at` to
+   `beginning` or `head`; that needs no new build.
+8. **A saga whose subscription has no row in `subscription_checkpoint`**, on such a database: the
+   subscription delivers nothing and reads `DOWN`. State `startAt(StartPosition.BEGINNING)` or
+   `HEAD` on its builder. A saga with a row is not affected.
+9. **`@ProjectionConfig.batchSize()` and `fetchSize()` take effect.** `1.0.0` ignores them. If your
+   annotations set one, check the value: the batch is the unit of a commit and of `SKIP` and `DLQ`.
+   A size below 1, or a batch size above a stated fetch size, refuses the start.
+10. **Quarkus: `start()` on an injected runner throws**, and `reset(name)` on one does while the
+    runner is started. Remove the `start()` call; call `stop()` before a `reset` and `start()`
+    after.
+11. **`MultiProjectionRunner` and `ScheduledProjectionRunner` refuse a batch or fetch size below 1
+    in `build()`.**
+12. **An id with half of a surrogate pair is refused** by the id types and by the read-model
+    repositories. Data `1.0.0` stored under such an id is found under the id with `?` in its place.
+
+**What behaves differently once it runs**
+
+13. **Projections follow within milliseconds** on PostgreSQL, woken by `NOTIFY`; the polling
+    interval is the fallback.
+14. **`DLQ` dead-letters a batch at once when the database refuses a row** (a violated constraint, a
+    value too long), where `1.0.0` retries 50 times. A unique or foreign-key violation caused by a
+    race is dead-lettered too: replay it, or answer `TRANSIENT` for `23505` and `23503` in a
+    `ProjectionErrorClassifier`.
+15. **`SKIP` retries a transient failure**, up to 50 times and about 45 minutes, before it skips.
+    Alert on the new counter `streamrune.projections.skipped`; `streamrune.projections.failed`
+    counts attempts.
+16. **Alerts on log text.** The retry WARN of `DLQ` reads "not advancing, retrying from checkpoint"
+    or "not advancing, retrying the tick" where `1.0.0` logs "not dead-lettering".
+17. **A denied request is answered with `403`**, not the web framework's `500`, unless a handler of
+    the application matches. `streamrune.web.authorization-exception-mapping.enabled=false` keeps
+    the old answer.
+18. **The health output has more in it:** the block `relay.event-notify-listen`, and `begun` and
+    `startOffset` in each subscription's and projection's details. Adapt a check or a dashboard that
+    compares the whole output.
+19. **Micronaut stops on `ShutdownEvent`.** An application that closes its own subscriptions in a
+    `@PreDestroy` method or with `@Bean(preDestroy = "close")` moves that to an
+    `ApplicationEventListener<ShutdownEvent>`: both now run after the command bus and the leadership
+    are closed.
+20. **A saga subscription that was stuck on state no store can hold goes on** after the upgrade and
+    quarantines the event. Read *Saga state no store can hold* under Fixed before you replay it: the
+    command inbox's retention decides whether its commands can run twice.
+21. **Tests on the in-memory stores are stricter.** `InMemoryEventStore`,
+    `InMemoryDeadLetterQueue` and `InMemoryProjectionRepository` refuse or change what PostgreSQL
+    refuses or changes, so a test that passed on a value production does not store fails now.
+
+**If you implement an interface of the framework**
+
+22. An `OffsetStore` that wraps another one forwards `beginAt`, `startOffset` and `discard`. A
+    `StreamRuneMetrics` of your own overrides `recordProjectionSkipped` to keep that count. An
+    `AtomicBatchProcessor` of your own has two new cases in `AtomicBatchProcessorContract`. A
+    decorator around the `AppendSignal` bean implements `PacedWakeSignal`. The bean methods that
+    produce the `AppendSignal` take more parameters.
+
+**After every instance runs `1.1.0`**
+
+23. Only then deploy a new saga, a new `EXTERNAL_EFFECT` projection or a stated `HEAD`, and do not
+    reset a checkpoint from a `1.0.0` instance in between: `1.0.0` knows no start, and an instance
+    of it that takes the lease handles the whole history. See
+    [Upgrading from 1.0.0](docs/guide/advanced/start-positions.md#upgrading-from-100).
+
 ### Added
 
 - **Push delivery on PostgreSQL in the integrations.** The Spring Boot, Quarkus and Micronaut
@@ -40,10 +143,6 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   notification wakes every waiting loop of an instance, so this bounds the reads push delivery costs
   and sets how late a busy loop reads; the guide lists the measured statements per second for
   several values (`PostgresAppendSignal.Builder.minWakeInterval`, `PacedWakeSignal`).
-- **Upgrading on PostgreSQL.** Each application instance opens one more server connection, the
-  `LISTEN` connection (`streamrune-events-listen`), when its runners start: count it in
-  `max_connections`. Behind a transaction- or statement-pooling proxy set
-  `streamrune.subscription.listen-notify.enabled=false`.
 - **A warning on a JDK 25 before 25.0.3.** There a virtual thread can wake late from a timed wait
   (JDK-8370887), so a subscription can stand still without an error and an instance can lose its
   leases. StreamRune starts and logs one `WARN` line, when a command bus is built and when an
@@ -55,17 +154,16 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   `CacheInvalidator` bean, in every mode (`CONTINUOUS`, `SCHEDULED`, `INLINE`), so with
   `streamrune.query-cache.enabled=true` the answers of a query whose `@Cacheable.invalidateOn` names
   one of its events are evicted after each committed batch, on the application instance that
-  processed the batch (other instances keep their cached answers until the TTL). The projection keeps its name, delivery
-  mode, error strategy and read-model store. Without a `CacheInvalidator` bean it runs without
-  eviction and the start logs one `INFO` line. The default is `false`; a `CacheAwareProjection` bean
-  is not discovered. See
+  processed the batch (other instances keep their cached answers until the TTL). The projection
+  keeps its name, delivery mode, error strategy and read-model store. Without a `CacheInvalidator`
+  bean it runs without eviction and the start logs one `INFO` line. The default is `false`; a
+  `CacheAwareProjection` bean is not discovered. See
   [Query cache](docs/guide/advanced/query-cache.md#framework-integration).
 - **Quarkus 4.** The tests of `streamrune-quarkus` run on Quarkus 4.0.2.1 as well as on 3.40.2.1, on
-  the JVM. One artifact serves both: it is compiled against 3.40.2.1 and its POM asks for that version.
-  An application on 3.40 stays on it when it imports the Quarkus BOM with Gradle's
-  `enforcedPlatform` or Maven's `dependencyManagement`. A plain Gradle `platform` of an older 3.40
-  patch gives a mix of two patch versions: use `enforcedPlatform` there. One on Quarkus 4 imports the
-  BOM of 4.0.2.1 or later. A native image on Quarkus 4 needs GraalVM or Mandrel 25.0.4 or later. See
+  the JVM. One artifact serves both: it is compiled against 3.40.2.1 and its POM asks for that
+  version. An application on Quarkus 4 imports the BOM of 4.0.2.1 or later; one that stays on 3.40
+  finds its part in the entry *Quarkus 3.40.2.1* under Changed. A native image on Quarkus 4 needs
+  GraalVM or Mandrel 25.0.4 or later. See
   [Supported versions](docs/guide/frameworks.md#supported-versions).
 - **Micronaut 5.3.** The tests of `streamrune-micronaut` run on micronaut-core 5.3.3 as well as on
   5.2.27. The module is compiled against 5.2.27 and its POM asks for that version. An application
@@ -114,25 +212,25 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   `OffsetStoreContract` is unchanged.
 - **`startAt(StartPosition)` for sagas and event subscriptions.** The builders of
   `PollingEventSubscription`, `HybridEventSubscription`, `PostgresNotificationSubscription` and
-  `StreamEventSubscription` take the position a subscription begins at when it has never run:
-  `HEAD` delivers only events appended from then on, `BEGINNING` every stored event. The start is
-  recorded once, before the first read, and holds across restarts and instances;
-  `awaitBegun(Duration)` waits for it. A subscription that has begun goes on from its checkpoint, and
-  one configured with `HEAD` whose checkpoint has no recorded start logs a `WARN` at each start.
-  `InMemoryEventSubscription` takes the position as a constructor argument. Finish the rollout from
-  `1.0.0` on every instance before you configure `HEAD`, and do not reset a checkpoint from a `1.0.0`
-  instance in between. See
+  `StreamEventSubscription` take the position a subscription begins at when it has never run: `HEAD`
+  delivers only events appended from then on, `BEGINNING` every stored event. The start is recorded
+  once, before the first read, and holds across restarts and instances; `awaitBegun(Duration)` waits
+  for it. A subscription that has begun goes on from its checkpoint, and one configured with `HEAD`
+  whose checkpoint has no recorded start logs a `WARN` at each start. `InMemoryEventSubscription`
+  takes the position as a constructor argument. Finish the rollout from `1.0.0` on every instance
+  before you configure `HEAD`, and do not reset a checkpoint from a `1.0.0` instance in between. See
   [Where a saga, a subscription or a projection starts](docs/guide/advanced/start-positions.md).
 - **`startAt(StartPosition)` for projections, and `ProjectionOptions`.** A registration takes its
   optional settings as one immutable `ProjectionOptions`: `startAt(StartPosition)` and
   `batching(ProjectionBatching)`. `MultiProjectionRunner.Builder.register`,
   `ScheduledProjectionRunner.Builder.register`, `StreamRune.Builder.registerProjection` and
   `ProjectionRunner.run` have one overload each that takes them; a custom `ProjectionRunner` that
-  does not implement it refuses options that state something. The start is recorded in the checkpoint
-  the projection commits to, so in `readmodel_checkpoint` for one that lives in a read-model store.
-  `awaitBegun(ProjectionName, Duration)` on `ContinuousProjectionRunner`, `MultiProjectionRunner` and
-  `ScheduledProjectionRunner` waits for it. A read model that begins at `HEAD` does not hold the
-  earlier events, which its runner logs as a `WARN`; a `reset` replays it from the first event. See
+  does not implement it refuses options that state something. The start is recorded in the
+  checkpoint the projection commits to, so in `readmodel_checkpoint` for one that lives in a
+  read-model store. `awaitBegun(ProjectionName, Duration)` on `ContinuousProjectionRunner`,
+  `MultiProjectionRunner` and `ScheduledProjectionRunner` waits for it. A read model that begins at
+  `HEAD` does not hold the earlier events, which its runner logs as a `WARN`; a `reset` replays it
+  from the first event. See
   [Where a projection starts](docs/guide/concepts.md#where-a-projection-starts).
 - **`startAt` in `@ProjectionConfig`.** With the Spring Boot, Quarkus and Micronaut integrations a
   projection states its start in the annotation, as `Start.HEAD` or `Start.BEGINNING`, or with the
@@ -141,11 +239,14 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   an `INLINE` projection, which has no checkpoint. See
   [Where a saga, a subscription or a projection starts](docs/guide/advanced/start-positions.md).
 - **`begun` and `startOffset` in the health details** of each subscription and projection, and
-  `SubscriptionHealth.startOffset()`. An entry's `lag` counts from its checkpoint, so one that began
-  at the head reports no lag for the events before it.
+  `SubscriptionHealth.startOffset()`. The constructors of `1.0.0` stay; a record pattern over
+  `SubscriptionHealth` needs the new component. An entry's `lag` counts from its checkpoint, so one
+  that began at the head reports no lag for the events before it.
+- **A guide for migrating from Axon Framework:**
+  [Migrating from Axon](docs/guide/migrating-from-axon.md).
 - **`streamrune.saga.event_dropped`**, tagged `saga.type`, counts the correlated events a
   `SagaRunner` drops because their saga has no state (`StreamRuneMetrics.recordSagaEventDropped`).
-- **Upgrading: the migration `V002`.** The event-store and read-model series of PostgreSQL and
+- **The migration `V002`.** The event-store and read-model series of PostgreSQL and
   SQLite add the column `start_offset`, `0` on every row the table holds. Schema auto-initialization
   applies it at the first start. With it off, apply `V002` before you start this version, through
   the same Flyway run that applied `V001`: the location of the series and its history table,
@@ -165,27 +266,29 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 ### Changed
 
 - **A new `EXTERNAL_EFFECT` projection states where it begins.** One that has no recorded start, no
-  checkpoint above 0 and no `startAt(...)` is refused on history, by the same rule as a saga (next
-  entry). With the Spring Boot, Quarkus and Micronaut integrations the application does not start,
-  and the exception names the projection, the annotation and the property. On a runner you build, the
-  projection processes nothing, logs one `ERROR`, stops and reads `DOWN` in the health check. In
-  `1.0.0` it repeats its effects for every past event. One that has never committed a page counts as
-  new, such as a scheduled one that has not fired yet. Add `startAt = Start.HEAD` or `BEGINNING` to
-  its `@ProjectionConfig`, or set the property `streamrune.projections.<name>.start-at` to `head` or
-  `beginning`, which needs no new build. On a runner you build, add
-  `ProjectionOptions.DEFAULT.startAt(StartPosition.HEAD)` to its registration. The other delivery
-  modes begin at the first event, as in `1.0.0`. See
+  checkpoint above 0 and no `startAt(...)` is refused on history, by the rule of the entry *A new
+  saga states where it begins*. With the Spring Boot, Quarkus and Micronaut integrations the
+  application does not start, and the `SubscriptionStartRefusedException` names the projection, the
+  annotation and the property. On a runner you build, the projection processes nothing, logs one
+  `ERROR`, stops and reads `DOWN` in the health check. In `1.0.0` it repeats its effects for every
+  past event. After the upgrade, one without a row in the checkpoint table counts as new, such as a
+  scheduled one that has not fired yet, or one that failed at every attempt on `1.0.0` without a
+  lease. One with a row at 0 has begun, because `V002` records its start: it goes on with the first
+  event. Add `startAt = Start.HEAD` or `BEGINNING` to its `@ProjectionConfig`, or set the property
+  `streamrune.projections.<name>.start-at` to `head` or `beginning`, which needs no new build. On a
+  runner you build, add `ProjectionOptions.DEFAULT.startAt(StartPosition.HEAD)` to its registration.
+  The other delivery modes begin at the first event, as in `1.0.0`. See
   [Upgrading from 1.0.0](docs/guide/advanced/start-positions.md#upgrading-from-100).
 - **A new saga states where it begins.** A subscription of a `SagaRunner` that has no recorded
   start, no checkpoint above 0 and no `startAt(...)` is refused on history: when the oldest stored
   event was recorded more than one hour before the process started. It delivers nothing, logs one
-  `ERROR` that names the two positions, stops with `startRefusal()` and reads `DOWN` in the health
-  check. In `1.0.0` it handles the whole history and sends its commands for every past event. Add
-  `startAt(StartPosition.HEAD)` or `startAt(StartPosition.BEGINNING)` to a saga that is new. A saga
-  that has run before starts as it did, and so does one whose events the application appends while it
-  starts, with one `WARN`. Deploy a new saga only when no `1.0.0` instance runs: one that takes the
-  lease handles the whole history. A database restored without its checkpoints is refused as well; the
-  guide says how to go on
+  `ERROR` that names the two positions, stops with a `SubscriptionStartRefusedException` in
+  `startRefusal()` and reads `DOWN` in the health check. In `1.0.0` it handles the whole history and
+  sends its commands for every past event. Add `startAt(StartPosition.HEAD)` or
+  `startAt(StartPosition.BEGINNING)` to a saga that is new. A saga that has run before starts as it
+  did, and so does one whose events the application appends while it starts, with one `WARN`. Deploy
+  a new saga only when no `1.0.0` instance runs: one that takes the lease handles the whole history.
+  A database restored without its checkpoints is refused as well; the guide says how to go on
   ([Restarting after a restore](docs/guide/production.md#backup-restore-and-disaster-recovery)).
 - **`DLQ` dead-letters a batch at once when the database refuses one of its rows.** The default
   `ProjectionErrorClassifier` calls an `SQLException` of SQLSTATE class `22` (a value too long, out
@@ -256,10 +359,10 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   `text/plain;charset=UTF-8` and the body `Forbidden`; in `1.0.0` it ends in the web framework's
   `500`. A handler of the application answers instead, one for a supertype such as `DomainException`
   included. The message of the exception is logged at `DEBUG` and is not in the response. The answer
-  is one of Spring MVC, Quarkus REST and Micronaut: WebFlux and RESTEasy Classic applications keep the
-  `500`, and an error page, a servlet filter or an `ErrorResponseProcessor` does not see the denial.
-  `streamrune.web.authorization-exception-mapping.enabled=false` (default `true`) leaves the denial
-  to the web framework. See
+  is one of Spring MVC, Quarkus REST and Micronaut: WebFlux and RESTEasy Classic applications keep
+  the `500`, and an error page, a servlet filter or an `ErrorResponseProcessor` does not see the
+  denial. `streamrune.web.authorization-exception-mapping.enabled=false` (default `true`) leaves the
+  denial to the web framework. See
   [HTTP status of a denial](docs/guide/advanced/authorization.md#http-status-of-a-denial).
 - The bean methods that produce the `AppendSignal` take more parameters:
   `StreamRuneAutoConfiguration.streamRuneAppendSignal` (Spring, a lazy bean started by the new
@@ -267,11 +370,13 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   `StreamRuneMicronautModule.appendSignal` (Micronaut, with the new `AppendSignalLifecycle`). These
   are wiring, not API.
 - **Quarkus 3.40.2.1.** `streamrune-quarkus` is built and tested on Quarkus 3.40.2.1, a
-  [security release](https://github.com/quarkusio/quarkus/releases/tag/3.40.2.1), and its POM asks for
-  that version; `1.0.0` asks for 3.40.1. An application that imports the Quarkus BOM with Gradle's
-  `enforcedPlatform` or Maven's `dependencyManagement` keeps the version of its BOM, so raise the BOM
-  to get the fix. With a plain Gradle `platform`, import 3.40.2.1 or later: an older one gives a mix of
-  two Quarkus versions. See [Supported versions](docs/guide/frameworks.md#supported-versions).
+  [security release](https://github.com/quarkusio/quarkus/releases/tag/3.40.2.1), and its POM asks
+  for that version; `1.0.0` asks for 3.40.1. An application that imports the Quarkus BOM with
+  Gradle's `enforcedPlatform` or Maven's `dependencyManagement` keeps the version of its BOM, so
+  raise the BOM to get the fix. With a plain Gradle `platform`, import 3.40.2.1 or later: an older
+  one gives a mix of two Quarkus versions. See
+  [Supported versions](docs/guide/frameworks.md#supported-versions).
+- **The javadoc jars bundle no web fonts.** The pages use the reader's system fonts.
 - **A custom `AtomicBatchProcessor` is checked for a write failure its updater caught.**
   `AtomicBatchProcessorContract` has the case `aCaughtWriteFailureCommitsNothing`: such a batch or
   replay throws an `EventStoreException` and commits nothing. A processor that commits it passes the
@@ -315,9 +420,9 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   - `SubjectId`, `IdempotencyKey`, `AggregateId`, `AggregateType`, `SagaId`, `OutboxEntryId`,
     `CommandId`, `EventId`, `CorrelationId`, `CausationId`, `UserId`, `EventType`, `ProjectionName`
     and `SubscriptionName` refuse such text with `IllegalArgumentException`, in the constructor too,
-    and so does `SimpleEventTypeRegistry.Builder.registerState`. An append with an `@Encrypted` field
-    of such a subject, or of a blank one, is refused with `UnstorableValueException` before any key
-    is created.
+    and so does `SimpleEventTypeRegistry.Builder.registerState`. An append with an `@Encrypted`
+    field of such a subject, or of a blank one, is refused with `UnstorableValueException` before
+    any key is created.
   - **Data `1.0.0` stored under such an id** lies under the id with `?` in the place of each half,
     and that form reads it: the stream of `"a\ud83d"` is the stream of `"a?"`.
   - **To erase such a subject, forget the `?` form** (`SubjectId.of("a?")`): the original id is
@@ -336,13 +441,13 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   quarantines the event. A dead-lettered command is recorded without its payload, and a WARN names
   the reason; in `1.0.0` the entry is lost on PostgreSQL. The same half written as a character is
   stored as `?`, as in `1.0.0`.
-  - **Rows `1.0.0` stored on SQLite** read back as in `1.0.0`, except where the half is inside an id:
-    such an event, saga state or command does not deserialize. The SQLite guide has
+  - **Rows `1.0.0` stored on SQLite** read back as in `1.0.0`, except where the half is inside an
+    id: such an event, saga state or command does not deserialize. The SQLite guide has
     [the statement that finds such rows, and the repair](docs/guide/sqlite.md#half-of-a-surrogate-pair-in-stored-json).
 - **Saga state no store can hold quarantines the event at once,** on PostgreSQL and on SQLite: state
-  with U+0000 in a string or a property name, a number PostgreSQL's `numeric` refuses, or a value the
-  store's `ObjectMapper` cannot read back. The store throws `SagaStateSerializationException` before
-  it writes, the event goes to the saga dead-letter store, the saga is `FAULTED`, and the
+  with U+0000 in a string or a property name, a number PostgreSQL's `numeric` refuses, or a value
+  the store's `ObjectMapper` cannot read back. The store throws `SagaStateSerializationException`
+  before it writes, the event goes to the saga dead-letter store, the saga is `FAULTED`, and the
   subscription goes on. In `1.0.0` the insert or update fails on PostgreSQL with an
   `EventStoreException`, so the subscription delivers the page again without end: its checkpoint
   stays, and no saga of that subscription gets the events after the page. The same happens there to
@@ -353,8 +458,8 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
     `SagaDeadLetterReplayer.replayAll(sagaId)`. **Before that, compare how long the subscription was
     stuck with the command inbox's retention** (`streamrune.inbox.retention-max-age`, 7 days by
     default). Every delivery sends the event's commands before the refused write. Within the
-    retention the inbox answers the repeats and each command runs once. Past it, the inbox can
-    have forgotten them: they can have run a second time while the subscription was stuck, and can run
+    retention the inbox answers the repeats and each command runs once. Past it, the inbox can have
+    forgotten them: they can have run a second time while the subscription was stuck, and can run
     again at the first delivery after the upgrade and at the replay. A replayer built with
     `inboxRetentionMaxAge(...)` then feeds nothing and answers `STALE_REDRIVE_BLOCKED`; one built
     without it sends them. Check what the commands did, and call `replayAll(sagaId, true)`, which
@@ -363,11 +468,11 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
     the value is quarantined, and a timeout or a resumed compensation marks the saga `FAULTED`. The
     SQLite guide has
     [the statement that finds such rows, and the repair](docs/guide/sqlite.md#saga-state-no-store-holds).
-- **`SqliteDeadLetterQueue.publish` refuses a payload PostgreSQL's `jsonb` refuses** (U+0000, a number
-  `numeric` cannot hold, text that is not JSON) with `UnstorableValueException`, and stores nothing.
-  `1.0.0` stores the first two, and throws `EventStoreException` for text that is not JSON. The
-  command bus checks the payload first and records an entry without it, so this reaches only code
-  that calls the queue itself.
+- **`SqliteDeadLetterQueue.publish` refuses a payload PostgreSQL's `jsonb` refuses** (U+0000, a
+  number `numeric` cannot hold, text that is not JSON) with `UnstorableValueException`, and stores
+  nothing. `1.0.0` stores the first two, and throws `EventStoreException` for text that is not JSON.
+  The command bus checks the payload first and records an entry without it, so this reaches only
+  code that calls the queue itself.
 - **The timeout runner and the compensation-retry sweeper fault a saga whose state cannot be
   written** for a reason no retry changes (a mapping defect, a forgotten subject, a value no store
   holds). The fault leaves the stored state as it is, and the runner goes on with the next saga. A
@@ -378,31 +483,31 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   `UnstorableValueException`: U+0000, a number `numeric` cannot hold, half of a surrogate pair
   written as an escape. In `1.0.0` it keeps them, so a test can pass on a payload the PostgreSQL
   queue refuses. `InMemorySagaStore` keeps the state objects and refuses none of these values.
-- **`InMemoryEventStore` stores half of a surrogate pair in a text as `?`,** as PostgreSQL and SQLite
-  do. In `1.0.0` it keeps the half, so a test can pass on text production does not store. Do not
-  compare, hash or sign such text before it is stored; the guide says
+- **`InMemoryEventStore` stores half of a surrogate pair in a text as `?`,** as PostgreSQL and
+  SQLite do. In `1.0.0` it keeps the half, so a test can pass on text production does not store. Do
+  not compare, hash or sign such text before it is stored; the guide says
   [what is stored](docs/guide/getting-started.md#text-and-numbers-the-event-store-refuses).
   `EventStoreContract` has a case for it.
 - **A read model is not stored under the id of another.** `save`, the versioned `save`, both
   `findById` and `delete` of a `ProjectionRepository` refuse an id that holds half of a surrogate
   pair, with the `IllegalArgumentException` of the bulk methods. PostgreSQL and SQLite write such a
-  half as `?`, so in `1.0.0` the ids `"a\ud83db"`, `"a\ude00b"` and `"a?b"` read, write and delete one
-  row. A row `1.0.0` stored for such an id lies under `"a?b"`: it is read and deleted by that id. A
-  projection a runner feeds sees the stored text of an event, which holds the `?`. An `INLINE`
+  half as `?`, so in `1.0.0` the ids `"a\ud83db"`, `"a\ude00b"` and `"a?b"` read, write and delete
+  one row. A row `1.0.0` stored for such an id lies under `"a?b"`: it is read and deleted by that
+  id. A projection a runner feeds sees the stored text of an event, which holds the `?`. An `INLINE`
   projection sees the text the command produced: one that takes its row id from such text fails for
   that event, which is logged. `InMemoryProjectionRepository` refuses the same ids.
-- **A read model with half of a surrogate pair as an escape is refused on SQLite and in memory too.**
-  `SqliteProjectionRepository` and `InMemoryProjectionRepository` fail the write with an
+- **A read model with half of a surrogate pair as an escape is refused on SQLite and in memory
+  too.** `SqliteProjectionRepository` and `InMemoryProjectionRepository` fail the write with an
   `EventStoreException`, as `JdbcProjectionRepository` does, and the default
   `ProjectionErrorClassifier` calls it `POISON`. In `1.0.0` SQLite stores `?` for the half. Only a
   serializer that writes raw JSON, or an `ObjectMapper` with `ESCAPE_NON_ASCII`, writes such an
   escape; the half written as a character is stored as `?` on both databases, as in `1.0.0`.
-- **The keepalive of the Micronaut SSE endpoint is a comment on Micronaut 5.3 too.** On Micronaut 5.2
-  and 5.3 `GET /api/sse/{aggregateType}/{aggregateId}` writes the opening frame and every keepalive as
-  `: keepalive` alone, the frame the Spring and Quarkus integrations write, and a client dispatches no
-  message for it. `1.0.0` does the same on Micronaut 5.2, the line it is built for. On
-  Micronaut 5.3 (micronaut-core 5.3.0 or newer) `1.0.0` writes an empty `data:` line after the
-  comment, so a client gets a message with empty data when the stream opens and every
+- **The keepalive of the Micronaut SSE endpoint is a comment on Micronaut 5.3 too.** On Micronaut
+  5.2 and 5.3 `GET /api/sse/{aggregateType}/{aggregateId}` writes the opening frame and every
+  keepalive as `: keepalive` alone, the frame the Spring and Quarkus integrations write, and a
+  client dispatches no message for it. `1.0.0` does the same on Micronaut 5.2, the line it is built
+  for. On Micronaut 5.3 (micronaut-core 5.3.0 or newer) `1.0.0` writes an empty `data:` line after
+  the comment, so a client gets a message with empty data when the stream opens and every
   `streamrune.sse.keep-alive-interval` (default `30s`); there, ignore a message whose `data` is
   empty before parsing it, or stay on Micronaut 5.2.
 - **An application on an Agroal pool, as on Quarkus, stops promptly while it listens.** Closing the
@@ -491,8 +596,8 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
     annotation. A batch size given alone raises the fetch size with it (`max(100, batchSize)`); a
     fetch size given alone below 50 lowers the batch size to it.
   - `MultiProjectionRunner.Builder.register` and `ScheduledProjectionRunner.Builder.register` take
-    the sizes of one registration, as `ProjectionOptions.DEFAULT.batching(...)`. A projection runner logs one `WARN` when it is built
-    with a batch size above the fetch size.
+    the sizes of one registration, as `ProjectionOptions.DEFAULT.batching(...)`. A projection runner
+    logs one `WARN` when it is built with a batch size above the fetch size.
   - See [Batch size and fetch size](docs/guide/concepts.md#batch-size-and-fetch-size).
 
 ## [1.0.0] — 2026-12-15
