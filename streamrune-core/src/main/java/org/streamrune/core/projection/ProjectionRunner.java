@@ -61,6 +61,44 @@ public interface ProjectionRunner {
   }
 
   /**
+   * Runs the projection like the other {@code run} methods, with the settings of {@code options}.
+   *
+   * <p>The default runs options that state nothing, and refuses any other with {@link
+   * UnsupportedOperationException}: a runner that does not know them must not run the projection
+   * without them, because a stated start position keeps it away from events.
+   *
+   * @param projectionName unique name for offset tracking
+   * @param projection the projection to drive
+   * @param mode the delivery guarantee this projection declares; required
+   * @param target the checkpoints of this projection, or {@code null} for the pair the runner was
+   *     built with
+   * @param options the settings of this projection; {@code null} states nothing
+   * @throws UnsupportedOperationException if this runner cannot apply {@code options}
+   */
+  default void run(
+      ProjectionName projectionName,
+      Projection projection,
+      ProjectionDeliveryMode mode,
+      CheckpointTarget target,
+      ProjectionOptions options) {
+    if (options != null && !options.equals(ProjectionOptions.DEFAULT)) {
+      throw new UnsupportedOperationException(
+          getClass().getName()
+              + " cannot run projection '"
+              + LogSanitizer.sanitizeForLog(projectionName.value())
+              + "' with "
+              + options
+              + ": it does not implement run(name, projection, mode, target, options). Use a runner"
+              + " that does (ContinuousProjectionRunner, PollingProjectionRunner).");
+    }
+    if (target == null) {
+      run(projectionName, projection, mode);
+    } else {
+      run(projectionName, projection, mode, target);
+    }
+  }
+
+  /**
    * Resets the projection offset to zero so the projection replays from the beginning on the next
    * run.
    *

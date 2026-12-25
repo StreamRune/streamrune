@@ -106,9 +106,9 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   PostgreSQL, SQLite and in-memory stores implement them. They are default methods, so a store
   written against `1.0.0` compiles and works as it is: `beginAt` and `discard` throw
   `UnsupportedOperationException` there and `startOffset` is empty. `StartPosition` names the two
-  places a start can stand for, the beginning and the head of the stream. The projection
-  runners start every projection at the first event, as in `1.0.0`. `OffsetStoreStartContract` in `streamrune-test` is
-  the contract suite of the three methods; `OffsetStoreContract` is unchanged.
+  places a start can stand for, the beginning and the head of the stream.
+  `OffsetStoreStartContract` in `streamrune-test` is the contract suite of the three methods;
+  `OffsetStoreContract` is unchanged.
 - **`startAt(StartPosition)` for sagas and event subscriptions.** The builders of
   `PollingEventSubscription`, `HybridEventSubscription`, `PostgresNotificationSubscription` and
   `StreamEventSubscription` take the position a subscription begins at when it has never run:
@@ -120,6 +120,20 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   `1.0.0` on every instance before you configure `HEAD`, and do not reset a checkpoint from a `1.0.0`
   instance in between. See
   [Where a subscription starts](docs/guide/advanced/subscription-lifecycle.md#where-a-subscription-starts).
+- **`startAt(StartPosition)` for projections, and `ProjectionOptions`.** A registration takes its
+  optional settings as one immutable `ProjectionOptions`: `startAt(StartPosition)` and
+  `batching(ProjectionBatching)`. `MultiProjectionRunner.Builder.register`,
+  `ScheduledProjectionRunner.Builder.register`, `StreamRune.Builder.registerProjection` and
+  `ProjectionRunner.run` have one overload each that takes them; a custom `ProjectionRunner` that
+  does not implement it refuses options that state something. The start is recorded in the checkpoint
+  the projection commits to, so in `readmodel_checkpoint` for one that lives in a read-model store.
+  `awaitBegun(ProjectionName, Duration)` on `ContinuousProjectionRunner`, `MultiProjectionRunner` and
+  `ScheduledProjectionRunner` waits for it. A read model that begins at `HEAD` does not hold the
+  earlier events, which its runner logs as a `WARN`; a `reset` replays it from the first event. See
+  [Where a projection starts](docs/guide/concepts.md#where-a-projection-starts).
+- **`begun` and `startOffset` in the health details** of each subscription and projection, and
+  `SubscriptionHealth.startOffset()`. An entry's `lag` counts from its checkpoint, so one that began
+  at the head reports no lag for the events before it.
 - **`streamrune.saga.event_dropped`**, tagged `saga.type`, counts the correlated events a
   `SagaRunner` drops because their saga has no state (`StreamRuneMetrics.recordSagaEventDropped`).
 - **Upgrading: the migration `V002`.** The event-store and read-model series of PostgreSQL and
@@ -140,6 +154,12 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
 ### Changed
 
+- **A new `EXTERNAL_EFFECT` projection states where it begins.** One that has no recorded start, no
+  checkpoint above 0 and no `startAt(...)` is refused on history, by the same rule as a saga (next
+  entry): it processes nothing, logs one `ERROR`, stops and reads `DOWN` in the health check. In
+  `1.0.0` it repeats its effects for every past event. Add
+  `ProjectionOptions.DEFAULT.startAt(StartPosition.HEAD)` or `BEGINNING` to its registration. The
+  other delivery modes begin at the first event, as in `1.0.0`.
 - **A new saga states where it begins.** A subscription of a `SagaRunner` that has no recorded
   start, no checkpoint above 0 and no `startAt(...)` is refused on history: when the oldest stored
   event was recorded more than one hour before the process started. It delivers nothing, logs one
@@ -428,8 +448,8 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   - The new properties `streamrune.projections.<name>.batch-size` and `.fetch-size` win over the
     annotation. A batch size given alone raises the fetch size with it (`max(100, batchSize)`); a
     fetch size given alone below 50 lowers the batch size to it.
-  - `MultiProjectionRunner.Builder.register` and `ScheduledProjectionRunner.Builder.register` take a
-    `ProjectionBatching` for one registration. A projection runner logs one `WARN` when it is built
+  - `MultiProjectionRunner.Builder.register` and `ScheduledProjectionRunner.Builder.register` take
+    the sizes of one registration, as `ProjectionOptions.DEFAULT.batching(...)`. A projection runner logs one `WARN` when it is built
     with a batch size above the fetch size.
   - See [Batch size and fetch size](docs/guide/concepts.md#batch-size-and-fetch-size).
 

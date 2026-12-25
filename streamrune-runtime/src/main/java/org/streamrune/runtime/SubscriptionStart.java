@@ -12,15 +12,17 @@ import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.Internal;
 import org.streamrune.core.projection.OffsetStore;
+import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.subscription.EventListener;
 import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.types.GlobalOffset;
+import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.SubscriptionName;
 
 /**
  * Where one subscription starts: decided once per instance at the top of its poll loop, and
- * recorded in its {@link OffsetStore}. The subscriptions share it.
+ * recorded in its {@link OffsetStore}. The subscriptions and the projection runners share it.
  *
  * <p>The poll loop calls {@link #decideBeforeLease()} before it asks for its lease and {@link
  * #decideUnderLease()} once it leads, both before the first read. A position the builder states is
@@ -50,14 +52,47 @@ public final class SubscriptionStart {
    */
   static final Duration HISTORY_MARGIN = Duration.ofHours(1);
 
-  static final Instant PROCESS_START = processStart();
+  /** What begins, as the lines about its start name it. */
+  private enum Subject {
+    SUBSCRIPTION("Subscription", null, null, null),
+    SAGA("Subscription", "Saga subscription", "on its builder", "the saga sends its commands"),
+    PROJECTION("Projection", null, null, null),
+    READ_MODEL("Projection", null, null, null),
+    EXTERNAL_EFFECT(
+        "Projection",
+        "External-effect projection",
+        "at its registration",
+        "the projection causes its effects");
 
-  private final SubscriptionName subscriptionName;
+    private final String noun;
+
+    /** The noun of one that has to state its start; {@code null} for one that has not. */
+    private final String mustStateNoun;
+
+    private final String where;
+    private final String effect;
+
+    Subject(String noun, String mustStateNoun, String where, String effect) {
+      this.noun = noun;
+      this.mustStateNoun = mustStateNoun;
+      this.where = where;
+      this.effect = effect;
+    }
+
+    boolean mustStateItsStart() {
+      return mustStateNoun != null;
+    }
+  }
+
+  private final Subject subject;
+  private final String shown;
   private final ProjectionName checkpoint;
   private final StartPosition stated;
-  private final boolean mustBeStated;
   private final EventStore eventStore;
   private final OffsetStore offsetStore;
+
+  /** When this object was built: the start of the process where the platform hides it. */
+  private final Instant built = Instant.now();
 
   // Written by the poll serialisation of the subscription, read by awaitBegun on any thread.
   private volatile boolean settled;
@@ -65,6 +100,7 @@ public final class SubscriptionStart {
   // Touched under the poll serialisation only.
   private boolean accepted;
   private boolean recordFailureLogged;
+  private boolean quiet;
 
   /**
    * @param subscriptionName the subscription's name, the key of its checkpoint
@@ -80,12 +116,57 @@ public final class SubscriptionStart {
       boolean mustBeStated,
       EventStore eventStore,
       OffsetStore offsetStore) {
-    this.subscriptionName = Objects.requireNonNull(subscriptionName, "subscriptionName");
-    this.checkpoint = ProjectionName.of(subscriptionName.value());
+    this(
+        mustBeStated ? Subject.SAGA : Subject.SUBSCRIPTION,
+        ProjectionName.of(subscriptionName.value()),
+        stated,
+        eventStore,
+        offsetStore);
+  }
+
+  private SubscriptionStart(
+      Subject subject,
+      ProjectionName checkpoint,
+      StartPosition stated,
+      EventStore eventStore,
+      OffsetStore offsetStore) {
+    this.subject = subject;
+    this.shown = LogSanitizer.sanitizeForLog(checkpoint.value());
+    this.checkpoint = checkpoint;
     this.stated = stated;
-    this.mustBeStated = mustBeStated;
     this.eventStore = Objects.requireNonNull(eventStore, "eventStore");
     this.offsetStore = Objects.requireNonNull(offsetStore, "offsetStore");
+  }
+
+  /**
+   * The start of a projection. One with external effects must state it.
+   *
+   * @param name the projection, the key of its checkpoint
+   * @param stated the position its registration states, or {@code null} for none
+   * @param mode its delivery mode
+   * @param eventStore the store its runner reads
+   * @param checkpoints the store its runner reads its checkpoint from and commits it to: the start
+   *     is recorded in the same row
+   */
+  static SubscriptionStart ofProjection(
+      ProjectionName name,
+      StartPosition stated,
+      ProjectionDeliveryMode mode,
+      EventStore eventStore,
+      OffsetStore checkpoints) {
+    Subject subject =
+        switch (mode) {
+          case EXTERNAL_EFFECT -> Subject.EXTERNAL_EFFECT;
+          case TRANSACTIONAL_LOCAL -> Subject.READ_MODEL;
+          case AT_LEAST_ONCE_IDEMPOTENT -> Subject.PROJECTION;
+        };
+    return new SubscriptionStart(subject, name, stated, eventStore, checkpoints);
+  }
+
+  /** Reports a {@code HEAD} that is not applied at {@code DEBUG}: it has been reported before. */
+  SubscriptionStart quietly() {
+    quiet = true;
+    return this;
   }
 
   /** Whether {@link #decideBeforeLease()} has a decision to make. */
@@ -122,14 +203,31 @@ public final class SubscriptionStart {
    *     process started
    */
   public boolean decideUnderLease() {
+    return stated == null && !settled && decideUnderLease(offsetStore.getLastOffset(checkpoint));
+  }
+
+  /**
+   * {@link #decideUnderLease()} for a projection runner, which has just read the checkpoint. A
+   * projection that has begun costs no statement.
+   *
+   * @param position the checkpoint
+   * @return the checkpoint to read on from: {@code position}, or after a decision the one stored
+   *     then, because another instance may have recorded a start meanwhile
+   */
+  GlobalOffset decideUnderLeaseAt(GlobalOffset position) {
+    boolean decided = decideUnderLease(position);
+    return decided && position.value() == 0 ? offsetStore.getLastOffset(checkpoint) : position;
+  }
+
+  private boolean decideUnderLease(GlobalOffset position) {
     if (stated != null || settled) {
       return false;
     }
-    if (offsetStore.getLastOffset(checkpoint).value() > 0) {
+    if (position.value() > 0) {
       settled = true;
       return true;
     }
-    if (mustBeStated && !accepted && offsetStore.startOffset(checkpoint).isEmpty()) {
+    if (subject.mustStateItsStart() && !accepted && offsetStore.startOffset(checkpoint).isEmpty()) {
       refuseHistory();
     }
     accepted = true;
@@ -147,9 +245,10 @@ public final class SubscriptionStart {
       if (!recordFailureLogged && !Thread.currentThread().isInterrupted()) {
         recordFailureLogged = true;
         log.warn(
-            "Subscription '{}' could not record that it begins at the first event. It delivers all"
+            "{} '{}' could not record that it begins at the first event. It delivers all"
                 + " the same and tries again with its next poll",
-            subscriptionName.value(),
+            subject.noun,
+            shown,
             failed);
       }
     }
@@ -176,10 +275,7 @@ public final class SubscriptionStart {
           return start;
         }
       } catch (RuntimeException unanswered) {
-        log.debug(
-            "The start of subscription '{}' could not be read; reading again",
-            subscriptionName.value(),
-            unanswered);
+        log.debug("The start of '{}' could not be read; reading again", shown, unanswered);
       }
       long leftMs = timeout.minusNanos(System.nanoTime() - begin).toMillis();
       if (ended || leftMs <= 0) {
@@ -204,8 +300,9 @@ public final class SubscriptionStart {
       head = eventStore.lastGlobalOffset();
     } catch (UnsupportedOperationException noHead) {
       throw refusal(
-          "Subscription '"
-              + subscriptionName.value()
+          subject.noun
+              + " '"
+              + shown
               + "' is configured with startAt(StartPosition.HEAD), but its event store ("
               + eventStore.getClass().getName()
               + ") does not implement lastGlobalOffset(). Implement it, or forward it when the"
@@ -217,8 +314,9 @@ public final class SubscriptionStart {
       recorded = offsetStore.beginAt(checkpoint, head);
     } catch (UnsupportedOperationException cannotRecord) {
       throw refusal(
-          "Subscription '"
-              + subscriptionName.value()
+          subject.noun
+              + " '"
+              + shown
               + "' is configured with startAt(StartPosition.HEAD), but its offset store ("
               + offsetStore.getClass().getName()
               + ") cannot record a start. An OffsetStore that wraps another one has to forward"
@@ -229,26 +327,35 @@ public final class SubscriptionStart {
       reportHeadNotApplied(); // another instance recorded a start first
     } else if (head.value() == 0) {
       log.info(
-          "Subscription '{}' begins at the head of an empty event store: it delivers every event"
+          "{} '{}' begins at the head of an empty event store: it delivers every event"
               + " appended from now on",
-          subscriptionName.value());
+          subject.noun,
+          shown);
+    } else if (subject == Subject.READ_MODEL) {
+      log.warn(
+          "Projection '{}' begins at the head of the event store, after offset {}: its read model"
+              + " does not contain the events up to that offset. To add them, reset the projection:"
+              + " it then replays every event",
+          shown,
+          head.value());
     } else {
       log.info(
-          "Subscription '{}' begins at the head of the event store, after offset {}: the events up"
+          "{} '{}' begins at the head of the event store, after offset {}: the events up"
               + " to that offset are not delivered",
-          subscriptionName.value(),
+          subject.noun,
+          shown,
           head.value());
     }
   }
 
   private void decideBeginning() {
     if (hasBegun()) {
-      log.debug("Subscription '{}' has begun before", subscriptionName.value());
+      log.debug("{} '{}' has begun before", subject.noun, shown);
       return;
     }
     try {
       if (offsetStore.beginAt(checkpoint, GlobalOffset.initial())) {
-        log.info("Subscription '{}' begins at the first event", subscriptionName.value());
+        log.info("{} '{}' begins at the first event", subject.noun, shown);
       }
     } catch (UnsupportedOperationException cannotRecord) {
       logCannotRecord(cannotRecord);
@@ -275,29 +382,35 @@ public final class SubscriptionStart {
     long position = offsetStore.getLastOffset(checkpoint).value();
     if (start.isPresent() && start.get().value() > 0) {
       log.debug(
-          "Subscription '{}' began at the head, after offset {}, and continues from its checkpoint"
-              + " {}",
-          subscriptionName.value(),
+          "{} '{}' began at the head, after offset {}, and continues from its checkpoint" + " {}",
+          subject.noun,
+          shown,
           start.get().value(),
           position);
+      return;
+    }
+    if (quiet) {
+      log.debug("{} '{}' did not begin at a head", subject.noun, shown);
       return;
     }
     if (start.isPresent()) {
       // The two cases share the offset, so a warning would be wrong for every new application.
       log.info(
-          "Subscription '{}' is configured with startAt(HEAD) and began at offset 0: the first"
+          "{} '{}' is configured with startAt(HEAD) and began at offset 0: the first"
               + " event, or the head of an empty event store. It continues from its checkpoint {}",
-          subscriptionName.value(),
+          subject.noun,
+          shown,
           position);
       return;
     }
     log.warn(
-        "Subscription '{}' is configured with startAt(HEAD), but it began without a recorded start"
+        "{} '{}' is configured with startAt(HEAD), but it began without a recorded start"
             + " and continues from its checkpoint {}. The option was not applied. To apply it: stop"
             + " every instance, discard the checkpoint (OffsetStore.discard(\"{}\")), start again",
-        subscriptionName.value(),
+        subject.noun,
+        shown,
         position,
-        subscriptionName.value());
+        shown);
   }
 
   /**
@@ -311,34 +424,41 @@ public final class SubscriptionStart {
       return;
     }
     Instant recordedAt = oldest.getFirst().metadata().timestamp();
-    if (!recordedAt.isBefore(PROCESS_START.minus(HISTORY_MARGIN))) {
+    Instant processStart = processStart(built);
+    if (!recordedAt.isBefore(processStart.minus(HISTORY_MARGIN))) {
       log.warn(
-          "Saga subscription '{}' states no start and begins at the first event: the event store"
+          "{} '{}' states no start and begins at the first event: the event store"
               + " holds {}, the oldest recorded at {}, which is not before the start of this process"
-              + " ({}, with a margin of one hour). The saga handles all of them. State"
-              + " startAt(StartPosition.BEGINNING) or startAt(StartPosition.HEAD) on its builder to"
+              + " ({}, with a margin of one hour). It handles all of them. State"
+              + " startAt(StartPosition.BEGINNING) or startAt(StartPosition.HEAD) {} to"
               + " make the choice explicit",
-          subscriptionName.value(),
+          subject.mustStateNoun,
+          shown,
           storedEvents(),
           recordedAt,
-          PROCESS_START);
+          processStart,
+          subject.where);
       return;
     }
     if (hasBegun()) {
       return; // another instance recorded its start after the first look
     }
     throw refusal(
-        "Saga subscription '"
-            + subscriptionName.value()
+        subject.mustStateNoun
+            + " '"
+            + shown
             + "' has no recorded start and no checkpoint above 0, and the event store holds "
             + storedEvents()
             + ", the oldest recorded at "
             + recordedAt
-            + ", before this process started. Nothing was delivered. State on its builder where it"
-            + " starts:"
+            + ", before this process started. Nothing was delivered. State "
+            + subject.where
+            + " where it starts:"
             + " startAt(StartPosition.HEAD) handles only events appended from now on;"
             + " startAt(StartPosition.BEGINNING) handles every stored event from the first one on,"
-            + " and the saga sends its commands for them. If the subscription had a checkpoint that"
+            + " and "
+            + subject.effect
+            + " for them. If it had a checkpoint that"
             + " was lost, for example in a restore, save its offset with OffsetStore.saveOffset"
             + " instead and start again.",
         null);
@@ -352,14 +472,17 @@ public final class SubscriptionStart {
     }
   }
 
-  /** The start of this process, or the time this class was loaded when the platform hides it. */
-  private static Instant processStart() {
-    Instant loaded = Instant.now();
+  /**
+   * The start of this process, or {@code fallback} when the platform hides it. Read when a decision
+   * needs it and never kept in a static field: a native image can run static initialisers when it
+   * is built, and every event recorded since that build would then pass as the application's own.
+   */
+  static Instant processStart(Instant fallback) {
     return ProcessHandle.current()
         .info()
         .startInstant()
-        .filter(start -> start.isBefore(loaded))
-        .orElse(loaded);
+        .filter(start -> start.isBefore(fallback))
+        .orElse(fallback);
   }
 
   private static SubscriptionStartRefusedException refusal(String message, Throwable cause) {
@@ -368,9 +491,8 @@ public final class SubscriptionStart {
 
   private void logCannotRecord(UnsupportedOperationException cannotRecord) {
     log.debug(
-        "The offset store of subscription '{}' records no start ({}); the subscription goes by its"
-            + " checkpoint alone",
-        subscriptionName.value(),
+        "The offset store of '{}' records no start ({}); it goes by its" + " checkpoint alone",
+        shown,
         cannotRecord.getMessage());
   }
 }

@@ -1402,6 +1402,16 @@ public final record org.streamrune.core.projection.ProjectionIndex
   public static org.streamrune.core.projection.ProjectionIndex forFilter(org.streamrune.core.types.ProjectionName, java.lang.String, org.streamrune.core.Sort)
   public static org.streamrune.core.projection.ProjectionIndex forSort(org.streamrune.core.types.ProjectionName, org.streamrune.core.Sort)
 
+public final class org.streamrune.core.projection.ProjectionOptions
+  public boolean equals(java.lang.Object)
+  public int hashCode()
+  public java.lang.String toString()
+  public java.util.Optional<org.streamrune.core.projection.ProjectionBatching> batching()
+  public java.util.Optional<org.streamrune.core.subscription.StartPosition> startAt()
+  public org.streamrune.core.projection.ProjectionOptions batching(org.streamrune.core.projection.ProjectionBatching)
+  public org.streamrune.core.projection.ProjectionOptions startAt(org.streamrune.core.subscription.StartPosition)
+  public static final org.streamrune.core.projection.ProjectionOptions DEFAULT
+
 public interface org.streamrune.core.projection.ProjectionRepository
   public abstract <T> java.util.List<T> findAll(org.streamrune.core.types.ProjectionName, java.lang.Class<T>)
   public abstract <T> java.util.Optional<T> findById(org.streamrune.core.types.ProjectionName, java.lang.String, java.lang.Class<T>)
@@ -1423,6 +1433,7 @@ public interface org.streamrune.core.projection.ProjectionRunner
   public abstract void run(org.streamrune.core.types.ProjectionName, org.streamrune.core.projection.Projection, org.streamrune.core.projection.ProjectionDeliveryMode)
   public default void reset(org.streamrune.core.types.ProjectionName, org.streamrune.core.projection.CheckpointTarget)
   public default void run(org.streamrune.core.types.ProjectionName, org.streamrune.core.projection.Projection, org.streamrune.core.projection.ProjectionDeliveryMode, org.streamrune.core.projection.CheckpointTarget)
+  public default void run(org.streamrune.core.types.ProjectionName, org.streamrune.core.projection.Projection, org.streamrune.core.projection.ProjectionDeliveryMode, org.streamrune.core.projection.CheckpointTarget, org.streamrune.core.projection.ProjectionOptions)
 
 public final class org.streamrune.core.projection.ReadModelRows<T>
   public java.util.Map<java.lang.String, T> changed()
@@ -1733,6 +1744,7 @@ public final record org.streamrune.core.subscription.SubscriptionConfig
 public final record org.streamrune.core.subscription.SubscriptionHealth
   public <init>(org.streamrune.core.types.SubscriptionName, org.streamrune.core.subscription.SubscriptionLifecycleState, long, int, org.streamrune.core.subscription.SubscriptionHealth$Status, org.streamrune.core.subscription.LeaseRole)
   public <init>(org.streamrune.core.types.SubscriptionName, org.streamrune.core.subscription.SubscriptionLifecycleState, long, int, org.streamrune.core.subscription.SubscriptionHealth$Status, org.streamrune.core.subscription.LeaseRole, java.lang.String)
+  public <init>(org.streamrune.core.types.SubscriptionName, org.streamrune.core.subscription.SubscriptionLifecycleState, long, int, org.streamrune.core.subscription.SubscriptionHealth$Status, org.streamrune.core.subscription.LeaseRole, java.lang.String, org.streamrune.core.types.GlobalOffset)
   public final boolean equals(java.lang.Object)
   public final int hashCode()
   public final java.lang.String toString()
@@ -1742,6 +1754,7 @@ public final record org.streamrune.core.subscription.SubscriptionHealth
   public org.streamrune.core.subscription.LeaseRole role()
   public org.streamrune.core.subscription.SubscriptionHealth$Status status()
   public org.streamrune.core.subscription.SubscriptionLifecycleState state()
+  public org.streamrune.core.types.GlobalOffset startOffset()
   public org.streamrune.core.types.SubscriptionName name()
 
 public static enum org.streamrune.core.subscription.SubscriptionHealth$Status

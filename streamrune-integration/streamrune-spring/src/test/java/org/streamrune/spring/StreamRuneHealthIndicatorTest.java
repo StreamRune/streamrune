@@ -256,6 +256,42 @@ class StreamRuneHealthIndicatorTest {
   }
 
   @Test
+  void rendersWhereASubscriptionBegan_andThatOneHasNotBegun() throws Exception {
+    DataSource ds = validDataSource();
+    var contributor = mock(SubscriptionHealthContributor.class);
+    when(contributor.health())
+        .thenReturn(
+            List.of(
+                new SubscriptionHealth(
+                    SubscriptionName.of("order-summary"),
+                    SubscriptionLifecycleState.RUNNING,
+                    0,
+                    0,
+                    SubscriptionHealth.Status.UP,
+                    LeaseRole.LEADING,
+                    "postgres",
+                    org.streamrune.core.types.GlobalOffset.of(42)),
+                new SubscriptionHealth(
+                    SubscriptionName.of("listener"),
+                    SubscriptionLifecycleState.RUNNING,
+                    0,
+                    0,
+                    SubscriptionHealth.Status.UP,
+                    LeaseRole.NOT_REPORTED)));
+
+    Health health = new StreamRuneHealthIndicator(ds, contributor).health();
+
+    assertThat(health.getDetails().get("subscription.order-summary"))
+        .asInstanceOf(InstanceOfAssertFactories.MAP)
+        .containsEntry("begun", true)
+        .containsEntry("startOffset", 42L);
+    assertThat(health.getDetails().get("subscription.listener"))
+        .asInstanceOf(InstanceOfAssertFactories.MAP)
+        .containsEntry("begun", false)
+        .doesNotContainKey("startOffset");
+  }
+
+  @Test
   void shouldReturnDownWhenSubscriptionIsDown() throws Exception {
     DataSource ds = validDataSource();
 

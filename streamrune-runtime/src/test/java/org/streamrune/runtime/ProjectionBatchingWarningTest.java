@@ -19,6 +19,7 @@ import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.Projection;
 import org.streamrune.core.projection.ProjectionBatching;
+import org.streamrune.core.projection.ProjectionOptions;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
@@ -89,14 +90,14 @@ class ProjectionBatchingWarningTest {
                 HALT,
                 AT_LEAST_ONCE_IDEMPOTENT,
                 null,
-                new ProjectionBatching(500, 500))
+                ProjectionOptions.DEFAULT.batching(new ProjectionBatching(500, 500)))
             .register(
                 name("c"),
                 NOTHING,
                 HALT,
                 AT_LEAST_ONCE_IDEMPOTENT,
                 null,
-                new ProjectionBatching(30, 20))
+                ProjectionOptions.DEFAULT.batching(new ProjectionBatching(30, 20)))
             .build()) {
       runner.start();
     }
@@ -121,7 +122,7 @@ class ProjectionBatchingWarningTest {
             HALT,
             AT_LEAST_ONCE_IDEMPOTENT,
             null,
-            new ProjectionBatching(500, 500))
+            ProjectionOptions.DEFAULT.batching(new ProjectionBatching(500, 500)))
         .build();
 
     assertThat(warnings())

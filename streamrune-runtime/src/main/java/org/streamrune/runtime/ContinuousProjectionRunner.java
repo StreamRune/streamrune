@@ -33,6 +33,7 @@ import org.streamrune.core.projection.ProjectionEpochRegressionException;
 import org.streamrune.core.projection.ProjectionErrorClass;
 import org.streamrune.core.projection.ProjectionErrorClassifier;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
+import org.streamrune.core.projection.ProjectionOptions;
 import org.streamrune.core.projection.ProjectionRunner;
 import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.EventListener;
@@ -127,6 +128,13 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
   // The live subscription of the run in progress, when it counts its failed reads but exposes no
   // lifecycle state: the runner's own view stays registered while it is live and reports them.
   private volatile ReadFailureAware liveReadsOfOwnView;
+  // Where the projection of the current — or, between runs, the last — run starts, and the sizes it
+  // is read with; set like the pair. Null before the first run.
+  private volatile RunStart runStart;
+  private volatile ProjectionBatching sizes;
+
+  /** The start of the projection a run drives. */
+  private record RunStart(ProjectionName name, SubscriptionStart start) {}
 
   /** Where the runner stands in its run()/stop lifecycle. */
   private enum Phase {
@@ -250,7 +258,12 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
   @Override
   public void run(
       ProjectionName projectionName, Projection projection, ProjectionDeliveryMode mode) {
-    run(projectionName, projection, mode, ownPairOrRefuse(projectionName));
+    run(
+        projectionName,
+        projection,
+        mode,
+        ownPairOrRefuse(projectionName),
+        ProjectionOptions.DEFAULT);
   }
 
   /**
@@ -272,13 +285,50 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       Projection projection,
       ProjectionDeliveryMode mode,
       CheckpointTarget target) {
+    runOnTarget(projectionName, projection, mode, target, ProjectionOptions.DEFAULT);
+  }
+
+  /**
+   * Runs the projection like {@link #run(ProjectionName, Projection, ProjectionDeliveryMode,
+   * CheckpointTarget)}, with the start position and the sizes {@code options} states. The start is
+   * recorded in the checkpoints this run commits to, before the first read; a store that does not
+   * answer is asked again with the backoff of a failed read, and nothing is processed meanwhile.
+   *
+   * @param target the checkpoints of this run, or {@code null} for the runner's own pair
+   * @param options the settings of this run; {@code null} states nothing
+   * @throws SubscriptionStartRefusedException when the projection has never begun and may not begin
+   *     as it is registered: it has external effects, states no start and the store holds history,
+   *     or it states {@code HEAD} and the head cannot be read or recorded. Nothing was processed;
+   *     the runner is in {@link ProjectionState#ERROR} and the projection's health is {@code DOWN}
+   */
+  @Override
+  public void run(
+      ProjectionName projectionName,
+      Projection projection,
+      ProjectionDeliveryMode mode,
+      CheckpointTarget target,
+      ProjectionOptions options) {
+    ProjectionOptions settings = options == null ? ProjectionOptions.DEFAULT : options;
+    if (target == null) {
+      run(projectionName, projection, mode, ownPairOrRefuse(projectionName), settings);
+    } else {
+      runOnTarget(projectionName, projection, mode, target, settings);
+    }
+  }
+
+  private void runOnTarget(
+      ProjectionName projectionName,
+      Projection projection,
+      ProjectionDeliveryMode mode,
+      CheckpointTarget target,
+      ProjectionOptions options) {
     var routed =
         RegistrationCheckpoints.ofTarget(
             target, RUNNER_NAME, projectionName, "run(name, projection, mode)");
     // The build-time fencing check covered only the runner's own processor.
     ProjectionFencingPolicy.requireFencingCapable(
         leadership, routed.processor(), RUNNER_NAME, projectionName.value(), routed.targetName());
-    run(projectionName, projection, mode, routed);
+    run(projectionName, projection, mode, routed, options);
   }
 
   /** The runner's own pair, or the refusal naming both ways to give this run one. */
@@ -300,7 +350,8 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       ProjectionName projectionName,
       Projection projection,
       ProjectionDeliveryMode mode,
-      RegistrationCheckpoints runPair) {
+      RegistrationCheckpoints runPair,
+      ProjectionOptions options) {
     // Every batch of this run, catch-up and live, is processed inside the projection's span when
     // the tracing traces projections.
     projection = TracingProjectionDecorator.traced(projectionName, projection, tracing);
@@ -330,6 +381,17 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       // Only now, with the runner claimed: a run refused as already running must not repoint the
       // pair the running one reads and commits through.
       pair = runPair;
+      sizes = options.batching().orElseGet(() -> new ProjectionBatching(batchSize, fetchSize));
+      options.batching().ifPresent(own -> ProjectionBatchingWarning.log(logger, RUNNER_NAME, own));
+      runStart =
+          new RunStart(
+              projectionName,
+              SubscriptionStart.ofProjection(
+                  projectionName,
+                  options.startAt().orElse(null),
+                  mode,
+                  eventStore,
+                  runPair.checkpoints()));
       // A rejection the previous run recorded was against its own pair's checkpoint; counting it
       // here could take this run's first rejection for a repeat and halt it.
       commitRejections.reset();
@@ -372,6 +434,11 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       // committing on a lost lease. With SubscriptionLeadership.NOOP (single-instance default) this
       // loop runs the catch-up/live phases exactly once, byte-identical to the pre-leadership path.
       while (isRunning()) {
+        // A stated start is decided before the lease is asked for, on a standby too: the head is
+        // then the one of the moment the application came up.
+        if (!settleStatedStart(projectionName)) {
+          break; // stopped meanwhile
+        }
         Optional<SubscriptionLeadership.Lease> lease = awaitLeadership(projectionName);
         if (lease.isEmpty()) {
           break; // stopped while standing by
@@ -524,6 +591,84 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
   // executeAtomically takes the checkpoint row lock, runs the epoch fence + monotonic guard, and
   // stamps the epoch WITHOUT touching the read model, so the updater writes nothing.
   private static final AtomicBatchProcessor.ProjectionUpdater NO_OP_UPDATER = repository -> {};
+
+  /**
+   * Decides the start the run states and records it; asks a store that does not answer again after
+   * the backoff of a failed read. Each failure counts in the health entry as a failed read does.
+   *
+   * @return {@code false} when the run was told to stop first
+   */
+  private boolean settleStatedStart(ProjectionName projectionName) {
+    SubscriptionStart start = runStart.start();
+    while (start.pendingBeforeLease()) {
+      if (!isRunning()) {
+        return false;
+      }
+      try {
+        runHeldFromClose(start::decideBeforeLease);
+        catchUpReadFailures.set(0);
+      } catch (SubscriptionStartRefusedException refused) {
+        throw endedBy(refused);
+      } catch (RuntimeException failed) {
+        if (!isRunning()) {
+          return false;
+        }
+        state.set(ProjectionState.STANDBY);
+        int failures = catchUpReadFailures.incrementAndGet();
+        Duration backoff =
+            ResilientPollLoop.backoffDelay(readRetryInitialBackoff, readRetryMaxBackoff, failures);
+        logger.error(
+            "Projection '{}' could not decide where it starts ({} consecutive failure(s)). Nothing"
+                + " is processed before that; trying again in {} ms",
+            LogSanitizer.sanitizeForLog(projectionName.value()),
+            failures,
+            backoff.toMillis(),
+            failed);
+        if (!sleepQuietly(backoff.toMillis())) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  /** Records why the run ends on a refused start; run() turns the throw into ERROR and DOWN. */
+  private SubscriptionStartRefusedException endedBy(SubscriptionStartRefusedException refused) {
+    logger.error("{} The projection has stopped", refused.getMessage(), refused);
+    lastError.set(refused.getMessage());
+    return refused;
+  }
+
+  /**
+   * Waits until the start of {@code projectionName} is recorded, by this instance or another one. A
+   * {@code run} on another thread returns no sign of it, and an event appended before the start is
+   * recorded may lie at or before the head the projection begins at, which is then not processed.
+   * Every event appended after this method returned a value is.
+   *
+   * <p>May be called before the thread of {@code run} has reached the runner. A projection that
+   * states no start records it once it leads.
+   *
+   * @param projectionName the projection {@code run} is called with
+   * @param timeout how long to wait at most; zero looks once
+   * @return the global offset the projection began after. Empty after the timeout, when the run
+   *     ended without a start, when the waiting thread is interrupted (its interrupt status stays
+   *     set), and for a projection whose checkpoint store records no start
+   */
+  public Optional<GlobalOffset> awaitBegun(ProjectionName projectionName, Duration timeout) {
+    Objects.requireNonNull(projectionName, "projectionName is required");
+    Objects.requireNonNull(timeout, "timeout is required");
+    long begin = System.nanoTime();
+    while (true) {
+      RunStart current = runStart;
+      Duration left = timeout.minusNanos(System.nanoTime() - begin);
+      if (current != null && current.name().equals(projectionName)) {
+        return current.start().awaitBegun(left, () -> runStart != current || !isRunning());
+      }
+      if (!left.isPositive() || !sleepQuietly(Math.min(left.toMillis() + 1, 50))) {
+        return Optional.empty();
+      }
+    }
+  }
 
   /**
    * Blocks until this runner holds leadership for {@code projectionName} or the run is told to
@@ -817,10 +962,14 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       }
       List<EventEnvelope> events;
       try {
-        GlobalOffset lastOffset = pair.checkpoints().getLastOffset(projectionName);
-        events = eventStore.readGlobalStream(lastOffset, fetchSize);
+        GlobalOffset checkpoint = pair.checkpoints().getLastOffset(projectionName);
+        GlobalOffset lastOffset =
+            runHeldFromClose(() -> runStart.start().decideUnderLeaseAt(checkpoint));
+        events = eventStore.readGlobalStream(lastOffset, sizes.fetchSize());
         catchUpReadFailures.set(0);
         consecutiveReadPoisonFailures = 0;
+      } catch (SubscriptionStartRefusedException refused) {
+        throw endedBy(refused);
       } catch (RuntimeException e) {
         if (!isRunning()) {
           // A read cut short by close()'s interrupt (reads are not held back from it): not a
@@ -884,6 +1033,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
 
       // Process the fetched page chunk by chunk so the error strategy applies to exactly the
       // failed chunk — never to chunks that were not yet attempted.
+      int batchSize = sizes.batchSize();
       for (int i = 0; i < events.size() && isRunning(); i += batchSize) {
         List<EventEnvelope> chunk = events.subList(i, Math.min(i + batchSize, events.size()));
         try {
@@ -1498,7 +1648,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
               .offsetStore(pair.checkpoints())
               .listener(liveListener)
               .config(subscriptionConfig)
-              .fetchSize(batchSize)
+              .fetchSize(sizes.batchSize())
               .appendSignal(appendSignal)
               // Bound deterministic read poison on the live path too, with
               // the SAME bound catch-up uses. Without this a poison event appended AFTER the

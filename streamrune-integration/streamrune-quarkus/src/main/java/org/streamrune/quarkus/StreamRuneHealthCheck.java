@@ -159,6 +159,13 @@ public class StreamRuneHealthCheck implements HealthCheck {
     builder.withData(
         SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".status", sub.status().name());
     builder.withData(SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".role", sub.role().name());
+    builder.withData(
+        SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".begun", sub.startOffset() != null);
+    if (sub.startOffset() != null) {
+      builder.withData(
+          SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".startOffset",
+          sub.startOffset().value());
+    }
     if (sub.store() != null) {
       builder.withData(SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".store", sub.store());
     }

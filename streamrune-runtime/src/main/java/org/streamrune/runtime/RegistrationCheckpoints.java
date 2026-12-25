@@ -1,5 +1,8 @@
 package org.streamrune.runtime;
 
+import java.util.Optional;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.CheckpointTarget;
 import org.streamrune.core.projection.OffsetStore;
@@ -23,6 +26,8 @@ import org.streamrune.core.types.ProjectionName;
  */
 record RegistrationCheckpoints(
     OffsetStore checkpoints, AtomicBatchProcessor processor, String targetName) {
+
+  private static final Logger logger = LoggerFactory.getLogger(RegistrationCheckpoints.class);
 
   /**
    * Refuses half a runner-wide default pair: an offset store without a processor, or a processor
@@ -125,13 +130,15 @@ record RegistrationCheckpoints(
    * Rewinds {@code projectionName}'s checkpoint in {@link #checkpoints()} through the unguarded
    * {@link OffsetStore#reset} (a {@code saveOffset(initial())} would be no-op'd by the monotonic
    * guard), then reads it back: a reset that returns without rewinding fails loudly instead of
-   * letting a rebuild quietly resume from the old offset.
+   * letting a rebuild quietly resume from the old offset. One that began at the head is rewound to
+   * the first event, not to that head; a {@code WARN} says so.
    *
    * @param projectionName the registration to rewind
    * @throws IllegalStateException if the checkpoint is not at {@link GlobalOffset#initial()} after
    *     the reset
    */
   void reset(ProjectionName projectionName) {
+    Optional<GlobalOffset> start = checkpoints.startOffset(projectionName);
     checkpoints.reset(projectionName);
     GlobalOffset after = checkpoints.getLastOffset(projectionName);
     if (!GlobalOffset.initial().equals(after)) {
@@ -146,6 +153,13 @@ record RegistrationCheckpoints(
               + after.value()
               + "); this OffsetStore's reset() is not performing an unguarded rewind as required by"
               + " the OffsetStore contract.");
+    }
+    if (start.isPresent() && start.get().value() > 0) {
+      logger.warn(
+          "Projection '{}' began at the head, after offset {}. Reset, it replays from the first"
+              + " event, so it also handles the events up to that offset, which it has never handled",
+          LogSanitizer.sanitizeForLog(projectionName.value()),
+          start.get().value());
     }
   }
 }

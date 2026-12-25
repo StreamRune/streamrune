@@ -54,6 +54,7 @@ import org.streamrune.core.projection.Projection;
 import org.streamrune.core.projection.ProjectionBatching;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
+import org.streamrune.core.projection.ProjectionOptions;
 import org.streamrune.core.projection.ReadModelStore;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.AppendSignal;
@@ -1169,7 +1170,7 @@ final class ReferenceApplication implements Application {
             errorStrategy(config),
             config.deliveryMode(),
             null,
-            sizes(config));
+            ProjectionOptions.DEFAULT.batching(sizes(config)));
       }
       scheduledRunner = runner.build();
       scheduledRunner.start();
@@ -1192,7 +1193,7 @@ final class ReferenceApplication implements Application {
             errorStrategy(config),
             config.deliveryMode(),
             null,
-            sizes(config));
+            ProjectionOptions.DEFAULT.batching(sizes(config)));
       }
       projectionRunner = runner.build();
       unstartedCopy = runner::build;

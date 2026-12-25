@@ -346,7 +346,8 @@ The details are:
 - `subscription.<name>` — `state`, `lag`, `errorCount`, `status`, `role`, one per registered
   subscription, and `store` for a projection: the checkpoint target its checkpoint lives in and its
   lag is measured against (the read-model store it is routed to, such as `postgres`, or
-  `subscription_checkpoint`). Quarkus reports each detail as a flat key, `subscription.<name>.<detail>`.
+  `subscription_checkpoint`). `begun` tells whether a start is recorded, and `startOffset` is the
+  offset it began after, `0` for the first event. Quarkus reports each detail as a flat key, `subscription.<name>.<detail>`.
   `role` is the subscription's role under its single-active-consumer lease:
   `UNGATED` (it takes no lease and delivers on every replica), `LEADING` (this replica holds the
   lease and delivers), `STANDBY` (another replica holds it, or none does; this one waits to take
@@ -1445,6 +1446,8 @@ Each entry is re-read from the global stream and fed to the projection through `
 
 A projection registered on `AtomicBatchProcessor.nonAtomicAtLeastOnce()` has no such lock, and `replay` refuses it with an `IllegalStateException`. Stop that projection's runner and call `replayWithRunnerStopped(name, projection, maxEntries)`; the caller guarantees nothing else is processing the projection, and nothing verifies it. Under `nonAtomicAtLeastOnce()` a dead-letter entry can only come from a projection failure, never from a checkpoint-save failure.
 
+A projection that began at the head has no dead letter from before its start, unless an earlier projection of the same name left one: `discard` on the checkpoint store does not delete dead letters, and `replay` does not compare a range with the start. Read the pending entries before you replay them after a `discard`.
+
 Because a dead-lettered range does not halt the projection, there is nothing to restart — the runner is already past the range and continuing live; replaying just clears the queued entry and backfills the hole sooner.
 
 ## Multi-replica deployment
@@ -2426,6 +2429,8 @@ UPDATE readmodel_checkpoint SET last_offset = 0, start_offset = 0, updated_at = 
 
 Then restart (or let the runner naturally re-read) the projection — it replays from offset 0.
 
+That holds for a projection that began at the head too: a reset goes to the first event, so it also processes the events before its start, and the runner logs one `WARN` when it resets one. An `EXTERNAL_EFFECT` projection then repeats its effects for all of history; use `discard` instead when it is to begin at the head again (see [Where a projection starts](concepts.md#where-a-projection-starts)).
+
 During the replay the projection's lag is the whole event history, on every replica, until the active consumer catches up: its health detail reads `DEGRADED` and `streamrune.subscriptions.lag` jumps to the size of the store. That is expected and leaves the health check `UP`, so the replicas stay in the readiness probe; silence lag alerts for the rebuilt projection for the length of the replay, and watch the gauge fall to confirm it is progressing.
 
 ### Switching a projection's mode
@@ -2658,7 +2663,8 @@ plaintext data; the Vault and AWS KMS backends keep key material out of the data
    offset is safer than a higher one as long as `saga_state` and `command_inbox` were restored to the
    same point: the runner skips what a saga has applied. If the offset is not known, state `HEAD`
    when the sagas in flight may end at their deadline, or `BEGINNING` when repeating every command is
-   harmless.
+   harmless. The same holds for an `EXTERNAL_EFFECT` projection without its row in
+   `readmodel_checkpoint`; save the offset through `store.checkpoints()`.
 6. **Rebuild or reconcile read models kept outside the restored database.** Projections resume from
    the restored checkpoints, but an external read model still carries the effects of events after the
    restore point; rewind its projection's checkpoint in the target it is routed to (see

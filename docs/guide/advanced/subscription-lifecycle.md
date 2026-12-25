@@ -63,7 +63,7 @@ GlobalOffset begun = mails.awaitBegun(Duration.ofSeconds(30)).orElseThrow();
 | `StartPosition.BEGINNING` | Delivers every stored event | Goes on from its checkpoint |
 | not called | As `BEGINNING`. A saga's subscription is refused when the event store holds history, see [below](#a-saga-states-its-start) | Goes on from its checkpoint |
 
-`PollingEventSubscription`, `HybridEventSubscription`, `PostgresNotificationSubscription` and `StreamEventSubscription` take the option. It covers sagas and event subscriptions; the projection runners begin every projection at the first event.
+`PollingEventSubscription`, `HybridEventSubscription`, `PostgresNotificationSubscription` and `StreamEventSubscription` take the option. A projection takes it at its registration, see [Where a projection starts](../concepts.md#where-a-projection-starts).
 
 **The start is recorded once.** The subscription records the offset it begins after in the column `start_offset` of its checkpoint, before its first read, and every later start of any instance goes by that row. When several instances start together, the first one to record a start decides, whatever the others state. An instance that stops before the start is recorded leaves nothing behind, and the next one takes the head of that later moment. A store that does not answer fails no `start()`: the subscription delivers nothing and tries again with its usual backoff.
 

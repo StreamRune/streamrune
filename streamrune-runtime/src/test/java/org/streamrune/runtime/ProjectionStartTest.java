@@ -1,0 +1,1025 @@
+package org.streamrune.runtime;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
+import static org.streamrune.core.projection.ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT;
+import static org.streamrune.core.projection.ProjectionDeliveryMode.EXTERNAL_EFFECT;
+import static org.streamrune.core.projection.ProjectionDeliveryMode.TRANSACTIONAL_LOCAL;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.slf4j.LoggerFactory;
+import org.streamrune.core.DomainEvent;
+import org.streamrune.core.EventEnvelope;
+import org.streamrune.core.EventMetadata;
+import org.streamrune.core.IdGenerator;
+import org.streamrune.core.SimpleEventTypeRegistry;
+import org.streamrune.core.UnknownEventTypeException;
+import org.streamrune.core.projection.CheckpointTarget;
+import org.streamrune.core.projection.OffsetStore;
+import org.streamrune.core.projection.Projection;
+import org.streamrune.core.projection.ProjectionBatching;
+import org.streamrune.core.projection.ProjectionDeliveryMode;
+import org.streamrune.core.projection.ProjectionErrorStrategy;
+import org.streamrune.core.projection.ProjectionOptions;
+import org.streamrune.core.projection.ProjectionRepository;
+import org.streamrune.core.projection.ProjectionRunner;
+import org.streamrune.core.subscription.LeaseRole;
+import org.streamrune.core.subscription.StartPosition;
+import org.streamrune.core.subscription.SubscriptionConfig;
+import org.streamrune.core.subscription.SubscriptionHealth;
+import org.streamrune.core.subscription.SubscriptionLeadership;
+import org.streamrune.core.subscription.SubscriptionLifecycleState;
+import org.streamrune.core.types.AggregateId;
+import org.streamrune.core.types.AggregateType;
+import org.streamrune.core.types.EventType;
+import org.streamrune.core.types.GlobalOffset;
+import org.streamrune.core.types.ProjectionName;
+import org.streamrune.core.types.StreamId;
+import org.streamrune.core.types.SubscriptionName;
+import org.streamrune.core.types.Version;
+import org.streamrune.test.FaultInjectingEventStore;
+import org.streamrune.test.FaultInjectingOffsetStore;
+import org.streamrune.test.FaultSchedule;
+import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.InMemoryProjectionDeadLetterStore;
+import org.streamrune.test.InMemoryProjectionRepository;
+import org.streamrune.test.InjectedFaultException;
+import org.streamrune.test.ScriptedSubscriptionLeadership;
+
+/**
+ * Where a projection starts on each runner: at the first event or at the head, what is recorded and
+ * in which store, and what an outage, a crash or a second instance around the decision leaves.
+ */
+@Timeout(30)
+class ProjectionStartTest {
+
+  record Happened(int number) implements DomainEvent {}
+
+  private static final ProjectionName NAME = ProjectionName.of("order-mails");
+  private static final StreamId STREAM =
+      StreamId.of(AggregateType.of("order"), AggregateId.of("1"));
+  private static final Duration PATIENCE = Duration.ofSeconds(10);
+  private static final Duration SHORT = Duration.ofMillis(5);
+  private static final Instant HISTORY = Instant.now().minus(Duration.ofDays(400));
+  private static final ProjectionOptions HEAD =
+      ProjectionOptions.DEFAULT.startAt(StartPosition.HEAD);
+  private static final ProjectionOptions BEGINNING =
+      ProjectionOptions.DEFAULT.startAt(StartPosition.BEGINNING);
+  private static final String EVERY_SECOND = "* * * * * *";
+  private static final String ONCE_A_YEAR = "0 0 0 1 1 *";
+
+  private final InMemoryEventStore events =
+      new InMemoryEventStore(
+          SimpleEventTypeRegistry.builder().registerEvent(Happened.class).build());
+  private final InMemoryProjectionRepository offsets = new InMemoryProjectionRepository();
+  private final List<Long> processed = new CopyOnWriteArrayList<>();
+  private final Projection projection =
+      writing(batch -> batch.forEach(event -> processed.add(event.globalOffset().value())));
+  private final List<AutoCloseable> opened = new ArrayList<>();
+  private final List<Logger> logs =
+      List.of(
+          (Logger) LoggerFactory.getLogger(SubscriptionStart.class),
+          (Logger) LoggerFactory.getLogger(RegistrationCheckpoints.class),
+          (Logger) LoggerFactory.getLogger(ContinuousProjectionRunner.class),
+          (Logger) LoggerFactory.getLogger(MultiProjectionRunner.class),
+          (Logger) LoggerFactory.getLogger(ScheduledProjectionRunner.class),
+          (Logger) LoggerFactory.getLogger(StreamRune.class));
+  private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
+
+  @BeforeEach
+  void captureTheLog() {
+    appender.start();
+    logs.forEach(log -> log.addAppender(appender));
+  }
+
+  @AfterEach
+  void closeEverything() throws Exception {
+    for (AutoCloseable runner : opened) {
+      runner.close();
+    }
+    logs.forEach(log -> log.detachAppender(appender));
+  }
+
+  // ---- the head ------------------------------------------------------------------------------
+
+  @Test
+  void continuous_atTheHead_processesOnlyLaterEvents_andRestartsFromItsCheckpoint() {
+    append(3);
+    var first = continuous(offsets);
+    var thread = runOn(first, EXTERNAL_EFFECT, null, HEAD);
+    assertThat(first.awaitBegun(NAME, PATIENCE)).contains(GlobalOffset.of(3));
+    append(2);
+    awaitProcessed(4L, 5L);
+    first.close();
+    await().atMost(PATIENCE).until(() -> !thread.isAlive());
+    append(1);
+
+    runOn(continuous(offsets), EXTERNAL_EFFECT, null, HEAD);
+
+    awaitProcessed(4L, 5L, 6L);
+    assertThat(offsets.startOffset(NAME)).contains(GlobalOffset.of(3));
+    assertThat(lines(Level.WARN)).isEmpty();
+  }
+
+  @Test
+  void continuous_atTheHeadOfAnEmptyStore_processesWhatIsAppendedWhileItIsDown() {
+    var first = continuous(offsets);
+    runOn(first, EXTERNAL_EFFECT, null, HEAD);
+    assertThat(first.awaitBegun(NAME, PATIENCE)).contains(GlobalOffset.initial());
+    first.close();
+    append(2);
+
+    runOn(continuous(offsets), EXTERNAL_EFFECT, null, HEAD);
+
+    awaitProcessed(1L, 2L);
+  }
+
+  @Test
+  void multi_passesTheStartOfEachRegistration_andItsSizes() {
+    append(3);
+    var other = ProjectionName.of("orders");
+    var fetches = new CopyOnWriteArrayList<Integer>();
+    var watched =
+        new FaultInjectingEventStore(events) {
+          @Override
+          public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
+            fetches.add(limit);
+            return super.readGlobalStream(after, limit);
+          }
+        };
+    var seenByOther = new CopyOnWriteArrayList<Long>();
+    var runner =
+        MultiProjectionRunner.builder()
+            .eventStore(watched)
+            .offsetStore(offsets)
+            .atomicProcessor(offsets)
+            .subscriptionConfig(fast())
+            .register(
+                NAME,
+                projection,
+                ProjectionErrorStrategy.HALT,
+                EXTERNAL_EFFECT,
+                null,
+                HEAD.batching(new ProjectionBatching(7, 77)))
+            .register(
+                other,
+                batch -> batch.forEach(e -> seenByOther.add(e.globalOffset().value())),
+                AT_LEAST_ONCE_IDEMPOTENT)
+            .build();
+    opened.add(runner);
+    assertThat(runner.awaitBegun(NAME, Duration.ZERO)).isEmpty();
+
+    runner.start();
+
+    assertThat(runner.awaitBegun(NAME, PATIENCE)).contains(GlobalOffset.of(3));
+    assertThat(runner.awaitBegun(other, PATIENCE)).contains(GlobalOffset.initial());
+    append(1);
+    awaitProcessed(4L);
+    await().atMost(PATIENCE).until(() -> seenByOther.size() == 4);
+    assertThat(fetches).contains(77);
+    var unknown = ProjectionName.of("unknown");
+    assertThatThrownBy(() -> runner.awaitBegun(unknown, Duration.ZERO))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("unknown");
+  }
+
+  @Test
+  void scheduled_recordsAStatedStartWhenItStarts_notAtItsFirstFire() {
+    append(3);
+    var runner = scheduled(offsets, ONCE_A_YEAR, EXTERNAL_EFFECT, null, HEAD, null);
+    assertThat(runner.awaitBegun(NAME, Duration.ZERO)).isEmpty();
+
+    runner.start();
+
+    assertThat(runner.awaitBegun(NAME, PATIENCE)).contains(GlobalOffset.of(3));
+    var unknown = ProjectionName.of("unknown");
+    assertThatThrownBy(() -> runner.awaitBegun(unknown, Duration.ZERO))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void scheduled_atTheHead_processesOnlyLaterEvents() {
+    append(3);
+    var runner = scheduled(offsets, EVERY_SECOND, EXTERNAL_EFFECT, null, HEAD, null);
+
+    runner.start();
+    assertThat(runner.awaitBegun(NAME, PATIENCE)).contains(GlobalOffset.of(3));
+    append(2);
+
+    awaitProcessed(4L, 5L);
+  }
+
+  @Test
+  void polling_atTheHead_recordsItInTheFirstCycle_andReportsAStartNotAppliedOnce() {
+    append(3);
+    var runner = polling(offsets);
+    runner.run(NAME, projection, EXTERNAL_EFFECT, null, HEAD);
+    append(2);
+    runner.run(NAME, projection, EXTERNAL_EFFECT, null, HEAD);
+    assertThat(processed).containsExactly(4L, 5L);
+
+    var old = ProjectionName.of("old");
+    offsets.saveOffset(old, GlobalOffset.of(4));
+    runner.run(old, projection, EXTERNAL_EFFECT, null, HEAD);
+    runner.run(old, projection, EXTERNAL_EFFECT, null, HEAD);
+
+    assertThat(processed).containsExactly(4L, 5L, 5L);
+    assertThat(lines(Level.WARN))
+        .singleElement()
+        .asString()
+        .contains("'old' is configured with startAt(HEAD)", "was not applied");
+  }
+
+  @Test
+  void aReadModelThatBeginsAtTheHead_isWarnedOfItsMissingEvents() {
+    append(3);
+
+    polling(offsets).run(NAME, projection, TRANSACTIONAL_LOCAL, readModels(), HEAD);
+
+    assertThat(lines(Level.WARN))
+        .singleElement()
+        .asString()
+        .contains("'order-mails' begins at the head", "after offset 3", "does not contain");
+  }
+
+  // ---- the store that holds the start -----------------------------------------------------------
+
+  @Test
+  void theStart_isRecordedInTheCheckpointsOfTheTarget_andNotInTheRunnersPair() {
+    append(3);
+
+    polling(offsets).run(NAME, projection, TRANSACTIONAL_LOCAL, readModels(), HEAD);
+    append(1);
+    polling(offsets).run(NAME, projection, TRANSACTIONAL_LOCAL, readModels(), HEAD);
+
+    assertThat(models.startOffset(NAME)).contains(GlobalOffset.of(3));
+    assertThat(models.getLastOffset(NAME)).isEqualTo(GlobalOffset.of(4));
+    assertThat(offsets.startOffset(NAME)).isEmpty();
+    assertThat(offsets.getLastOffset(NAME)).isEqualTo(GlobalOffset.initial());
+    assertThat(processed).containsExactly(4L);
+  }
+
+  @Test
+  void continuous_recordsTheStartInTheCheckpointsOfTheTarget() {
+    append(3);
+    var runner = continuous(offsets);
+
+    runOn(runner, TRANSACTIONAL_LOCAL, readModels(), HEAD);
+
+    assertThat(runner.awaitBegun(NAME, PATIENCE)).contains(GlobalOffset.of(3));
+    assertThat(models.startOffset(NAME)).contains(GlobalOffset.of(3));
+    assertThat(offsets.startOffset(NAME)).isEmpty();
+  }
+
+  // ---- outages and crashes ----------------------------------------------------------------------
+
+  @Test
+  void crash_afterTheHeadIsRead_beforeItIsStored_leavesNothing() {
+    append(3);
+    var runner =
+        polling(new FaultInjectingOffsetStore(offsets, FaultSchedule.none().failOnce("beginAt")));
+
+    assertThatThrownBy(() -> runner.run(NAME, projection, EXTERNAL_EFFECT, null, HEAD))
+        .isInstanceOf(InjectedFaultException.class);
+    assertThat(offsets.startOffset(NAME)).isEmpty();
+    append(1);
+    polling(offsets).run(NAME, projection, EXTERNAL_EFFECT, null, HEAD);
+
+    assertThat(offsets.startOffset(NAME)).contains(GlobalOffset.of(4));
+    assertThat(processed).isEmpty();
+  }
+
+  @Test
+  void crash_afterTheStartIsStored_theNextRunGoesOnFromThatHead() {
+    append(3);
+    var runner =
+        polling(new FaultInjectingOffsetStore(offsets, FaultSchedule.none().crashAfter("beginAt")));
+
+    assertThatThrownBy(() -> runner.run(NAME, projection, EXTERNAL_EFFECT, null, HEAD))
+        .isInstanceOf(InjectedFaultException.class);
+    append(1);
+    polling(offsets).run(NAME, projection, EXTERNAL_EFFECT, null, HEAD);
+
+    assertThat(processed).containsExactly(4L);
+  }
+
+  @Test
+  void crash_afterTheFirstBatch_beforeItsCheckpoint_repeatsThatBatch_andNoHistory() {
+    append(3);
+    polling(offsets).run(NAME, projection, EXTERNAL_EFFECT, null, HEAD);
+    append(2);
+    var crashing =
+        writing(
+            batch -> {
+              projection.process(batch, null);
+              throw new InjectedFaultException("before the commit");
+            });
+    var runner = polling(offsets);
+    assertThatThrownBy(() -> runner.run(NAME, crashing, EXTERNAL_EFFECT, null, HEAD))
+        .hasStackTraceContaining("before the commit");
+    assertThat(offsets.getLastOffset(NAME)).isEqualTo(GlobalOffset.of(3));
+    processed.clear();
+
+    polling(offsets).run(NAME, projection, EXTERNAL_EFFECT, null, HEAD);
+
+    assertThat(processed).containsExactly(4L, 5L);
+  }
+
+  @Test
+  void continuous_whileTheStoreDoesNotAnswer_processesNothing_andTriesAgain() {
+    append(3);
+    var outage = FaultSchedule.none().failAt("beginAt", 1).failAt("beginAt", 2);
+    var runner = continuous(new FaultInjectingOffsetStore(offsets, outage));
+
+    runOn(runner, EXTERNAL_EFFECT, null, HEAD);
+
+    assertThat(runner.awaitBegun(NAME, PATIENCE)).contains(GlobalOffset.of(3));
+    append(1);
+    awaitProcessed(4L);
+    assertThat(lines(Level.ERROR)).hasSize(2).allMatch(l -> l.contains("could not decide where"));
+  }
+
+  @Test
+  void scheduled_whileTheStoreDoesNotAnswer_processesNothing_countsTheFailures_andTriesAgain() {
+    append(3);
+    var outage = FaultSchedule.none().failAlways("beginAt");
+    var health = new SubscriptionHealthContributor(events, offsets);
+    var runner =
+        scheduled(
+            new FaultInjectingOffsetStore(offsets, outage),
+            EVERY_SECOND,
+            EXTERNAL_EFFECT,
+            null,
+            HEAD,
+            health);
+
+    runner.start();
+    await().atMost(PATIENCE).until(() -> health.health().getFirst().errorCount() > 1);
+    assertThat(processed).isEmpty();
+    outage.reset();
+
+    assertThat(runner.awaitBegun(NAME, PATIENCE)).contains(GlobalOffset.of(3));
+    append(1);
+    awaitProcessed(4L);
+    assertThat(health.health().getFirst().errorCount()).isZero();
+  }
+
+  // ---- several instances ------------------------------------------------------------------------
+
+  @Test
+  void continuous_aStandbyDecides_andTheLeaderAdoptsItsStart() {
+    append(3);
+    var standby = continuous(offsets, ScriptedSubscriptionLeadership.granting().deny(), null);
+    runOn(standby, EXTERNAL_EFFECT, null, HEAD);
+    assertThat(standby.awaitBegun(NAME, PATIENCE)).contains(GlobalOffset.of(3));
+    append(2);
+
+    var leader = continuous(offsets, ScriptedSubscriptionLeadership.granting(), null);
+    runOn(leader, EXTERNAL_EFFECT, null, HEAD);
+
+    awaitProcessed(4L, 5L);
+    assertThat(offsets.startOffset(NAME)).contains(GlobalOffset.of(3));
+  }
+
+  @Test
+  void scheduled_aStandbyDecides() {
+    append(3);
+    var runner =
+        ScheduledProjectionRunner.builder()
+            .eventStore(events)
+            .offsetStore(offsets)
+            .atomicProcessor(offsets)
+            .leadership(ScriptedSubscriptionLeadership.granting().deny())
+            .register(
+                NAME,
+                projection,
+                EVERY_SECOND,
+                ProjectionErrorStrategy.HALT,
+                EXTERNAL_EFFECT,
+                null,
+                HEAD)
+            .build();
+    opened.add(runner);
+
+    runner.start();
+
+    assertThat(runner.awaitBegun(NAME, PATIENCE)).contains(GlobalOffset.of(3));
+  }
+
+  @Test
+  void anUnstatedStart_thatAnotherInstanceRecordsMeanwhile_isAdopted() {
+    append(3);
+    var racing =
+        new FaultInjectingOffsetStore(offsets) {
+          @Override
+          public boolean beginAt(ProjectionName name, GlobalOffset start) {
+            offsets.beginAt(name, GlobalOffset.of(3));
+            return super.beginAt(name, start);
+          }
+        };
+
+    polling(racing).run(NAME, projection, AT_LEAST_ONCE_IDEMPOTENT);
+
+    assertThat(processed).isEmpty();
+  }
+
+  // ---- no stated start --------------------------------------------------------------------------
+
+  @Test
+  void withoutAStatedStart_aProjectionWithoutExternalEffects_beginsAtTheFirstEvent() {
+    append(3, HISTORY);
+
+    polling(offsets).run(NAME, projection, AT_LEAST_ONCE_IDEMPOTENT);
+
+    assertThat(processed).containsExactly(1L, 2L, 3L);
+    assertThat(offsets.startOffset(NAME)).contains(GlobalOffset.initial());
+    assertThat(lines(Level.WARN)).isEmpty();
+  }
+
+  @Test
+  void withoutAStatedStart_aProjectionWithACheckpoint_costsNoFurtherStatement() {
+    append(3, HISTORY);
+    offsets.saveOffset(NAME, GlobalOffset.of(1));
+    var statements = FaultSchedule.none();
+    var reads = FaultSchedule.none();
+
+    new PollingProjectionRunner(
+            new FaultInjectingEventStore(events, reads),
+            new FaultInjectingOffsetStore(offsets, statements),
+            10,
+            10,
+            offsets)
+        .run(NAME, projection, EXTERNAL_EFFECT);
+
+    assertThat(processed).containsExactly(2L, 3L);
+    assertThat(statements.calls("getLastOffset")).isEqualTo(2);
+    assertThat(statements.calls()).isEqualTo(2);
+    assertThat(reads.calls()).isEqualTo(2);
+  }
+
+  @Test
+  void continuous_anExternalEffectWithoutAStart_onHistory_isRefused_andLoggedOnce() {
+    append(3, HISTORY);
+    var health = new SubscriptionHealthContributor(events, offsets);
+    var runner = continuous(offsets, SubscriptionLeadership.NOOP, health);
+
+    assertThat(failureOf(runner))
+        .isInstanceOf(SubscriptionStartRefusedException.class)
+        .hasMessageContaining("External-effect projection 'order-mails'")
+        .hasMessageContaining("events up to offset 3")
+        .hasMessageContaining("at its registration")
+        .hasMessageContaining("startAt(StartPosition.HEAD)")
+        .hasMessageContaining("startAt(StartPosition.BEGINNING)");
+
+    assertRefused(health);
+    assertThat(runner.state()).isEqualTo(ProjectionState.ERROR);
+    assertThat(runner.lastError()).contains("External-effect projection 'order-mails'");
+    assertThat(runner.awaitBegun(NAME, PATIENCE)).isEmpty();
+  }
+
+  @Test
+  void multi_anExternalEffectWithoutAStart_onHistory_isRefused_andLoggedOnce() {
+    append(3, HISTORY);
+    var health = new SubscriptionHealthContributor(events, offsets);
+    var runner =
+        MultiProjectionRunner.builder()
+            .eventStore(events)
+            .offsetStore(offsets)
+            .atomicProcessor(offsets)
+            .healthContributor(health)
+            .register(NAME, projection, EXTERNAL_EFFECT)
+            .build();
+    opened.add(runner);
+
+    runner.start();
+
+    await().atMost(PATIENCE).until(() -> isDown(health));
+    assertThat(runner.awaitBegun(NAME, PATIENCE)).isEmpty();
+    assertRefused(health);
+  }
+
+  @Test
+  void scheduled_anExternalEffectWithoutAStart_onHistory_isRefused_andLoggedOnce() {
+    append(3, HISTORY);
+    var health = new SubscriptionHealthContributor(events, offsets);
+    var runner = scheduled(offsets, EVERY_SECOND, EXTERNAL_EFFECT, null, null, health);
+
+    runner.start();
+
+    await().atMost(PATIENCE).until(() -> isDown(health));
+    assertThat(runner.awaitBegun(NAME, PATIENCE)).isEmpty();
+    assertRefused(health);
+  }
+
+  @Test
+  void scheduled_aHeadThatCannotBeRecorded_isRefused() {
+    append(3);
+    var health = new SubscriptionHealthContributor(events, offsets);
+    var runner = scheduled(only100(), ONCE_A_YEAR, EXTERNAL_EFFECT, null, HEAD, health);
+
+    runner.start();
+
+    await().atMost(PATIENCE).until(() -> isDown(health));
+    assertRefused(health);
+  }
+
+  @Test
+  void polling_anExternalEffectWithoutAStart_onHistory_isRefused() {
+    append(3, HISTORY);
+    var runner = polling(offsets);
+
+    assertThatThrownBy(() -> runner.run(NAME, projection, EXTERNAL_EFFECT))
+        .isInstanceOf(SubscriptionStartRefusedException.class);
+
+    assertThat(processed).isEmpty();
+    assertThat(offsets.startOffset(NAME)).isEmpty();
+  }
+
+  @Test
+  void anExternalEffectWithoutAStart_onTheApplicationsOwnEvents_processesThem_andWarns() {
+    append(3);
+
+    polling(offsets).run(NAME, projection, EXTERNAL_EFFECT);
+
+    assertThat(processed).containsExactly(1L, 2L, 3L);
+    assertThat(lines(Level.WARN))
+        .singleElement()
+        .asString()
+        .contains(
+            "External-effect projection 'order-mails' states no start", "at its registration");
+  }
+
+  @Test
+  void anExternalEffect_statedAtTheBeginning_processesHistory() {
+    append(3, HISTORY);
+
+    polling(offsets).run(NAME, projection, EXTERNAL_EFFECT, null, BEGINNING);
+
+    assertThat(processed).containsExactly(1L, 2L, 3L);
+  }
+
+  @Test
+  void anOldestEventThatCannotBeRead_stopsTheContinuousRunner_afterItsBoundedRetries() {
+    append(3, HISTORY);
+    var runner =
+        ContinuousProjectionRunner.builder()
+            .eventStore(unreadable())
+            .offsetStore(offsets)
+            .atomicProcessor(offsets)
+            .subscriptionConfig(fast())
+            .readRetryBackoff(SHORT, SHORT)
+            .maxReadPoisonRetries(3)
+            .build();
+    opened.add(runner);
+
+    assertThat(failureOf(runner))
+        .isNotNull()
+        .isNotInstanceOf(SubscriptionStartRefusedException.class)
+        .hasMessageContaining("poison");
+    assertThat(offsets.startOffset(NAME)).isEmpty();
+  }
+
+  @Test
+  void anOldestEventThatCannotBeRead_stopsTheScheduledRunner_afterItsBoundedRetries() {
+    append(3, HISTORY);
+    var runner =
+        ScheduledProjectionRunner.builder()
+            .eventStore(unreadable())
+            .offsetStore(offsets)
+            .atomicProcessor(offsets)
+            .drainRetryBackoff(SHORT, SHORT)
+            .maxReadPoisonRetries(3)
+            .register(NAME, projection, EVERY_SECOND, EXTERNAL_EFFECT)
+            .build();
+    opened.add(runner);
+
+    runner.start();
+
+    await()
+        .atMost(PATIENCE)
+        .until(() -> runner.status().get(NAME).state() == ScheduledProjectionState.ERROR);
+    assertThat(runner.status().get(NAME).lastError()).contains("poison");
+    assertThat(offsets.startOffset(NAME)).isEmpty();
+  }
+
+  // ---- sizes ------------------------------------------------------------------------------------
+
+  @Test
+  void theSizesOfARun_winOverTheRunnersOwn() {
+    append(5, HISTORY);
+    var batches = new CopyOnWriteArrayList<Integer>();
+    Projection counting = writing(batch -> batches.add(batch.size()));
+    var small = ProjectionOptions.DEFAULT.batching(new ProjectionBatching(2, 4));
+
+    polling(offsets).run(NAME, counting, AT_LEAST_ONCE_IDEMPOTENT, null, small);
+    assertThat(batches).containsExactly(2, 2, 1);
+
+    batches.clear();
+    var other = ProjectionName.of("other");
+    var runner = continuous(offsets);
+    Thread.ofVirtual()
+        .start(() -> runner.run(other, counting, AT_LEAST_ONCE_IDEMPOTENT, null, small));
+    await().atMost(PATIENCE).until(() -> offsets.getLastOffset(other).value() == 5);
+    assertThat(batches).containsExactly(2, 2, 1);
+  }
+
+  // ---- reset, replay, dead letters, health
+  // --------------------------------------------------------
+
+  @Test
+  void reset_afterAStartAtTheHead_replaysFromTheFirstEvent_andWarns() {
+    append(3);
+    var runner = polling(offsets);
+    runner.run(NAME, projection, EXTERNAL_EFFECT, null, HEAD);
+
+    runner.reset(NAME);
+    runner.run(NAME, projection, EXTERNAL_EFFECT, null, HEAD);
+
+    assertThat(processed).containsExactly(1L, 2L, 3L);
+    assertThat(offsets.startOffset(NAME)).contains(GlobalOffset.initial());
+    assertThat(lines(Level.WARN))
+        .singleElement()
+        .asString()
+        .contains("began at the head, after offset 3", "replays from the first event");
+  }
+
+  @Test
+  void reset_afterAStartAtTheFirstEvent_warnsOfNothing() {
+    append(3);
+    var runner = polling(offsets);
+    runner.run(NAME, projection, AT_LEAST_ONCE_IDEMPOTENT);
+
+    runner.reset(NAME);
+
+    assertThat(lines(Level.WARN)).isEmpty();
+  }
+
+  @Test
+  void discard_letsTheStatedHeadApplyAgain() {
+    append(3);
+    var runner = polling(offsets);
+    runner.run(NAME, projection, EXTERNAL_EFFECT, null, HEAD);
+    append(2);
+
+    offsets.discard(NAME);
+    runner.run(NAME, projection, EXTERNAL_EFFECT, null, HEAD);
+
+    assertThat(processed).isEmpty();
+    assertThat(offsets.startOffset(NAME)).contains(GlobalOffset.of(5));
+  }
+
+  @Test
+  void aDeadLetterAfterAStartAtTheHead_holdsNoEventBeforeIt_andItsReplayNeither() {
+    append(3);
+    var deadLetters = new InMemoryProjectionDeadLetterStore();
+    var runner =
+        ContinuousProjectionRunner.builder()
+            .eventStore(events)
+            .offsetStore(offsets)
+            .atomicProcessor(offsets)
+            .subscriptionConfig(fast())
+            .errorStrategy(ProjectionErrorStrategy.DLQ)
+            .deadLetterStore(deadLetters)
+            .errorRetry(1, SHORT)
+            .build();
+    opened.add(runner);
+    Projection failing =
+        writing(
+            _ -> {
+              throw new IllegalArgumentException("rejected");
+            });
+    Thread.ofVirtual().start(() -> runner.run(NAME, failing, EXTERNAL_EFFECT, null, HEAD));
+    assertThat(runner.awaitBegun(NAME, PATIENCE)).contains(GlobalOffset.of(3));
+    append(1);
+    await().atMost(PATIENCE).until(() -> deadLetters.countPending() == 1);
+    runner.close();
+
+    assertThat(deadLetters.readAll(10).getFirst().fromOffset()).isEqualTo(GlobalOffset.of(4));
+    new ProjectionDeadLetterReplayer(events, deadLetters, offsets)
+        .replay(NAME, projection, EXTERNAL_EFFECT, 10);
+
+    assertThat(processed).containsExactly(4L);
+    assertThat(deadLetters.countPending()).isZero();
+  }
+
+  @Test
+  void health_afterAStartAtTheHead_reportsNoLagForTheEventsBeforeIt_andTheStart() {
+    append(3);
+    var health = new SubscriptionHealthContributor(events, offsets);
+    var runner = scheduled(offsets, ONCE_A_YEAR, EXTERNAL_EFFECT, null, HEAD, health);
+    runner.start();
+    runner.awaitBegun(NAME, PATIENCE);
+    append(2);
+
+    SubscriptionHealth entry = health.health().getFirst();
+
+    assertThat(entry.startOffset()).isEqualTo(GlobalOffset.of(3));
+    assertThat(entry.lag()).isEqualTo(2);
+  }
+
+  @Test
+  void health_reportsTheStartFromTheCheckpointsOfTheTarget() {
+    append(3);
+    var health = new SubscriptionHealthContributor(events, offsets);
+    var runner = scheduled(offsets, ONCE_A_YEAR, TRANSACTIONAL_LOCAL, readModels(), HEAD, health);
+
+    runner.start();
+    runner.awaitBegun(NAME, PATIENCE);
+
+    assertThat(health.health().getFirst().startOffset()).isEqualTo(GlobalOffset.of(3));
+  }
+
+  @Test
+  void health_beforeAStart_reportsNone_andTheShorterConstructorsToo() {
+    append(3);
+    var health = new SubscriptionHealthContributor(events, offsets);
+    scheduled(offsets, ONCE_A_YEAR, AT_LEAST_ONCE_IDEMPOTENT, null, null, health).start();
+
+    assertThat(health.health().getFirst().startOffset()).isNull();
+    var shorter =
+        new SubscriptionHealth(
+            SubscriptionName.of("a"),
+            SubscriptionLifecycleState.RUNNING,
+            0,
+            0,
+            SubscriptionHealth.Status.UP,
+            LeaseRole.LEADING,
+            "store");
+    assertThat(shorter.startOffset()).isNull();
+    assertThat(shorter.store()).isEqualTo("store");
+  }
+
+  // ---- the facade and other runners
+  // ---------------------------------------------------------------
+
+  @Test
+  void theFacade_passesTheOptionsOn() {
+    append(3);
+    var runner = continuous(offsets);
+    try (var app =
+        StreamRune.builder()
+            .eventStore(events)
+            .eventTypeRegistry(
+                SimpleEventTypeRegistry.builder().registerEvent(Happened.class).build())
+            .projectionRunner(runner)
+            .registerProjection(NAME, projection, EXTERNAL_EFFECT, null, HEAD)
+            .build()) {
+      app.startProjections();
+      assertThat(runner.awaitBegun(NAME, PATIENCE)).contains(GlobalOffset.of(3));
+      append(1);
+      awaitProcessed(4L);
+    }
+  }
+
+  @Test
+  void theFacade_logsARefusalOnce() {
+    append(3, HISTORY);
+    try (var app =
+        StreamRune.builder()
+            .eventStore(events)
+            .eventTypeRegistry(
+                SimpleEventTypeRegistry.builder().registerEvent(Happened.class).build())
+            .projectionRunner(continuous(offsets))
+            .registerProjection(NAME, projection, EXTERNAL_EFFECT)
+            .build()) {
+      app.startProjections();
+      await().atMost(PATIENCE).until(() -> !lines(Level.ERROR).isEmpty());
+    }
+    assertThat(lines(Level.ERROR)).hasSize(1);
+  }
+
+  @Test
+  void aRunnerThatDoesNotKnowTheOptions_refusesThem_andRunsWithoutAny() {
+    var ran = new AtomicReference<Optional<CheckpointTarget>>();
+    var custom =
+        new ProjectionRunner() {
+          @Override
+          public void run(ProjectionName name, Projection p, ProjectionDeliveryMode mode) {
+            ran.set(Optional.empty());
+          }
+
+          @Override
+          public void run(
+              ProjectionName name,
+              Projection p,
+              ProjectionDeliveryMode mode,
+              CheckpointTarget target) {
+            ran.set(Optional.of(target));
+          }
+
+          @Override
+          public void reset(ProjectionName name) {}
+        };
+
+    assertThatThrownBy(() -> custom.run(NAME, projection, EXTERNAL_EFFECT, null, HEAD))
+        .isInstanceOf(UnsupportedOperationException.class)
+        .hasMessageContaining("order-mails", "startAt=HEAD");
+    assertThat(ran.get()).isNull();
+    custom.run(NAME, projection, EXTERNAL_EFFECT, null, ProjectionOptions.DEFAULT);
+    assertThat(ran.get()).isEmpty();
+    CheckpointTarget target = readModels();
+    custom.run(NAME, projection, EXTERNAL_EFFECT, target, null);
+    assertThat(ran.get()).contains(target);
+  }
+
+  // ---- fixtures
+  // -----------------------------------------------------------------------------------
+
+  private final InMemoryProjectionRepository models = new InMemoryProjectionRepository();
+
+  /** A projection that takes the repository of the checkpoint's transaction, as an effect must. */
+  private static Projection writing(Consumer<List<EventEnvelope>> effect) {
+    return new Projection() {
+      @Override
+      public void process(List<EventEnvelope> batch) {
+        effect.accept(batch);
+      }
+
+      @Override
+      public void process(List<EventEnvelope> batch, ProjectionRepository repository) {
+        effect.accept(batch);
+      }
+
+      @Override
+      public boolean writesThroughRepository() {
+        return true;
+      }
+    };
+  }
+
+  private CheckpointTarget readModels() {
+    return new CheckpointTarget("reporting", models, models);
+  }
+
+  private ContinuousProjectionRunner continuous(OffsetStore store) {
+    return continuous(store, SubscriptionLeadership.NOOP, null);
+  }
+
+  private ContinuousProjectionRunner continuous(
+      OffsetStore store, SubscriptionLeadership leadership, SubscriptionHealthContributor health) {
+    var builder =
+        ContinuousProjectionRunner.builder()
+            .eventStore(events)
+            .offsetStore(store)
+            .atomicProcessor(offsets)
+            .subscriptionConfig(fast())
+            .leadership(leadership)
+            .readRetryBackoff(SHORT, SHORT);
+    if (health != null) {
+      builder.healthContributor(health);
+    }
+    var runner = builder.build();
+    opened.add(runner);
+    return runner;
+  }
+
+  private Thread runOn(
+      ContinuousProjectionRunner runner,
+      ProjectionDeliveryMode mode,
+      CheckpointTarget target,
+      ProjectionOptions options) {
+    return Thread.ofVirtual().start(() -> runner.run(NAME, projection, mode, target, options));
+  }
+
+  /** What ends an unstated external effect on the runner; null while the run goes on. */
+  private Throwable failureOf(ContinuousProjectionRunner runner) {
+    var failure = new CompletableFuture<Throwable>();
+    Thread.ofVirtual()
+        .start(
+            () -> {
+              try {
+                runner.run(NAME, projection, EXTERNAL_EFFECT);
+              } catch (RuntimeException e) {
+                failure.complete(e);
+              }
+            });
+    return failure.completeOnTimeout(null, PATIENCE.toMillis(), TimeUnit.MILLISECONDS).join();
+  }
+
+  private ScheduledProjectionRunner scheduled(
+      OffsetStore store,
+      String cron,
+      ProjectionDeliveryMode mode,
+      CheckpointTarget target,
+      ProjectionOptions options,
+      SubscriptionHealthContributor health) {
+    var builder =
+        ScheduledProjectionRunner.builder()
+            .eventStore(events)
+            .offsetStore(store)
+            .atomicProcessor(offsets)
+            .drainRetryBackoff(SHORT, SHORT)
+            .register(NAME, projection, cron, ProjectionErrorStrategy.HALT, mode, target, options);
+    if (health != null) {
+      builder.healthContributor(health);
+    }
+    var runner = builder.build();
+    opened.add(runner);
+    return runner;
+  }
+
+  private PollingProjectionRunner polling(OffsetStore store) {
+    return new PollingProjectionRunner(events, store, 10, 10, offsets);
+  }
+
+  private FaultInjectingEventStore unreadable() {
+    return new FaultInjectingEventStore(events) {
+      @Override
+      public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
+        throw new UnknownEventTypeException("event type", "Removed", List.of("Happened"));
+      }
+    };
+  }
+
+  private static SubscriptionConfig fast() {
+    return new SubscriptionConfig(false, Duration.ofMillis(50), Duration.ofMillis(10));
+  }
+
+  /** A store written against 1.0.0: it inherits the defaults of the later methods. */
+  private OffsetStore only100() {
+    return new OffsetStore() {
+      @Override
+      public GlobalOffset getLastOffset(ProjectionName name) {
+        return offsets.getLastOffset(name);
+      }
+
+      @Override
+      public void saveOffset(ProjectionName name, GlobalOffset offset) {
+        offsets.saveOffset(name, offset);
+      }
+    };
+  }
+
+  private void assertRefused(SubscriptionHealthContributor health) {
+    assertThat(processed).isEmpty();
+    assertThat(offsets.startOffset(NAME)).isEmpty();
+    assertThat(isDown(health)).isTrue();
+    assertThat(lines(Level.ERROR))
+        .singleElement()
+        .asString()
+        .contains("The projection has stopped");
+  }
+
+  private static boolean isDown(SubscriptionHealthContributor health) {
+    return SubscriptionHealthContributor.overallStatus(health.health())
+        == SubscriptionHealth.Status.DOWN;
+  }
+
+  private void awaitProcessed(Long... expected) {
+    await().atMost(PATIENCE).until(() -> processed.size() >= expected.length);
+    assertThat(processed).containsExactly(expected);
+  }
+
+  private void append(int count) {
+    append(count, Instant.now());
+  }
+
+  private void append(int count, Instant recordedAt) {
+    for (int i = 0; i < count; i++) {
+      Version version = events.load(STREAM).version();
+      events.append(STREAM, List.of(envelope(version.value() + 1, i, recordedAt)), version);
+    }
+  }
+
+  private static EventEnvelope envelope(long version, int number, Instant recordedAt) {
+    return new EventEnvelope(
+        GlobalOffset.of(1), // the store assigns the offset
+        STREAM,
+        new Version(version),
+        new EventType("Happened"),
+        new Happened(number),
+        new EventMetadata(
+            IdGenerator.generateEventId(),
+            IdGenerator.generateCommandId(),
+            null,
+            IdGenerator.generateCorrelationId(),
+            null,
+            null,
+            recordedAt));
+  }
+
+  private List<String> lines(Level level) {
+    return appender.list.stream()
+        .filter(line -> line.getLevel() == level)
+        .map(ILoggingEvent::getFormattedMessage)
+        .toList();
+  }
+}

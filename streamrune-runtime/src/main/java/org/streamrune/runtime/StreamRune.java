@@ -32,6 +32,7 @@ import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.projection.CheckpointTarget;
 import org.streamrune.core.projection.Projection;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
+import org.streamrune.core.projection.ProjectionOptions;
 import org.streamrune.core.projection.ProjectionRunner;
 import org.streamrune.core.projection.ReadModelStore;
 import org.streamrune.core.subscription.SubscriptionConfig;
@@ -221,10 +222,22 @@ public final class StreamRune implements CommandBus, AutoCloseable {
             .start(
                 () -> {
                   try {
-                    if (reg.target() == null) {
+                    if (!reg.options().equals(ProjectionOptions.DEFAULT)) {
+                      runner.run(
+                          reg.name(),
+                          reg.projection(),
+                          reg.deliveryMode(),
+                          reg.target(),
+                          reg.options());
+                    } else if (reg.target() == null) {
                       runner.run(reg.name(), reg.projection(), reg.deliveryMode());
                     } else {
                       runner.run(reg.name(), reg.projection(), reg.deliveryMode(), reg.target());
+                    }
+                  } catch (SubscriptionStartRefusedException refused) {
+                    // A continuous runner has logged it.
+                    if (!(runner instanceof ContinuousProjectionRunner)) {
+                      logger.error("Projection '{}' failed", reg.name().value(), refused);
                     }
                   } catch (Throwable e) {
                     // Mirrors MultiProjectionRunner#start(): catch Throwable, not just Exception,
@@ -817,7 +830,7 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      */
     public Builder registerProjection(
         ProjectionName name, Projection projection, ProjectionDeliveryMode mode) {
-      return addProjection(name, projection, mode, null);
+      return addProjection(name, projection, mode, null, ProjectionOptions.DEFAULT);
     }
 
     /**
@@ -864,7 +877,8 @@ public final class StreamRune implements CommandBus, AutoCloseable {
                 + " the code disagree. Register it on the store its writeTarget() belongs to, or"
                 + " make the projection write to store.repository().");
       }
-      return addProjection(name, projection, mode, store.checkpointTarget());
+      return addProjection(
+          name, projection, mode, store.checkpointTarget(), ProjectionOptions.DEFAULT);
     }
 
     /**
@@ -893,14 +907,39 @@ public final class StreamRune implements CommandBus, AutoCloseable {
                 + LogSanitizer.sanitizeForLog(name.value())
                 + "'");
       }
-      return addProjection(name, projection, mode, target);
+      return addProjection(name, projection, mode, target, ProjectionOptions.DEFAULT);
+    }
+
+    /**
+     * Registers a projection with settings of its own: its start position, its batch size and its
+     * fetch size. {@link #startProjections()} calls {@link ProjectionRunner#run(ProjectionName,
+     * Projection, ProjectionDeliveryMode, CheckpointTarget, ProjectionOptions)}; a runner that does
+     * not know the options refuses the projection there (logged, by projection name).
+     *
+     * @param name unique projection name
+     * @param projection the projection
+     * @param mode the delivery guarantee this projection declares
+     * @param target the checkpoints of this projection, a {@link ReadModelStore#checkpointTarget()}
+     *     for one whose read models live in that store; {@code null} for the runner's own pair
+     * @param options the settings; {@code null} states nothing
+     * @return this builder
+     * @throws IllegalArgumentException if {@code name} or {@code mode} is {@code null}
+     */
+    public Builder registerProjection(
+        ProjectionName name,
+        Projection projection,
+        ProjectionDeliveryMode mode,
+        CheckpointTarget target,
+        ProjectionOptions options) {
+      return addProjection(name, projection, mode, target, options);
     }
 
     private Builder addProjection(
         ProjectionName name,
         Projection projection,
         ProjectionDeliveryMode mode,
-        CheckpointTarget target) {
+        CheckpointTarget target,
+        ProjectionOptions options) {
       if (name == null) {
         throw new IllegalArgumentException("name is required");
       }
@@ -910,7 +949,13 @@ public final class StreamRune implements CommandBus, AutoCloseable {
                 + LogSanitizer.sanitizeForLog(name.value())
                 + "'");
       }
-      projections.add(new ProjectionRegistration(name, projection, mode, target));
+      projections.add(
+          new ProjectionRegistration(
+              name,
+              projection,
+              mode,
+              target,
+              options == null ? ProjectionOptions.DEFAULT : options));
       return this;
     }
 
@@ -1142,7 +1187,8 @@ public final class StreamRune implements CommandBus, AutoCloseable {
                       reg.name(),
                       TracingProjectionDecorator.traced(reg.name(), reg.projection(), tracing),
                       reg.deliveryMode(),
-                      reg.target()))
+                      reg.target(),
+                      reg.options()))
           .toList();
     }
 
@@ -1362,5 +1408,6 @@ public final class StreamRune implements CommandBus, AutoCloseable {
       ProjectionName name,
       Projection projection,
       ProjectionDeliveryMode deliveryMode,
-      CheckpointTarget target) {}
+      CheckpointTarget target,
+      ProjectionOptions options) {}
 }
