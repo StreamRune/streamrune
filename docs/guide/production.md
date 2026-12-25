@@ -164,9 +164,23 @@ Every object is created unqualified, in the connection's current schema (`curren
 
 **`start_offset`** records where a projection or subscription began: the offset it reads after. `V002` sets it to `0`, the first event, on every row the table holds; it is `NULL` on a row whose start nobody recorded. A manual `UPDATE` that rewinds a checkpoint to `0` sets it to `0` as well (see [Offset reset / rebuild path](#offset-reset--rebuild-path)).
 
-**Rolling from `1.0.0`.** `V002` only adds a nullable column, and `1.0.0` starts and runs on the migrated database: it logs a `WARNING` that the schema version is ahead of the one it expects. So the first instance of a rolling deployment that starts on this version migrates, and the `1.0.0` instances beside it go on working. With `streamrune.event-store.schema.auto-initialize=false` or `streamrune.read-model.schema.auto-initialize=false`, apply that series' `V002` before you start this version. Without the column the startup validation refuses the schema, and with the validation off the first reset of a projection fails.
+**Rolling from `1.0.0`.** `V002` only adds a nullable column, and `1.0.0` starts and runs on the migrated database: it logs a `WARNING` that the schema version is ahead of the one it expects. So the first instance of a rolling deployment that starts on this version migrates, and the `1.0.0` instances beside it go on working. With `streamrune.event-store.schema.auto-initialize=false` or `streamrune.read-model.schema.auto-initialize=false`, apply that series' `V002` before you start this version. Without the column the startup validation refuses the schema, and with the validation off (`validateSchema(false)`, no integration has a property for it) the application starts and fails later: the subscription health check throws, a projection with a stated `HEAD` does not begin, and a reset fails.
 
-Apply it through the same Flyway run that applied `V001`: the location and the history table of the series, as in the table above. Do not run the script by hand (`psql`) on a schema that has the history table: the history stays at version 1, so the startup validation refuses the event-store series (`Database schema version (1) is behind expected version (2)`), and the next Flyway run of either series fails because the column exists. Running the script by hand is enough only for a schema without the history table; the event-store series then validates with a `WARNING`.
+Apply it through the same Flyway run that applied `V001`: the location and the history table of the series, as in the table above. The script is in this version's `streamrune-postgres` jar (`streamrune-sqlite` for SQLite), so that jar must be on the class path of the run: with the `1.0.0` jar Flyway finds nothing to apply and succeeds. An application that runs Flyway itself before StreamRune opens its stores applies `V002` when it starts on this version. Do not run the script by hand (`psql`) on a schema that has the history table: the history stays at version 1, so the startup validation refuses the event-store series (`Database schema version (1) is behind expected version (2)`), and the next Flyway run of either series fails because the column exists. Running the script by hand is enough only for a schema without the history table; the event-store series then validates with a `WARNING`.
+
+**When the script was run by hand beside a history table.** Record `V002` as applied, without running it again: run Flyway once for that series with `skipExecutingMigrations`, on the same location and history table, with this version's jar on the class path.
+
+```java
+Flyway.configure()
+    .dataSource(dataSource)
+    .locations("classpath:db/streamrune-migration")
+    .table("flyway_schema_history_streamrune")
+    .skipExecutingMigrations(true) // for this one run only
+    .load()
+    .migrate();
+```
+
+For the read models the location is `classpath:db/readmodel-migration` and the table `flyway_schema_history_readmodel`. Check first that both statements of the script ran, the `ALTER TABLE` and the `UPDATE`. The option records every pending migration of the location as applied, so remove it after the run. The starts already recorded in `start_offset` stay.
 
 `ALTER TABLE … ADD COLUMN` takes an `ACCESS EXCLUSIVE` lock on the checkpoint table. The migration waits for every open projection batch, and every later statement on the table waits for the migration, so the projections of all instances pause for as long as the longest open batch transaction. Flyway sets no `lock_timeout`: a batch whose session is stuck idle in transaction holds up the starting instance and all projections until that session ends.
 

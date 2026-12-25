@@ -649,6 +649,11 @@ StreamRune table's name.
 | Read models | `db/sqlite-readmodel-migration` | `flyway_schema_history_readmodel` | the default read-model store, under `streamrune.read-model.schema.auto-initialize` |
 | Crypto | `db/sqlite-crypto-migration` | `flyway_schema_history_crypto` | the event store factory, when the crypto engine reports crypto tables |
 
+A file created by `1.0.0` with schema auto-initialization off needs `V002` of the event-store and
+read-model series before this version starts: see "Rolling from `1.0.0`" in
+[Flyway in production](production.md#flyway-in-production), with the locations above. Startup
+validation checks the history of both series on SQLite.
+
 ## Crypto and GDPR erasure
 
 Crypto-shredding works on SQLite with every crypto engine. The **SQLite key-store engine**

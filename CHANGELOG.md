@@ -152,8 +152,9 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   `flyway_schema_history_streamrune` or `flyway_schema_history_readmodel`. Do not run the script by
   hand on a schema that has the history table: the history stays at version 1, so the startup
   validation refuses the schema (on PostgreSQL the event-store series only), and the next Flyway run
-  fails because the column exists. Running it by hand is enough only for a schema without the
-  history table. The scripts are
+  fails because the column exists; the guide linked below has the way out. Running it by hand is
+  enough only for a schema without the history table. The scripts are in this version's jars, which
+  must be on the class path of the Flyway run:
   `db/streamrune-migration/V002__subscription_start_offset.sql` and
   `db/readmodel-migration/V002__readmodel_start_offset.sql` on PostgreSQL,
   `db/sqlite-migration/V002__subscription_start_offset.sql` and
