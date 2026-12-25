@@ -284,6 +284,8 @@ saveAll(orders);
   `delete` run.
 - An `@Encrypted` component costs one call of the crypto engine per value, in a bulk call as in
   `save` and `findById`: with a remote key service, one round trip per value that no cache answers.
+  The PostgreSQL key store reads the key of each value too, see
+  [What a store is](read-model-stores.md#what-a-store-is).
 
 A repository decorator that does not override the three methods inherits them: they call its own
 `findById`, `save` and `delete` once per row, so whatever it adds there applies to every row. A proxy
