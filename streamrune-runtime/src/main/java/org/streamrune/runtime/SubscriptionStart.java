@@ -50,14 +50,15 @@ public final class SubscriptionStart {
    */
   static final Duration HISTORY_MARGIN = Duration.ofHours(1);
 
-  static final Instant PROCESS_START = processStart();
-
   private final SubscriptionName subscriptionName;
   private final ProjectionName checkpoint;
   private final StartPosition stated;
   private final boolean mustBeStated;
   private final EventStore eventStore;
   private final OffsetStore offsetStore;
+
+  /** When this object was built: the start of the process where the platform hides it. */
+  private final Instant built = Instant.now();
 
   // Written by the poll serialisation of the subscription, read by awaitBegun on any thread.
   private volatile boolean settled;
@@ -311,7 +312,8 @@ public final class SubscriptionStart {
       return;
     }
     Instant recordedAt = oldest.getFirst().metadata().timestamp();
-    if (!recordedAt.isBefore(PROCESS_START.minus(HISTORY_MARGIN))) {
+    Instant processStart = processStart(built);
+    if (!recordedAt.isBefore(processStart.minus(HISTORY_MARGIN))) {
       log.warn(
           "Saga subscription '{}' states no start and begins at the first event: the event store"
               + " holds {}, the oldest recorded at {}, which is not before the start of this process"
@@ -321,7 +323,7 @@ public final class SubscriptionStart {
           subscriptionName.value(),
           storedEvents(),
           recordedAt,
-          PROCESS_START);
+          processStart);
       return;
     }
     if (hasBegun()) {
@@ -352,14 +354,17 @@ public final class SubscriptionStart {
     }
   }
 
-  /** The start of this process, or the time this class was loaded when the platform hides it. */
-  private static Instant processStart() {
-    Instant loaded = Instant.now();
+  /**
+   * The start of this process, or {@code fallback} when the platform hides it. Read when a decision
+   * needs it and never kept in a static field: a native image can run static initialisers when it
+   * is built, and every event recorded since that build would then pass as the application's own.
+   */
+  static Instant processStart(Instant fallback) {
     return ProcessHandle.current()
         .info()
         .startInstant()
-        .filter(start -> start.isBefore(loaded))
-        .orElse(loaded);
+        .filter(start -> start.isBefore(fallback))
+        .orElse(fallback);
   }
 
   private static SubscriptionStartRefusedException refusal(String message, Throwable cause) {

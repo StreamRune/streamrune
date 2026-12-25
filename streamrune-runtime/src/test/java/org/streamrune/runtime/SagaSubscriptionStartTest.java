@@ -9,11 +9,13 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import java.lang.reflect.Modifier;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -48,9 +50,11 @@ class SagaSubscriptionStartTest {
   private static final SubscriptionName NAME = SubscriptionName.of("order-saga");
   private static final ProjectionName KEY = ProjectionName.of("order-saga");
 
+  private static final Instant PROCESS_START = SubscriptionStart.processStart(Instant.now());
+
   /** An event of history: older than this process by more than the margin. */
   private static final Instant BEFORE =
-      SubscriptionStart.PROCESS_START.minus(Duration.ofHours(2)).truncatedTo(ChronoUnit.MILLIS);
+      PROCESS_START.minus(Duration.ofHours(2)).truncatedTo(ChronoUnit.MILLIS);
 
   private final Logger log = (Logger) LoggerFactory.getLogger(SubscriptionStart.class);
   private final Logger subscriptionLog =
@@ -311,8 +315,7 @@ class SagaSubscriptionStartTest {
   @Test
   void anEventInsideTheMargin_isNoHistory() {
     process.append(
-        new Opened("1"),
-        SubscriptionStart.PROCESS_START.minus(SubscriptionStart.HISTORY_MARGIN).plusSeconds(1));
+        new Opened("1"), PROCESS_START.minus(SubscriptionStart.HISTORY_MARGIN).plusSeconds(1));
 
     subscription(process, offsets, b -> b).pollOnce();
 
@@ -322,8 +325,7 @@ class SagaSubscriptionStartTest {
   @Test
   void anEventJustPastTheMargin_isHistory() {
     process.append(
-        new Opened("1"),
-        SubscriptionStart.PROCESS_START.minus(SubscriptionStart.HISTORY_MARGIN).minusSeconds(1));
+        new Opened("1"), PROCESS_START.minus(SubscriptionStart.HISTORY_MARGIN).minusSeconds(1));
 
     refused(process, offsets, b -> b);
   }
@@ -395,6 +397,44 @@ class SagaSubscriptionStartTest {
     appender.list.clear();
     refused(process, offsets, b -> b);
     assertThat(lines(Level.ERROR)).singleElement().asString().contains("Nothing was delivered");
+  }
+
+  @Test
+  void aWakeUpAfterARefusal_readsNothing() {
+    process.append(new Opened("1"), BEFORE);
+    var reads = new AtomicInteger();
+    var counting =
+        new FaultInjectingEventStore(process.eventStore) {
+          @Override
+          public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
+            reads.incrementAndGet();
+            return super.readGlobalStream(after, limit);
+          }
+        };
+    var subscription = subscription(process, counting, offsets, b -> b);
+    assertThatThrownBy(subscription::triggerImmediatePoll)
+        .isInstanceOf(SubscriptionStartRefusedException.class);
+    int before = reads.get();
+
+    assertThat(subscription.triggerImmediatePoll()).isZero();
+
+    assertThat(reads).hasValue(before);
+    assertThat(subscription.startRefusal()).isPresent();
+  }
+
+  @Test
+  void theProcessStart_isKeptInNoStaticField() {
+    // A native image can run static initialisers when it is built.
+    assertThat(SubscriptionStart.class.getDeclaredFields())
+        .filteredOn(field -> field.getType() == Instant.class)
+        .isNotEmpty()
+        .noneMatch(field -> Modifier.isStatic(field.getModifiers()));
+  }
+
+  @Test
+  void theProcessStart_isTheFallback_whenThePlatformGivesNone_orALaterOne() {
+    assertThat(SubscriptionStart.processStart(Instant.EPOCH)).isEqualTo(Instant.EPOCH);
+    assertThat(SubscriptionStart.processStart(Instant.now())).isBefore(Instant.now());
   }
 
   @Test

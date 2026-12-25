@@ -553,6 +553,9 @@ public final class PollingEventSubscription
    * a page when the lease left during it.
    */
   private int drainToHead() {
+    if (startRefusal.get() != null) {
+      return 0; // a wake-up after the refusal: this subscription has ended
+    }
     decideStatedStart();
     SubscriptionLease.Anchor anchor = currentAnchor();
     if (lease.isGated() && (anchor == null || !anchor.lead(config.pollingInterval()))) {
