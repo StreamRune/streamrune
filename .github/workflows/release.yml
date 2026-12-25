@@ -1,16 +1,18 @@
 name: Release
 
 # Cuts a signed release of every published module to Maven Central through the Sonatype Central
-# Portal. Started by hand only: Actions → Release → Run workflow, on main, with the version to
+# Portal. Started by hand only: Actions → Release → Run workflow, on main or on a
+# release/* branch (a patch of an earlier release, for example release/1.0.x), with the version to
 # release (for example 1.0.0). The jobs run one after another, each with the permissions it needs:
 #
-#   verify            Refuses the run unless it was started on main, the four secrets below are
-#                     set, the version is a release version, the tag v<version> is absent or on this
-#                     commit, Maven Central does not have the version and CHANGELOG.md has a dated
-#                     `## [<version>]` section. It then confirms that the CI checks the upload
-#                     requires succeeded in the newest run of their workflow on this commit, runs the
-#                     full build at the release version and keeps the release notes as the
-#                     `release-notes` artifact.
+#   verify            Refuses the run unless it was started on the branch of the version, the four
+#                     secrets below are set, the version is a release version, the tag v<version>
+#                     is absent or on this commit, Maven Central does not have the version and
+#                     CHANGELOG.md has a dated `## [<version>]` section. The branch of a version is
+#                     release/<major>.<minor>.x if origin has it, otherwise main. It then
+#                     confirms that the CI checks the upload requires succeeded in the newest run of
+#                     their workflow on this commit, runs the full build at the release version and
+#                     keeps the release notes as the `release-notes` artifact.
 #   rehearse-signing  A dry run only: signs every module at the release version into a scratch
 #                     repository on the runner and checks that every published file is signed.
 #   tag               Pushes the annotated tag v<version> on this commit, unless it is there.
@@ -31,14 +33,16 @@ name: Release
 # success (a run still in progress refuses too). A push made with the workflow's own token starts no
 # other workflow, so this tag starts neither Build nor Broker E2E Tests: the checks are the ones the
 # commit already has, `build` and `postgres-17` from its push to main, `broker-e2e` from the nightly
-# run or a run of Broker E2E Tests started on main. The verify job checks them first, so a commit
+# run or a run of Broker E2E Tests started on main. A push to a release/* branch starts neither
+# workflow and no nightly run covers it: start Build and Broker E2E Tests on the branch by hand (Run
+# workflow), with the commit to release at its head. The verify job checks them first, so a commit
 # without them is refused before it is tagged. To release under a GPG-signed tag, push it by hand on
-# the commit before the run (git tag -s v<version> -m 'StreamRune <version>' <commit>, then
-# git push origin v<version>): verify accepts a tag on the run's commit and the tag job leaves it as
-# it is. A tag pushed by hand starts Build and Broker E2E Tests on its commit; those runs are then
-# the newest, so start the release once both have finished green. The same holds for a Broker E2E
-# Tests run that starts on the commit while the release runs: the nightly one is scheduled for 03:00
-# UTC and often starts hours later, so look at the Actions tab before starting the release. Publish
+# the commit before the run (git tag -s v<version> -m 'StreamRune <version>' <commit>, then git push
+# origin v<version>): verify accepts a tag on the run's commit and the tag job leaves it as it is. A
+# tag pushed by hand starts Build and Broker E2E Tests on its commit; those runs are then the
+# newest, so start the release once both have finished green. The same holds for a Broker E2E Tests
+# run that starts on the commit while the release runs: the nightly one is scheduled for 03:00 UTC
+# and often starts hours later, so look at the Actions tab before starting the release. Publish
 # refuses until such a run has finished green; "Re-run failed jobs" then continues the release.
 #
 # Before the run, one pull request prepares the commit that is released. It
@@ -64,14 +68,17 @@ name: Release
 # notifications service) build the demo against this repository's main as it is when the run starts,
 # so start that workflow by hand (Run workflow, on the demo's main) with the commit to release at
 # the head of main, check in the run's log that it checked out that commit, and start the release
-# only when all four jobs succeeded. Nothing in this workflow checks it, and no workflow of this
-# repository builds a native image.
+# only when all four jobs succeeded. For a release/* branch the demo's run on main does not build
+# the commit that is released: check that commit out as the demo's sibling and build the images
+# there. Nothing in this workflow checks it, and no workflow of this repository builds a native
+# image.
 #
 # Two steps stay manual, on purpose:
 #   - The upload is a user-managed deployment: Maven Central serves nothing until Publish is pressed
 #     on the validated deployment at https://central.sonatype.com/publishing/deployments. That makes
 #     the version public, and it cannot be undone: Maven Central never replaces or deletes a version.
-#   - The GitHub release is a draft. Publish it once Maven Central serves the version.
+#   - The GitHub release is a draft. Publish it once Maven Central serves the version. For a patch of
+#     an earlier release, clear "Set as the latest release" if a newer minor version is out.
 #
 # A release tag is never moved or deleted once its version is on Maven Central: every POM of the
 # version names the licence at that tag. Protect refs/tags/v* with a tag ruleset that restricts
@@ -108,15 +115,21 @@ name: Release
 # mavenCentralPassword, and the last three as the environment variables SIGNING_KEY,
 # SIGNING_PASSWORD and SIGNING_KEY_ID (root build.gradle.kts).
 #
-# The environment `release` admits a job only from main and waits for the approval of a required
-# reviewer, so only an approved job of a run on main reaches the signing key; a branch or a pull
-# request does not. The three jobs that hold it run in that environment: verify (which checks that
-# the secrets are set), rehearse-signing and publish; a run asks for an approval before verify and
-# another before the signing job. GitHub creates an environment that a job names and that does not
-# exist, without rules or secrets: verify then reports the signing secrets missing, and the
-# environment needs its deployment branch (main) and its required reviewer before they are added.
-# A signing secret stored as a repository secret reaches every workflow on every branch, so the two
-# are kept only in the environment.
+# The environment `release` admits a job only from main and from release/* branches and waits for
+# the approval of a required reviewer, so only an approved job of a run on those reaches the signing
+# key; another branch or a pull request does not. A run on a release/* branch executes that branch's
+# copy of this file and of build.yml, so what protects the key there is the environment and the
+# branch, not a check in this file. Set up a new repository in this order: first a branch ruleset for
+# release/* that restricts creation and requires a pull request and the checks main requires, then
+# main and release/* as the environment's deployment branches. Before approving a run on a release/*
+# branch, compare its .github directory with main's. The three jobs that
+# hold it run in that environment: verify (which checks that the secrets are set), rehearse-signing
+# and publish; a run asks for an approval before verify and another before the signing job. GitHub
+# creates an environment that a job names and that does not exist, without rules or secrets: verify
+# then reports the signing secrets missing, and the environment needs its deployment branches (main,
+# release/*) and its required reviewer before they are added. A signing secret stored as a
+# repository secret reaches every workflow on every branch, so the two are kept only in the
+# environment.
 #
 # When a job fails, "Re-run failed jobs" runs it and the jobs after it again and repeats none that
 # succeeded, so a publish run again uploads on the tag the first attempt pushed; "Re-run all jobs"
@@ -192,7 +205,7 @@ jobs:
             failed=true
           fi
           if [ -n "$signing" ]; then
-            echo "::error::Add the secrets$signing to the environment release (deployment branch main, a required reviewer), never to the repository, before releasing."
+            echo "::error::Add the secrets$signing to the environment release (deployment branches main and release/*, a required reviewer), never to the repository, before releasing."
             failed=true
           fi
           # The build matches the id against the last eight hex digits of each key's fingerprint;
@@ -211,17 +224,31 @@ jobs:
         run: |
           fail() { echo "::error::$*"; exit 1; }
 
-          [ "$GITHUB_REF" = refs/heads/main ] \
-            || fail "Start the release on main; this run was started on $GITHUB_REF."
-
           # A release version is MAJOR.MINOR.PATCH, optionally with a pre-release part (1.0.0-rc.1),
           # and never a snapshot. Build metadata (+...) is refused: the version is also the tag and
           # a path segment of every artifact URL.
           semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
           [[ "$VERSION" =~ $semver ]] \
             || fail "'$VERSION' is not a release version: write MAJOR.MINOR.PATCH, for example 1.0.0."
+          line="release/${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.x"
           [[ "${VERSION^^}" != *SNAPSHOT* ]] \
             || fail "'$VERSION' is a snapshot; the Publish Snapshot workflow publishes snapshots."
+
+          # The branch and the version belong together: release/1.0.x releases 1.0.* and nothing else,
+          # and main releases no version of a minor line that has a release branch. A 1.0.2 started on
+          # main by mistake would publish what main holds, for good. ls-remote matches the tail of a
+          # ref name, so only the exact ref counts.
+          case "$GITHUB_REF" in
+            refs/heads/main)
+              branches=$(git ls-remote origin "refs/heads/$line") \
+                || fail "Could not read the branches of origin (git ls-remote exited $?)."
+              if printf '%s\n' "$branches" | awk -v b="refs/heads/$line" '$2 == b { f = 1 } END { exit !f }'; then
+                fail "The branch $line exists: start the release of $VERSION there, not on main."
+              fi
+              ;;
+            "refs/heads/$line") ;;
+            *) fail "Start the release of $VERSION on main or on $line; this run was started on $GITHUB_REF." ;;
+          esac
 
           # The tag is absent, or on this commit: pushed by an earlier attempt of this run, or by
           # hand (a GPG-signed tag). An annotated tag is compared by the commit it peels to.

@@ -18,10 +18,11 @@ name: Build
 # exact commit being released and REFUSES to publish unless the jobs "build" and "postgres-17" of the
 # newest of them concluded `success` (see ReleaseChecks there). Renaming this file or those jobs
 # means changing ReleaseChecks.REQUIRED with them. A release that release.yml cuts comes from a commit of main, whose
-# push ran this workflow; the tag release.yml pushes starts no run, because GitHub starts no
-# workflow for a push made with a workflow's own token. The `tags: ['v*']` trigger builds a tag
-# pushed by hand, so its commit has both checks too, and the gate fails closed for the right reason
-# (a check that failed) rather than the wrong one (a check that never ran).
+# push ran this workflow, or of a release/* branch, on which it is started by hand; the tag
+# release.yml pushes starts no run, because GitHub starts no workflow for a push made with a
+# workflow's own token. The `tags: ['v*']` trigger builds a tag pushed by hand, so its commit has
+# both checks too, and the gate fails closed for the right reason (a check that failed) rather than
+# the wrong one (a check that never ran).
 on:
   push:
     branches: [main]
