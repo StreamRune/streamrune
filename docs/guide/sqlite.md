@@ -535,6 +535,7 @@ the last one kept. What `jsonb` refuses is refused before anything is written:
 
 - text that is not JSON;
 - a string or a key holding U+0000;
+- [half of a surrogate pair](#half-of-a-surrogate-pair-in-stored-json) written as an escape;
 - a number whose written exponent is beyond ±1073741823 (even a zero);
 - a number with more than 131072 digits before the decimal point or 16383 after it.
 
@@ -562,12 +563,13 @@ it. The framework's mappers write the character, which is stored as `?`
 | saga state | `SagaStateSerializationException`; the saga runner treats it as poison and quarantines the event |
 | a command the bus dead-letters | the entry is stored without the payload, with a WARN ([metadata-only](advanced/retry-and-resilience.md#dead-letter-queue)) |
 | a payload handed to the dead-letter queue directly | `UnstorableValueException`, nothing is stored |
+| a read model | `EventStoreException`, nothing is stored; the default `ProjectionErrorClassifier` calls it `POISON` |
 
-**Rows `1.0.0` stored.** `1.0.0` keeps such an escape on SQLite. The row reads back with the half, as
-in `1.0.0`, unless the half is inside a field of an id type (`AggregateId`, `UserId` and the others):
-the id refuses it, so the event does not deserialize, the saga does not load or the command cannot be
-replayed. An outbox entry goes to the broker as it is stored. This statement lists the events that
-hold one:
+**Rows `1.0.0` stored.** `1.0.0` keeps such an escape on SQLite, except in a read model, where it
+stores `?`. The row reads back with the half, as in `1.0.0`, unless the half is inside a field of an
+id type (`AggregateId`, `UserId` and the others): the id refuses it, so the event does not
+deserialize, the saga does not load or the command cannot be replayed. An outbox entry goes to the
+broker as it is stored. This statement lists the events that hold one:
 
 ```sql
 SELECT DISTINCT e.global_offset

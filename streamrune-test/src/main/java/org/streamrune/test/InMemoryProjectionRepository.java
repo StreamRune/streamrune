@@ -49,6 +49,7 @@ import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
+import org.streamrune.runtime.jdbc.StorableJson;
 
 /**
  * In-memory {@link ProjectionRepository} that is also a fencing-capable {@link
@@ -89,9 +90,9 @@ import org.streamrune.core.types.ProjectionName;
  * the field's JSON text (a decimal number as PostgreSQL prints {@code numeric}), and refuse the
  * fields the JDBC repository refuses, {@code Encrypted} record components included. A field is read
  * through the mapper this repository was built with, and a read model that mapper cannot write, or
- * whose JSON holds U+0000 in a string, is refused at save, as the JDBC repository refuses it.
- * Passes {@link ProjectionRepositoryQueryContract}. {@link #declareIndex} checks and records an
- * index and creates nothing ({@link #declaredIndexes()}).
+ * whose JSON holds U+0000 in a string or half of a surrogate pair as an escape, is refused at save,
+ * as the JDBC repository refuses it. Passes {@link ProjectionRepositoryQueryContract}. {@link
+ * #declareIndex} checks and records an index and creates nothing ({@link #declaredIndexes()}).
  *
  * <p>One {@code saveAll} or {@code deleteAllById} call is applied as a whole or not at all, and one
  * {@code findAllById} call reads one snapshot, on the repository and on the transaction-scoped
@@ -510,9 +511,9 @@ public final class InMemoryProjectionRepository
 
   /**
    * Refuses, as the JDBC repository does at save, a read model the field mapper cannot write, and
-   * one whose JSON holds U+0000 in a string or a field name, which PostgreSQL's {@code jsonb}
-   * refuses ({@code 22P05}, the SQLSTATE of the refusal's cause); the stored object itself is kept,
-   * not the JSON.
+   * one whose JSON holds what PostgreSQL's {@code jsonb} refuses, with its SQLSTATE in the
+   * refusal's cause: U+0000 in a string or a field name ({@code 22P05}) and half of a surrogate
+   * pair written as an escape ({@code 22P02}). The stored object itself is kept, not the JSON.
    */
   private void requireWritable(ProjectionName name, String id, Object readModel) {
     requireWritable(name, id, readModel, refusal -> {});
@@ -521,25 +522,34 @@ public final class InMemoryProjectionRepository
   /**
    * {@link #requireWritable(ProjectionName, String, Object)} that hands a refusal to {@code
    * onStatementFailure} before it throws it, if the JDBC repository meets it as a failed statement:
-   * U+0000 is, an object its mapper cannot write is not, because no statement is sent.
+   * what {@code jsonb} refuses is, an object its mapper cannot write is not, because no statement
+   * is sent.
    */
   private void requireWritable(
       ProjectionName name,
       String id,
       Object readModel,
       Consumer<EventStoreException> onStatementFailure) {
+    String json;
     JsonNode tree;
     try {
-      tree = fieldReader.readTree(fieldMapper.writeValueAsBytes(readModel));
+      json = fieldMapper.writeValueAsString(readModel);
+      tree = fieldReader.readTree(json);
     } catch (java.io.IOException e) {
       throw new ReadModelSerializationException(saveFailure(name, id), e);
     }
-    if (holdsNul(tree)) {
-      String reason = "a string holds U+0000, which PostgreSQL jsonb cannot store";
+    String escape = StorableJson.escapeRefusal(json);
+    java.sql.SQLDataException reason = null;
+    if (escape != null) {
+      reason = new java.sql.SQLDataException(escape, "22P02");
+    } else if (holdsNul(tree)) {
+      reason =
+          new java.sql.SQLDataException(
+              "a string holds U+0000, which PostgreSQL jsonb cannot store", "22P05");
+    }
+    if (reason != null) {
       var refusal =
-          new EventStoreException(
-              saveFailure(name, id) + ": " + reason,
-              new java.sql.SQLDataException(reason, "22P05"));
+          new EventStoreException(saveFailure(name, id) + ": " + reason.getMessage(), reason);
       onStatementFailure.accept(refusal);
       throw refusal;
     }

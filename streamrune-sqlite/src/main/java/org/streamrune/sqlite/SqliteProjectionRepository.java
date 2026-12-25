@@ -1180,13 +1180,14 @@ public final class SqliteProjectionRepository
    * it: parsed and written again with every number in plain notation with its scale, and the last
    * of two equal keys kept. What PostgreSQL refuses when it casts the text to {@code jsonb} is
    * refused here, before anything is written: text that is not JSON (which a {@link RawValue} can
-   * write), a string or a key holding U+0000, a number whose written exponent is beyond
-   * &plusmn;{@value #NUMERIC_EXPONENT}, and a number with more digits than {@code numeric} stores.
-   * So is a document nested deeper than {@value #MAX_NESTING_DEPTH} levels, which SQLite's JSON
-   * functions cannot store. Every failure here is the database refusing the document, the failed
-   * INSERT on PostgreSQL, so the transaction-scoped repository aborts its batch on it. Every
-   * refusal has an {@link SQLDataException} as its cause, with PostgreSQL's SQLSTATE, or {@code
-   * 22000} for the nesting depth, which PostgreSQL does not refuse.
+   * write), half of a surrogate pair written as an escape, a string or a key holding U+0000, a
+   * number whose written exponent is beyond &plusmn;{@value #NUMERIC_EXPONENT}, and a number with
+   * more digits than {@code numeric} stores. So is a document nested deeper than {@value
+   * #MAX_NESTING_DEPTH} levels, which SQLite's JSON functions cannot store. Every failure here is
+   * the database refusing the document, the failed INSERT on PostgreSQL, so the transaction-scoped
+   * repository aborts its batch on it. Every refusal has an {@link SQLDataException} as its cause,
+   * with PostgreSQL's SQLSTATE, or {@code 22000} for the nesting depth, which PostgreSQL does not
+   * refuse.
    *
    * @throws EventStoreException on every refusal and every failure, naming the read model
    */
@@ -1205,7 +1206,7 @@ public final class SqliteProjectionRepository
     } catch (IOException | RuntimeException e) {
       throw refused(what, NOT_JSON_REFUSAL, INVALID_TEXT_REPRESENTATION, e);
     }
-    SQLDataException refusal = refusal(exponentRefused, tree);
+    SQLDataException refusal = refusal(json, exponentRefused, tree);
     if (refusal != null) {
       throw new EventStoreException(what + ": " + refusal.getMessage(), refusal);
     }
@@ -1297,9 +1298,13 @@ public final class SqliteProjectionRepository
    * Why PostgreSQL jsonb would refuse the document, with the SQLSTATE it would give, or {@code
    * null} when it would store it.
    */
-  private static SQLDataException refusal(boolean exponentRefused, JsonNode tree) {
+  private static SQLDataException refusal(String json, boolean exponentRefused, JsonNode tree) {
     if (exponentRefused) {
       return new SQLDataException(EXPONENT_REFUSAL, NUMERIC_OUT_OF_RANGE);
+    }
+    String escapeRefusal = StorableJson.escapeRefusal(json);
+    if (escapeRefusal != null) {
+      return new SQLDataException(escapeRefusal, INVALID_TEXT_REPRESENTATION);
     }
     if (holdsNul(tree)) {
       return new SQLDataException(

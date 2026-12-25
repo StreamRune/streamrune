@@ -336,7 +336,7 @@ public final class StorableJson {
    * @param json a JSON document
    * @return the refusal with the place of the string, without its value, or {@code null}
    */
-  static String escapeRefusal(String json) {
+  public static String escapeRefusal(String json) {
     if (json.indexOf("\\u") < 0 || !holdsEscapedHalf(json)) {
       return null;
     }

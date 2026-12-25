@@ -329,6 +329,12 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   projection a runner feeds sees the stored text of an event, which holds the `?`. An `INLINE`
   projection sees the text the command produced: one that takes its row id from such text fails for
   that event, which is logged. `InMemoryProjectionRepository` refuses the same ids.
+- **A read model with half of a surrogate pair as an escape is refused on SQLite and in memory too.**
+  `SqliteProjectionRepository` and `InMemoryProjectionRepository` fail the write with an
+  `EventStoreException`, as `JdbcProjectionRepository` does, and the default
+  `ProjectionErrorClassifier` calls it `POISON`. In `1.0.0` SQLite stores `?` for the half. Only a
+  serializer that writes raw JSON, or an `ObjectMapper` with `ESCAPE_NON_ASCII`, writes such an
+  escape; the half written as a character is stored as `?` on both databases, as in `1.0.0`.
 - **The keepalive of the Micronaut SSE endpoint is a comment on Micronaut 5.3 too.** On Micronaut 5.2
   and 5.3 `GET /api/sse/{aggregateType}/{aggregateId}` writes the opening frame and every keepalive as
   `: keepalive` alone, the frame the Spring and Quarkus integrations write, and a client dispatches no

@@ -8,8 +8,10 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.fasterxml.jackson.databind.util.RawValue;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -147,6 +149,23 @@ class InMemoryProjectionRepositoryTest {
                   tx.saveAll(orders, Map.of());
                 }));
     assertEquals(List.of(), repo.findAll(orders, View.class));
+  }
+
+  /** PostgreSQL and SQLite store {@code ?} for the character and refuse the escape. */
+  @Test
+  void halfOfASurrogatePairIsKeptAsACharacterAndRefusedAsAnEscape() {
+    var half = new View("x\ud83d", 1);
+    repo.save(orders, "a", half);
+    assertEquals(Optional.of(half), repo.findById(orders, "a", View.class));
+
+    var escape = Map.of("v", new RawValue("\"x\\ud83d\""));
+    assertPoison(() -> repo.save(orders, "b", escape));
+    assertPoison(() -> repo.saveAll(orders, Map.of("b", escape)));
+    assertPoison(
+        () ->
+            batch(
+                tx -> assertThrows(EventStoreException.class, () -> tx.save(orders, "b", escape))));
+    assertEquals(List.of(half), repo.findAll(orders, View.class));
   }
 
   /** A read model with a component whose accessor throws, so no mapper can write it. */
