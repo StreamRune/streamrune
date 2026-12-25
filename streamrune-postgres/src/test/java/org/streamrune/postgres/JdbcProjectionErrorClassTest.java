@@ -17,6 +17,7 @@ import java.util.function.Consumer;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.postgresql.jdbc.AutoSave;
 import org.streamrune.core.ReadModelSerializationException;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.crypto.CryptoOperationException;
@@ -196,6 +197,47 @@ class JdbcProjectionErrorClassTest {
     assertCaught(tx -> tx.save(P, "row", Map.of("v", "refused")), "23514", POISON);
     assertCaught(tx -> tx.save(P, "nul", Map.of("v", "\u0000")), "22P05", POISON);
     assertCaught(tx -> tx.saveAll(P, Map.of("nul", Map.of("v", "\u0000"))), "22P05", POISON);
+  }
+
+  /**
+   * With {@code autosave=always} the driver sets a savepoint before each statement and returns to
+   * it after a failure, so the transaction of a batch lives on after a refusal it caught.
+   */
+  @Test
+  void withTheDriversAutosave_aBatchThatCaughtTheRefusalOfARowCommitsTheRest() throws Exception {
+    var autosaving = new PGSimpleDataSource();
+    autosaving.setUrl(PG.getJdbcUrl());
+    autosaving.setUser(PG.getUsername());
+    autosaving.setPassword(PG.getPassword());
+    autosaving.setAutosave(AutoSave.ALWAYS);
+    var batches = new JdbcProjectionRepository(autosaving);
+    var name = ProjectionName.of("autosaved");
+    batches.save(name, "row", ROW);
+    try (Connection conn = dataSource.getConnection();
+        Statement st = conn.createStatement()) {
+      st.execute("ALTER TABLE autosaved_view ADD CHECK (data ->> 'v' <> 'refused')");
+    }
+
+    batches.executeAtomically(
+        name,
+        List.of(),
+        GlobalOffset.of(1),
+        0L,
+        tx -> {
+          tx.save(name, "before", ROW);
+          assertThat(catchThrowable(() -> tx.save(name, "row", Map.of("v", "refused"))))
+              .rootCause()
+              .isInstanceOfSatisfying(
+                  SQLException.class, e -> assertThat(e.getSQLState()).isEqualTo("23514"));
+          tx.save(name, "after", ROW);
+        },
+        null);
+
+    assertThat(new PostgresReadModelCheckpoints(autosaving).getLastOffset(name))
+        .isEqualTo(GlobalOffset.of(1));
+    for (String id : List.of("before", "row", "after")) {
+      assertThat(batches.findById(name, id, Map.class)).contains(ROW);
+    }
   }
 
   @Test

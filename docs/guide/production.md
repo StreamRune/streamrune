@@ -2051,7 +2051,10 @@ recorded result.
   there: a logged slow statement holds the values in its text.
 - **`autosave=always`** and `autosave=conservative` send no savepoint for the batch with pgjdbc
   42.7.10, the driver version the framework brings and is tested with; appends behave as without
-  it. Check it again when you run another driver version.
+  it. Check it again when you run another driver version. With `always` the driver does
+  send a savepoint before each statement of a projection's batch, so a write that fails and that the
+  projection catches leaves the transaction alive, and the batch commits its other writes and its
+  checkpoint.
 - **A driver or proxy that describes the statement first** (`prepareThreshold=-1`, a tool that asks
   for the statement's metadata) works, at the price of a round trip before the batch, which holds
   no lane. The session's `default_transaction_isolation` must then be `read committed`, the
