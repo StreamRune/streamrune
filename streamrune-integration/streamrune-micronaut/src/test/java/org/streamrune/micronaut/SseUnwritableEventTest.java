@@ -322,17 +322,27 @@ class SseUnwritableEventTest {
         .stream("order", "wire", List.of(), SseCallers.anonymous());
   }
 
+  /**
+   * The publisher evicts the client and then lets the error end the stream's delivery worker, which
+   * reports it as uncaught. A wait of Awaitility fails on an uncaught error of any thread unless it
+   * is told not to, and the worker can still be on its way there when the client sees its
+   * connection cut.
+   */
   @Test
   void anyOtherErrorEndsTheStreamToo() throws Exception {
     try (var app = new App();
-        var _ = new CapturedLogs()) {
+        var logs = new CapturedLogs()) {
       Client client = app.open("o-1");
 
       app.add("o-1", "OtherError");
 
       assertThat(client.ending).succeedsWithin(Duration.ofSeconds(10)).isEqualTo(Ending.CUT);
-      await().atMost(Duration.ofSeconds(5)).until(() -> app.controller.openStreamCount() == 0);
-      await().atMost(Duration.ofSeconds(5)).until(() -> app.publisher.subscribed("o-1") == 0);
+      var worker = await().dontCatchUncaughtExceptions().atMost(Duration.ofSeconds(5));
+      worker.until(() -> app.controller.openStreamCount() == 0);
+      worker.until(() -> app.publisher.subscribed("o-1") == 0);
+      // The JVM's report of the uncaught error: the worker has ended, so no later wait meets it.
+      worker.until(
+          () -> logs.standardError().contains("java.lang.Error: an error of the serializer"));
     }
   }
 
