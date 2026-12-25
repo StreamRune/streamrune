@@ -107,6 +107,32 @@ tasks.withType<Test>().configureEach {
     )
 }
 
+// The native-image metadata for Flyway is checked against the Flyway the Quarkus BOM manages as
+// well as against the one on the test classpath: an application that enforces that BOM, or is built
+// with Maven, runs it. The BOM alone decides the version, so an update of the BOM brings its Flyway.
+/** Passes the jars of one BOM's Flyway to the tests as a system property named after the BOM. */
+class ManagedFlyway(@get:Input val bom: String, @get:Classpath val jars: FileCollection) :
+    CommandLineArgumentProvider {
+    override fun asArguments() = listOf("-Dstreamrune.test.managed-flyway.$bom=${jars.asPath}")
+}
+
+listOfNotNull(libs.versions.quarkus.asProvider().get(), quarkusTestVersion).distinct().forEach { version ->
+    val flyway = configurations.create("flywayOfQuarkus$version") {
+        isCanBeConsumed = false
+        attributes {
+            attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
+        }
+    }
+    dependencies {
+        flyway(enforcedPlatform("io.quarkus:quarkus-bom:$version"))
+        flyway("org.flywaydb:flyway-core")
+        flyway("org.flywaydb:flyway-database-postgresql")
+    }
+    tasks.withType<Test>().configureEach {
+        jvmArgumentProviders += ManagedFlyway("quarkus-bom-$version", flyway)
+    }
+}
+
 // streamrune-sqlite's driver loads its native library and its instance guard calls flock(2)
 // through the Foreign Function and Memory API; enabling native access keeps the JVM's
 // restricted-method warnings out of the test output.
