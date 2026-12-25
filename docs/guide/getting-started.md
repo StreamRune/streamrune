@@ -20,8 +20,8 @@ an in-memory event store, and a simple read model — all tested without a datab
 
 StreamRune's modules all share the `org.streamrune` group and one version, and a release resolves
 from `mavenCentral()` — there is no local build step, and each module pulls in the rest of the
-framework it needs transitively. The next section shows a complete `build.gradle.kts` for `1.0.0`,
-the first release (the [CHANGELOG](../../CHANGELOG.md) says what it contains). The unsigned preview
+framework it needs transitively. The next section shows a complete `build.gradle.kts` for `1.1.0`,
+the latest release (the [CHANGELOG](../../CHANGELOG.md) says what it contains). The unsigned preview
 of the next release, its version and the Maven Central snapshot repository it needs are in
 [Preview builds](../../README.md#preview-builds).
 
@@ -49,13 +49,13 @@ repositories {
 
 dependencies {
     // Core abstractions: Decider, EventStore, DomainEvent, AggregateState
-    implementation("org.streamrune:streamrune-core:1.0.0")
+    implementation("org.streamrune:streamrune-core:1.1.0")
 
     // Runtime: StreamRune facade, VirtualThreadCommandBus, ProjectionRunner
-    implementation("org.streamrune:streamrune-runtime:1.0.0")
+    implementation("org.streamrune:streamrune-runtime:1.1.0")
 
     // Testing: InMemoryEventStore, EventStoreFixture
-    testImplementation("org.streamrune:streamrune-test:1.0.0")
+    testImplementation("org.streamrune:streamrune-test:1.1.0")
 
     // JUnit: the test kit runs on JUnit Jupiter 5.12.2 or newer and leaves the version to you
     testImplementation("org.junit.jupiter:junit-jupiter:6.1.3")
@@ -67,7 +67,7 @@ tasks.test {
 }
 ```
 
-> Every `org.streamrune` coordinate is at version `1.0.0`, resolved from Maven Central — Gradle
+> Every `org.streamrune` coordinate is at version `1.1.0`, resolved from Maven Central — Gradle
 > pulls in each module's own framework dependencies (e.g. `streamrune-crypto-api`) transitively, so
 > you only declare the modules you use directly.
 
@@ -75,7 +75,7 @@ For production persistence add the PostgreSQL module:
 
 ```kotlin
 // PostgreSQL-backed event store
-implementation("org.streamrune:streamrune-postgres:1.0.0")
+implementation("org.streamrune:streamrune-postgres:1.1.0")
 ```
 
 or, for a small service that runs as one instance, the SQLite module (see
@@ -83,7 +83,7 @@ or, for a small service that runs as one instance, the SQLite module (see
 
 ```kotlin
 // SQLite-backed event store and every other store, on one file
-implementation("org.streamrune:streamrune-sqlite:1.0.0")
+implementation("org.streamrune:streamrune-sqlite:1.1.0")
 ```
 
 ---

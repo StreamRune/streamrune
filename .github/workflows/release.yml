@@ -63,15 +63,16 @@ name: Release
 # ReleaseStatusTest and ReleasedMigrationsTest fail until the pull request does all of it.
 #
 # Once that pull request is merged, and before the run, the native images of the demo application
-# must pass against the commit that is released: the four jobs of the Native Image Smoke Tests
-# workflow of StreamRune/streamrune-ecommerce-demo (Spring Boot, Quarkus, Micronaut and the
-# notifications service) build the demo against this repository's main as it is when the run starts,
-# so start that workflow by hand (Run workflow, on the demo's main) with the commit to release at
-# the head of main, check in the run's log that it checked out that commit, and start the release
-# only when all four jobs succeeded. For a release/* branch the demo's run on main does not build
-# the commit that is released: check that commit out as the demo's sibling and build the images
-# there. Nothing in this workflow checks it, and no workflow of this repository builds a native
-# image.
+# (StreamRune/streamrune-ecommerce-demo: Spring Boot, Quarkus, Micronaut and the notifications
+# service) must pass against the commit that is released. The demo resolves StreamRune from Maven
+# Central, so its Native Image Smoke Tests workflow builds against a version that is out, never
+# against this commit: build the images by hand. Check out the commit to release, run
+# `./gradlew publishToMavenLocal` there (it publishes snapshot jars of the commit, under the default
+# `version` of the root build.gradle.kts), point a checkout of the demo at that -SNAPSHOT version
+# (the demo's CONTRIBUTING.md, "Trying an unreleased framework change"), and run the
+# demo's scripts/native-image-smoke-test.sh all and scripts/notifications-native-smoke-test.sh with a
+# GraalVM based on JDK 25.0.3 or later. Start the release only when all four passed. Nothing in this
+# workflow checks it, and no workflow of this repository builds a native image.
 #
 # Two steps stay manual, on purpose:
 #   - The upload is a user-managed deployment: Maven Central serves nothing until Publish is pressed

@@ -55,8 +55,8 @@ The integrations do not depend on either module: an application that selects SQL
 
 ```kotlin
 dependencies {
-    implementation("org.streamrune:streamrune-sqlite:1.0.0")
-    implementation("org.streamrune:streamrune-sqlite-crypto:1.0.0") // with a crypto engine
+    implementation("org.streamrune:streamrune-sqlite:1.1.0")
+    implementation("org.streamrune:streamrune-sqlite-crypto:1.1.0") // with a crypto engine
     implementation("com.zaxxer:HikariCP:6.2.1")                      // when nothing else brings a pool
 }
 ```
