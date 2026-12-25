@@ -1,6 +1,7 @@
 package org.streamrune.test;
 
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import org.streamrune.core.projection.CheckpointTarget;
 import org.streamrune.core.projection.OffsetStore;
@@ -14,10 +15,10 @@ import org.streamrune.core.types.ProjectionName;
  * crashAfter("saveOffset")}), and prove that the next start delivers each event at least once.
  *
  * <p>Every method of the interface is overridden and forwarded to the same method of the delegate,
- * {@code reset} and {@code subscriptionCheckpoint} included, so a rebuild reaches the delegate's
- * own rewind, never the throwing default, and the subscription checkpoint keeps the delegate's
- * processor. A subclass may override a method to observe, block or fail it; {@code super} applies
- * the schedule, {@link #delegate} does not.
+ * the default ones included, so a rebuild reaches the delegate's own {@code reset}, never the
+ * throwing default, and the subscription checkpoint keeps the delegate's processor. A subclass may
+ * override a method to observe, block or fail it; {@code super} applies the schedule, {@link
+ * #delegate} does not.
  */
 public class FaultInjectingOffsetStore implements OffsetStore {
 
@@ -64,6 +65,21 @@ public class FaultInjectingOffsetStore implements OffsetStore {
   @Override
   public void reset(ProjectionName projectionName) {
     schedule.run("reset", () -> delegate.reset(projectionName));
+  }
+
+  @Override
+  public boolean beginAt(ProjectionName projectionName, GlobalOffset start) {
+    return schedule.call("beginAt", () -> delegate.beginAt(projectionName, start));
+  }
+
+  @Override
+  public Optional<GlobalOffset> startOffset(ProjectionName projectionName) {
+    return schedule.call("startOffset", () -> delegate.startOffset(projectionName));
+  }
+
+  @Override
+  public void discard(ProjectionName projectionName) {
+    schedule.run("discard", () -> delegate.discard(projectionName));
   }
 
   /**

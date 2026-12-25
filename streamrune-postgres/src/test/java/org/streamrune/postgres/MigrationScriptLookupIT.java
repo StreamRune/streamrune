@@ -92,7 +92,7 @@ class MigrationScriptLookupIT {
         SchemaValidator.validateCryptoTables(dataSource, engine.requiredCryptoTables());
     assertTrue(crypto.isValid(), () -> "crypto schema: " + crypto.issues());
     assertEquals(
-        List.of("V001__streamrune_baseline.sql"),
+        List.of("V001__streamrune_baseline.sql", "V002__subscription_start_offset.sql"),
         appliedScripts(dataSource, PostgresEventStoreFactory.EVENT_STORE_HISTORY_TABLE),
         "the history must record the script under the name Flyway's own scan gives it");
     assertEquals(
@@ -180,7 +180,9 @@ class MigrationScriptLookupIT {
         "classpath:db/streamrune-migration",
         ShippedMigrationSeries.EVENT_STORE.location(),
         "the event-store series is the location the factory documents");
-    assertEquals(List.of(EVENT_STORE_SCRIPT), ShippedMigrationSeries.EVENT_STORE.scriptPaths());
+    assertEquals(
+        List.of(EVENT_STORE_SCRIPT, "db/streamrune-migration/V002__subscription_start_offset.sql"),
+        ShippedMigrationSeries.EVENT_STORE.scriptPaths());
     assertEquals(List.of(CRYPTO_SCRIPT), ShippedMigrationSeries.CRYPTO.scriptPaths());
   }
 

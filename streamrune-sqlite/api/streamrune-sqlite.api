@@ -110,7 +110,10 @@ public final class org.streamrune.sqlite.SqliteGuardException extends java.lang.
 public final class org.streamrune.sqlite.SqliteOffsetStore implements org.streamrune.core.projection.OffsetStore
   public <init>(org.streamrune.sqlite.SqliteDatabase)
   public <init>(org.streamrune.sqlite.SqliteDatabase, java.time.Clock)
+  public boolean beginAt(org.streamrune.core.types.ProjectionName, org.streamrune.core.types.GlobalOffset)
+  public java.util.Optional<org.streamrune.core.types.GlobalOffset> startOffset(org.streamrune.core.types.ProjectionName)
   public org.streamrune.core.types.GlobalOffset getLastOffset(org.streamrune.core.types.ProjectionName)
+  public void discard(org.streamrune.core.types.ProjectionName)
   public void reset(org.streamrune.core.types.ProjectionName)
   public void saveOffset(org.streamrune.core.types.ProjectionName, org.streamrune.core.types.GlobalOffset)
 
@@ -175,8 +178,11 @@ public final class org.streamrune.sqlite.SqliteProjectionRepository implements o
 public final class org.streamrune.sqlite.SqliteReadModelCheckpoints implements org.streamrune.core.projection.OffsetStore
   public <init>(org.streamrune.sqlite.SqliteDatabase)
   public <init>(org.streamrune.sqlite.SqliteDatabase, java.time.Clock)
+  public boolean beginAt(org.streamrune.core.types.ProjectionName, org.streamrune.core.types.GlobalOffset)
+  public java.util.Optional<org.streamrune.core.types.GlobalOffset> startOffset(org.streamrune.core.types.ProjectionName)
   public org.streamrune.core.projection.CheckpointTarget subscriptionCheckpoint()
   public org.streamrune.core.types.GlobalOffset getLastOffset(org.streamrune.core.types.ProjectionName)
+  public void discard(org.streamrune.core.types.ProjectionName)
   public void reset(org.streamrune.core.types.ProjectionName)
   public void saveOffset(org.streamrune.core.types.ProjectionName, org.streamrune.core.types.GlobalOffset)
 

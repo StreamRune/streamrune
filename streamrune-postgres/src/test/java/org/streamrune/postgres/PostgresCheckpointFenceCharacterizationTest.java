@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -252,9 +253,9 @@ class PostgresCheckpointFenceCharacterizationTest {
   }
 
   /**
-   * A stamp, a save and a reset whose connection fails to close after the write committed succeed,
-   * each close failure one WARN on the fence's logger; a regression found that way stays the
-   * regression.
+   * A stamp, a save, a reset, a start and a discard whose connection fails to close after the write
+   * committed succeed, each close failure one WARN on the fence's logger; a regression found that
+   * way stays the regression.
    */
   @ParameterizedTest
   @EnumSource(CheckpointTable.class)
@@ -275,6 +276,15 @@ class PostgresCheckpointFenceCharacterizationTest {
       assertEquals(GlobalOffset.initial(), fence.lastOffset(dataSource, P));
 
       recorder.failNextCloseAfterCommit();
+      fence.discard(recorder, P);
+      assertEquals(0L, fence.readEpoch(dataSource, P));
+
+      recorder.failNextCloseAfterCommit();
+      assertTrue(fence.begin(recorder, P, GlobalOffset.of(20)));
+      assertEquals(GlobalOffset.of(20), fence.lastOffset(dataSource, P));
+
+      fence.stampEpoch(dataSource, P, 5L);
+      recorder.failNextCloseAfterCommit();
       var regression =
           assertThrows(
               ProjectionEpochRegressionException.class, () -> fence.stampEpoch(recorder, P, 3L));
@@ -285,6 +295,8 @@ class PostgresCheckpointFenceCharacterizationTest {
               closeFailedAfterCommit("projection fencing stamp"),
               closeFailedAfterCommit("projection offset save"),
               closeFailedAfterCommit("projection offset reset"),
+              closeFailedAfterCommit("projection checkpoint discard"),
+              closeFailedAfterCommit("projection start"),
               closeFailedAfterCommit("projection fencing stamp"));
     }
   }

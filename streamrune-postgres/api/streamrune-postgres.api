@@ -269,8 +269,11 @@ public static final class org.streamrune.postgres.PostgresNotificationSubscripti
 
 public final class org.streamrune.postgres.PostgresOffsetStore implements org.streamrune.core.projection.OffsetStore
   public <init>(javax.sql.DataSource)
+  public boolean beginAt(org.streamrune.core.types.ProjectionName, org.streamrune.core.types.GlobalOffset)
+  public java.util.Optional<org.streamrune.core.types.GlobalOffset> startOffset(org.streamrune.core.types.ProjectionName)
   public org.streamrune.core.projection.CheckpointTarget subscriptionCheckpoint()
   public org.streamrune.core.types.GlobalOffset getLastOffset(org.streamrune.core.types.ProjectionName)
+  public void discard(org.streamrune.core.types.ProjectionName)
   public void reset(org.streamrune.core.types.ProjectionName)
   public void saveOffset(org.streamrune.core.types.ProjectionName, org.streamrune.core.types.GlobalOffset)
 
@@ -308,8 +311,11 @@ public final class org.streamrune.postgres.PostgresProjectionDeadLetterStore imp
 
 public final class org.streamrune.postgres.PostgresReadModelCheckpoints implements org.streamrune.core.projection.OffsetStore
   public <init>(javax.sql.DataSource)
+  public boolean beginAt(org.streamrune.core.types.ProjectionName, org.streamrune.core.types.GlobalOffset)
+  public java.util.Optional<org.streamrune.core.types.GlobalOffset> startOffset(org.streamrune.core.types.ProjectionName)
   public org.streamrune.core.projection.CheckpointTarget subscriptionCheckpoint()
   public org.streamrune.core.types.GlobalOffset getLastOffset(org.streamrune.core.types.ProjectionName)
+  public void discard(org.streamrune.core.types.ProjectionName)
   public void reset(org.streamrune.core.types.ProjectionName)
   public void saveOffset(org.streamrune.core.types.ProjectionName, org.streamrune.core.types.GlobalOffset)
 

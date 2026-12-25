@@ -1,5 +1,6 @@
 package org.streamrune.core.projection;
 
+import java.util.Optional;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 
@@ -80,6 +81,10 @@ public interface OffsetStore {
    * {@code saveOffset(projectionName, GlobalOffset.initial())} delegation explicitly — that is a
    * visible, deliberate choice, unlike inheriting a silent default.
    *
+   * <p>A store that records starts ({@link #beginAt}) records offset {@code 0} as the start: the
+   * replay begins at the first event, and a later {@link #beginAt} changes nothing. To make a name
+   * one that has never begun, {@link #discard} it.
+   *
    * @param projectionName unique name of the projection to reset
    * @throws UnsupportedOperationException if not overridden
    */
@@ -92,6 +97,75 @@ public interface OffsetStore {
             + " while never rewinding. Override reset() with a direct unguarded write (see"
             + " PostgresOffsetStore), or — if this store has no guard — override it to explicitly"
             + " delegate to saveOffset(projectionName, GlobalOffset.initial()).");
+  }
+
+  /**
+   * Records {@code start} as the offset the projection begins after, and as its checkpoint, if the
+   * name has never begun: no start is recorded for it and its checkpoint is absent or at offset
+   * {@code 0}. Otherwise nothing changes. The next event delivered after {@code true} is the first
+   * one above {@code start}.
+   *
+   * <p>The check and the write are one atomic step. When several instances call this at once, one
+   * of them gets {@code true} and its {@code start} stands; the others get {@code false} and read
+   * the checkpoint that stands with {@link #getLastOffset}. A recorded start of {@code 0} counts as
+   * a start: a projection that began on an empty store does not begin again.
+   *
+   * <p>A later {@link #saveOffset} moves the checkpoint and leaves the start. The stored fencing
+   * epoch is not touched.
+   *
+   * <p>Default implementation throws {@link UnsupportedOperationException}: a store that cannot
+   * record a start must not answer as if it had. A store that wraps another one forwards this
+   * method, {@link #startOffset} and {@link #discard}, or it hides that the wrapped store records
+   * starts.
+   *
+   * @param projectionName unique name of the projection
+   * @param start the offset to begin after; {@link GlobalOffset#initial()} begins at the first
+   *     event
+   * @return {@code true} if this call recorded the start, {@code false} if the name had begun
+   *     before
+   * @throws UnsupportedOperationException if not overridden
+   */
+  default boolean beginAt(ProjectionName projectionName, GlobalOffset start) {
+    throw new UnsupportedOperationException(
+        "beginAt() is not implemented by this OffsetStore, so it cannot record where a projection"
+            + " begins. Implement beginAt(), startOffset() and discard(), or, if this store wraps"
+            + " another one, forward them to it.");
+  }
+
+  /**
+   * The offset recorded as the projection's start, by {@link #beginAt} or as {@code 0} by {@link
+   * #reset}.
+   *
+   * <p>Empty when no start is recorded: the name has never begun, or its checkpoint was written by
+   * {@link #saveOffset} or a batch commit alone. The default implementation is always empty: a
+   * store that records no start has none to report.
+   *
+   * @param projectionName unique name of the projection
+   * @return the recorded start, or empty if none is recorded
+   */
+  default Optional<GlobalOffset> startOffset(ProjectionName projectionName) {
+    return Optional.empty();
+  }
+
+  /**
+   * Deletes the projection's checkpoint, its recorded start and its fencing epoch, so the name is
+   * one that has never begun: {@link #getLastOffset} answers {@link GlobalOffset#initial()} and the
+   * next {@link #beginAt} records a start. A name without a checkpoint is left as it is.
+   *
+   * <p>Call it only while the projection is stopped on every instance. A running one keeps its
+   * position in the store alone, so its next read starts at the first event, and without the stored
+   * epoch a superseded leader's commit is not refused.
+   *
+   * <p>Default implementation throws {@link UnsupportedOperationException}.
+   *
+   * @param projectionName unique name of the projection to discard
+   * @throws UnsupportedOperationException if not overridden
+   */
+  default void discard(ProjectionName projectionName) {
+    throw new UnsupportedOperationException(
+        "discard() is not implemented by this OffsetStore, so the projection's checkpoint was not"
+            + " deleted. Implement beginAt(), startOffset() and discard(), or, if this store wraps"
+            + " another one, forward them to it.");
   }
 
   /**

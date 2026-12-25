@@ -586,10 +586,24 @@ class SqliteCheckpointFenceTest {
         .isEqualTo("SELECT epoch FROM subscription_checkpoint WHERE projection_name = ?");
     assertThat(fence.resetSql)
         .isEqualTo(
-            "INSERT INTO subscription_checkpoint (projection_name, last_offset, updated_at)"
-                + " VALUES (?, 0, ?)"
-                + " ON CONFLICT (projection_name) DO UPDATE SET last_offset = 0,"
+            "INSERT INTO subscription_checkpoint"
+                + " (projection_name, last_offset, start_offset, updated_at)"
+                + " VALUES (?, 0, 0, ?)"
+                + " ON CONFLICT (projection_name) DO UPDATE SET last_offset = 0, start_offset = 0,"
                 + " updated_at = excluded.updated_at");
+    assertThat(fence.beginSql)
+        .isEqualTo(
+            "INSERT INTO subscription_checkpoint"
+                + " (projection_name, last_offset, start_offset, updated_at)"
+                + " VALUES (?, ?, ?, ?)"
+                + " ON CONFLICT (projection_name) DO UPDATE SET last_offset = excluded.last_offset,"
+                + " start_offset = excluded.start_offset, updated_at = excluded.updated_at"
+                + " WHERE subscription_checkpoint.start_offset IS NULL"
+                + " AND subscription_checkpoint.last_offset = 0");
+    assertThat(fence.startOffsetSql)
+        .isEqualTo("SELECT start_offset FROM subscription_checkpoint WHERE projection_name = ?");
+    assertThat(fence.discardSql)
+        .isEqualTo("DELETE FROM subscription_checkpoint WHERE projection_name = ?");
     assertThat(fence.lastOffsetSql)
         .isEqualTo("SELECT last_offset FROM subscription_checkpoint WHERE projection_name = ?");
     assertThat(fence.saveUnlockedSql)
@@ -610,7 +624,10 @@ class SqliteCheckpointFenceTest {
             fence.epochSql,
             fence.resetSql,
             fence.lastOffsetSql,
-            fence.saveUnlockedSql);
+            fence.saveUnlockedSql,
+            fence.beginSql,
+            fence.startOffsetSql,
+            fence.discardSql);
     List<String> readModelSql =
         List.of(
             readModel.seedSql,
@@ -620,7 +637,10 @@ class SqliteCheckpointFenceTest {
             readModel.epochSql,
             readModel.resetSql,
             readModel.lastOffsetSql,
-            readModel.saveUnlockedSql);
+            readModel.saveUnlockedSql,
+            readModel.beginSql,
+            readModel.startOffsetSql,
+            readModel.discardSql);
     assertThat(readModelSql)
         .isEqualTo(
             subscriptionSql.stream()
@@ -654,6 +674,14 @@ class SqliteCheckpointFenceTest {
         () -> fence.saveUnlocked(writer(down), name, GlobalOffset.of(1)));
     assertFailure(
         "Failed to reset offset for projection: fence_down", () -> fence.reset(writer(down), name));
+    assertFailure(
+        "Failed to record the start of projection: fence_down",
+        () -> fence.begin(writer(down), name, GlobalOffset.of(1)));
+    assertFailure(
+        "Failed to read the start of projection: fence_down", () -> fence.startOffset(down, name));
+    assertFailure(
+        "Failed to discard the checkpoint of projection: fence_down",
+        () -> fence.discard(writer(down), name));
     assertFailure(
         "Failed to stamp fencing epoch 2 for projection: fence_down",
         () -> fence.stampEpoch(writer(down), name, 2L));
@@ -739,6 +767,14 @@ class SqliteCheckpointFenceTest {
           .isExactlyInstanceOf(StoreBusyException.class)
           .hasMessageContaining("offset reset of projection " + name.value())
           .hasMessageContaining("busy_timeout");
+      assertThatThrownBy(() -> fence.begin(writer(impatient), name, GlobalOffset.of(3)))
+          .isExactlyInstanceOf(StoreBusyException.class)
+          .hasMessageContaining("start of projection " + name.value())
+          .hasMessageContaining("busy_timeout");
+      assertThatThrownBy(() -> fence.discard(writer(impatient), name))
+          .isExactlyInstanceOf(StoreBusyException.class)
+          .hasMessageContaining("checkpoint discard of projection " + name.value())
+          .hasMessageContaining("busy_timeout");
 
       st.execute("ROLLBACK");
     }
@@ -758,6 +794,9 @@ class SqliteCheckpointFenceTest {
             () -> fence.lastOffset(source, null),
             () -> fence.readEpoch(source, null),
             () -> fence.reset(writer(source), null),
+            () -> fence.begin(writer(source), null, GlobalOffset.of(1)),
+            () -> fence.startOffset(source, null),
+            () -> fence.discard(writer(source), null),
             () -> fence.saveUnlocked(writer(source), null, GlobalOffset.of(1)),
             () -> fence.stampEpoch(writer(source), null, 1L))) {
       assertThatThrownBy(call::execute)
@@ -767,6 +806,9 @@ class SqliteCheckpointFenceTest {
     assertThatThrownBy(() -> fence.saveUnlocked(writer(source), name, null))
         .isExactlyInstanceOf(NullPointerException.class)
         .hasMessage("offset is required");
+    assertThatThrownBy(() -> fence.begin(writer(source), name, null))
+        .isExactlyInstanceOf(NullPointerException.class)
+        .hasMessage("start is required");
   }
 
   /**
@@ -800,6 +842,125 @@ class SqliteCheckpointFenceTest {
     new SqliteCheckpointFence(CheckpointTable.READ_MODEL, Clock.fixed(latest, ZoneOffset.UTC))
         .reset(writer(dataSource), name);
     assertThat(updatedAt(name)).as("a reset stamps").isEqualTo(latest);
+
+    fence.begin(writer(dataSource), name, GlobalOffset.of(9));
+    assertThat(updatedAt(name)).as("a refused start stamps nothing").isEqualTo(latest);
+    fence.discard(writer(dataSource), name);
+    laterFence.begin(writer(dataSource), name, GlobalOffset.of(9));
+    assertThat(updatedAt(name)).as("a recorded start stamps").isEqualTo(later);
+  }
+
+  /**
+   * The row a takeover stamp or a batch's seed leaves at offset 0 has no start: the projection
+   * begins on it, and the epoch stays. A batch's commit and a stamp keep the start.
+   */
+  @ParameterizedTest
+  @EnumSource(CheckpointTable.class)
+  void aProjectionBeginsOnARowAStampOrASeedLeftAtZero(CheckpointTable table) throws Exception {
+    var fence = fenceOver(table);
+    var stamped = freshName();
+    fence.stampEpoch(writer(dataSource), stamped, 4L);
+    assertThat(fence.startOffset(dataSource, stamped)).isEmpty();
+
+    assertThat(fence.begin(writer(dataSource), stamped, GlobalOffset.of(20))).isTrue();
+
+    assertThat(fence.lastOffset(dataSource, stamped)).isEqualTo(GlobalOffset.of(20));
+    assertThat(fence.readEpoch(dataSource, stamped)).isEqualTo(4L);
+    fence.stampEpoch(writer(dataSource), stamped, 5L);
+    try (Connection conn = begin()) {
+      fence.lockForBatch(conn, stamped, 5L, GlobalOffset.of(21));
+      fence.saveLocked(conn, stamped, GlobalOffset.of(25), 5L);
+      commit(conn);
+    }
+    assertThat(fence.startOffset(dataSource, stamped)).contains(GlobalOffset.of(20));
+    assertThat(fence.lastOffset(dataSource, stamped)).isEqualTo(GlobalOffset.of(25));
+
+    var seeded = freshName();
+    try (Connection conn = begin()) {
+      fence.lockForBatch(conn, seeded, 0L, GlobalOffset.of(1));
+      commit(conn);
+    }
+    assertThat(rowExists(table, seeded)).isTrue();
+    assertThat(fence.begin(writer(dataSource), seeded, GlobalOffset.of(20))).isTrue();
+  }
+
+  /**
+   * A row with progress and no start is what {@code 1.0.0} writes: its statements name no {@code
+   * start_offset}. The projection has begun, whatever start another process asks for.
+   */
+  @ParameterizedTest
+  @EnumSource(CheckpointTable.class)
+  void aSaveThatNamesNoStartOffsetCountsAsBegun(CheckpointTable table) throws Exception {
+    var fence = fenceOver(table);
+    var name = freshName();
+    try (Connection conn = dataSource.getConnection();
+        PreparedStatement ps =
+            conn.prepareStatement(
+                "INSERT INTO "
+                    + table.tableName()
+                    + " (projection_name, last_offset, updated_at) VALUES (?, 3, 0)")) {
+      ps.setString(1, name.value());
+      ps.executeUpdate();
+    }
+
+    assertThat(fence.begin(writer(dataSource), name, GlobalOffset.of(20))).isFalse();
+
+    assertThat(fence.lastOffset(dataSource, name)).isEqualTo(GlobalOffset.of(3));
+    assertThat(fence.startOffset(dataSource, name)).isEmpty();
+  }
+
+  @ParameterizedTest
+  @EnumSource(CheckpointTable.class)
+  void discardDeletesTheRowWithItsEpoch(CheckpointTable table) throws Exception {
+    var fence = fenceOver(table);
+    var name = freshName();
+    var other = freshName();
+    fence.begin(writer(dataSource), name, GlobalOffset.of(20));
+    fence.begin(writer(dataSource), other, GlobalOffset.of(20));
+    fence.stampEpoch(writer(dataSource), name, 4L);
+
+    fence.discard(writer(dataSource), name);
+
+    assertThat(rowExists(table, name)).isFalse();
+    assertThat(rowExists(table, other)).isTrue();
+    assertThat(fence.readEpoch(dataSource, name)).isZero();
+  }
+
+  /**
+   * Handles of one file, each with its own write connection as in two processes, begin one
+   * projection at the same moment: one start is recorded.
+   */
+  @ParameterizedTest
+  @EnumSource(CheckpointTable.class)
+  void ofConcurrentStartsThroughSeveralHandlesOneIsRecorded(CheckpointTable table)
+      throws Exception {
+    int processes = 4;
+    var fence = fenceOver(table);
+    var name = freshName();
+    var together = new java.util.concurrent.CyclicBarrier(processes);
+    try (var executor = java.util.concurrent.Executors.newFixedThreadPool(processes)) {
+      List<java.util.concurrent.Future<Boolean>> calls = new ArrayList<>();
+      for (int i = 0; i < processes; i++) {
+        SqliteDatabase handle = SqliteDatabase.open(TestDatabases.dataSource(database.file()));
+        extraHandles.add(handle);
+        GlobalOffset head = GlobalOffset.of(100L + i);
+        calls.add(
+            executor.submit(
+                () -> {
+                  together.await(30, java.util.concurrent.TimeUnit.SECONDS);
+                  return fence.begin(writer(handle.dataSource()), name, head);
+                }));
+      }
+      List<GlobalOffset> recorded = new ArrayList<>();
+      for (int i = 0; i < processes; i++) {
+        if (calls.get(i).get(60, java.util.concurrent.TimeUnit.SECONDS)) {
+          recorded.add(GlobalOffset.of(100L + i));
+        }
+      }
+      assertThat(recorded).hasSize(1);
+      assertThat(fence.startOffset(dataSource, name)).contains(recorded.getFirst());
+      assertThat(fence.lastOffset(dataSource, name)).isEqualTo(recorded.getFirst());
+    }
   }
 
   /**

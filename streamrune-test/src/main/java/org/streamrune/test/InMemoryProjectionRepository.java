@@ -14,6 +14,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.SortedMap;
@@ -114,8 +115,14 @@ public final class InMemoryProjectionRepository
   /** The JDBC repository's own columns, which a sort or an index names as themselves. */
   private static final Set<String> COLUMNS = Set.of("id", "version", "updated_at");
 
-  private record Checkpoint(long offset, long epoch) {
-    static final Checkpoint NONE = new Checkpoint(0L, 0L);
+  /** A projection's checkpoint; {@code start} is {@code null} while no start is recorded. */
+  private record Checkpoint(long offset, long epoch, GlobalOffset start) {
+    static final Checkpoint NONE = new Checkpoint(0L, 0L, null);
+
+    /** This checkpoint at {@code offset} and {@code epoch}, with the start it has. */
+    Checkpoint at(long offset, long epoch) {
+      return new Checkpoint(offset, epoch, start);
+    }
   }
 
   private final ConcurrentHashMap<ProjectionName, ConcurrentSkipListMap<String, Stored>> tables =
@@ -811,17 +818,50 @@ public final class InMemoryProjectionRepository
     synchronized (lockFor(projectionName)) {
       Checkpoint cp = checkpoints.getOrDefault(projectionName, Checkpoint.NONE);
       if (offset.value() > cp.offset()) {
-        write(() -> checkpoints.put(projectionName, new Checkpoint(offset.value(), cp.epoch())));
+        write(() -> checkpoints.put(projectionName, cp.at(offset.value(), cp.epoch())));
       }
     }
   }
 
-  /** Unguarded rewind to offset 0; the stamped epoch is kept. */
+  /** Unguarded rewind to offset 0, which is recorded as the start; the stamped epoch is kept. */
   @Override
   public void reset(ProjectionName projectionName) {
     synchronized (lockFor(projectionName)) {
       Checkpoint cp = checkpoints.getOrDefault(projectionName, Checkpoint.NONE);
-      write(() -> checkpoints.put(projectionName, new Checkpoint(0L, cp.epoch())));
+      write(
+          () ->
+              checkpoints.put(
+                  projectionName, new Checkpoint(0L, cp.epoch(), GlobalOffset.initial())));
+    }
+  }
+
+  /** Records the start once, as {@code PostgresOffsetStore} does; the stamped epoch is kept. */
+  @Override
+  public boolean beginAt(ProjectionName projectionName, GlobalOffset start) {
+    Objects.requireNonNull(start, "start is required");
+    synchronized (lockFor(projectionName)) {
+      Checkpoint cp = checkpoints.getOrDefault(projectionName, Checkpoint.NONE);
+      if (cp.start() != null || cp.offset() != 0L) {
+        return false;
+      }
+      write(
+          () -> checkpoints.put(projectionName, new Checkpoint(start.value(), cp.epoch(), start)));
+      return true;
+    }
+  }
+
+  @Override
+  public Optional<GlobalOffset> startOffset(ProjectionName projectionName) {
+    return read(
+        () ->
+            Optional.ofNullable(checkpoints.getOrDefault(projectionName, Checkpoint.NONE).start()));
+  }
+
+  /** Removes the checkpoint, with its start and its stamped epoch; the read models stay. */
+  @Override
+  public void discard(ProjectionName projectionName) {
+    synchronized (lockFor(projectionName)) {
+      write(() -> checkpoints.remove(projectionName));
     }
   }
 
@@ -848,7 +888,7 @@ public final class InMemoryProjectionRepository
       write(
           () ->
               checkpoints.put(
-                  projectionName, new Checkpoint(cp.offset(), Math.max(cp.epoch(), fencingEpoch))));
+                  projectionName, cp.at(cp.offset(), Math.max(cp.epoch(), fencingEpoch))));
     }
   }
 
@@ -960,7 +1000,7 @@ public final class InMemoryProjectionRepository
           tx.apply();
           checkpoints.put(
               projectionName,
-              new Checkpoint(newOffset.value(), Math.max(current.epoch(), fencingEpoch)));
+              current.at(newOffset.value(), Math.max(current.epoch(), fencingEpoch)));
         });
   }
 

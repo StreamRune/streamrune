@@ -722,6 +722,21 @@ final class CrashingStores {
       node.run(Store.OFFSETS, "reset", null, () -> super.reset(projectionName));
     }
 
+    @Override
+    public boolean beginAt(ProjectionName projectionName, GlobalOffset start) {
+      return node.call(Store.OFFSETS, "beginAt", null, () -> super.beginAt(projectionName, start));
+    }
+
+    @Override
+    public java.util.Optional<GlobalOffset> startOffset(ProjectionName projectionName) {
+      return node.call(Store.OFFSETS, "startOffset", null, () -> super.startOffset(projectionName));
+    }
+
+    @Override
+    public void discard(ProjectionName projectionName) {
+      node.run(Store.OFFSETS, "discard", null, () -> super.discard(projectionName));
+    }
+
     /** The delegate's pair with this store as its checkpoints, so its saves stay hooked. */
     @Override
     public CheckpointTarget subscriptionCheckpoint() {

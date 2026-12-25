@@ -30,7 +30,7 @@ public enum SqliteSchemaSeries {
       "db/sqlite-migration",
       "flyway_schema_history_streamrune",
       "streamrune-sqlite",
-      List.of("V001__baseline.sql")),
+      List.of("V001__baseline.sql", "V002__subscription_start_offset.sql")),
 
   /**
    * The read-model side: {@code readmodel_checkpoint}, the checkpoint table of a read-model store.
@@ -39,7 +39,7 @@ public enum SqliteSchemaSeries {
       "db/sqlite-readmodel-migration",
       "flyway_schema_history_readmodel",
       "streamrune-sqlite",
-      List.of("V001__readmodel_baseline.sql")),
+      List.of("V001__readmodel_baseline.sql", "V002__readmodel_start_offset.sql")),
 
   /**
    * The crypto key store and the GDPR erasure tables, shipped in {@code streamrune-sqlite-crypto}.

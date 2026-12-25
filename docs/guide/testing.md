@@ -1075,7 +1075,7 @@ factory hooks, and inherits the tests. The shipped stores run the same suites, s
 passes behaves as they do: `InMemoryEventStore` (with and without a command inbox) and
 `PostgresEventStore` run `EventStoreContract`, `InMemoryCommandInbox` and `PostgresCommandInbox` run
 `CommandInboxContract`, and `InMemoryOffsetStore`, `InMemoryProjectionRepository` and
-`PostgresOffsetStore` run `OffsetStoreContract`.
+`PostgresOffsetStore` run `OffsetStoreContract` and `OffsetStoreStartContract`.
 
 ```java
 @Testcontainers
@@ -1155,14 +1155,20 @@ class MyEventStoreContractTest extends EventStoreContract {
 - `OffsetStoreContract` — `newStore()` returns an `OffsetStore`. It covers reads, saves, per-name
   isolation, `reset` and the monotonic guard; a store without the guard overrides
   `guardsAgainstRegression()` to return `false`.
+- `OffsetStoreStartContract` — for a store that implements `beginAt`, `startOffset` and `discard`,
+  beside `OffsetStoreContract`; `newStore()` returns the `OffsetStore`. It covers the first start of
+  a name that has never begun, the start that stands afterwards (also a start at `0` on an empty
+  store, and of several concurrent ones exactly one), the start a save keeps and a `reset` sets to
+  `0`, and `discard`. A store that leaves the three methods to their defaults records no start and
+  does not run it.
 
 A store whose storage the suite can fail overrides `supportsStorageOutage()` (`false` by default)
 and `storeWithFailingStorage(kind)` in `EventStoreContract`, `CommandInboxContract`,
-`OffsetStoreContract`, `OutboxStoreContract`, `SagaStoreContract`, `SagaDeadLetterStoreContract`,
-`DeadLetterQueueContract`, `ProjectionDeadLetterStoreContract`, `ProjectionRepositoryQueryContract`,
-`ProjectionRepositoryBulkContract`, `AuditStoreContract` and `EventAuditStoreContract`. The hook
-returns a store of its own, never one that shares a data source, pool or handle with the store under
-test, whose every request for a connection fails as the `StorageFailure` names: `CHECKED` with an
+`OffsetStoreContract`, `OffsetStoreStartContract`, `OutboxStoreContract`, `SagaStoreContract`,
+`SagaDeadLetterStoreContract`, `DeadLetterQueueContract`, `ProjectionDeadLetterStoreContract`,
+`ProjectionRepositoryQueryContract`, `ProjectionRepositoryBulkContract`, `AuditStoreContract` and
+`EventAuditStoreContract`. The hook returns a store of its own, never one that shares a data source,
+pool or handle with the store under test, whose every request for a connection fails as the `StorageFailure` names: `CHECKED` with an
 `SQLException`, `UNCHECKED` with an unchecked exception, as a closed pool or an application's routing data source throws. The cases
 then check that each read and write throws `EventStoreException` (or a subtype) with an
 `SQLException` in its cause chain, the shape the retry classifiers of the framework read as a
@@ -1232,6 +1238,7 @@ Every public type of `streamrune-test` (package `org.streamrune.test`):
 | `CommandAuditQueryContract`, `EventAuditQueryContract`, `ComplianceReportQueryContract` | The contract suites of the audit reads: filters, inclusive time windows, order, paging, the causal chain and the compliance totals. |
 | `ProjectionDeadLetterStoreContract` | The contract suite of every `ProjectionDeadLetterStore`: oldest-first reads, per-projection isolation, discard and the backlog count. |
 | `OffsetStoreContract` | The contract suite of every `OffsetStore`: reads, saves, `reset` and the monotonic guard. |
+| `OffsetStoreStartContract` | The contract suite of an `OffsetStore` that records where a projection begins: `beginAt`, `startOffset`, `discard`, and the start `reset` records. |
 | `StorageFailure` | How the storage of a store fails in the storage-outage cases of the contract suites: `CHECKED` (an `SQLException`) or `UNCHECKED` (an unchecked exception from the data source). |
 | `NativeReflectionTypes` | Derives from code the StreamRune types a GraalVM native image registers for reflection; the integrations' native-hint tests compare their hints with it. |
 | `ShippedMigrationScripts` | Lists the Flyway migration scripts StreamRune ships, from the class path, so a native-image test can check each is a registered resource. |

@@ -12,3 +12,9 @@ fe8f5bf9b8d6465796e753e04f48366f7e7d6411ef6a0e69945a66514fb06a1b  streamrune-pos
 1e109e76b90a0dcf3535e9b3c9ab9adcb80ba6b7d49c84d70828d30673d57335  streamrune-postgres/src/main/resources/db/streamrune-migration/V001__streamrune_baseline.sql
 3b5ec0a12e1d1096ae290d93d233b31188ff28fd725b68b6a7e9e450681dfbcb  streamrune-sqlite/src/main/resources/db/sqlite-migration/V001__baseline.sql
 1c3dc25546fba2d5726ae61ae5b879817fbe7aaa5494e0f9209826747d002fdf  streamrune-sqlite/src/main/resources/db/sqlite-readmodel-migration/V001__readmodel_baseline.sql
+# Not released yet: the migrations the next release adds. Until then one of them can change, together
+# with its line here.
+d339af3fb4722ebff094925090581bc4bd71234e4257dd990ffc2353e9dbbdee  streamrune-postgres/src/main/resources/db/readmodel-migration/V002__readmodel_start_offset.sql
+7142c19b44d0046d6f73edd6a3210fa90f6b6e36e9aeafb5fbf8ba1b335353be  streamrune-postgres/src/main/resources/db/streamrune-migration/V002__subscription_start_offset.sql
+1e3c9afe2bd53ca485104a0d432484aeceaa062770b37a66a3fe5569bd44c6f1  streamrune-sqlite/src/main/resources/db/sqlite-migration/V002__subscription_start_offset.sql
+b521e81b6977c4b89ee4357c3d221b63cc09291ff346c648af8acbd62576706a  streamrune-sqlite/src/main/resources/db/sqlite-readmodel-migration/V002__readmodel_start_offset.sql

@@ -24,6 +24,8 @@ import org.flywaydb.core.api.ResourceProvider;
 import org.flywaydb.core.api.resource.LoadableResource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.streamrune.core.EventStoreException;
 
 /** The three schema series and the migration that applies them. */
@@ -52,14 +54,15 @@ class SqliteSchemaSeriesTest {
     assertThat(SqliteSchemaSeries.EVENT_STORE.directory()).isEqualTo("db/sqlite-migration");
     assertThat(SqliteSchemaSeries.EVENT_STORE.historyTable())
         .isEqualTo("flyway_schema_history_streamrune");
-    assertThat(SqliteSchemaSeries.EVENT_STORE.scripts()).containsExactly("V001__baseline.sql");
+    assertThat(SqliteSchemaSeries.EVENT_STORE.scripts())
+        .containsExactly("V001__baseline.sql", "V002__subscription_start_offset.sql");
 
     assertThat(SqliteSchemaSeries.READ_MODEL.directory())
         .isEqualTo("db/sqlite-readmodel-migration");
     assertThat(SqliteSchemaSeries.READ_MODEL.historyTable())
         .isEqualTo("flyway_schema_history_readmodel");
     assertThat(SqliteSchemaSeries.READ_MODEL.scripts())
-        .containsExactly("V001__readmodel_baseline.sql");
+        .containsExactly("V001__readmodel_baseline.sql", "V002__readmodel_start_offset.sql");
 
     assertThat(SqliteSchemaSeries.CRYPTO.directory()).isEqualTo("db/sqlite-crypto-migration");
     assertThat(SqliteSchemaSeries.CRYPTO.historyTable()).isEqualTo("flyway_schema_history_crypto");
@@ -68,8 +71,8 @@ class SqliteSchemaSeriesTest {
 
   @Test
   void expectedVersionIsTheHighestScriptVersion() {
-    assertThat(SqliteSchemaSeries.EVENT_STORE.expectedVersion()).isEqualTo(1);
-    assertThat(SqliteSchemaSeries.READ_MODEL.expectedVersion()).isEqualTo(1);
+    assertThat(SqliteSchemaSeries.EVENT_STORE.expectedVersion()).isEqualTo(2);
+    assertThat(SqliteSchemaSeries.READ_MODEL.expectedVersion()).isEqualTo(2);
     assertThat(SqliteSchemaSeries.CRYPTO.expectedVersion()).isEqualTo(1);
     assertThat(SqliteSchemaSeries.versionOf("V012__later.sql")).isEqualTo(12);
     assertThatIllegalArgumentException()
@@ -218,9 +221,12 @@ class SqliteSchemaSeriesTest {
               Arrays.asList("projection_name", "TEXT", 1L, null, 1L),
               Arrays.asList("last_offset", "INTEGER", 1L, null, 0L),
               Arrays.asList("updated_at", "INTEGER", 0L, null, 0L),
-              Arrays.asList("epoch", "INTEGER", 1L, "0", 0L));
+              Arrays.asList("epoch", "INTEGER", 1L, "0", 0L),
+              Arrays.asList("start_offset", "INTEGER", 0L, null, 0L));
       assertThat(history(db.dataSource(), "flyway_schema_history_readmodel"))
-          .containsExactly(List.of("001", "V001__readmodel_baseline.sql", 1L));
+          .containsExactly(
+              List.of("001", "V001__readmodel_baseline.sql", 1L),
+              List.of("002", "V002__readmodel_start_offset.sql", 1L));
       db.validate(SqliteSchemaSeries.READ_MODEL);
     }
   }
@@ -245,7 +251,10 @@ class SqliteSchemaSeriesTest {
       db.migrate(SqliteSchemaSeries.EVENT_STORE);
 
       assertThat(history(db.dataSource(), "flyway_schema_history_streamrune")).isEqualTo(first);
-      assertThat(first).containsExactly(List.of("001", "V001__baseline.sql", 1L));
+      assertThat(first)
+          .containsExactly(
+              List.of("001", "V001__baseline.sql", 1L),
+              List.of("002", "V002__subscription_start_offset.sql", 1L));
       assertThat(tables(db.dataSource())).isEqualTo(tablesAfterFirst);
       assertThat(query(db.dataSource(), "SELECT next_value FROM global_offset_counter"))
           .containsExactly(List.of(0L));
@@ -264,13 +273,16 @@ class SqliteSchemaSeriesTest {
           .contains("flyway_schema_history_streamrune", "flyway_schema_history_readmodel")
           .doesNotContain("flyway_schema_history");
       assertThat(history(db.dataSource(), "flyway_schema_history_streamrune"))
-          .containsExactly(List.of("001", "V001__baseline.sql", 1L));
+          .containsExactly(
+              List.of("001", "V001__baseline.sql", 1L),
+              List.of("002", "V002__subscription_start_offset.sql", 1L));
       // A series applied to a schema that already holds tables records Flyway's baseline (version
       // 0) in its own history table, then its own scripts.
       assertThat(history(db.dataSource(), "flyway_schema_history_readmodel"))
           .containsExactly(
               List.of("0", "<< Flyway Baseline >>", 1L),
-              List.of("001", "V001__readmodel_baseline.sql", 1L));
+              List.of("001", "V001__readmodel_baseline.sql", 1L),
+              List.of("002", "V002__readmodel_start_offset.sql", 1L));
       assertThat(tables(db.dataSource())).contains("readmodel_checkpoint");
       db.validate(SqliteSchemaSeries.EVENT_STORE);
       db.validate(SqliteSchemaSeries.READ_MODEL);
@@ -303,7 +315,9 @@ class SqliteSchemaSeriesTest {
       // Baselined at 0, so the whole series still applies on a non-empty schema.
       assertThat(history(db.dataSource(), "flyway_schema_history_streamrune"))
           .containsExactly(
-              List.of("0", "<< Flyway Baseline >>", 1L), List.of("001", "V001__baseline.sql", 1L));
+              List.of("0", "<< Flyway Baseline >>", 1L),
+              List.of("001", "V001__baseline.sql", 1L),
+              List.of("002", "V002__subscription_start_offset.sql", 1L));
       assertThat(tables(db.dataSource())).containsAll(BASELINE_TABLES);
       db.validate(SqliteSchemaSeries.EVENT_STORE);
     }
@@ -383,6 +397,51 @@ class SqliteSchemaSeriesTest {
       assertThat(history(db.dataSource(), "history_test"))
           .containsExactly(
               List.of("0", "<< Flyway Baseline >>", 1L), List.of("001", "V001__halfway.sql", 1L));
+    }
+  }
+
+  /**
+   * {@code V002} on a checkpoint table that holds rows: every projection that has a row began at
+   * the first event, so its start is recorded as {@code 0}, also when it has processed nothing.
+   */
+  @ParameterizedTest
+  @EnumSource(CheckpointTable.class)
+  void everyExistingCheckpointHasTheFirstEventAsItsStart(CheckpointTable table) throws Exception {
+    var series =
+        table == CheckpointTable.SUBSCRIPTION
+            ? SqliteSchemaSeries.EVENT_STORE
+            : SqliteSchemaSeries.READ_MODEL;
+    try (SqliteDatabase db = open()) {
+      SqliteSchemaMigration.migrate(
+          db.dataSource(),
+          series.directory(),
+          series.historyTable(),
+          "streamrune-sqlite",
+          series.scripts().subList(0, 1));
+      execute(
+          db.dataSource(),
+          "INSERT INTO "
+              + table.tableName()
+              + " (projection_name, last_offset, epoch) VALUES ('ahead', 7, 3), ('waiting', 0, 0)");
+
+      db.migrate(series);
+      execute(
+          db.dataSource(),
+          "INSERT INTO "
+              + table.tableName()
+              + " (projection_name, last_offset) VALUES ('later', 0)");
+
+      assertThat(
+              query(
+                  db.dataSource(),
+                  "SELECT projection_name, last_offset, epoch, start_offset FROM "
+                      + table.tableName()
+                      + " ORDER BY projection_name"))
+          .containsExactly(
+              List.of("ahead", 7L, 3L, 0L),
+              Arrays.asList("later", 0L, 0L, null),
+              List.of("waiting", 0L, 0L, 0L));
+      db.validate(series);
     }
   }
 

@@ -72,7 +72,8 @@ class SqliteSchemaValidatorTest {
         "DROP TABLE projection_dead_letters",
         "ALTER TABLE saga_dead_letters DROP COLUMN first_replay_started_at",
         "ALTER TABLE outbox_events DROP COLUMN span_id",
-        "ALTER TABLE outbox_events DROP COLUMN trace_id");
+        "ALTER TABLE outbox_events DROP COLUMN trace_id",
+        "ALTER TABLE subscription_checkpoint DROP COLUMN start_offset");
 
     assertThat(validate())
         .containsExactly(
@@ -80,7 +81,8 @@ class SqliteSchemaValidatorTest {
             new Issue(Severity.ERROR, "outbox_events", "Missing column: trace_id"),
             new Issue(Severity.ERROR, "projection_dead_letters", "Required table missing"),
             new Issue(
-                Severity.ERROR, "saga_dead_letters", "Missing column: first_replay_started_at"));
+                Severity.ERROR, "saga_dead_letters", "Missing column: first_replay_started_at"),
+            new Issue(Severity.ERROR, "subscription_checkpoint", "Missing column: start_offset"));
     assertThatThrownBy(() -> db.validate(SqliteSchemaSeries.EVENT_STORE))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage(
@@ -89,7 +91,8 @@ class SqliteSchemaValidatorTest {
               - [outbox_events] Missing column: span_id
               - [outbox_events] Missing column: trace_id
               - [projection_dead_letters] Required table missing
-              - [saga_dead_letters] Missing column: first_replay_started_at""");
+              - [saga_dead_letters] Missing column: first_replay_started_at
+              - [subscription_checkpoint] Missing column: start_offset""");
   }
 
   @Test
@@ -97,10 +100,14 @@ class SqliteSchemaValidatorTest {
     db.migrate(SqliteSchemaSeries.READ_MODEL);
     assertThat(SqliteSchemaValidator.validate(ds, SqliteSchemaSeries.READ_MODEL)).isEmpty();
 
-    execute(ds, "ALTER TABLE readmodel_checkpoint DROP COLUMN epoch");
+    execute(
+        ds,
+        "ALTER TABLE readmodel_checkpoint DROP COLUMN epoch",
+        "ALTER TABLE readmodel_checkpoint DROP COLUMN start_offset");
     assertThat(SqliteSchemaValidator.validate(ds, SqliteSchemaSeries.READ_MODEL))
         .containsExactly(
-            new Issue(Severity.ERROR, "readmodel_checkpoint", "Missing column: epoch"));
+            new Issue(Severity.ERROR, "readmodel_checkpoint", "Missing column: epoch"),
+            new Issue(Severity.ERROR, "readmodel_checkpoint", "Missing column: start_offset"));
 
     execute(ds, "DROP TABLE readmodel_checkpoint");
     assertThat(SqliteSchemaValidator.validate(ds, SqliteSchemaSeries.READ_MODEL))
@@ -262,14 +269,14 @@ class SqliteSchemaValidatorTest {
   @Test
   void aSchemaBehindTheExpectedVersionIsAnErrorAndAheadAWarning() throws Exception {
     db.migrate(SqliteSchemaSeries.EVENT_STORE);
-    execute(ds, "UPDATE flyway_schema_history_streamrune SET success = 0 WHERE version = '001'");
+    execute(ds, "UPDATE flyway_schema_history_streamrune SET success = 0 WHERE version = '002'");
 
     assertThat(validate())
         .containsExactly(
             new Issue(
                 Severity.ERROR,
                 "flyway_schema_history_streamrune",
-                "Database schema version (0) is behind expected version (1) — run migrations"));
+                "Database schema version (1) is behind expected version (2) — run migrations"));
 
     execute(
         ds,
@@ -285,7 +292,7 @@ class SqliteSchemaValidatorTest {
             new Issue(
                 Severity.WARNING,
                 "flyway_schema_history_streamrune",
-                "Database schema version (7) is ahead of expected version (1)"));
+                "Database schema version (7) is ahead of expected version (2)"));
     assertThatCode(() -> db.validate(SqliteSchemaSeries.EVENT_STORE)).doesNotThrowAnyException();
   }
 
