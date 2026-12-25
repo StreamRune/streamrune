@@ -631,7 +631,8 @@ public final class SqliteProjectionRepository
   /**
    * Upserts the documents, at least one, in the order of the map.
    *
-   * @throws EventStoreException naming the row whose upsert failed, as {@link #save} names it
+   * @throws EventStoreException naming the row whose upsert failed, as {@link #save} names it; a
+   *     row SQLite refuses fails as {@link SqliteDataFailures} says
    */
   private static void upsertAll(
       Connection conn,
@@ -650,7 +651,8 @@ public final class SqliteProjectionRepository
       }
     } catch (SQLException e) {
       throw new EventStoreException(
-          SAVE_FAILED_PREFIX + ReadModelRules.shown(projectionName, id), e);
+          SAVE_FAILED_PREFIX + ReadModelRules.shown(projectionName, id),
+          SqliteDataFailures.translated(e));
     }
   }
 
@@ -702,7 +704,8 @@ public final class SqliteProjectionRepository
   /**
    * Deletes the rows of the ids, at least one, in their order.
    *
-   * @throws EventStoreException naming the row whose delete failed, as {@link #delete} names it
+   * @throws EventStoreException naming the row whose delete failed, as {@link #delete} names it; a
+   *     refusal fails as {@link SqliteDataFailures} says
    */
   private static void deleteRows(
       Connection conn, ProjectionName projectionName, SortedSet<String> ids) {
@@ -716,7 +719,8 @@ public final class SqliteProjectionRepository
       }
     } catch (SQLException e) {
       throw new EventStoreException(
-          DELETE_FAILED_PREFIX + ReadModelRules.shown(projectionName, id), e);
+          DELETE_FAILED_PREFIX + ReadModelRules.shown(projectionName, id),
+          SqliteDataFailures.translated(e));
     }
   }
 
