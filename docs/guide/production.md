@@ -1403,7 +1403,8 @@ ProjectionDeadLetterReplayer.ReplayResult result =
         50);
 
 int recovered = result.replayed();   // entries re-processed (or empty) and discarded
-int stillDead = result.failed();     // entries that failed again and were kept
+int stillDead = result.failed();     // entries that failed again and were kept, also when
+                                     // process() caught the exception of a failed statement
 int fenced = result.fenced();        // entries the projection applied nothing from, kept
 ```
 

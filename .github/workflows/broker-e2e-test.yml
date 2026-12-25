@@ -22,7 +22,7 @@ name: Broker E2E Tests
 #   - nightly cron      — catches a regression within a day of it landing on main, and gives the
 #                         tip of main the check a release needs.
 #   - workflow_dispatch — on demand, e.g. on main before a release when main moved since the
-#                         nightly run.
+#                         nightly run, or on a release/* branch, which no nightly run covers.
 #
 # Release gate: no trigger here makes a publish wait for or check this workflow's result. The
 # actual gate is verifyReleaseChecks in the root build.gradle.kts (a dependency of the Central

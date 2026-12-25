@@ -604,13 +604,22 @@ reports whether the projection applied anything, and an entry is discarded only 
 
 - `replayed` — the feed succeeded (or the range's events are not in the event store) and the entry
   was discarded;
-- `failed` — the feed threw; the entry is kept for a later replay, and the remaining entries are
-  still attempted;
+- `failed` — the feed threw, or a statement on the replay transaction's repository failed and the
+  projection caught its exception; the entry is kept for a later replay, and the remaining entries
+  are still attempted;
 - `fenced` — the feed returned normally but applied **nothing**, because a self-fencing projection
   (`WindowedProjection`, which dedups on the highest offset it has accumulated) had already moved
   its fence past the range. The entry is kept, not discarded, with a WARN naming the remedy: replay
   it from a fresh process (the fence is per-JVM) before the live runner advances again, or discard
   it deliberately.
+
+**Let the exception of a failed write propagate from `process`.** A failed statement ends the whole
+transaction, on PostgreSQL and on SQLite, so the projection cannot skip one row by catching the
+exception: the batch or the replay fails and is rolled back anyway. A read model the mapper cannot
+write is different: no statement is sent, so catching that exception leaves the row out and commits
+the others. To skip an event, decide it before the write. An `AT_LEAST_ONCE_IDEMPOTENT` projection
+writes outside the replay's transaction: an exception it catches is not seen by the replayer, and
+the entry is discarded.
 
 The default `processDeadLetterReplay` calls `process(batch, repository)` and reports `true`. **A
 projection wrapper or decorator must override it and forward to its delegate's
