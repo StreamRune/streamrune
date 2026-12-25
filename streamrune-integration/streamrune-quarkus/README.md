@@ -769,7 +769,10 @@ bus.
   downcalls, and the constructor of the driver class `org.sqlite.JDBC`: a Quarkus native image is
   built without GraalVM's service-loader feature, so the application's HikariCP pool names its
   driver class (`setDriverClassName("org.sqlite.JDBC")`), which HikariCP creates by name through
-  that constructor. See the SQLite guide's "Native access and native image". The application registers its own records with
+  that constructor. The image of such an application holds the PostgreSQL driver as well, since the
+  backend is a run-time setting: a third directory, `streamrune-quarkus-postgresql`, initializes the
+  driver's `LazyCleanerImpl` at run time, as `quarkus-jdbc-postgresql` does for an application that
+  has it. See the SQLite guide's "Native access and native image". The application registers its own records with
   `@RegisterForReflection`.
   **Sealed command/event interfaces need a `{"type": "…"}` entry in the application's
   `META-INF/native-image/<groupId>/<artifactId>/reachability-metadata.json`**:

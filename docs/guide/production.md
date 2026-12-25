@@ -134,7 +134,7 @@ are the points that matter in production:
   ([Polling, woken by each append](sqlite.md#polling-woken-by-each-append)).
 - **Native access.** Start the JVM with `--enable-native-access=ALL-UNNAMED`: the instance guard and
   the driver use native code. A native image of a Quarkus application on SQLite was built and run
-  with GraalVM CE 25.0.1; Spring Boot and Micronaut native images on SQLite have not been built
+  with GraalVM CE 25.0.1, and a small one each of Spring Boot and Micronaut with GraalVM CE 25.5
   ([Native access and native image](sqlite.md#native-access-and-native-image)).
 - **Shutdown waits for the batch in flight of each retention sweeper** that is mid-sweep: a
   sweeper's `close()` waits for its sweep so nothing writes after the guard is released. The
