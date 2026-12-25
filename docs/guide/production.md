@@ -150,17 +150,25 @@ replicas, single-active-consumer leadership, connection-pooling proxies) do not 
 
 ## Flyway in production
 
-StreamRune ships its schema as **one baseline migration per Flyway location**, each recorded in its own history table:
+StreamRune ships its schema as **one migration series per Flyway location**, each recorded in its own history table. The `V001` baseline creates the tables; the event-store and read-model series add the column `start_offset` to their checkpoint table in `V002`:
 
 | Series | Location | Migration | History table | Creates |
 |---|---|---|---|---|
-| Event store (`streamrune-postgres`) | `classpath:db/streamrune-migration` | `V001__streamrune_baseline.sql` | `flyway_schema_history_streamrune` | `event_stream`, `global_offset_lock` (with its single row), `snapshot_store`, `subscription_checkpoint`, `subscription_leases`, `projection_dead_letters`, `command_inbox`, `dead_letter_queue`, `audit_log`, `event_audit_log`, `outbox_events`, `saga_state`, `saga_dead_letters`, and the functions `streamrune_raise(text, text, text)` and `streamrune_take_offsets(integer)` |
-| Read models (`streamrune-postgres`) | `classpath:db/readmodel-migration` | `V001__readmodel_baseline.sql` | `flyway_schema_history_readmodel` | `readmodel_checkpoint` — the checkpoints of projections committed with their read models, applied by `PostgresReadModelStore.create(...)` (the integrations' default store, under `streamrune.read-model.schema.auto-initialize`) on the read-model `DataSource`; the `<name>_view` tables are created on first use, which needs `CREATE` on the schema; a role without it needs them created ahead of time with `JdbcProjectionRepository.createTableSql` |
+| Event store (`streamrune-postgres`) | `classpath:db/streamrune-migration` | `V001__streamrune_baseline.sql`, `V002__subscription_start_offset.sql` | `flyway_schema_history_streamrune` | `event_stream`, `global_offset_lock` (with its single row), `snapshot_store`, `subscription_checkpoint`, `subscription_leases`, `projection_dead_letters`, `command_inbox`, `dead_letter_queue`, `audit_log`, `event_audit_log`, `outbox_events`, `saga_state`, `saga_dead_letters`, and the functions `streamrune_raise(text, text, text)` and `streamrune_take_offsets(integer)` |
+| Read models (`streamrune-postgres`) | `classpath:db/readmodel-migration` | `V001__readmodel_baseline.sql`, `V002__readmodel_start_offset.sql` | `flyway_schema_history_readmodel` | `readmodel_checkpoint` — the checkpoints of projections committed with their read models, applied by `PostgresReadModelStore.create(...)` (the integrations' default store, under `streamrune.read-model.schema.auto-initialize`) on the read-model `DataSource`; the `<name>_view` tables are created on first use, which needs `CREATE` on the schema; a role without it needs them created ahead of time with `JdbcProjectionRepository.createTableSql` |
 | Crypto (`streamrune-postgres-crypto`) | `classpath:db/crypto-migration` | `V001__crypto_baseline.sql` | `flyway_schema_history_crypto` | `encryption_keys`, `forgotten_subjects`, `erased_key_generations` — each only when absent (`CREATE TABLE IF NOT EXISTS`) |
 
 **Stream ids.** `(aggregate_type, aggregate_id)` is the stream key of every stream-keyed table; no table stores a composed id. Logs, JSON and the Kafka key show `<type>:<id>` — split it at the first `:` (a type never contains one). To read one aggregate type's events: `SELECT aggregate_type, aggregate_id, event_type, version FROM event_stream WHERE aggregate_type = 'inventory' ORDER BY global_offset;`
 
-Every object is created unqualified, in the connection's current schema (`currentSchema` / `search_path`). `SchemaValidator.EXPECTED_VERSION` is the highest event-store version this build ships — the baseline, `1` — and startup validation (below) compares the namespaced history against it. A baseline is frozen once released; later schema changes ship as new versioned migrations on top of it.
+Every object is created unqualified, in the connection's current schema (`currentSchema` / `search_path`). `SchemaValidator.EXPECTED_VERSION` is the highest event-store version this build ships, `2`, and startup validation (below) compares the namespaced history against it. A migration is frozen once released; later schema changes ship as new versioned migrations on top of it.
+
+**`start_offset`** records where a projection or subscription began: the offset it reads after. `V002` sets it to `0`, the first event, on every row the table holds; it is `NULL` on a row whose start nobody recorded. A manual `UPDATE` that rewinds a checkpoint to `0` sets it to `0` as well (see [Offset reset / rebuild path](#offset-reset--rebuild-path)).
+
+**Rolling from `1.0.0`.** `V002` only adds a nullable column, and `1.0.0` starts and runs on the migrated database: it logs a `WARNING` that the schema version is ahead of the one it expects. So the first instance of a rolling deployment that starts on this version migrates, and the `1.0.0` instances beside it go on working. With `streamrune.event-store.schema.auto-initialize=false` or `streamrune.read-model.schema.auto-initialize=false`, apply that series' `V002` before you start this version. Without the column the startup validation refuses the schema, and with the validation off the first reset of a projection fails.
+
+Apply it through the same Flyway run that applied `V001`: the location and the history table of the series, as in the table above. Do not run the script by hand (`psql`) on a schema that has the history table: the history stays at version 1, so the startup validation refuses the event-store series (`Database schema version (1) is behind expected version (2)`), and the next Flyway run of either series fails because the column exists. Running the script by hand is enough only for a schema without the history table; the event-store series then validates with a `WARNING`.
+
+`ALTER TABLE … ADD COLUMN` takes an `ACCESS EXCLUSIVE` lock on the checkpoint table. The migration waits for every open projection batch, and every later statement on the table waits for the migration, so the projections of all instances pause for as long as the longest open batch transaction. Flyway sets no `lock_timeout`: a batch whose session is stuck idle in transaction holds up the starting instance and all projections until that session ends.
 
 > **StreamRune never touches Flyway's defaults — `classpath:db/migration` and `flyway_schema_history` are yours.** Both StreamRune series are namespaced: the event store at `db/streamrune-migration` / `flyway_schema_history_streamrune`, the crypto backends at `db/crypto-migration` / `flyway_schema_history_crypto`. Flyway locations share ONE version namespace, so a framework series sitting at your application's default location merges the two: your `V1__create_orders.sql` and StreamRune's `V001__streamrune_baseline.sql` are the same `MigrationVersion` and the run aborts with `Found more than one migration with version 1`. Numbering around the collision is worse, not better — `PostgresEventStoreFactory.initializeSchema()` would then execute *your* DDL under the framework's DataSource and the least-privilege credentials above. Do **not** add either StreamRune location to your own `flyway.locations`.
 >
@@ -2411,7 +2419,7 @@ offsetStore.reset(ProjectionName.of("audit"));
 With every replica down, the same rewind in SQL, in the target's database (the store's for `readmodel_checkpoint`, the event store's for `subscription_checkpoint`); leave `epoch` as it is:
 
 ```sql
-UPDATE readmodel_checkpoint SET last_offset = 0, updated_at = NOW()
+UPDATE readmodel_checkpoint SET last_offset = 0, start_offset = 0, updated_at = NOW()
  WHERE projection_name = 'order_summary';
 ```
 

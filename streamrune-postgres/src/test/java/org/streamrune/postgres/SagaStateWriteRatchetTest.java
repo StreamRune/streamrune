@@ -311,11 +311,15 @@ class SagaStateWriteRatchetTest {
           Map.entry("PostgresCheckpointFence.SAVE_LOCKED", CHECKPOINT_TABLE),
           Map.entry("PostgresCheckpointFence.STAMP", CHECKPOINT_TABLE),
           Map.entry("PostgresCheckpointFence.RESET", CHECKPOINT_TABLE),
+          Map.entry("PostgresCheckpointFence.BEGIN", CHECKPOINT_TABLE),
+          Map.entry("PostgresCheckpointFence.DISCARD", CHECKPOINT_TABLE),
           Map.entry("PostgresCheckpointFence.SAVE_UNLOCKED", CHECKPOINT_TABLE),
           Map.entry("SqliteCheckpointFence.SEED", CHECKPOINT_TABLE),
           Map.entry("SqliteCheckpointFence.SAVE_LOCKED", CHECKPOINT_TABLE),
           Map.entry("SqliteCheckpointFence.STAMP", CHECKPOINT_TABLE),
           Map.entry("SqliteCheckpointFence.RESET", CHECKPOINT_TABLE),
+          Map.entry("SqliteCheckpointFence.BEGIN", CHECKPOINT_TABLE),
+          Map.entry("SqliteCheckpointFence.DISCARD", CHECKPOINT_TABLE),
           Map.entry("SqliteCheckpointFence.SAVE_UNLOCKED", CHECKPOINT_TABLE));
 
   /** The files whose literals may name {@code saga_state} alone, with the reason. */

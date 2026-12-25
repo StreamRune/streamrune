@@ -1,5 +1,6 @@
 package org.streamrune.postgres;
 
+import java.util.Optional;
 import javax.sql.DataSource;
 import org.streamrune.core.projection.CheckpointTarget;
 import org.streamrune.core.projection.OffsetStore;
@@ -53,11 +54,33 @@ public final class PostgresReadModelCheckpoints implements OffsetStore {
   /**
    * Rewinds the checkpoint to offset {@code 0}, bypassing the monotonic guard: {@link #saveOffset}
    * would no-op the regression to {@code 0}, silently defeating a projection reset. Seeds the row
-   * at {@code 0} for a projection never seen; the epoch is left as it is.
+   * at {@code 0} for a projection never seen, and records {@code 0} as the start; the epoch is left
+   * as it is.
    */
   @Override
   public void reset(ProjectionName projectionName) {
     checkpointFence.reset(dataSource, projectionName);
+  }
+
+  /**
+   * Records {@code start} as the projection's start and checkpoint if it has never begun, in one
+   * conditional statement: of several instances that call this at once, exactly one gets {@code
+   * true}. The epoch is left as it is.
+   */
+  @Override
+  public boolean beginAt(ProjectionName projectionName, GlobalOffset start) {
+    return checkpointFence.begin(dataSource, projectionName, start);
+  }
+
+  @Override
+  public Optional<GlobalOffset> startOffset(ProjectionName projectionName) {
+    return checkpointFence.startOffset(dataSource, projectionName);
+  }
+
+  /** Deletes the checkpoint row, with its start and its epoch. */
+  @Override
+  public void discard(ProjectionName projectionName) {
+    checkpointFence.discard(dataSource, projectionName);
   }
 
   /**

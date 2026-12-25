@@ -21,11 +21,10 @@ import org.streamrune.core.types.SagaType;
 public final class SchemaValidator {
 
   /**
-   * The highest event-store migration this build ships: the baseline ({@code V001}) until the first
-   * migration after it. A database whose namespaced history is behind this fails validation; one
-   * ahead of it only warns.
+   * The highest event-store migration this build ships. A database whose namespaced history is
+   * behind this fails validation; one ahead of it only warns.
    */
-  static final int EXPECTED_VERSION = 1;
+  static final int EXPECTED_VERSION = 2;
 
   private static final Map<String, Set<String>> REQUIRED_COLUMNS =
       Map.ofEntries(
@@ -50,7 +49,9 @@ public final class SchemaValidator {
                   "state_payload",
                   "snapshot_version",
                   "purge_generation")),
-          Map.entry("subscription_checkpoint", Set.of("projection_name", "last_offset", "epoch")),
+          Map.entry(
+              "subscription_checkpoint",
+              Set.of("projection_name", "last_offset", "epoch", "start_offset")),
           Map.entry(
               "subscription_leases", Set.of("consumer_name", "holder_id", "epoch", "lease_until")),
           // Every append locks this single row (the global write lane), so a self-managed schema
@@ -247,7 +248,9 @@ public final class SchemaValidator {
    * runtime reads and writes.
    */
   private static final Map<String, Set<String>> READ_MODEL_REQUIRED_COLUMNS =
-      Map.of("readmodel_checkpoint", Set.of("projection_name", "last_offset", "epoch"));
+      Map.of(
+          "readmodel_checkpoint",
+          Set.of("projection_name", "last_offset", "epoch", "start_offset"));
 
   /** The function the append raises its failed checks through. */
   private static final String RAISE_FUNCTION = "streamrune_raise";
@@ -417,7 +420,16 @@ public final class SchemaValidator {
         for (String col : entry.getValue()) {
           if (!actualCols.contains(col)) {
             issues.add(
-                new SchemaIssue(SchemaIssue.Severity.ERROR, table, "Missing column: " + col));
+                new SchemaIssue(
+                    SchemaIssue.Severity.ERROR,
+                    table,
+                    "Missing column: "
+                        + col
+                        + ("start_offset".equals(col)
+                            ? " — apply V002__readmodel_start_offset.sql of"
+                                + " classpath:db/readmodel-migration with the Flyway run that"
+                                + " applied V001"
+                            : "")));
           }
         }
       }

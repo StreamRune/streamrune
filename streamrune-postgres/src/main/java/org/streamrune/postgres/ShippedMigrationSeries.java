@@ -44,7 +44,7 @@ final class ShippedMigrationSeries {
       new ShippedMigrationSeries(
           PostgresEventStoreFactory.EVENT_STORE_MIGRATION_LOCATION,
           "streamrune-postgres",
-          List.of("V001__streamrune_baseline.sql"));
+          List.of("V001__streamrune_baseline.sql", "V002__subscription_start_offset.sql"));
 
   /** The crypto series, shipped in {@code streamrune-postgres-crypto}. */
   static final ShippedMigrationSeries CRYPTO =
@@ -61,7 +61,7 @@ final class ShippedMigrationSeries {
       new ShippedMigrationSeries(
           "classpath:db/readmodel-migration",
           "streamrune-postgres",
-          List.of("V001__readmodel_baseline.sql"));
+          List.of("V001__readmodel_baseline.sql", "V002__readmodel_start_offset.sql"));
 
   private static final String CLASSPATH_PREFIX = "classpath:";
 

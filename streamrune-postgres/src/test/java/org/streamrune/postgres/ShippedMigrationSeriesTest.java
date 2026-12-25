@@ -42,8 +42,10 @@ class ShippedMigrationSeriesTest {
     assertEquals("db/streamrune-migration/" + EVENT_STORE_SCRIPT, script.getAbsolutePath());
     assertTrue(script.getAbsolutePathOnDisk().endsWith(EVENT_STORE_SCRIPT));
 
-    assertEquals(List.of(script), provider.getResources("V", new String[] {".sql"}));
-    assertEquals(List.of(script), provider.getResources("", new String[] {".txt", ".sql"}));
+    LoadableResource second = provider.getResource("V002__subscription_start_offset.sql");
+    assertNotNull(second);
+    assertEquals(List.of(script, second), provider.getResources("V", new String[] {".sql"}));
+    assertEquals(List.of(script, second), provider.getResources("", new String[] {".txt", ".sql"}));
     assertEquals(List.of(), provider.getResources("R", new String[] {".sql"}), "no repeatables");
     assertEquals(List.of(), provider.getResources("V", new String[] {".txt"}));
 
@@ -122,7 +124,9 @@ class ShippedMigrationSeriesTest {
       assertEquals(onDisk, series.scriptPaths(), directory);
     }
     assertEquals(
-        List.of("db/readmodel-migration/V001__readmodel_baseline.sql"),
+        List.of(
+            "db/readmodel-migration/V001__readmodel_baseline.sql",
+            "db/readmodel-migration/V002__readmodel_start_offset.sql"),
         ShippedMigrationSeries.READ_MODEL.scriptPaths());
   }
 

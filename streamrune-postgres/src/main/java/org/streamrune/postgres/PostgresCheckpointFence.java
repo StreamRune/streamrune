@@ -2,6 +2,7 @@ package org.streamrune.postgres;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.Optional;
 import java.util.OptionalLong;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
@@ -18,7 +19,8 @@ import org.streamrune.runtime.jdbc.StoredValues;
 /**
  * The checkpoint-row fence over one {@link CheckpointTable}: every read and write of a projection's
  * checkpoint row ({@code projection_name}, {@code last_offset}, {@code epoch}) that guards a commit
- * against split-brain double-apply and lost events.
+ * against split-brain double-apply and lost events, and the row's {@code start_offset}: where the
+ * projection began, {@code NULL} while no start is recorded.
  *
  * <p><b>Three guards under one row lock.</b> A batch transaction calls {@link #lockForBatch} first:
  * it seeds a {@code 0} row if none exists and {@code SELECT ... FOR UPDATE}-locks it, so every
@@ -97,11 +99,29 @@ final class PostgresCheckpointFence {
 
   // Unguarded rewind for the reset/rebuild path. Deliberately omits the monotonic guard so an
   // intentional rewind to 0 is not rejected as a regression. Upserts so a not-yet-seen projection
-  // name resets cleanly to 0 as well (a no-op semantically, but keeps the contract uniform).
+  // name resets cleanly to 0 as well (a no-op semantically, but keeps the contract uniform). The
+  // replay begins at the first event, so 0 is recorded as the start too.
   private static final String RESET =
-      "INSERT INTO %1$s (projection_name, last_offset, updated_at) "
-          + "VALUES (?, 0, NOW()) "
-          + "ON CONFLICT (projection_name) DO UPDATE SET last_offset = 0, updated_at = NOW()";
+      "INSERT INTO %1$s (projection_name, last_offset, start_offset, updated_at) "
+          + "VALUES (?, 0, 0, NOW()) "
+          + "ON CONFLICT (projection_name) DO UPDATE SET last_offset = 0, start_offset = 0, "
+          + "updated_at = NOW()";
+
+  // Records where a projection begins, once. The row a seed or a takeover stamp left at 0 has no
+  // start and has delivered nothing, so it is taken over; any other row is left as it is. A
+  // concurrent writer of the row is waited for, and the WHERE is checked against what it committed.
+  // epoch is not named: it belongs to the leader.
+  private static final String BEGIN =
+      "INSERT INTO %1$s (projection_name, last_offset, start_offset, updated_at) "
+          + "VALUES (?, ?, ?, NOW()) "
+          + "ON CONFLICT (projection_name) DO UPDATE SET last_offset = EXCLUDED.last_offset, "
+          + "start_offset = EXCLUDED.start_offset, updated_at = NOW() "
+          + "WHERE %1$s.start_offset IS NULL AND %1$s.last_offset = 0";
+
+  private static final String SELECT_START =
+      "SELECT start_offset FROM %1$s WHERE projection_name = ?";
+
+  private static final String DISCARD = "DELETE FROM %1$s WHERE projection_name = ?";
 
   private static final String SELECT_OFFSET =
       "SELECT last_offset FROM %1$s WHERE projection_name = ?";
@@ -125,6 +145,9 @@ final class PostgresCheckpointFence {
   final String resetSql;
   final String lastOffsetSql;
   final String saveUnlockedSql;
+  final String beginSql;
+  final String startOffsetSql;
+  final String discardSql;
 
   /**
    * A fence over {@code table}.
@@ -144,6 +167,9 @@ final class PostgresCheckpointFence {
     this.resetSql = RESET.formatted(name);
     this.lastOffsetSql = SELECT_OFFSET.formatted(name);
     this.saveUnlockedSql = SAVE_UNLOCKED.formatted(name);
+    this.beginSql = BEGIN.formatted(name);
+    this.startOffsetSql = SELECT_START.formatted(name);
+    this.discardSql = DISCARD.formatted(name);
   }
 
   /**
@@ -328,8 +354,8 @@ final class PostgresCheckpointFence {
 
   /**
    * Rewinds the projection's checkpoint to offset {@code 0}, bypassing the monotonic guard — the
-   * reset/rebuild path, which a save cannot express. Seeds the row at {@code 0} if absent; the
-   * epoch is left as it is.
+   * reset/rebuild path, which a save cannot express, and records {@code 0} as its start. Seeds the
+   * row at {@code 0} if absent; the epoch is left as it is.
    *
    * @param ds the pool to borrow the connection from
    * @param name the projection
@@ -379,6 +405,92 @@ final class PostgresCheckpointFence {
     } catch (SQLException e) {
       throw new EventStoreException(
           "Failed to save offset for projection: " + CheckpointFenceRules.shown(name), e);
+    }
+  }
+
+  /**
+   * Records {@code start} as the projection's start and checkpoint if no start is recorded and the
+   * checkpoint is absent or at {@code 0} — the {@code OffsetStore.beginAt} path. One statement, so
+   * of several concurrent callers exactly one records its start. Leaves the epoch as it is.
+   *
+   * @param ds the pool to borrow the connection from
+   * @param name the projection
+   * @param start the offset the projection begins after
+   * @return whether this call recorded the start
+   * @throws EventStoreException if the connection or the statement fails
+   */
+  boolean begin(DataSource ds, ProjectionName name, GlobalOffset start) {
+    String projection = name.value();
+    long offset = start.value();
+    try {
+      return PostgresTransactions.onBorrowed(
+          ds,
+          log,
+          "projection start",
+          c -> {
+            try (var ps = c.prepareStatement(beginSql)) {
+              ps.setString(1, projection);
+              ps.setLong(2, offset);
+              ps.setLong(3, offset);
+              return ps.executeUpdate() == 1;
+            }
+          });
+    } catch (SQLException e) {
+      throw new EventStoreException(
+          "Failed to record the start of projection: " + CheckpointFenceRules.shown(name), e);
+    }
+  }
+
+  /**
+   * The start recorded on the projection's checkpoint row, or empty when there is no row or it
+   * holds none.
+   *
+   * @param ds the pool to borrow the connection from
+   * @param name the projection
+   * @throws EventStoreException if the connection or the statement fails
+   */
+  Optional<GlobalOffset> startOffset(DataSource ds, ProjectionName name) {
+    String failure = "Failed to read the start of projection: " + CheckpointFenceRules.shown(name);
+    try (var conn = Connections.borrow(ds);
+        var ps = conn.prepareStatement(startOffsetSql)) {
+      ps.setString(1, name.value());
+      try (var rs = ps.executeQuery()) {
+        if (!rs.next()) {
+          return Optional.empty();
+        }
+        long start = rs.getLong("start_offset");
+        return rs.wasNull()
+            ? Optional.empty()
+            : Optional.of(StoredValues.decode(failure, () -> GlobalOffset.of(start)));
+      }
+    } catch (SQLException e) {
+      throw new EventStoreException(failure, e);
+    }
+  }
+
+  /**
+   * Deletes the projection's checkpoint row, with its start and its epoch — the {@code
+   * OffsetStore.discard} path. No row is no failure.
+   *
+   * @param ds the pool to borrow the connection from
+   * @param name the projection
+   * @throws EventStoreException if the connection or the statement fails
+   */
+  void discard(DataSource ds, ProjectionName name) {
+    try {
+      PostgresTransactions.onBorrowed(
+          ds,
+          log,
+          "projection checkpoint discard",
+          c -> {
+            try (var ps = c.prepareStatement(discardSql)) {
+              ps.setString(1, name.value());
+              return ps.executeUpdate();
+            }
+          });
+    } catch (SQLException e) {
+      throw new EventStoreException(
+          "Failed to discard the checkpoint of projection: " + CheckpointFenceRules.shown(name), e);
     }
   }
 

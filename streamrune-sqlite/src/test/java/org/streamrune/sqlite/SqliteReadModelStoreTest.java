@@ -59,7 +59,7 @@ class SqliteReadModelStoreTest {
 
       DataSource ds = database.dataSource();
       assertThat(appliedScripts(ds, "flyway_schema_history_readmodel"))
-          .containsExactly("V001__readmodel_baseline.sql");
+          .containsExactly("V001__readmodel_baseline.sql", "V002__readmodel_start_offset.sql");
       assertThat(tableExists(ds, "readmodel_checkpoint")).isTrue();
       // The read-model database need not hold the events: the event-store series is not applied.
       assertThat(tableExists(ds, "event_stream")).isFalse();
@@ -146,9 +146,9 @@ class SqliteReadModelStoreTest {
       SqliteReadModelStore.create("sqlite", database, mapper, true, true);
 
       assertThat(appliedScripts(ds, SqliteSchemaSeries.READ_MODEL.historyTable()))
-          .containsExactly("V001__readmodel_baseline.sql");
+          .containsExactly("V001__readmodel_baseline.sql", "V002__readmodel_start_offset.sql");
       assertThat(appliedScripts(ds, SqliteSchemaSeries.EVENT_STORE.historyTable()))
-          .containsExactly("V001__baseline.sql");
+          .containsExactly("V001__baseline.sql", "V002__subscription_start_offset.sql");
       assertThat(tableExists(ds, "readmodel_checkpoint")).isTrue();
       assertThat(tableExists(ds, "subscription_checkpoint")).isTrue();
     }

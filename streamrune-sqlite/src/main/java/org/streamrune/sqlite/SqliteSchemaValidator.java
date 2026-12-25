@@ -87,7 +87,8 @@ final class SqliteSchemaValidator {
                           "snapshot_version",
                           "purge_generation")),
                   Map.entry(
-                      "subscription_checkpoint", Set.of("projection_name", "last_offset", "epoch")),
+                      "subscription_checkpoint",
+                      Set.of("projection_name", "last_offset", "epoch", "start_offset")),
                   // Every append reserves its offsets from this one-row counter, so a schema that
                   // lacks it fails every append; the row itself is checked separately.
                   Map.entry(COUNTER_TABLE, Set.of("id", "next_value")),
@@ -191,7 +192,10 @@ final class SqliteSchemaValidator {
                           "dlq_attempts",
                           "idempotency_key")))),
           SqliteSchemaSeries.READ_MODEL,
-          sorted(Map.of("readmodel_checkpoint", Set.of("projection_name", "last_offset", "epoch"))),
+          sorted(
+              Map.of(
+                  "readmodel_checkpoint",
+                  Set.of("projection_name", "last_offset", "epoch", "start_offset"))),
           SqliteSchemaSeries.CRYPTO,
           sorted(
               Map.of(FORGOTTEN_SUBJECTS, Set.of("subject_id", "forgotten_at", "key_created_at"))));
@@ -325,7 +329,13 @@ final class SqliteSchemaValidator {
     Set<String> actual = columns(connection, table);
     for (String column : new TreeSet<>(expected)) {
       if (!actual.contains(column)) {
-        issues.add(new Issue(Severity.ERROR, table, "Missing column: " + column));
+        String remedy =
+            table.equals("readmodel_checkpoint") && column.equals("start_offset")
+                ? " — apply V002__readmodel_start_offset.sql of"
+                    + " classpath:db/sqlite-readmodel-migration with the Flyway run that applied"
+                    + " V001"
+                : "";
+        issues.add(new Issue(Severity.ERROR, table, "Missing column: " + column + remedy));
       }
     }
   }

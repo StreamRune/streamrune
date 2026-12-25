@@ -8,7 +8,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -382,12 +386,153 @@ class PostgresCheckpointFenceTest {
   }
 
   /**
-   * The fence over {@code subscription_checkpoint} runs exactly the statements {@code
-   * JdbcProjectionRepository} and {@code PostgresOffsetStore} ran before the extraction, character
-   * for character; over {@code readmodel_checkpoint} only the table name differs.
+   * The row a takeover stamp or a batch's seed leaves at offset 0 has no start: the projection
+   * begins on it, and the leader's epoch stays.
+   */
+  @ParameterizedTest
+  @EnumSource(CheckpointTable.class)
+  void aProjectionBeginsOnARowAStampOrASeedLeftAtZero(CheckpointTable table) throws Exception {
+    var fence = new PostgresCheckpointFence(table);
+    var stamped = freshName();
+    fence.stampEpoch(dataSource, stamped, 4L);
+    assertEquals(Optional.empty(), fence.startOffset(dataSource, stamped));
+
+    assertTrue(fence.begin(dataSource, stamped, GlobalOffset.of(20)));
+
+    assertEquals(GlobalOffset.of(20), fence.lastOffset(dataSource, stamped));
+    assertEquals(Optional.of(GlobalOffset.of(20)), fence.startOffset(dataSource, stamped));
+    assertEquals(4L, fence.readEpoch(dataSource, stamped), "the start leaves the epoch alone");
+
+    var seeded = freshName();
+    try (Connection conn = begin()) {
+      fence.lockForBatch(conn, seeded, 0L, GlobalOffset.of(1));
+      conn.commit();
+    }
+    assertTrue(rowExists(table, seeded));
+    assertTrue(fence.begin(dataSource, seeded, GlobalOffset.of(20)));
+    assertEquals(GlobalOffset.of(20), fence.lastOffset(dataSource, seeded));
+  }
+
+  /** A batch's commit under the row lock and a takeover stamp keep the recorded start. */
+  @ParameterizedTest
+  @EnumSource(CheckpointTable.class)
+  void aBatchCommitAndAStampKeepTheStart(CheckpointTable table) throws Exception {
+    var fence = new PostgresCheckpointFence(table);
+    var name = freshName();
+    assertTrue(fence.begin(dataSource, name, GlobalOffset.of(20)));
+
+    fence.stampEpoch(dataSource, name, 2L);
+    try (Connection conn = begin()) {
+      fence.lockForBatch(conn, name, 2L, GlobalOffset.of(21));
+      fence.saveLocked(conn, name, GlobalOffset.of(25), 2L);
+      conn.commit();
+    }
+
+    assertEquals(Optional.of(GlobalOffset.of(20)), fence.startOffset(dataSource, name));
+    assertEquals(GlobalOffset.of(25), fence.lastOffset(dataSource, name));
+  }
+
+  /**
+   * A batch that is open when another instance begins the projection: the start waits for the row
+   * and is decided on what the batch committed. A committed batch stands; a rolled-back one leaves
+   * a name that has never begun.
+   */
+  @ParameterizedTest
+  @EnumSource(CheckpointTable.class)
+  void aStartWaitsForAnOpenBatchAndSeesWhatItCommitted(CheckpointTable table) throws Exception {
+    var fence = new PostgresCheckpointFence(table);
+    for (boolean commits : new boolean[] {true, false}) {
+      var name = freshName();
+      try (var executor = Executors.newSingleThreadExecutor();
+          Connection batch = begin()) {
+        fence.lockForBatch(batch, name, 0L, GlobalOffset.of(1));
+        fence.saveLocked(batch, name, GlobalOffset.of(5), 0L);
+        Future<Boolean> began =
+            executor.submit(() -> fence.begin(dataSource, name, GlobalOffset.of(20)));
+        awaitABackendWaitingForALock();
+        assertFalse(began.isDone(), "the start waits for the batch's row");
+        if (commits) {
+          batch.commit();
+        } else {
+          batch.rollback();
+        }
+        assertEquals(!commits, began.get(30, TimeUnit.SECONDS));
+      }
+      assertEquals(GlobalOffset.of(commits ? 5 : 20), fence.lastOffset(dataSource, name));
+      assertEquals(
+          commits ? Optional.empty() : Optional.of(GlobalOffset.of(20)),
+          fence.startOffset(dataSource, name));
+    }
+  }
+
+  private static void awaitABackendWaitingForALock() throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    try (Connection conn = dataSource.getConnection();
+        var ps =
+            conn.prepareStatement(
+                "SELECT count(*) FROM pg_stat_activity"
+                    + " WHERE datname = current_database() AND wait_event_type = 'Lock'")) {
+      while (true) {
+        try (var rs = ps.executeQuery()) {
+          rs.next();
+          if (rs.getInt(1) > 0) {
+            return;
+          }
+        }
+        assertTrue(System.nanoTime() < deadline, "no backend waits for a lock");
+        Thread.sleep(20);
+      }
+    }
+  }
+
+  /**
+   * A row with progress and no start is what {@code 1.0.0} writes: its statements name no {@code
+   * start_offset}. The projection has begun, whatever start another instance asks for.
+   */
+  @ParameterizedTest
+  @EnumSource(CheckpointTable.class)
+  void aSaveThatNamesNoStartOffsetCountsAsBegun(CheckpointTable table) throws Exception {
+    var fence = new PostgresCheckpointFence(table);
+    var name = freshName();
+    try (Connection conn = dataSource.getConnection();
+        var ps =
+            conn.prepareStatement(
+                "INSERT INTO "
+                    + table.tableName()
+                    + " (projection_name, last_offset, updated_at) VALUES (?, 3, NOW())")) {
+      ps.setString(1, name.value());
+      ps.executeUpdate();
+    }
+
+    assertFalse(fence.begin(dataSource, name, GlobalOffset.of(20)));
+
+    assertEquals(GlobalOffset.of(3), fence.lastOffset(dataSource, name));
+    assertEquals(Optional.empty(), fence.startOffset(dataSource, name));
+  }
+
+  @ParameterizedTest
+  @EnumSource(CheckpointTable.class)
+  void discardDeletesTheRowWithItsEpoch(CheckpointTable table) throws Exception {
+    var fence = new PostgresCheckpointFence(table);
+    var name = freshName();
+    var other = freshName();
+    fence.begin(dataSource, name, GlobalOffset.of(20));
+    fence.begin(dataSource, other, GlobalOffset.of(20));
+    fence.stampEpoch(dataSource, name, 4L);
+
+    fence.discard(dataSource, name);
+
+    assertFalse(rowExists(table, name));
+    assertTrue(rowExists(table, other));
+    assertEquals(0L, fence.readEpoch(dataSource, name));
+  }
+
+  /**
+   * The statements over {@code subscription_checkpoint}, character for character; over {@code
+   * readmodel_checkpoint} only the table name differs.
    */
   @Test
-  void statementsAreThePreExtractionOnesWithOnlyTheTableSubstituted() {
+  void statementsArePinnedAndDifferOnlyInTheTable() {
     var fence = new PostgresCheckpointFence(CheckpointTable.SUBSCRIPTION);
     assertEquals(
         "INSERT INTO subscription_checkpoint (projection_name, last_offset, updated_at) "
@@ -414,10 +559,25 @@ class PostgresCheckpointFenceTest {
     assertEquals(
         "SELECT epoch FROM subscription_checkpoint WHERE projection_name = ?", fence.epochSql);
     assertEquals(
-        "INSERT INTO subscription_checkpoint (projection_name, last_offset, updated_at) "
-            + "VALUES (?, 0, NOW()) "
-            + "ON CONFLICT (projection_name) DO UPDATE SET last_offset = 0, updated_at = NOW()",
+        "INSERT INTO subscription_checkpoint "
+            + "(projection_name, last_offset, start_offset, updated_at) "
+            + "VALUES (?, 0, 0, NOW()) "
+            + "ON CONFLICT (projection_name) DO UPDATE SET last_offset = 0, start_offset = 0, "
+            + "updated_at = NOW()",
         fence.resetSql);
+    assertEquals(
+        "INSERT INTO subscription_checkpoint "
+            + "(projection_name, last_offset, start_offset, updated_at) "
+            + "VALUES (?, ?, ?, NOW()) "
+            + "ON CONFLICT (projection_name) DO UPDATE SET last_offset = EXCLUDED.last_offset, "
+            + "start_offset = EXCLUDED.start_offset, updated_at = NOW() "
+            + "WHERE subscription_checkpoint.start_offset IS NULL "
+            + "AND subscription_checkpoint.last_offset = 0",
+        fence.beginSql);
+    assertEquals(
+        "SELECT start_offset FROM subscription_checkpoint WHERE projection_name = ?",
+        fence.startOffsetSql);
+    assertEquals("DELETE FROM subscription_checkpoint WHERE projection_name = ?", fence.discardSql);
     assertEquals(
         "SELECT last_offset FROM subscription_checkpoint WHERE projection_name = ?",
         fence.lastOffsetSql);
@@ -449,6 +609,15 @@ class PostgresCheckpointFenceTest {
         fence.resetSql.replace("subscription_checkpoint", "readmodel_checkpoint"),
         readModel.resetSql);
     assertEquals(
+        fence.beginSql.replace("subscription_checkpoint", "readmodel_checkpoint"),
+        readModel.beginSql);
+    assertEquals(
+        fence.startOffsetSql.replace("subscription_checkpoint", "readmodel_checkpoint"),
+        readModel.startOffsetSql);
+    assertEquals(
+        fence.discardSql.replace("subscription_checkpoint", "readmodel_checkpoint"),
+        readModel.discardSql);
+    assertEquals(
         fence.lastOffsetSql.replace("subscription_checkpoint", "readmodel_checkpoint"),
         readModel.lastOffsetSql);
     assertEquals(
@@ -477,6 +646,14 @@ class PostgresCheckpointFenceTest {
         () -> fence.saveUnlocked(down, name, GlobalOffset.of(1)));
     assertFailure(
         "Failed to reset offset for projection: fence_down", () -> fence.reset(down, name));
+    assertFailure(
+        "Failed to record the start of projection: fence_down",
+        () -> fence.begin(down, name, GlobalOffset.of(1)));
+    assertFailure(
+        "Failed to read the start of projection: fence_down", () -> fence.startOffset(down, name));
+    assertFailure(
+        "Failed to discard the checkpoint of projection: fence_down",
+        () -> fence.discard(down, name));
     assertFailure(
         "Failed to stamp fencing epoch 2 for projection: fence_down",
         () -> fence.stampEpoch(down, name, 2L));

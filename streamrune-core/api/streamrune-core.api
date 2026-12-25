@@ -1290,7 +1290,10 @@ public enum org.streamrune.core.projection.LateDataPolicy
 public interface org.streamrune.core.projection.OffsetStore
   public abstract org.streamrune.core.types.GlobalOffset getLastOffset(org.streamrune.core.types.ProjectionName)
   public abstract void saveOffset(org.streamrune.core.types.ProjectionName, org.streamrune.core.types.GlobalOffset)
+  public default boolean beginAt(org.streamrune.core.types.ProjectionName, org.streamrune.core.types.GlobalOffset)
+  public default java.util.Optional<org.streamrune.core.types.GlobalOffset> startOffset(org.streamrune.core.types.ProjectionName)
   public default org.streamrune.core.projection.CheckpointTarget subscriptionCheckpoint()
+  public default void discard(org.streamrune.core.types.ProjectionName)
   public default void reset(org.streamrune.core.types.ProjectionName)
   public static final java.lang.String SUBSCRIPTION_CHECKPOINT = "subscription_checkpoint"
 
@@ -1679,6 +1682,13 @@ public enum org.streamrune.core.subscription.LeaseRole
   public static final org.streamrune.core.subscription.LeaseRole UNGATED
   public static org.streamrune.core.subscription.LeaseRole valueOf(java.lang.String)
   public static org.streamrune.core.subscription.LeaseRole[] values()
+
+public enum org.streamrune.core.subscription.StartPosition
+  constants BEGINNING, HEAD
+  public static final org.streamrune.core.subscription.StartPosition BEGINNING
+  public static final org.streamrune.core.subscription.StartPosition HEAD
+  public static org.streamrune.core.subscription.StartPosition valueOf(java.lang.String)
+  public static org.streamrune.core.subscription.StartPosition[] values()
 
 public interface org.streamrune.core.subscription.StreamSubscription extends java.lang.AutoCloseable
   public abstract boolean isRunning()

@@ -56,7 +56,7 @@ class PostgresReadModelStoreTest {
 
     assertTrue(tableExists(dataSource, PostgresReadModelStore.READ_MODEL_HISTORY_TABLE));
     assertEquals(
-        List.of("V001__readmodel_baseline.sql"),
+        List.of("V001__readmodel_baseline.sql", "V002__readmodel_start_offset.sql"),
         appliedScripts(dataSource, "flyway_schema_history_readmodel"));
     assertTrue(tableExists(dataSource, "readmodel_checkpoint"));
     // The read-model database need not hold the events: the event-store series is not applied.
@@ -186,7 +186,7 @@ class PostgresReadModelStoreTest {
     assertSame(store.repository(), store.processor());
     assertTrue(tableExists(dataSource, "readmodel_checkpoint"));
     assertEquals(
-        List.of("V001__readmodel_baseline.sql"),
+        List.of("V001__readmodel_baseline.sql", "V002__readmodel_start_offset.sql"),
         appliedScripts(dataSource, PostgresReadModelStore.READ_MODEL_HISTORY_TABLE));
     assertFalse(
         tableExists(dataSource, "subscription_checkpoint"),
@@ -225,10 +225,10 @@ class PostgresReadModelStoreTest {
     PostgresReadModelStore.create("postgres", dataSource, mapper, true, true);
 
     assertEquals(
-        List.of("V001__readmodel_baseline.sql"),
+        List.of("V001__readmodel_baseline.sql", "V002__readmodel_start_offset.sql"),
         appliedScripts(dataSource, PostgresReadModelStore.READ_MODEL_HISTORY_TABLE));
     assertEquals(
-        List.of("V001__streamrune_baseline.sql"),
+        List.of("V001__streamrune_baseline.sql", "V002__subscription_start_offset.sql"),
         appliedScripts(dataSource, PostgresEventStoreFactory.EVENT_STORE_HISTORY_TABLE));
     assertTrue(tableExists(dataSource, "readmodel_checkpoint"));
     assertTrue(tableExists(dataSource, "subscription_checkpoint"));

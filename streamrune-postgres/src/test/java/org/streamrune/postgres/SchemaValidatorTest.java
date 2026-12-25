@@ -45,8 +45,8 @@ class SchemaValidatorTest {
     assertTrue(result.isValid(), () -> "Validation failed: " + result.issues());
     // The highest migration on the classpath must equal EXPECTED_VERSION: a fully migrated DB is
     // neither ahead (WARNING) nor behind (ERROR).
-    // Pins EXPECTED_VERSION=1 to the single shipped baseline (V001).
-    assertEquals(1, SchemaValidator.EXPECTED_VERSION);
+    // Pins EXPECTED_VERSION to the highest shipped script (V002).
+    assertEquals(2, SchemaValidator.EXPECTED_VERSION);
     assertTrue(
         result.issues().stream().noneMatch(i -> i.message().contains("version")),
         () -> "A fully migrated DB must have no version mismatch: " + result.issues());
@@ -122,7 +122,7 @@ class SchemaValidatorTest {
 
     try (var conn = ds.getConnection();
         var stmt = conn.createStatement()) {
-      stmt.execute("ALTER TABLE readmodel_checkpoint DROP COLUMN epoch");
+      stmt.execute("ALTER TABLE readmodel_checkpoint DROP COLUMN epoch, DROP COLUMN start_offset");
     }
     var broken = SchemaValidator.validateReadModel(ds);
     assertTrue(
@@ -132,6 +132,18 @@ class SchemaValidatorTest {
                     "readmodel_checkpoint".equals(i.table())
                         && i.message().contains("Missing column: epoch")),
         () -> "Should report the missing epoch column: " + broken.issues());
+    assertTrue(
+        broken.issues().stream()
+            .anyMatch(
+                i ->
+                    "readmodel_checkpoint".equals(i.table())
+                        && i.message()
+                            .equals(
+                                "Missing column: start_offset — apply"
+                                    + " V002__readmodel_start_offset.sql of"
+                                    + " classpath:db/readmodel-migration with the Flyway run that"
+                                    + " applied V001")),
+        () -> "Should report the missing start_offset column: " + broken.issues());
   }
 
   @Test

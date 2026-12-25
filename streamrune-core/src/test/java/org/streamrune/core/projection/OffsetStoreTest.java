@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
@@ -79,6 +80,27 @@ class OffsetStoreTest {
     // Since GuardedOffsetStore does not override reset(), the interface default now throws instead
     // of silently calling the no-op saveOffset path above.
     assertThrows(UnsupportedOperationException.class, () -> store.reset(name));
+  }
+
+  /**
+   * A store that records no start says so: writing one fails instead of being dropped, and reading
+   * one is empty. Its checkpoint is untouched.
+   */
+  @Test
+  void aStoreThatRecordsNoStartRefusesToBeginAndToDiscard_andReportsNoStart() {
+    var store = new MinimalOffsetStore();
+    var name = ProjectionName.of("test-projection");
+    store.saveOffset(name, GlobalOffset.of(5));
+
+    var begin =
+        assertThrows(
+            UnsupportedOperationException.class, () -> store.beginAt(name, GlobalOffset.of(9)));
+    assertTrue(begin.getMessage().startsWith("beginAt() is not implemented"), begin.getMessage());
+    var discard = assertThrows(UnsupportedOperationException.class, () -> store.discard(name));
+    assertTrue(
+        discard.getMessage().startsWith("discard() is not implemented"), discard.getMessage());
+    assertEquals(Optional.empty(), store.startOffset(name));
+    assertEquals(GlobalOffset.of(5), store.getLastOffset(name));
   }
 
   /**

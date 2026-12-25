@@ -40,8 +40,9 @@ vulnerability scan of an application lists them although StreamRune never runs t
 
 ## Database Schema
 
-The schema ships with the module as one Flyway baseline, `V001__streamrune_baseline.sql`, at
-`classpath:db/streamrune-migration`. It is recorded in its own history table,
+The schema ships with the module as a Flyway series at `classpath:db/streamrune-migration`: the
+baseline `V001__streamrune_baseline.sql` and `V002__subscription_start_offset.sql`, which adds the
+column `start_offset` to `subscription_checkpoint`. It is recorded in its own history table,
 `flyway_schema_history_streamrune`, so it never shares a version namespace with the application's
 own migrations, and every object is created unqualified in the connection's current schema. The
 baseline creates `event_stream`, `global_offset_lock`, `snapshot_store`, `subscription_checkpoint`,
@@ -49,7 +50,7 @@ baseline creates `event_stream`, `global_offset_lock`, `snapshot_store`, `subscr
 `audit_log`, `event_audit_log`, `outbox_events`, `saga_state` and `saga_dead_letters`, and the functions
 `streamrune_raise(text, text, text)`, through which the append reports a failed check, and
 `streamrune_take_offsets(integer)`, through which it takes the global write lane. Read the
-file itself for the column definitions.
+files themselves for the column definitions.
 
 `PostgresEventStoreFactory.create()` applies it by default (`autoInitializeSchema(true)`); it
 tolerates a schema that already holds the application's own tables. When the configured
@@ -79,7 +80,7 @@ with `SET enable_seqscan = off` or not executable, a checkpoint above the highes
 a `flyway_schema_history_streamrune` version
 behind the one this build ships fails with `SchemaValidationException`; a missing history table only
 logs a warning. To manage the schema yourself, call `autoInitializeSchema(false)` and apply the same
-migration location with your own tooling.
+migration location with your own Flyway run, on the same history table.
 
 ## Usage
 

@@ -2,6 +2,7 @@ package org.streamrune.sqlite;
 
 import java.nio.file.Path;
 import java.time.Clock;
+import java.util.Optional;
 import javax.sql.DataSource;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.projection.CheckpointTarget;
@@ -19,15 +20,16 @@ import org.streamrune.core.types.ProjectionName;
  *
  * <p><b>Guards.</b> {@link #saveOffset} applies the monotonic guard of the {@link OffsetStore}
  * contract: a save at or below the stored offset is a silent no-op. {@link #reset} rewinds to
- * offset {@code 0} past the guard and seeds the row for a name never seen. Neither touches the
- * {@code epoch} column, which only the store's fenced batch commits and the takeover stamp write.
+ * offset {@code 0} past the guard and seeds the row for a name never seen. {@link #beginAt} records
+ * where a name begins, once. None of them touches the {@code epoch} column, which only the store's
+ * fenced batch commits and the takeover stamp write.
  *
- * <p><b>Durability of a write.</b> Each write is one upsert inside its own {@code BEGIN IMMEDIATE}
- * ... {@code COMMIT} (see {@link SqliteTransactions}), so it is durable when the method returns. A
- * connection with an open transaction of the application's is refused ({@link EventStoreException},
- * nothing written, the application's transaction untouched), and a connection in manual-commit mode
- * is refused with {@link IllegalStateException}. A read is one plain query. {@code updated_at} is
- * stamped with the application clock in epoch microseconds.
+ * <p><b>Durability of a write.</b> Each write is one statement inside its own {@code BEGIN
+ * IMMEDIATE} ... {@code COMMIT} (see {@link SqliteTransactions}), so it is durable when the method
+ * returns. A connection with an open transaction of the application's is refused ({@link
+ * EventStoreException}, nothing written, the application's transaction untouched), and a connection
+ * in manual-commit mode is refused with {@link IllegalStateException}. A read is one plain query.
+ * {@code updated_at} is stamped with the application clock in epoch microseconds.
  *
  * <p>The table must exist: migrate {@link SqliteSchemaSeries#READ_MODEL} on the same {@link
  * SqliteDatabase} first.
@@ -107,7 +109,8 @@ public final class SqliteReadModelCheckpoints implements OffsetStore {
   /**
    * Rewinds the checkpoint to offset {@code 0}, bypassing the monotonic guard: {@link #saveOffset}
    * would no-op the regression to {@code 0}, silently defeating a projection reset. Seeds the row
-   * at {@code 0} for a projection never seen; the epoch is left as it is.
+   * at {@code 0} for a projection never seen, and records {@code 0} as the start; the epoch is left
+   * as it is.
    *
    * @param projectionName the projection whose checkpoint is rewound
    * @throws NullPointerException if {@code projectionName} is {@code null}, before any I/O
@@ -118,6 +121,48 @@ public final class SqliteReadModelCheckpoints implements OffsetStore {
   @Override
   public void reset(ProjectionName projectionName) {
     fence.reset(writer, projectionName);
+  }
+
+  /**
+   * Records {@code start} as the projection's start and checkpoint if it has never begun. The check
+   * and the write are one statement under the file's write lock.
+   *
+   * @param projectionName the projection that begins
+   * @param start the offset it begins after
+   * @return {@code true} if this call recorded the start
+   * @throws NullPointerException if an argument is {@code null}, before any I/O
+   * @throws EventStoreException if the write fails, as for {@link #saveOffset}
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
+   */
+  @Override
+  public boolean beginAt(ProjectionName projectionName, GlobalOffset start) {
+    return fence.begin(writer, projectionName, start);
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * @throws NullPointerException if {@code projectionName} is {@code null}, before any I/O
+   * @throws EventStoreException if the read fails
+   */
+  @Override
+  public Optional<GlobalOffset> startOffset(ProjectionName projectionName) {
+    return fence.startOffset(dataSource, projectionName);
+  }
+
+  /**
+   * Deletes the checkpoint row, with its start.
+   *
+   * @param projectionName the projection whose checkpoint is deleted
+   * @throws NullPointerException if {@code projectionName} is {@code null}, before any I/O
+   * @throws EventStoreException if the delete fails, as for {@link #saveOffset}
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
+   */
+  @Override
+  public void discard(ProjectionName projectionName) {
+    fence.discard(writer, projectionName);
   }
 
   /**

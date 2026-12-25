@@ -6,6 +6,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.OptionalLong;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
@@ -131,12 +132,28 @@ final class SqliteCheckpointFence {
 
   // Unguarded rewind for the reset/rebuild path. Deliberately omits the monotonic guard so an
   // intentional rewind to 0 is not rejected as a regression. Upserts so a not-yet-seen projection
-  // name resets cleanly to 0 as well. Parameters: name, updated_at.
+  // name resets cleanly to 0 as well. The replay begins at the first event, so 0 is recorded as the
+  // start too. Parameters: name, updated_at.
   private static final String RESET =
-      "INSERT INTO %1$s (projection_name, last_offset, updated_at)"
-          + " VALUES (?, 0, ?)"
-          + " ON CONFLICT (projection_name) DO UPDATE SET last_offset = 0,"
+      "INSERT INTO %1$s (projection_name, last_offset, start_offset, updated_at)"
+          + " VALUES (?, 0, 0, ?)"
+          + " ON CONFLICT (projection_name) DO UPDATE SET last_offset = 0, start_offset = 0,"
           + " updated_at = excluded.updated_at";
+
+  // Records where a projection begins, once. The row a seed left at 0 has no start and has
+  // delivered nothing, so it is taken over; any other row is left as it is. epoch is not named: it
+  // belongs to the leader. Parameters: name, offset, start, updated_at.
+  private static final String BEGIN =
+      "INSERT INTO %1$s (projection_name, last_offset, start_offset, updated_at)"
+          + " VALUES (?, ?, ?, ?)"
+          + " ON CONFLICT (projection_name) DO UPDATE SET last_offset = excluded.last_offset,"
+          + " start_offset = excluded.start_offset, updated_at = excluded.updated_at"
+          + " WHERE %1$s.start_offset IS NULL AND %1$s.last_offset = 0";
+
+  private static final String SELECT_START =
+      "SELECT start_offset FROM %1$s WHERE projection_name = ?";
+
+  private static final String DISCARD = "DELETE FROM %1$s WHERE projection_name = ?";
 
   private static final String SELECT_OFFSET =
       "SELECT last_offset FROM %1$s WHERE projection_name = ?";
@@ -160,6 +177,9 @@ final class SqliteCheckpointFence {
   final String resetSql;
   final String lastOffsetSql;
   final String saveUnlockedSql;
+  final String beginSql;
+  final String startOffsetSql;
+  final String discardSql;
 
   private final CheckpointTable table;
   private final Clock clock;
@@ -189,6 +209,9 @@ final class SqliteCheckpointFence {
     this.resetSql = RESET.formatted(name);
     this.lastOffsetSql = SELECT_OFFSET.formatted(name);
     this.saveUnlockedSql = SAVE_UNLOCKED.formatted(name);
+    this.beginSql = BEGIN.formatted(name);
+    this.startOffsetSql = SELECT_START.formatted(name);
+    this.discardSql = DISCARD.formatted(name);
   }
 
   /** The table this fence guards. */
@@ -388,8 +411,8 @@ final class SqliteCheckpointFence {
 
   /**
    * Rewinds the projection's checkpoint to offset {@code 0}, bypassing the monotonic guard: the
-   * reset/rebuild path, which a save cannot express. Seeds the row at {@code 0} if absent; the
-   * epoch is left as it is.
+   * reset/rebuild path, which a save cannot express, and records {@code 0} as its start. Seeds the
+   * row at {@code 0} if absent; the epoch is left as it is.
    *
    * @param writer the handle's writer, which runs the write on its write connection
    * @param name the projection
@@ -440,6 +463,97 @@ final class SqliteCheckpointFence {
             ps.setString(1, name.value());
             ps.setLong(2, offset.value());
             ps.setLong(3, now());
+            return ps.executeUpdate();
+          }
+        });
+  }
+
+  /**
+   * Records {@code start} as the projection's start and checkpoint if no start is recorded and the
+   * checkpoint is absent or at {@code 0}: the {@code OffsetStore.beginAt} path. Leaves the epoch as
+   * it is.
+   *
+   * @param writer the handle's writer, which runs the write on its write connection
+   * @param name the projection
+   * @param start the offset the projection begins after
+   * @return whether this call recorded the start
+   * @throws NullPointerException if an argument is {@code null}, before any I/O
+   * @throws EventStoreException if the connection or the statement fails, as for {@link
+   *     #stampEpoch}
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
+   */
+  boolean begin(SqliteWriter writer, ProjectionName name, GlobalOffset start) {
+    requireName(name);
+    Objects.requireNonNull(start, "start is required");
+    return writer.write(
+        log,
+        "projection start",
+        "start of projection " + CheckpointFenceRules.shown(name),
+        "Failed to record the start of projection: " + CheckpointFenceRules.shown(name),
+        c -> {
+          try (PreparedStatement ps = c.prepareStatement(beginSql)) {
+            ps.setString(1, name.value());
+            ps.setLong(2, start.value());
+            ps.setLong(3, start.value());
+            ps.setLong(4, now());
+            return ps.executeUpdate() == 1;
+          }
+        });
+  }
+
+  /**
+   * The start recorded on the projection's checkpoint row, or empty when there is no row or it
+   * holds none.
+   *
+   * @param ds the data source to borrow the connection from
+   * @param name the projection
+   * @return the recorded start
+   * @throws NullPointerException if {@code name} is {@code null}, before any I/O
+   * @throws EventStoreException if the connection or the statement fails
+   */
+  Optional<GlobalOffset> startOffset(DataSource ds, ProjectionName name) {
+    requireName(name);
+    String failure = "Failed to read the start of projection: " + CheckpointFenceRules.shown(name);
+    try (Connection conn = Connections.borrow(ds);
+        PreparedStatement ps = conn.prepareStatement(startOffsetSql)) {
+      ps.setString(1, name.value());
+      try (ResultSet rs = ps.executeQuery()) {
+        if (!rs.next()) {
+          return Optional.empty();
+        }
+        long start = rs.getLong(1);
+        return rs.wasNull()
+            ? Optional.empty()
+            : Optional.of(StoredValues.decode(failure, () -> GlobalOffset.of(start)));
+      }
+    } catch (SQLException e) {
+      throw new EventStoreException(failure, e);
+    }
+  }
+
+  /**
+   * Deletes the projection's checkpoint row, with its start and its epoch: the {@code
+   * OffsetStore.discard} path. No row is no failure.
+   *
+   * @param writer the handle's writer, which runs the write on its write connection
+   * @param name the projection
+   * @throws NullPointerException if {@code name} is {@code null}, before any I/O
+   * @throws EventStoreException if the connection or the statement fails, as for {@link
+   *     #stampEpoch}
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
+   */
+  void discard(SqliteWriter writer, ProjectionName name) {
+    requireName(name);
+    writer.write(
+        log,
+        "projection checkpoint discard",
+        "checkpoint discard of projection " + CheckpointFenceRules.shown(name),
+        "Failed to discard the checkpoint of projection: " + CheckpointFenceRules.shown(name),
+        c -> {
+          try (PreparedStatement ps = c.prepareStatement(discardSql)) {
+            ps.setString(1, name.value());
             return ps.executeUpdate();
           }
         });

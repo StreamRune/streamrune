@@ -21,7 +21,7 @@ class FaultInjectingOffsetStoreTest {
   @Test
   void everyMethodOfTheInterfaceIsOverridden_resetAndSubscriptionCheckpointIncluded() {
     ForwardingDecoratorChecks.assertEveryMethodOverridden(
-        OffsetStore.class, FaultInjectingOffsetStore.class, 4);
+        OffsetStore.class, FaultInjectingOffsetStore.class, 7);
   }
 
   @Test
