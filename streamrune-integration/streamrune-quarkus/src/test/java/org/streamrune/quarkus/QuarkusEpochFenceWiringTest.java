@@ -318,6 +318,7 @@ class QuarkusEpochFenceWiringTest {
             List.of(
                 StreamRuneProducers.class,
                 ProjectionProducer.class,
+                FrameworkRunners.class,
                 PostgresInfrastructure.class,
                 FencedBeans.class,
                 FencedProjection.class))) {
@@ -356,6 +357,7 @@ class QuarkusEpochFenceWiringTest {
             List.of(
                 StreamRuneProducers.class,
                 ProjectionProducer.class,
+                FrameworkRunners.class,
                 PostgresInfrastructure.class,
                 RoutedBeans.class,
                 RoutedTransactional.class,
@@ -429,6 +431,7 @@ class QuarkusEpochFenceWiringTest {
             List.of(
                 StreamRuneProducers.class,
                 ProjectionProducer.class,
+                FrameworkRunners.class,
                 PostgresInfrastructure.class,
                 RoutedBeans.class,
                 RoutedTransactional.class,
@@ -507,6 +510,7 @@ class QuarkusEpochFenceWiringTest {
             List.of(
                 StreamRuneProducers.class,
                 ProjectionProducer.class,
+                FrameworkRunners.class,
                 PostgresInfrastructure.class,
                 ApplicationStore.class,
                 ProxiedOrders.class))) {

@@ -55,11 +55,11 @@ import org.streamrune.runtime.VirtualThreadCommandBus;
  * therefore still holds its lease and can still dispatch through the command bus until its last
  * batch ends.
  *
- * <p>The runner producers are dependent-scoped optional beans ({@link ProjectionProducer}, {@link
- * StreamRuneProducers}): when a feature is disabled or has no registrations, {@link Instance#get()}
- * yields {@code null} and that component is simply skipped. This bean is the single place that
- * materializes and owns those runner instances — do not inject the runner types elsewhere, or a
- * second (unstarted) instance is created.
+ * <p>The runners are dependent-scoped optional beans ({@link FrameworkRunners}): when a feature is
+ * disabled or has no registrations, {@link Instance#get()} yields {@code null} and that component
+ * is simply skipped. The container holds one runner of each type, so the runner an application
+ * injects is the one this bean started: its {@code start()} throws, its {@code stop()} or {@code
+ * close()} stops what runs, and this bean then finds it stopped at shutdown.
  */
 @ApplicationScoped
 public class StreamRuneLifecycle {
@@ -189,81 +189,78 @@ public class StreamRuneLifecycle {
   // the constructor above.
   public void onStart(
       @Observes @Priority(Interceptor.Priority.LIBRARY_BEFORE + 100) StartupEvent event) {
+    // All of them first, so that stop() finds each one when this start is refused below, also a
+    // runner the application started itself and this method has not come to yet. A runner that
+    // cannot be built refuses the start before any runner has started.
     multiProjectionRunner =
         frameworkRunnerOrNull(
             multiProjectionRunnerInstance,
             MultiProjectionRunner.class,
             ProjectionProducer.FRAMEWORK_MULTI_RUNNER);
-    if (multiProjectionRunner != null) {
-      multiProjectionRunner.start();
-      logger.info("StreamRune: started MultiProjectionRunner");
-    }
-
     scheduledProjectionRunner =
         frameworkRunnerOrNull(
             scheduledProjectionRunnerInstance,
             ScheduledProjectionRunner.class,
             ProjectionProducer.FRAMEWORK_SCHEDULED_RUNNER);
-    if (scheduledProjectionRunner != null) {
-      scheduledProjectionRunner.start();
-      logger.info("StreamRune: started ScheduledProjectionRunner");
-    }
-
     outboxPoller =
         frameworkRunnerOrNull(
             outboxPollerInstance, OutboxPoller.class, StreamRuneProducers.FRAMEWORK_OUTBOX_POLLER);
-    if (outboxPoller != null) {
-      outboxPoller.start();
-      logger.info("StreamRune: started OutboxPoller");
-    }
-
     outboxRetentionSweeper =
         frameworkRunnerOrNull(
             outboxRetentionSweeperInstance,
             OutboxRetentionSweeper.class,
             StreamRuneProducers.FRAMEWORK_OUTBOX_RETENTION_SWEEPER);
-    if (outboxRetentionSweeper != null) {
-      outboxRetentionSweeper.start();
-      logger.info("StreamRune: started OutboxRetentionSweeper");
-    }
-
     inboxRetentionSweeper =
         frameworkRunnerOrNull(
             inboxRetentionSweeperInstance,
             InboxRetentionSweeper.class,
             StreamRuneProducers.FRAMEWORK_INBOX_RETENTION_SWEEPER);
-    if (inboxRetentionSweeper != null) {
-      inboxRetentionSweeper.start();
-      logger.info("StreamRune: started InboxRetentionSweeper");
-    }
-
     sagaDeadLetterRetentionSweeper =
         frameworkRunnerOrNull(
             sagaDeadLetterRetentionSweeperInstance,
             SagaDeadLetterRetentionSweeper.class,
             StreamRuneProducers.FRAMEWORK_SAGA_DEAD_LETTER_RETENTION_SWEEPER);
-    if (sagaDeadLetterRetentionSweeper != null) {
-      sagaDeadLetterRetentionSweeper.start();
-      logger.info("StreamRune: started SagaDeadLetterRetentionSweeper");
-    }
-
     deadLetterRetentionSweeper =
         frameworkRunnerOrNull(
             deadLetterRetentionSweeperInstance,
             DeadLetterRetentionSweeper.class,
             StreamRuneProducers.FRAMEWORK_DEAD_LETTER_RETENTION_SWEEPER);
-    if (deadLetterRetentionSweeper != null) {
-      deadLetterRetentionSweeper.start();
-      logger.info("StreamRune: started DeadLetterRetentionSweeper");
-    }
-
     deadLetterRetryRunner =
         frameworkRunnerOrNull(
             deadLetterRetryRunnerInstance,
             DeadLetterRetryRunner.class,
             StreamRuneProducers.FRAMEWORK_DEAD_LETTER_RETRY_RUNNER);
+
+    if (multiProjectionRunner != null) {
+      startRunner(multiProjectionRunner::start, MultiProjectionRunner.class);
+      logger.info("StreamRune: started MultiProjectionRunner");
+    }
+    if (scheduledProjectionRunner != null) {
+      startRunner(scheduledProjectionRunner::start, ScheduledProjectionRunner.class);
+      logger.info("StreamRune: started ScheduledProjectionRunner");
+    }
+    if (outboxPoller != null) {
+      startRunner(outboxPoller::start, OutboxPoller.class);
+      logger.info("StreamRune: started OutboxPoller");
+    }
+    if (outboxRetentionSweeper != null) {
+      startRunner(outboxRetentionSweeper::start, OutboxRetentionSweeper.class);
+      logger.info("StreamRune: started OutboxRetentionSweeper");
+    }
+    if (inboxRetentionSweeper != null) {
+      startRunner(inboxRetentionSweeper::start, InboxRetentionSweeper.class);
+      logger.info("StreamRune: started InboxRetentionSweeper");
+    }
+    if (sagaDeadLetterRetentionSweeper != null) {
+      startRunner(sagaDeadLetterRetentionSweeper::start, SagaDeadLetterRetentionSweeper.class);
+      logger.info("StreamRune: started SagaDeadLetterRetentionSweeper");
+    }
+    if (deadLetterRetentionSweeper != null) {
+      startRunner(deadLetterRetentionSweeper::start, DeadLetterRetentionSweeper.class);
+      logger.info("StreamRune: started DeadLetterRetentionSweeper");
+    }
     if (deadLetterRetryRunner != null) {
-      deadLetterRetryRunner.start();
+      startRunner(deadLetterRetryRunner::start, DeadLetterRetryRunner.class);
       logger.info("StreamRune: started DeadLetterRetryRunner");
     }
 
@@ -310,7 +307,8 @@ public class StreamRuneLifecycle {
   /**
    * Stops what is still running when the container destroys this bean: the fallback for a shutdown
    * whose before-destroyed observers did not all run, as an observer that throws ends the
-   * notification. It may run after the {@code DataSource} closed, as Arc destroys the
+   * notification. It may run after the {@code DataSource} closed, and after a dependent-scoped
+   * projection the runners use was destroyed with {@link FrameworkRunners}, as Arc destroys the
    * application-scoped beans in no fixed order. Otherwise {@link #stopBeforeDestroy} has stopped
    * everything already. {@code public} for the same reason as {@link #onStart}.
    */
@@ -445,6 +443,29 @@ public class StreamRuneLifecycle {
       return null;
     }
     return resolveOrNull(frameworkInstance);
+  }
+
+  /**
+   * Starts a framework runner. One that is started already was started by the application, which
+   * was handed it before this lifecycle's observer ran: the start is refused with a message that
+   * says so, as the runner's own reads like a fault of the framework.
+   */
+  private static void startRunner(Runnable start, Class<?> type) {
+    try {
+      start.run();
+    } catch (IllegalStateException e) {
+      if (e.getMessage() == null || !e.getMessage().contains("already started")) {
+        throw e;
+      }
+      throw new IllegalStateException(
+          "The application started the framework's "
+              + type.getSimpleName()
+              + " before StreamRuneLifecycle did. Remove the application's call to start(): the"
+              + " framework starts and stops its runners. To start and stop a "
+              + type.getSimpleName()
+              + " yourself, declare your own bean of that type.",
+          e);
+    }
   }
 
   /** Whether a bean of {@code type} other than the framework's named one exists. */

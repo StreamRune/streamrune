@@ -503,6 +503,7 @@ which keeps the bus producer itself even in an application that injects no `Comm
 |---|---|
 | `StreamRuneProducers` | CDI producers for the buses, stores, and interceptors |
 | `ProjectionProducer` | Discovers `@ProjectionConfig` projections, builds runners |
+| `FrameworkRunners` (`@Internal`) | The background runners as beans, one of each type in the application |
 | `StreamRuneLifecycle` | Starts/stops projection runners, outbox poller, DLQ retry runner and the retention sweepers on `StartupEvent`/`ShutdownEvent`, and stops them when the container shuts down after a refused start |
 | `SseEventFeedLifecycle` | With `streamrune.sse.enabled=true`: starts the `SseEventFeed` that publishes stored events to the SSE endpoint on `StartupEvent` and stops it on `ShutdownEvent`, or when the container shuts down after a refused start |
 | `StreamRuneQuarkusProperties` | `@ConfigMapping` for `streamrune.*` properties |
@@ -556,8 +557,26 @@ wrapped in `new UnboundRequestContextQueryBus(bus, StreamRuneRequestContextHolde
 dead-letter and command dead-letter retention sweepers, and `DeadLetterRetryRunner`. On
 `ShutdownEvent`, after the application's own observers of it (see "Stop order" below), it closes
 them in reverse order, closes the subscription leadership and closes the `VirtualThreadCommandBus`
-if it was created. Do not inject the runner types directly — ask `StreamRuneLifecycle` for the
-running instances.
+if it was created.
+
+**The injected runner is the running one.** The container holds one framework runner of each type.
+Inject it, optionally by name (`@Named("streamRuneMultiProjectionRunner")` and so on), or read it
+from `StreamRuneLifecycle` (`multiProjectionRunner()`, `outboxPoller()`, …): both give the object
+the framework starts. By name it is `null` when the application declares its own runner of the type.
+
+- An injected runner is `null` when there is nothing for it to run, for example without a
+  `CONTINUOUS` projection or with auto-discovery off. An accessor of `StreamRuneLifecycle` is
+  `null` then too, and also before the framework's `StartupEvent` observer has run, after the
+  shutdown, and when the application declares its own bean of the type.
+- `start()` throws `IllegalStateException`, because the framework has started the runner. Called in
+  your own `StartupEvent` observer it fails the application's start, also in one that runs before
+  the framework's: the framework then refuses the start and names the call to remove.
+- `stop()` or `close()` stops what runs. To rebuild a projection, call `stop()`, `reset(name)` and
+  `start()` on the runner; `stop()` stops every projection of that runner, not only the one you
+  rebuild, and `reset` throws `IllegalStateException` while the runner is started.
+- A bean the runner is built with, a projection for example, injects
+  `Instance<MultiProjectionRunner>` and calls `get()` when it uses the runner. Injected directly,
+  each would need the other to exist first, and the start is refused with a message that says so.
 
 **A refused start stops them too.** Quarkus fires no `ShutdownEvent` after a failed start, for
 example when a startup check refuses it after the runners started (the saga parallelism check, or

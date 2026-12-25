@@ -180,6 +180,7 @@ class QuarkusInlineProjectionCommandBusCycleTest {
             List.of(
                 StreamRuneProducers.class,
                 ProjectionProducer.class,
+                FrameworkRunners.class,
                 QuarkusBeanWiringTest.ApplicationInfrastructure.class,
                 QuarkusBeanWiringTest.ApplicationEventStoreOverride.class,
                 ConfigBeans.class));

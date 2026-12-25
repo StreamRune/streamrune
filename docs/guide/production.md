@@ -2388,8 +2388,11 @@ Then reset it there, with the projection stopped on every replica (a running bat
 
 ```java
 // A runner that holds the registration resets the registration's own pair, whatever it is routed to.
-// The integrations' MultiProjectionRunner / ScheduledProjectionRunner beans refuse while started.
+// The MultiProjectionRunner / ScheduledProjectionRunner bean of an integration is the running one:
+// it refuses a reset while started.
+multiProjectionRunner.stop();
 multiProjectionRunner.reset(ProjectionName.of("order_summary"));
+multiProjectionRunner.start();
 
 // Name the target: a ContinuousProjectionRunner or PollingProjectionRunner, whatever it has run...
 continuousRunner.reset(ProjectionName.of("order_summary"), store.checkpointTarget());
@@ -2399,6 +2402,8 @@ store.checkpoints().reset(ProjectionName.of("order_summary"));       // readmode
 // Only for a projection whose target is subscription_checkpoint:
 offsetStore.reset(ProjectionName.of("audit"));
 ```
+
+`stop()` on an integration's runner stops every projection that runner holds, not only the one you rebuild; the others go on from their checkpoints after `start()`.
 
 With every replica down, the same rewind in SQL, in the target's database (the store's for `readmodel_checkpoint`, the event store's for `subscription_checkpoint`); leave `epoch` as it is:
 

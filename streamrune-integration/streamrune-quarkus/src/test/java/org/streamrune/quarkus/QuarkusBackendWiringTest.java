@@ -103,7 +103,13 @@ class QuarkusBackendWiringTest {
 
   private static RealArcTestContainer bootFramework(Class<?>... application) throws Exception {
     List<Class<?>> classes =
-        new ArrayList<>(List.of(StreamRuneProducers.class, Infrastructure.class));
+        new ArrayList<>(
+            List.of(
+                StreamRuneProducers.class,
+                ProjectionProducer.class,
+                FrameworkRunners.class,
+                QuarkusBeanWiringTest.EmptyConfiguration.class,
+                Infrastructure.class));
     classes.addAll(List.of(application));
     return RealArcTestContainer.boot(classes);
   }

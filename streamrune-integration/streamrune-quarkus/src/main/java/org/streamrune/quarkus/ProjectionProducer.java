@@ -75,9 +75,10 @@ import org.streamrune.runtime.TracingProjectionDecorator;
  * registered, in every mode, inside a {@link CacheAwareProjection} over the application's {@link
  * CacheInvalidator} bean; without such a bean it is registered as it is, and an INFO line says so.
  *
- * <p>All three producers are dependent-scoped optional beans: they return {@code null} when no
- * projection of the relevant mode is registered (CDI permits a null product only for
- * {@code @Dependent} beans). The runners are materialized once, started, and stopped by {@link
+ * <p>All three are optional: the methods return {@code null} when no projection of the relevant
+ * mode is registered. The interceptor's is a dependent-scoped producer method (CDI permits a null
+ * product only for {@code @Dependent} beans). The runners' are called by {@link FrameworkRunners},
+ * whose beans they are: one runner of each kind in a container, started and stopped by {@link
  * StreamRuneLifecycle}.
  */
 @ApplicationScoped
@@ -128,8 +129,8 @@ public class ProjectionProducer {
   }
 
   /**
-   * Produces a {@link MultiProjectionRunner} from all enabled CONTINUOUS projections. Returns
-   * {@code null} when no CONTINUOUS projection is found. Each registration is routed to its {@link
+   * Builds a {@link MultiProjectionRunner} from all enabled CONTINUOUS projections. Returns {@code
+   * null} when no CONTINUOUS projection is found. Each registration is routed to its {@link
    * CheckpointTarget} (see the class javadoc): a {@code TRANSACTIONAL_LOCAL} / {@code
    * EXTERNAL_EFFECT} registration's writes and its checkpoint commit in its store's one
    * transaction.
@@ -138,9 +139,6 @@ public class ProjectionProducer {
    *     ({@link ProjectionStoreRouting#route})
    * @hidden
    */
-  @Produces
-  @DefaultBean
-  @Named(FRAMEWORK_MULTI_RUNNER)
   @org.streamrune.core.Internal
   public MultiProjectionRunner multiProjectionRunner(
       Instance<Projection> projections,
@@ -235,7 +233,7 @@ public class ProjectionProducer {
   }
 
   /**
-   * Produces a {@link ScheduledProjectionRunner} from all enabled SCHEDULED projections. Returns
+   * Builds a {@link ScheduledProjectionRunner} from all enabled SCHEDULED projections. Returns
    * {@code null} when no SCHEDULED projection is found. Each registration is routed as the
    * continuous runner's are.
    *
@@ -243,9 +241,6 @@ public class ProjectionProducer {
    *     registration cannot be routed ({@link ProjectionStoreRouting#route})
    * @hidden
    */
-  @Produces
-  @DefaultBean
-  @Named(FRAMEWORK_SCHEDULED_RUNNER)
   @org.streamrune.core.Internal
   public ScheduledProjectionRunner scheduledProjectionRunner(
       Instance<Projection> projections,

@@ -131,6 +131,7 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
           SseController.class,
           StreamRuneProducers.class,
           ProjectionProducer.class,
+          FrameworkRunners.class,
           StreamRuneCryptoProducers.CryptoBackendProducer.class,
           StreamRuneCryptoProducers.FileSystemCryptoProducer.class,
           StreamRuneCryptoProducers.PostgresCryptoProducer.class,

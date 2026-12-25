@@ -152,6 +152,7 @@ final class ReferenceApplication implements Application {
     HEALTH_DETAILS,
     HEALTH_READS_THE_HEAD,
     UNGATED_SAGA_WARNING,
+    ONE_RUNNER_OF_EACH_KIND,
     RUNNERS_STOP_FIRST,
     DOCUMENTED_DEFAULTS,
     ROUTE_CALLER_AUDITED,
@@ -264,6 +265,10 @@ final class ReferenceApplication implements Application {
   // The append signal the integration hands its subscriptions and its relay.
   private AppendSignal signal = AppendSignal.NOOP;
   private MultiProjectionRunner projectionRunner;
+
+  /** What an application that breaks the one-runner rule hands out: a runner beside the running. */
+  private java.util.function.Supplier<MultiProjectionRunner> unstartedCopy;
+
   private ScheduledProjectionRunner scheduledRunner;
   private SseEventFeed sseEventFeed;
   private OutboxPoller outboxPoller;
@@ -1127,6 +1132,7 @@ final class ReferenceApplication implements Application {
             config.deliveryMode());
       }
       projectionRunner = runner.build();
+      unstartedCopy = runner::build;
       projectionRunner.start();
     }
     AppendSignal appendSignal =
@@ -1398,7 +1404,14 @@ final class ReferenceApplication implements Application {
   public <T> T bean(Class<T> type) {
     // The integration's own runner is no bean of the application's: it would count as replacing it.
     if (type == MultiProjectionRunner.class && projectionRunner != null) {
-      return type.cast(projectionRunner);
+      return type.cast(
+          keeps(Rule.ONE_RUNNER_OF_EACH_KIND) ? projectionRunner : unstartedCopy.get());
+    }
+    if (type == ScheduledProjectionRunner.class && scheduledRunner != null) {
+      return type.cast(scheduledRunner);
+    }
+    if (type == OutboxPoller.class && outboxPoller != null) {
+      return type.cast(outboxPoller);
     }
     return beansOf(type).getFirst();
   }

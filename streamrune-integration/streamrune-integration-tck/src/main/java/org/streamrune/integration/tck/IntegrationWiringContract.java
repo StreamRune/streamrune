@@ -136,10 +136,13 @@ import org.streamrune.runtime.CommandConstraints;
 import org.streamrune.runtime.DeadLetterRetryRunner;
 import org.streamrune.runtime.GraalJitGuard;
 import org.streamrune.runtime.MultiProjectionRunner;
+import org.streamrune.runtime.OutboxPoller;
 import org.streamrune.runtime.PacedWakeSignal;
 import org.streamrune.runtime.PollingEventSubscription;
+import org.streamrune.runtime.ProjectionState;
 import org.streamrune.runtime.PushListenerAware;
 import org.streamrune.runtime.SagaRunner;
+import org.streamrune.runtime.ScheduledProjectionRunner;
 import org.streamrune.runtime.SseEventFeed;
 import org.streamrune.runtime.SseEventPublisher;
 import org.streamrune.runtime.TracingCommandInterceptor;
@@ -2059,6 +2062,59 @@ public abstract class IntegrationWiringContract {
         "no thread may ask the closed DataSource for a connection: every runner must be stopped"
             + " before the container closes it "
             + properties);
+  }
+
+  /**
+   * The background runner an application gets from the container is the one the integration
+   * started, however often it asks: it reports the projection as live, refuses a {@code reset},
+   * which would rewind the checkpoint under the running projection, and refuses a second {@code
+   * start}, which would run every projection twice in one process. The rebuild an operator does on
+   * it, {@code stop}, {@code reset}, {@code start}, replays the projection that runs.
+   */
+  @Test
+  public void anInjectedRunnerIsTheRunningOne() throws InterruptedException {
+    Map<String, String> properties = new LinkedHashMap<>(PROMPT_RUNNERS);
+    properties.put("streamrune.outbox.enabled", "true");
+    try (Application application =
+        start(
+            null,
+            properties,
+            Set.of(
+                EvictingProjection.class,
+                EvictingScheduledProjection.class,
+                ContractCommandRegistration.class,
+                OutboxStoreBean.class,
+                AcceptingOutboxPublisher.class))) {
+      assertStarted(application);
+
+      MultiProjectionRunner runner = application.bean(MultiProjectionRunner.class);
+      assertSame(runner, application.bean(MultiProjectionRunner.class));
+      ProjectionName continuous = ProjectionName.of(EvictingProjection.NAME);
+      await(
+          () -> runner.status().get(continuous).state() == ProjectionState.LIVE,
+          "the projection runner the application injects must be the running one");
+      assertThrows(IllegalStateException.class, () -> runner.reset(continuous));
+      assertThrows(IllegalStateException.class, runner::start);
+
+      ScheduledProjectionRunner scheduled = application.bean(ScheduledProjectionRunner.class);
+      assertSame(scheduled, application.bean(ScheduledProjectionRunner.class));
+      ProjectionName onSchedule = ProjectionName.of(EvictingScheduledProjection.NAME);
+      assertThrows(IllegalStateException.class, () -> scheduled.reset(onSchedule));
+      assertThrows(IllegalStateException.class, scheduled::start);
+
+      OutboxPoller relay = application.bean(OutboxPoller.class);
+      assertSame(relay, application.bean(OutboxPoller.class));
+      assertTrue(relay.isStarted(), "the outbox relay the application injects must be started");
+      assertThrows(IllegalStateException.class, relay::start);
+
+      EvictingProjection projection = application.bean(EvictingProjection.class);
+      application.bean(VirtualThreadCommandBus.class).execute(new ContractCommand("injected-1"));
+      await(() -> projection.processed() == 1, "the projection must process the event");
+      runner.stop();
+      runner.reset(continuous);
+      runner.start();
+      await(() -> projection.processed() == 2, "the projection must replay the event once");
+    }
   }
 
   /**
