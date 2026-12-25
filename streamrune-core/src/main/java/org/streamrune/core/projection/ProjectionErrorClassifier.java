@@ -2,9 +2,12 @@ package org.streamrune.core.projection;
 
 /**
  * Classifies a projection processing failure as {@link ProjectionErrorClass#TRANSIENT} or {@link
- * ProjectionErrorClass#POISON}. Consulted only by the {@link ProjectionErrorStrategy#DLQ} strategy:
- * TRANSIENT failures are retried with bounded backoff (dead-lettered only if the bound is
- * exhausted); POISON failures are dead-lettered after the first failure.
+ * ProjectionErrorClass#POISON}. Consulted by the {@link ProjectionErrorStrategy#SKIP} and {@link
+ * ProjectionErrorStrategy#DLQ} strategies: TRANSIENT failures are retried with bounded backoff
+ * (skipped or dead-lettered only if the bound is exhausted); POISON failures are skipped or
+ * dead-lettered after the first failure. {@link ProjectionErrorStrategy#HALT} retries every failure
+ * and does not ask. A {@link RuntimeException} from {@link #classify} is logged at ERROR, and the
+ * failure is treated as POISON.
  */
 @FunctionalInterface
 public interface ProjectionErrorClassifier {

@@ -560,6 +560,7 @@ class MicrometerStreamRuneMetricsTest {
     metrics.recordProjectionProcessed();
     metrics.recordProjectionFailed();
     metrics.recordProjectionDeadLettered();
+    metrics.recordProjectionSkipped(ProjectionName.of("orders"));
     metrics.recordProjectionDeadLetterBacklog(2);
     metrics.recordProjectionDeliveryMode(
         ProjectionName.of("orders"), ProjectionDeliveryMode.TRANSACTIONAL_LOCAL);
@@ -719,6 +720,7 @@ class MicrometerStreamRuneMetricsTest {
     metrics.recordProjectionProcessed(ProjectionName.of("orders"));
     metrics.recordProjectionFailed(ProjectionName.of("orders"));
     metrics.recordProjectionDeadLettered(ProjectionName.of("orders"));
+    metrics.recordProjectionSkipped(ProjectionName.of("orders"));
     metrics.recordProjectionDuration(ProjectionName.of("orders"), 1_000L);
 
     assertEquals(
@@ -740,6 +742,13 @@ class MicrometerStreamRuneMetricsTest {
         1.0,
         registry
             .find(MetricNames.PROJECTIONS_DEAD_LETTERED)
+            .tag(MetricNames.TAG_PROJECTION_NAME, "orders")
+            .counter()
+            .count());
+    assertEquals(
+        1.0,
+        registry
+            .find(MetricNames.PROJECTIONS_SKIPPED)
             .tag(MetricNames.TAG_PROJECTION_NAME, "orders")
             .counter()
             .count());
@@ -807,6 +816,7 @@ class MicrometerStreamRuneMetricsTest {
     metrics.recordProjectionProcessed(ProjectionName.of("orders"));
     metrics.recordProjectionFailed(ProjectionName.of("orders"));
     metrics.recordProjectionDeadLettered(ProjectionName.of("orders"));
+    metrics.recordProjectionSkipped(ProjectionName.of("orders"));
     metrics.recordProjectionDuration(ProjectionName.of("orders"), 1_000L);
 
     Set<String> emittedTagKeys =

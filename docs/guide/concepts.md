@@ -560,18 +560,30 @@ range is never skipped and never dead-lettered.
 from the checkpoint and stops the runner with an error once the same batch keeps failing. `DLQ`
 records the batch's offset range in the dead-letter store and moves the checkpoint past it; the
 [replayer](advanced/retry-and-resilience.md#projection-dead-letter-replay) applies the range later.
-`SKIP` moves the checkpoint past the batch and records nothing. What a skipped or dead-lettered
-batch leaves behind depends on the delivery mode: under `TRANSACTIONAL_LOCAL` and `EXTERNAL_EFFECT`
-the failed batch's writes roll back, so the whole batch is missing from the read model; under
-`AT_LEAST_ONCE_IDEMPOTENT` the writes the projection made before it threw stand, so the batch may be
-**partially applied**. Prefer `DLQ` to `SKIP` for an at-least-once projection: the entry records the
-range, and the replay applies all of it again, which an idempotent projection completes.
+`SKIP` moves the checkpoint past the batch and records nothing: one WARN names the batch's first and
+last offset and its number of events, and `streamrune.projections.skipped` counts it.
 
-**Which failures `DLQ` retries.** `DLQ` first asks the runner's `ProjectionErrorClassifier`. A
-`TRANSIENT` failure is retried from the checkpoint with capped exponential backoff, and the range is
-dead-lettered only when the batch has failed 50 times in a row (up to about 45 minutes, during which
-the projection processes nothing else); a `POISON` failure dead-letters the range at once. The
-default classifier separates a failure of the database from a row the database refuses:
+`SKIP` and `DLQ` first ask the runner's `ProjectionErrorClassifier`. A `TRANSIENT` failure (a
+deadlock, a serialization failure, a lock timeout, a lost connection, an optimistic-lock conflict)
+is retried from the checkpoint with capped exponential backoff, and the batch is given up only when
+it has failed 50 times in a row; a `POISON` failure gives it up at once. The waits add up to about 45
+minutes at most (more with a polling interval above one minute), and the projection processes
+nothing else meanwhile: its lag grows, its health entry reads `DEGRADED` and every attempt counts in
+`streamrune.projections.failed`. The count is kept in memory, so a restart or a new leader starts it
+again, from the same checkpoint. A classifier that throws is logged at ERROR, and the failure is
+treated as `POISON`. A retry runs `process` again: under `TRANSACTIONAL_LOCAL` and `EXTERNAL_EFFECT`
+the failed attempt has rolled back, and an `AT_LEAST_ONCE_IDEMPOTENT` projection applies the same
+events again, as after a crash.
+
+What a skipped or dead-lettered batch leaves behind depends on the delivery mode: under
+`TRANSACTIONAL_LOCAL` and `EXTERNAL_EFFECT` the failed batch's writes roll back, so the whole batch
+is missing from the read model; under `AT_LEAST_ONCE_IDEMPOTENT` the writes the projection made
+before it threw stand, so the batch may be **partially applied**. Prefer `DLQ` to `SKIP` for an
+at-least-once projection: the entry records the range, and the replay applies all of it again, which
+an idempotent projection completes.
+
+**Which failures are retried.** The default classifier separates a failure of the database from a
+row the database refuses:
 
 - An `SQLException` whose SQLSTATE class is `22` (a value too long, out of range or malformed),
   `23` (a unique, foreign key, not-null or check constraint) or `44` (a view's `WITH CHECK OPTION`),

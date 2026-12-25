@@ -81,6 +81,7 @@ public final class org.streamrune.integration.MicrometerStreamRuneMetrics implem
   public void recordProjectionFailed(org.streamrune.core.types.ProjectionName)
   public void recordProjectionProcessed()
   public void recordProjectionProcessed(org.streamrune.core.types.ProjectionName)
+  public void recordProjectionSkipped(org.streamrune.core.types.ProjectionName)
   public void recordQueryCacheHit(java.lang.String)
   public void recordQueryCacheMiss(java.lang.String)
   public void recordQueryDispatched(java.lang.String)

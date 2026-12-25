@@ -410,7 +410,8 @@ public final class MultiProjectionRunner implements AutoCloseable {
      * ContinuousProjectionRunner} (mirrors how {@link #leadership(SubscriptionLeadership)} is
      * threaded). Optional; defaults to {@link
      * org.streamrune.core.projection.ProjectionErrorClassifier#DEFAULT} (infrastructure/SQL/IO
-     * errors are TRANSIENT and retried; everything else is POISON and dead-lettered).
+     * errors are TRANSIENT and retried; everything else is POISON and skipped or dead-lettered, by
+     * the registration's error strategy). Not consulted by HALT.
      */
     public Builder classifier(org.streamrune.core.projection.ProjectionErrorClassifier classifier) {
       this.classifier =

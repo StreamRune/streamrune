@@ -579,6 +579,12 @@ public class RecordingStreamRuneMetrics implements StreamRuneMetrics {
   }
 
   @Override
+  public void recordProjectionSkipped(ProjectionName projectionName) {
+    record(
+        MetricNames.PROJECTIONS_SKIPPED, 1, MetricNames.TAG_PROJECTION_NAME, name(projectionName));
+  }
+
+  @Override
   public void recordProjectionDuration(long durationNanos) {
     record(MetricNames.PROJECTIONS_DURATION, durationNanos);
   }

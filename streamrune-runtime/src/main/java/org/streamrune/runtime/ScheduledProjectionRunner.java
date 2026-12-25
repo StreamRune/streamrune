@@ -64,8 +64,8 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
   private static final String RUNNER_NAME = "ScheduledProjectionRunner";
   static final Duration DEFAULT_DRAIN_RETRY_INITIAL_BACKOFF = Duration.ofSeconds(1);
   static final Duration DEFAULT_DRAIN_RETRY_MAX_BACKOFF = Duration.ofSeconds(60);
-  // Max consecutive TRANSIENT retries under the DLQ strategy before a batch is dead-lettered and
-  // advanced past — bounds a genuinely stuck read-model so it does not retry the tick forever.
+  // Max consecutive TRANSIENT retries under the SKIP and DLQ strategies before a batch is given up
+  // and advanced past — bounds a genuinely stuck read-model so it does not retry the tick forever.
   static final int DEFAULT_MAX_TRANSIENT_RETRIES = 50;
   // Max consecutive deterministic read-poison failures at the same checkpoint before the projection
   // HALTs terminally instead of retrying an unreadable event every tick forever. A
@@ -106,8 +106,8 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
   private final ConcurrentHashMap<ProjectionName, InterruptDeferral> interrupts =
       new ConcurrentHashMap<>();
   // Per-CHUNK transient-retry budget, keyed by projection and the chunk's START offset. It is
-  // fully DECOUPLED from the tick-level drainWithRetry counter: a transient DLQ
-  // failure rethrows out of drain() and drainWithRetry re-drains, which re-reads the SAME chunk
+  // fully DECOUPLED from the tick-level drainWithRetry counter: a transient SKIP or
+  // DLQ failure rethrows out of drain() and drainWithRetry re-drains, which re-reads the SAME chunk
   // first (its offset did not advance). This state — living on the runner, not on the discarded
   // drain() stack frame — carries the chunk's own accumulated transient count across those
   // re-drains and resets when the offset advances (a new chunk). A whole-tick read/offset failure
@@ -811,7 +811,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
           // then off-by-one-free (halt on the Nth failure where N == the bound, not N+1).
           int chunkFailures = transientFailuresFor(reg.name(), chunkStart) + 1;
           chunkTransientStates.put(reg.name(), new ChunkTransientState(chunkStart, chunkFailures));
-          // handleError rethrows a TRANSIENT DLQ error (while chunkFailures < the bound) so
+          // handleError rethrows a TRANSIENT SKIP or DLQ error (while chunkFailures < the bound) so
           // drainWithRetry retries the whole tick with backoff — the offset is NOT advanced and no
           // dead-letter is written; on the next drain this same chunk is re-read with its carried
           // count. It also gates every SKIP/DLQ offset advance on live leadership; a
@@ -869,16 +869,16 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
    * Advancing leaves a hole in the read model — once the cause is fixed, replay the dead-lettered
    * range with {@link ProjectionDeadLetterReplayer} to restore completeness.
    *
-   * <p><b>Poison-vs-transient.</b> Under DLQ the error is classified: a POISON batch is
-   * dead-lettered and advanced past (the current behavior); a TRANSIENT infra blip is
-   * <em>rethrown</em> (never dead-lettered, offset not advanced) so {@link #drainWithRetry} backs
-   * off and retries the whole tick — a blip does not punch a permanent hole. Only after {@link
-   * #DEFAULT_MAX_TRANSIENT_RETRIES} transient failures OF THE SAME CHUNK is the batch dead-lettered
-   * and advanced past, so a genuinely stuck read-model does not spin forever. The transient budget
-   * is per-CHUNK and fully DECOUPLED from the tick-level {@code consecutiveFailures} counter : it
-   * is tracked in {@link #chunkTransientStates} keyed by the chunk's start offset, carries across
-   * the re-drains a rethrow triggers (the offset does not advance, so the same chunk is re-read),
-   * and resets once the offset advances (cleanly, on SKIP, or after a dead-letter). So a chunk that
+   * <p><b>Poison-vs-transient.</b> Under SKIP and DLQ the error is classified: a POISON batch is
+   * skipped or dead-lettered and advanced past; a TRANSIENT infra blip is <em>rethrown</em> (batch
+   * not given up, offset not advanced) so {@link #drainWithRetry} backs off and retries the whole
+   * tick — a blip does not punch a permanent hole. Only after {@link
+   * #DEFAULT_MAX_TRANSIENT_RETRIES} transient failures OF THE SAME CHUNK is the batch given up and
+   * advanced past, so a genuinely stuck read-model does not spin forever. The transient budget is
+   * per-CHUNK and fully DECOUPLED from the tick-level {@code consecutiveFailures} counter : it is
+   * tracked in {@link #chunkTransientStates} keyed by the chunk's start offset, carries across the
+   * re-drains a rethrow triggers (the offset does not advance, so the same chunk is re-read), and
+   * resets once the offset advances (cleanly, on SKIP, or after a dead-letter). So a chunk that
    * exhausts the bound never robs the next chunk of its own full budget, and a whole-tick
    * read/offset outage — which drives only the tick counter — never consumes any chunk's transient
    * budget.
@@ -924,7 +924,9 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
         return false;
       }
       case SKIP -> {
-        // Re-check leadership before the SKIP checkpoint advance: a forward move the
+        classifyOrRethrowForRetry(reg, error, consecutiveTransientFailures);
+        // Not transient, or the retry bound is exhausted. Re-check leadership before the SKIP
+        // checkpoint advance: a forward move the
         // monotonic guard cannot reject, so a stale leader must NOT advance. Return false to stop
         // draining without advancing; the next leader re-reads (and re-skips) from the checkpoint.
         Optional<SubscriptionLeadership.Lease> lease = leadership.current(consumerName(reg.name()));
@@ -938,33 +940,26 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
           return abandonWhileStopping(reg.name()); // the failure may be the stop itself
         }
         logger.warn(
-            "Projection '{}' SKIP on batch error: {}",
+            "Projection '{}' SKIP of the batch [{}-{}] of {} event(s) after {} failure(s) in a row: {}",
             reg.name().value(),
+            chunk.getFirst().globalOffset().value(),
+            chunk.getLast().globalOffset().value(),
+            chunk.size(),
+            consecutiveTransientFailures,
             error.getMessage(),
             error);
         // Route the checkpoint-only advance through the EPOCH-FENCED empty-batch commit
         // rather than a raw saveOffset — see advanceCheckpointFenced. A fence rejection means a
         // newer leader has taken over: abandon this drain WITHOUT advancing (return false).
-        return advanceCheckpointFenced(
-            reg.name(), chunk.getLast().globalOffset(), lease.get().epoch());
+        boolean skipped = advanceCheckpointFenced(reg.name(), chunk, lease.get().epoch());
+        if (skipped) {
+          runnerMetrics.recordSkipped(reg.name());
+        }
+        return skipped;
       }
       case DLQ -> {
-        ProjectionErrorClass errorClass = classifier.classify(error);
-        if (errorClass == ProjectionErrorClass.TRANSIENT
-            && consecutiveTransientFailures < maxTransientRetries) {
-          // TRANSIENT: do NOT dead-letter and do NOT advance the offset — rethrow so drainWithRetry
-          // backs off and retries this tick. The offset stays put, so the batch is re-read next
-          // attempt.
-          logger.warn(
-              "Projection '{}' DLQ TRANSIENT error (attempt {}/{}) — retrying the tick, not"
-                  + " dead-lettering: {}",
-              reg.name().value(),
-              consecutiveTransientFailures,
-              maxTransientRetries,
-              error.getMessage(),
-              error);
-          throw error;
-        }
+        ProjectionErrorClass errorClass =
+            classifyOrRethrowForRetry(reg, error, consecutiveTransientFailures);
         // POISON, or TRANSIENT bound exhausted: dead-letter the range and advance past it.
         if (errorClass == ProjectionErrorClass.TRANSIENT) {
           logger.warn(
@@ -1034,12 +1029,36 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
         // fenced out, the dead-letter stays (idempotent upsert on (projection_name, from_offset),
         // so the next leader re-dead-letters as a no-op) but the checkpoint is NOT advanced by the
         // stale leader — abandon this drain (return false).
-        return advanceCheckpointFenced(reg.name(), toOffset, lease.get().epoch());
+        return advanceCheckpointFenced(reg.name(), chunk, lease.get().epoch());
       }
       default -> {
         return false;
       }
     }
+  }
+
+  /**
+   * Classifies a failed chunk for {@link ProjectionErrorStrategy#SKIP} and {@link
+   * ProjectionErrorStrategy#DLQ}. A TRANSIENT failure under the bound is rethrown: the offset has
+   * not advanced, so {@link #drainWithRetry} backs off and reads the same chunk again. Otherwise
+   * the class is returned and the strategy gives the chunk up.
+   */
+  private ProjectionErrorClass classifyOrRethrowForRetry(
+      ScheduledProjectionRegistration reg, RuntimeException error, int chunkFailures) {
+    ProjectionErrorClass errorClass =
+        ProjectionErrorClassification.classify(classifier, reg.name(), error, logger);
+    if (errorClass == ProjectionErrorClass.TRANSIENT && chunkFailures < maxTransientRetries) {
+      logger.warn(
+          "Projection '{}' {} TRANSIENT error (attempt {}/{}) — not advancing, retrying the tick: {}",
+          reg.name().value(),
+          reg.errorStrategy(),
+          chunkFailures,
+          maxTransientRetries,
+          error.getMessage(),
+          error);
+      throw error;
+    }
+    return errorClass;
   }
 
   /**
@@ -1067,7 +1086,8 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
    * pre-existing at-least-once behavior.
    */
   private boolean advanceCheckpointFenced(
-      ProjectionName name, GlobalOffset toOffset, long fencingEpoch) {
+      ProjectionName name, List<EventEnvelope> chunk, long fencingEpoch) {
+    GlobalOffset toOffset = chunk.getLast().globalOffset();
     try {
       runHeldFromStop(
           name,
@@ -1091,6 +1111,15 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
             fenced.getMessage());
       }
       return false;
+    } catch (RuntimeException saveError) {
+      // Without the throwable: drainWithRetry logs it with its stack trace.
+      logger.warn(
+          "Projection '{}' failed to advance the checkpoint past the SKIP/DLQ'd batch [{}-{}] —"
+              + " transient infra failure; the batch was not skipped, retrying the tick",
+          name.value(),
+          chunk.getFirst().globalOffset().value(),
+          toOffset.value());
+      throw saveError;
     }
   }
 
@@ -1423,7 +1452,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
     }
 
     /**
-     * Test-only: overrides the max consecutive TRANSIENT retries before a DLQ batch is
+     * Test-only: overrides the max consecutive TRANSIENT retries before a batch is skipped or
      * dead-lettered. Production uses {@link #DEFAULT_MAX_TRANSIENT_RETRIES}. Package-private.
      */
     Builder maxTransientRetries(int n) {
@@ -1545,11 +1574,12 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
     }
 
     /**
-     * Sets the projection error classifier consulted by the {@link ProjectionErrorStrategy#DLQ}
-     * strategy to distinguish a TRANSIENT infra blip (retry the tick with backoff, dead-letter only
-     * if the bound is exhausted) from a POISON batch (dead-letter after the first failure).
-     * Optional; defaults to {@link ProjectionErrorClassifier#DEFAULT} (infrastructure/SQL/IO
-     * failures are transient, everything else poison). Not consulted by SKIP or HALT.
+     * Sets the projection error classifier consulted by the {@link ProjectionErrorStrategy#SKIP}
+     * and {@link ProjectionErrorStrategy#DLQ} strategies to distinguish a TRANSIENT infra blip
+     * (retry the tick with backoff, skip or dead-letter only if the bound is exhausted) from a
+     * POISON batch (skip or dead-letter after the first failure). Optional; defaults to {@link
+     * ProjectionErrorClassifier#DEFAULT} (infrastructure/SQL/IO failures are transient, a row the
+     * database refuses and everything else poison). Not consulted by HALT.
      */
     public Builder classifier(ProjectionErrorClassifier classifier) {
       this.classifier = classifier != null ? classifier : ProjectionErrorClassifier.DEFAULT;

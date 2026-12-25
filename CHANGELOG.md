@@ -108,11 +108,44 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   - An application's own classifier keeps its answers; one that delegates to
     `ProjectionErrorClassifier.DEFAULT` gets the new ones.
   - A `ProjectionRepository` of your own needs no change: a plain `EventStoreException` stays
-    `TRANSIENT`, and the contract suites do not ask for a class. To have `DLQ` give a refused read
-    model up at once, throw an `EventStoreException` with a `java.sql.SQLDataException` as its cause,
-    whatever the storage, or a `ReadModelSerializationException` for one the mapper cannot write.
+    `TRANSIENT`, and the contract suites do not ask for a class. To have `SKIP` and `DLQ` give a
+    refused read model up at once, throw an `EventStoreException` with a `java.sql.SQLDataException`
+    as its cause, whatever the storage, or a `ReadModelSerializationException` for one the mapper
+    cannot write. An `AtomicBatchProcessor` of your own then keeps a refusal the updater caught in
+    the cause chain of the batch's failure: `AtomicBatchProcessorContract` checks it with
+    `aCaughtRefusalIsClassifiedAsIfItHadPropagated`.
 
   See [Delivery modes](docs/guide/concepts.md#delivery-modes--what-a-projection-promises).
+- **`ProjectionErrorStrategy.SKIP` retries a transient failure before it skips.** A batch that fails
+  with a deadlock, a serialization failure, a lock timeout, a lost connection or an optimistic-lock
+  conflict is retried from the checkpoint with capped exponential backoff, as under `DLQ`, and
+  skipped only when it has failed 50 times in a row; in `1.0.0` the first failure of any kind skips
+  it. `ProjectionErrorClassifier` decides what is transient, so an application's own classifier
+  applies to `SKIP` too. A failure that is not transient still skips at once, and `HALT` is
+  unchanged. What an application with a `SKIP` projection notices:
+  - A failure that clears leaves no hole in the read model.
+  - A transient failure that stays holds the projection at that batch for up to about 45 minutes
+    before the skip: the lag grows, the health entry reads `DEGRADED`, and each attempt logs a WARN
+    (in live mode and under a scheduled runner the retry loop's ERROR as well), counts in
+    `streamrune.projections.failed` and calls a continuous runner's error handler.
+  - A row the database refuses (a violated constraint, a value too long), a read model the
+    `ObjectMapper` cannot write and an exception of the projection's own logic are skipped at the
+    first failure, as in `1.0.0`.
+  - `streamrune.projections.failed` counts attempts. The new counter
+    `streamrune.projections.skipped`, tagged `projection.name`, counts the batches skipped; alert on
+    it. An application's own `StreamRuneMetrics`, or a wrapper around one, overrides
+    `recordProjectionSkipped` to keep that count. The WARN of a skip names the first and the last
+    offset of the batch and its number of events.
+  - `process` can run several times for one batch. An `AT_LEAST_ONCE_IDEMPOTENT` projection
+    repeats the writes it made before the failure, as after a crash.
+
+  See [Delivery modes](docs/guide/concepts.md#delivery-modes--what-a-projection-promises).
+- **`DLQ` survives a `ProjectionErrorClassifier` that throws, and words its retry WARN anew.** The
+  classifier's exception is logged at ERROR and the failure treated as `POISON`, so the batch is
+  dead-lettered; in `1.0.0` the exception escapes into the runner. The WARN of a retry reads "not
+  advancing, retrying from checkpoint" (catch-up of a continuous runner) or "not advancing, retrying
+  the tick" (scheduled runner) where `1.0.0` logs "not dead-lettering": adapt an alert on the old
+  text. `SKIP` handles both in the same way.
 - **A denied request is answered with `403`.** The Spring, Quarkus and Micronaut integrations answer
   an `AuthorizationException` that no exception handler of the application matches with `403`,
   `text/plain;charset=UTF-8` and the body `Forbidden`; in `1.0.0` it ends in the web framework's
