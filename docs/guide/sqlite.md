@@ -945,11 +945,15 @@ library. Pass `--enable-native-access=ALL-UNNAMED` to `native-image` as well. Th
 tests check each registration. The metadata registers the downcalls without a condition, because
 GraalVM CE 25.0.1 refuses a condition on a foreign call, so every native image of an integration
 holds the four stubs, SQLite or not. A native image of a whole Quarkus application on SQLite (the
-Quarkus wiring above: a HikariCP pool that names its driver, and no Agroal) was built with GraalVM CE 25.0.1 and run: it
-creates the file and its schema, writes, reads its rows back after a restart, and a second instance
-on the same file is refused by the guard. Of Spring Boot and Micronaut a small application each (one
+Quarkus wiring above: a HikariCP pool that names its driver, and no Agroal) was built with GraalVM
+CE 25.0.1 and run: it creates the file and its schema, writes, reads its rows back after a restart,
+and a second instance on the same file is refused by the guard. It was built and run again with
+GraalVM CE 25.5. Of Spring Boot and Micronaut a small application each (one
 command, one projection) was built with GraalVM CE 25.5 (JDK 25.0.5) and run on macOS: it creates
 the file, writes, and reads its row back after a restart.
+
+Keep the PostgreSQL driver on the class path: the integrations bring it, and their classes for
+PostgreSQL are part of an image on SQLite too. An image that excludes it is not supported.
 
 ## Performance
 

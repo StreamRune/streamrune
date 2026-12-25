@@ -151,8 +151,10 @@ runner decides as in the second row once they do.
 
 - **Nothing changes for a consumer that has a checkpoint above 0.** It goes on from there. A row at
   `0` counts as begun at the first event, because the migration `V002` records that for every row.
-- **An `EXTERNAL_EFFECT` projection that has never committed a page counts as new**, for example a
-  scheduled one that has not fired, or a disabled one that you switch on. On history it does not
+- **An `EXTERNAL_EFFECT` projection that has never run counts as new**, for example a scheduled one
+  that has not fired, or a disabled one that you switch on. One that ran on `1.0.0` and failed at
+  every attempt has a row at `0`: it has begun, handles the whole history, and a stated `HEAD` does
+  not change that. On history it does not
   begin, and an application that registers it with an integration does not start until its start is
   stated. The property `streamrune.projections.<name>.start-at`, set to `head` or `beginning`, is
   enough: it needs no change of the code and no new build. A saga whose subscription has never saved
