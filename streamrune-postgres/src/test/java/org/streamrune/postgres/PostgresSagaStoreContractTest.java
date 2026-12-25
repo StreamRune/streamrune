@@ -1,10 +1,17 @@
 package org.streamrune.postgres;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.EventTypeRegistry;
+import org.streamrune.core.saga.SagaStateSerializationException;
+import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.types.EventType;
 import org.streamrune.test.SagaStoreContract;
@@ -73,5 +80,29 @@ class PostgresSagaStoreContractTest extends SagaStoreContract {
   protected SagaStore storeWithFailingStorage(StorageFailure kind) {
     var failing = new FaultInjectingDataSource(dataSource).failEveryCall(kind);
     return new PostgresSagaStore(failing, objectMapper);
+  }
+
+  /**
+   * A mapper that escapes writes half of a surrogate pair as text {@code jsonb} refuses: the state
+   * is refused, as a mapping failure, and the stored one stays.
+   */
+  @Test
+  void aStateWithAnEscapedHalfOfASurrogatePairIsRefusedAndTheStoredOneStays() {
+    var escaping = new ObjectMapper().registerModule(new JavaTimeModule());
+    escaping.getFactory().enable(JsonGenerator.Feature.ESCAPE_NON_ASCII);
+    var sagas = new PostgresSagaStore(dataSource, escaping);
+    var half = new ContractState(SagaStatus.RUNNING, "x\uD83D");
+    var pair = new ContractState(SagaStatus.RUNNING, "x\uD83D\uDE00");
+
+    assertThatThrownBy(() -> sagas.create(ID, TYPE, half, SagaStatus.RUNNING))
+        .isInstanceOf(SagaStateSerializationException.class);
+    assertThat(sagas.load(ID, TYPE, ContractState.class)).isEmpty();
+    sagas.create(ID, TYPE, pair, SagaStatus.RUNNING);
+    assertThatThrownBy(() -> sagas.update(ID, TYPE, half, SagaStatus.RUNNING, 1))
+        .isInstanceOf(SagaStateSerializationException.class);
+
+    var stored = sagas.load(ID, TYPE, ContractState.class).orElseThrow();
+    assertThat(stored.state().marker()).isEqualTo("x\uD83D\uDE00");
+    assertThat(stored.version()).isEqualTo(1);
   }
 }

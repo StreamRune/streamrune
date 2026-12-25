@@ -14,6 +14,7 @@ public record EventId(@JsonValue String value) {
     if (value == null || value.isBlank()) {
       throw new IllegalArgumentException("eventId is required");
     }
+    IdConstraints.requirePairedSurrogates(value, "eventId");
   }
 
   public static EventId of(String value) {

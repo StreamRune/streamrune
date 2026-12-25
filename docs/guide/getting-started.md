@@ -331,7 +331,7 @@ Key builder methods:
 | `.projectionRunner(...)` / `.projectionRunnerFactory(...)` | Supplies the runner that drives registered projections (see below) |
 | `.build()` | Constructs and validates the facade |
 
-`AggregateId.of(...)` is the *ingress* factory for a client-supplied id. It throws `IllegalArgumentException` for a blank value, one longer than 255 characters, or one containing a control character — C0 (`U+0000`–`U+001F`, which includes CR, LF, TAB and NUL), DEL (`U+007F`) or C1 (`U+0080`–`U+009F`) — without echoing the value. An aggregate id is stored verbatim in the `aggregate_id` column of `event_stream` (beside its `aggregate_type`) and of the audit and dead-letter tables — no table holds a composed id; `order:ord-1` is only how Java and JSON show the pair — so a CR/LF there forges a line for every reader and a NUL makes the PostgreSQL write fail. The `aggregate_id` columns are `VARCHAR(255)`, so without the length check a longer id would fail the append with an SQL error instead of a client error; a stream id built from a longer id is refused before any interceptor runs. The length is counted in UTF-16 code units (`String.length()`): a character outside the Basic Multilingual Plane, such as an emoji, counts as two, so the check is slightly stricter than the column and every id it accepts fits. Called in the id extractor, `of` fails the command inside the bus before any interceptor runs: nothing is audited, appended or dead-lettered. Map the exception to a `400`, as you would for a blank id. Bind the client value as a `String`, not as an `AggregateId` field: Jackson builds the record through its canonical constructor, which is the *decode* path and keeps only the blank rule, because the framework rebuilds stored ids through it. Use the constructor yourself only for an id derived from data already stored, such as a saga's state (see [Sagas](advanced/saga.md)).
+`AggregateId.of(...)` is the *ingress* factory for a client-supplied id. It throws `IllegalArgumentException` for a blank value, one longer than 255 characters, or one containing a control character — C0 (`U+0000`–`U+001F`, which includes CR, LF, TAB and NUL), DEL (`U+007F`) or C1 (`U+0080`–`U+009F`) — without echoing the value. An aggregate id is stored verbatim in the `aggregate_id` column of `event_stream` (beside its `aggregate_type`) and of the audit and dead-letter tables — no table holds a composed id; `order:ord-1` is only how Java and JSON show the pair — so a CR/LF there forges a line for every reader and a NUL makes the PostgreSQL write fail. The `aggregate_id` columns are `VARCHAR(255)`, so without the length check a longer id would fail the append with an SQL error instead of a client error; a stream id built from a longer id is refused before any interceptor runs. The length is counted in UTF-16 code units (`String.length()`): a character outside the Basic Multilingual Plane, such as an emoji, counts as two, so the check is slightly stricter than the column and every id it accepts fits. Called in the id extractor, `of` fails the command inside the bus before any interceptor runs: nothing is audited, appended or dead-lettered. An id that holds half of a surrogate pair (`"\ud83d"` alone in a JSON string) is refused too, by `of` and by the constructor: UTF-8 cannot write it, and a store would keep it as `?`, under the id of another stream. Map the exception to a `400`, as you would for a blank id. Bind the client value as a `String`, not as an `AggregateId` field: Jackson builds the record through its canonical constructor, which is the *decode* path and checks neither the length nor control characters, because the framework rebuilds stored ids through it. Use the constructor yourself only for an id derived from data already stored, such as a saga's state (see [Sagas](advanced/saga.md)).
 
 ### Text and numbers the event store refuses
 
@@ -341,6 +341,10 @@ PostgreSQL, on SQLite and in memory:
 
 - a string or a property name holding U+0000 (`"\u0000"` in a request body is valid JSON, and
   Jackson binds it to a NUL character; PostgreSQL's `jsonb` cannot store it);
+- half of a surrogate pair written as an escape (`"\ud83d"` without its other half in the JSON the
+  event is stored as). Only a serializer of your own that writes raw JSON (`@JsonRawValue`,
+  `writeRaw`) puts one there; the framework's mapper writes the character, which is stored as `?`
+  (below);
 - a number PostgreSQL's `numeric` cannot hold: a written exponent beyond ±1073741823 (even on a
   zero), more than 131072 digits before the decimal point or 16383 after it (`{"amount": 1e200000}`
   binds to a `BigDecimal`);
@@ -366,6 +370,16 @@ Pointer (`The payload of event 1 of 1 for stream 'order:o-1' cannot be stored: t
 /customer/name holds U+0000, …`) and carries none of the client's data: only the property names your
 classes declare appear in the pointer, a map key is shown as `*`, and a refused key is not shown at
 all. The six characters `\u0000` written as text are a string like any other and are stored.
+
+**Text with half of a surrogate pair is stored with `?` in its place, not refused.** A Java string
+can hold half of a character that UTF-16 writes as a pair, such as an emoji: a request body with
+`"\ud83d"` alone in a string, or text a client cut at a fixed length. UTF-8 cannot write it, so
+PostgreSQL, SQLite and the in-memory store keep `?` for each half, in events, metadata, snapshots
+and `@Encrypted` fields. The state rebuilt from the log then holds `?` where `decide` saw the half,
+so do not compare, hash or sign such text before it is stored. The same half
+written as an escape into the stored JSON is refused, as listed above. If your application must keep
+client text exactly, refuse it where it enters (`StandardCharsets.UTF_8.newEncoder().canEncode(text)`).
+Identifiers are held to a stricter rule: they [refuse such text](production.md#security-checklist).
 
 ---
 

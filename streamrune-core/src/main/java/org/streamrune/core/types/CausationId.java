@@ -22,6 +22,7 @@ public record CausationId(@JsonValue String value) {
     if (value == null || value.isBlank()) {
       throw new IllegalArgumentException("causationId is required");
     }
+    IdConstraints.requirePairedSurrogates(value, "causationId");
   }
 
   public static CausationId of(String value) {

@@ -1183,6 +1183,13 @@ start rather than leak.
   *`reinstate(SubjectId)` — undoing an erasure* above). On aws-kms the shared CMK is untouched, so
   `reinstate` always restores access to pre-erasure ciphertext — treat the aws-kms tombstone store
   as the actual erasure boundary.
+- **A subject id holds no half of a surrogate pair.** `SubjectId` refuses one with
+  `IllegalArgumentException`: the key stores hash the id's UTF-8 bytes, where every such half is
+  `?`. `1.0.0` accepted it, and the data it wrote for such a subject lies under the id with `?` in
+  the place of each half. To erase that subject, call `forget` with the `?` form. Every subject
+  whose id has that form shares the key, so the call erases all of them; check first whose they are.
+  An append whose `@Encrypted` field names such a subject is refused with `UnstorableValueException`
+  before a key is created.
 - **`CryptoEngine.reinstate(SubjectId)` writes no audit record.** Reinstate through
   `ForgetSubjectService.reinstate(SubjectId, UserId)`, which records a `GDPR_REINSTATE` row naming
   the requester (see *`reinstate(SubjectId)` — undoing an erasure* above).

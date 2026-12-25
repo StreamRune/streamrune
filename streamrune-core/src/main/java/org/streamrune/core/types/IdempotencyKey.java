@@ -35,15 +35,17 @@ import java.util.List;
  * U+0080}–{@code U+009F}). A key is echoed into an exception message when it is reused across
  * commands, and that message is persisted into {@code audit_log} and logged; CR/LF there forge a
  * line, and a NUL makes the PostgreSQL write fail outright. The canonical constructor keeps only
- * the blank and length rules, because it is the DECODE door: Jackson rebuilds a key through it, the
- * dead-letter row mapper rebuilds a stored key through it, and the framework derives saga and
- * DLQ-replay keys through it from ids it read back from storage — a {@link
- * org.streamrune.core.saga.SagaId} is bounded in length, not in charset. A charset rule there would
- * stop no write (the value is already inside) and would make that row unreadable and that saga's
- * commands undispatchable, the failure {@link IdConstraints} records. What a key built through that
- * door can still carry is neutralised at every sink instead: {@link LogSanitizer#sanitizeForLog}
- * where it is rendered into a message, {@link LogSanitizer#sanitizeFreeText} where a message is
- * persisted.
+ * the blank and length rules and the refusal of half a surrogate pair ({@link
+ * IdConstraints#requirePairedSurrogates}: UTF-8 writes the half as {@code ?}, so such a key would
+ * be answered with the result recorded for another), because it is the DECODE door: Jackson
+ * rebuilds a key through it, the dead-letter row mapper rebuilds a stored key through it, and the
+ * framework derives saga and DLQ-replay keys through it from ids it read back from storage — a
+ * {@link org.streamrune.core.saga.SagaId} is bounded in length, not in charset. A charset rule
+ * there would stop no write (the value is already inside) and would make that row unreadable and
+ * that saga's commands undispatchable, the failure {@link IdConstraints} records. What a key built
+ * through that door can still carry is neutralised at every sink instead: {@link
+ * LogSanitizer#sanitizeForLog} where it is rendered into a message, {@link
+ * LogSanitizer#sanitizeFreeText} where a message is persisted.
  */
 public record IdempotencyKey(@JsonValue String value) {
 
@@ -66,6 +68,7 @@ public record IdempotencyKey(@JsonValue String value) {
     if (value == null || value.isBlank()) {
       throw new IllegalArgumentException("idempotencyKey is required");
     }
+    IdConstraints.requirePairedSurrogates(value, "idempotencyKey");
     if (value.length() > 512) {
       throw new IllegalArgumentException("idempotencyKey must be at most 512 characters");
     }
@@ -77,8 +80,8 @@ public record IdempotencyKey(@JsonValue String value) {
    * @param value the key; non-blank, at most 512 characters, free of control characters, not
    *     starting with a {@linkplain #RESERVED_PREFIXES reserved prefix}
    * @throws IllegalArgumentException if {@code value} is blank, longer than 512 characters,
-   *     contains a C0, DEL or C1 control character, or starts with a reserved prefix (the value is
-   *     not echoed: it is untrusted input)
+   *     contains an unpaired surrogate or a C0, DEL or C1 control character, or starts with a
+   *     reserved prefix (the value is not echoed: it is untrusted input)
    */
   public static IdempotencyKey of(String value) {
     IdempotencyKey key = new IdempotencyKey(value);
@@ -126,8 +129,8 @@ public record IdempotencyKey(@JsonValue String value) {
    * @param scope the isolation namespace; non-blank, free of {@code '|'} and of control characters
    * @param key the operation identity within that scope; non-blank and free of control characters
    * @throws IllegalArgumentException if {@code scope} is blank, contains {@code '|'} or starts with
-   *     a reserved prefix, if {@code key} is blank, if either contains a C0, DEL or C1 control
-   *     character, or if the combined value exceeds 512 characters
+   *     a reserved prefix, if {@code key} is blank, if either contains an unpaired surrogate or a
+   *     C0, DEL or C1 control character, or if the combined value exceeds 512 characters
    */
   public static IdempotencyKey scopedTo(String scope, String key) {
     if (scope == null || scope.isBlank()) {

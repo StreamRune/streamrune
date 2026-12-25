@@ -117,6 +117,65 @@ class CryptoShreddingModuleTest {
   }
 
   /**
+   * A subject that is no {@link SubjectId} is told to the check in place of the plaintext, which is
+   * not written; without a check the write fails as a mapping error, naming the field and neither
+   * value.
+   */
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+    "' ',subjectId is required",
+    "'customer\uD83D',subjectId holds an unpaired surrogate"
+  })
+  void aSubjectThatIsNoSubjectIdIsRefused(String subject, String reason) throws Exception {
+    var fields = new MultipleEncryptedFields(subject, "a@example.com", null, "gold");
+    List<String> refused = new java.util.ArrayList<>();
+    PlaintextCheck check =
+        new PlaintextCheck() {
+          @Override
+          public void encryptedValue(
+              com.fasterxml.jackson.core.JsonGenerator gen, String plaintext, long length) {
+            throw new AssertionError("the plaintext must not be handed over");
+          }
+
+          @Override
+          public void refusedSubject(com.fasterxml.jackson.core.JsonGenerator gen, String why)
+              throws java.io.IOException {
+            refused.add(gen.getOutputContext().getCurrentName() + ": " + why);
+            gen.writeString("");
+          }
+        };
+
+    String checked =
+        mapper.writer().withAttribute(PlaintextCheck.class, check).writeValueAsString(fields);
+    var failed =
+        assertThrows(
+            com.fasterxml.jackson.databind.JsonMappingException.class,
+            () -> mapper.writeValueAsString(fields));
+
+    assertEquals(List.of("email: " + reason), refused);
+    assertFalse(checked.contains("a@example.com"));
+    var cause = assertInstanceOf(CryptoMappingException.class, failed.getCause());
+    assertTrue(
+        cause.getMessage().contains("'email'") && cause.getMessage().endsWith(reason),
+        cause.getMessage());
+    assertFalse(cause.getMessage().contains("customer"));
+  }
+
+  /** A check that only checks plaintext refuses the write. */
+  @Test
+  void aCheckWithoutARuleForSubjectsRefusesTheWrite() {
+    PlaintextCheck check = (gen, plaintext, length) -> gen.writeString("");
+    var writer = mapper.writer().withAttribute(PlaintextCheck.class, check);
+
+    var failed =
+        assertThrows(
+            com.fasterxml.jackson.databind.JsonMappingException.class,
+            () -> writer.writeValueAsString(new MultipleEncryptedFields(" ", "a@b.c", null, "x")));
+
+    assertInstanceOf(CryptoMappingException.class, failed.getCause());
+  }
+
+  /**
    * The length a {@link PlaintextCheck} receives bounds the stored text of the field: the Base64 of
    * the ciphertext the encrypting write stores, for text in one, two, three and four UTF-8 bytes
    * per code point, and a lone surrogate.

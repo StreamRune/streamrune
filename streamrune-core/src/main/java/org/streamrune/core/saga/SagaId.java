@@ -2,6 +2,7 @@ package org.streamrune.core.saga;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonValue;
+import org.streamrune.core.types.IdConstraints;
 
 /**
  * Identifies a single saga instance. Typically derived from business identifiers (e.g., {@code
@@ -22,6 +23,7 @@ public record SagaId(@JsonValue String value) {
     if (value == null || value.isBlank()) {
       throw new IllegalArgumentException("SagaId value must not be null or blank");
     }
+    IdConstraints.requirePairedSurrogates(value, "SagaId value");
     if (value.length() > MAX_LENGTH) {
       throw new IllegalArgumentException(
           "SagaId value must be at most "

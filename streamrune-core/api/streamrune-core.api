@@ -1945,6 +1945,7 @@ public final class org.streamrune.core.types.IdConstraints
   public static final java.lang.String RESERVED_PREFIX = "streamrune:"
   public static void requireBoundedAndPrintable(java.lang.String, java.lang.String)
   public static void requireNoControlCharacters(java.lang.String, java.lang.String)
+  public static void requirePairedSurrogates(java.lang.String, java.lang.String)
 
 public final record org.streamrune.core.types.IdempotencyKey
   public <init>(java.lang.String)

@@ -18,6 +18,7 @@ import org.slf4j.LoggerFactory;
 import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.StopSignal;
+import org.streamrune.core.UnstorableValueException;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.IdempotencyKey;
@@ -25,6 +26,7 @@ import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.TraceId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.runtime.jdbc.RetentionBatches;
+import org.streamrune.runtime.jdbc.StorableJson;
 import org.streamrune.runtime.jdbc.StoredValues;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
@@ -73,7 +75,9 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * <p><b>Failures.</b> A storage failure (a lost connection, the write lock not granted in time, a
  * constraint such as a payload that is not JSON) is an {@link EventStoreException}. A {@code null}
  * argument the interface requires, and a non-positive {@code limit}, are refused with {@link
- * IllegalArgumentException} before any I/O.
+ * IllegalArgumentException} before any I/O. So is a payload that holds half of a surrogate pair as
+ * an escape, which PostgreSQL's {@code jsonb} refuses, with {@link UnstorableValueException}; the
+ * command bus checks the payload first and records a metadata-only entry in its place.
  */
 public final class SqliteDeadLetterQueue implements DeadLetterQueue {
 
@@ -198,6 +202,10 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
     String failure =
         "Failed to publish to dead letter queue: "
             + LogSanitizer.sanitizeForLog(request.commandId().value());
+    String refusal = StorableJson.escapeRefusal(request.commandPayload());
+    if (refusal != null) {
+      throw new UnstorableValueException(failure + ": " + refusal);
+    }
     write(
         "dead letter publish",
         failure,

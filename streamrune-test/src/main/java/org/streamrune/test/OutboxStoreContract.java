@@ -123,9 +123,10 @@ public abstract class OutboxStoreContract {
   // ── Values a backend cannot store ──────────────────────────────────────────────────────
 
   /**
-   * An entry whose payload PostgreSQL's {@code jsonb} refuses (U+0000, a number {@code numeric}
-   * cannot hold, text that is not JSON) or whose payload type holds U+0000 is refused with {@link
-   * UnstorableValueException}, the caller's input, before anything is written, by every store.
+   * An entry whose payload PostgreSQL's {@code jsonb} refuses (U+0000, half of a surrogate pair as
+   * an escape, a number {@code numeric} cannot hold, text that is not JSON) or whose payload type
+   * holds U+0000 is refused with {@link UnstorableValueException}, the caller's input, before
+   * anything is written, by every store.
    */
   @Test
   public void anEntryABackendCannotStoreIsRefusedAndNothingIsStored() {
@@ -133,6 +134,8 @@ public abstract class OutboxStoreContract {
     List<OutboxEntry> refused =
         List.of(
             OutboxEntry.pending(OutboxEntryId.of("nul"), "{\"a\":\"\\u0000\"}", "T", A),
+            OutboxEntry.pending(OutboxEntryId.of("half"), "{\"a\":\"\\ud83d\"}", "T", A),
+            OutboxEntry.pending(OutboxEntryId.of("name"), "{\"\\ude00\":1}", "T", A),
             OutboxEntry.pending(OutboxEntryId.of("huge"), "{\"a\":1E+200000}", "T", A),
             OutboxEntry.pending(OutboxEntryId.of("text"), "not json", "T", A),
             OutboxEntry.pending(OutboxEntryId.of("type"), "{}", "T\u0000", A));
@@ -142,7 +145,7 @@ public abstract class OutboxStoreContract {
     }
 
     assertTrue(store.findByStatus(OutboxStatus.PENDING, 10).isEmpty(), "nothing is stored");
-    store.save(OutboxEntry.pending(OutboxEntryId.of("ok"), "{\"a\":\"x\"}", "T", A));
+    store.save(OutboxEntry.pending(OutboxEntryId.of("ok"), "{\"a\":\"\\ud83d\\ude00\"}", "T", A));
     assertEquals(1, store.findByStatus(OutboxStatus.PENDING, 10).size());
   }
 

@@ -314,6 +314,7 @@ public final class SimpleEventTypeRegistry implements EventTypeRegistry {
         throw new IllegalArgumentException("state type name must not be blank");
       }
       IdConstraints.requireNoControlCharacters(name, "state type name");
+      IdConstraints.requirePairedSurrogates(name, "state type name");
       Objects.requireNonNull(type, "type is required");
       var registered = stateClassesByName.get(name);
       if (registered != null) {

@@ -3,6 +3,7 @@ package org.streamrune.runtime;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
+import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -131,6 +132,33 @@ class CommandBusUnstorableValueTest {
             "[no payload recorded: the command's JSON cannot be stored: the string at /* holds"
                 + " U+0000, which PostgreSQL's jsonb cannot store] the downstream service is"
                 + " unavailable");
+  }
+
+  /** A mapper that escapes writes half of a surrogate pair as text {@code jsonb} refuses. */
+  @Test
+  void aDeadLetteredCommandWithAnEscapedHalfOfAPair_isRecordedWithAJsonNullPayload() {
+    var escaping = new ObjectMapper();
+    escaping.getFactory().enable(JsonGenerator.Feature.ESCAPE_NON_ASCII);
+    try (var escapingBus =
+        VirtualThreadCommandBus.builder()
+            .eventStore(store)
+            .eventTypeRegistry(TYPES)
+            .deadLetterQueue(deadLetters)
+            .objectMapper(escaping)
+            .register(NOTE, Note.class, c -> AggregateId.of(c.id()), new NoteDecider())
+            .build()) {
+      Throwable failed =
+          catchThrowable(
+              () -> escapingBus.execute(new Note("n-8", "fine", BigDecimal.ONE, "fail\uD83D")));
+
+      assertThat(failed).isInstanceOf(CommandDeadLetteredException.class);
+    }
+    List<DeadLetterEntry> entries = deadLetters.read(10);
+    assertThat(entries).hasSize(1);
+    assertThat(entries.getFirst().commandPayload()).isEqualTo("null");
+    assertThat(entries.getFirst().errorMessage())
+        .contains("the string at /* holds half of a surrogate pair written as an escape")
+        .endsWith("the downstream service is unavailable");
   }
 
   /**

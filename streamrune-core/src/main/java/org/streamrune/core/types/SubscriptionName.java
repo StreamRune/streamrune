@@ -30,6 +30,7 @@ public record SubscriptionName(@JsonValue String value) {
     if (value == null || value.isBlank()) {
       throw new IllegalArgumentException("subscriptionName is required");
     }
+    IdConstraints.requirePairedSurrogates(value, "subscriptionName");
     StoredLength.requireAtMost(value, MAX_LENGTH, "subscriptionName");
   }
 

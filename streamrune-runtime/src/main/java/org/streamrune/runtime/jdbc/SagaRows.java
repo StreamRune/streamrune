@@ -1,5 +1,6 @@
 package org.streamrune.runtime.jdbc;
 
+import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -274,15 +275,25 @@ public final class SagaRows {
    * a crypto-aware mapper the conversion may call a key store, possibly through the store's own
    * pool.
    *
+   * <p>JSON that holds half of a surrogate pair as an escape is refused ({@link
+   * StorableJson#escapeRefusal}) as a mapping failure, which no retry changes: a storage failure
+   * would have the runner repeat the event without end.
+   *
    * @param mapper the store's mapper
    * @param sagaId the saga id, for the failure
    * @param state the state
    * @return the JSON
-   * @throws SagaStateSerializationException on any failure of the mapper
+   * @throws SagaStateSerializationException on any failure of the mapper, and for JSON no backend
+   *     stores
    */
   public static String serialize(ObjectMapper mapper, SagaId sagaId, SagaState state) {
     try {
-      return mapper.writeValueAsString(state);
+      String json = mapper.writeValueAsString(state);
+      String refusal = StorableJson.escapeRefusal(json);
+      if (refusal != null) {
+        throw new JsonMappingException(null, refusal);
+      }
+      return json;
     } catch (Exception e) {
       throw new SagaStateSerializationException(
           "Failed to serialize saga state: " + forLog(sagaId), sagaId, e);

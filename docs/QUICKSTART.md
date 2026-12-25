@@ -273,8 +273,9 @@ command type is the sealed root, `OrderCommand.class`: one registration covers e
 permits, and one `OrderDecider` instance handles all three. `register(...)` takes the command class
 of the decider's own command type, so registering a permitted subtype (`PlaceOrder.class`) with an
 `OrderDecider` does not compile. The extractor returns a typed `AggregateId` (not a raw String), so
-its body calls `AggregateId.of(...)`, which refuses a blank id, one longer than 255 characters, or
-one containing a control character with `IllegalArgumentException` (map it to a `400`).
+its body calls `AggregateId.of(...)`, which refuses a blank id, one longer than 255 characters, one
+containing a control character or one holding half of a surrogate pair with
+`IllegalArgumentException` (map it to a `400`).
 
 Give the facade the registry of section 5 as well, with `eventTypeRegistry(...)`: the command bus
 stores every event under the name the registry gives its class, so the store reads it back as that

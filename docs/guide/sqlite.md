@@ -521,6 +521,53 @@ The event store refuses the same strings and numbers at the append, as it does o
 text column could hold them: an event in the log can be copied whole into a read model, and a
 projection never meets a client's U+0000 or `1e200000` there.
 
+### Half of a surrogate pair in stored JSON
+
+PostgreSQL's `jsonb` refuses JSON that holds half of a surrogate pair as an escape (`"x\ud83d"`
+without the other half). The SQLite stores refuse it too, although a text column could hold it: an
+id that holds such a half is refused when it is read back. Only a serializer of the application's
+that writes raw JSON, or an `ObjectMapper` that escapes non-ASCII text (`ESCAPE_NON_ASCII`), writes
+it. The framework's mappers write the character, which is stored as `?`
+([Getting started](getting-started.md#text-and-numbers-the-event-store-refuses)).
+
+| Written | What happens |
+|---|---|
+| an event, a snapshot, an outbox entry | `UnstorableValueException`, nothing is stored |
+| saga state | `SagaStateSerializationException`; the saga runner treats it as poison and quarantines the event |
+| a command the bus dead-letters | the entry is stored without the payload, with a WARN ([metadata-only](advanced/retry-and-resilience.md#dead-letter-queue)) |
+| a payload handed to the dead-letter queue directly | `UnstorableValueException`, nothing is stored |
+
+**Rows `1.0.0` stored.** `1.0.0` keeps such an escape on SQLite. The row reads back with the half, as
+in `1.0.0`, unless the half is inside a field of an id type (`AggregateId`, `UserId` and the others):
+the id refuses it, so the event does not deserialize, the saga does not load or the command cannot be
+replayed. An outbox entry goes to the broker as it is stored. This statement lists the events that
+hold one:
+
+```sql
+SELECT DISTINCT e.global_offset
+FROM event_stream e, json_tree(e.payload) v
+WHERE e.payload GLOB '*\u[dD][89a-fA-F]*'
+  AND (v.key GLOB '*' || char(65533) || '*'
+       OR v.atom GLOB '*' || char(65533) || '*')
+ORDER BY e.global_offset;
+```
+
+SQLite reads a half as U+FFFD when it compares text, so the statement also lists a row that holds a
+whole pair as an escape and a real U+FFFD. For the other tables, put in the table, its key and its
+JSON column: `snapshot_store` (`aggregate_type`, `aggregate_id`, `state_payload`), `saga_state`
+(`saga_id`, `state_json`), `dead_letter_queue` (`command_id`, `payload`) and `outbox_events` (`seq`,
+`payload`).
+
+To repair a row, stop the application, back the file up, and put `?` in the place of the escape,
+which is what the id columns hold:
+
+```sql
+UPDATE event_stream SET payload = replace(payload, '\ud83d', '?') WHERE global_offset = 42;
+```
+
+`replace` matches the exact spelling, and every occurrence. Where the same escape is also part of a
+whole pair (`\ud83d\ude00`) in that row, or follows a backslash, write the corrected JSON instead.
+
 A projection name may not start with `sqlite_`, the prefix SQLite reserves for its own tables; such
 a projection is refused when it is registered with a runner over the SQLite store. The other
 projection-name rules are PostgreSQL's: `[a-z_][a-z0-9_]{0,57}`.

@@ -134,6 +134,13 @@ package org.streamrune.core.types;
  * bound, counted in code points as the columns count it, on both doors and before any interceptor
  * runs. The idempotency-key factories keep the charset rule only: a key's 512-character bound
  * ({@code command_inbox.idempotency_key VARCHAR(512)}) is a rule of both of its doors.
+ *
+ * <p><b>The one rule of every door.</b> No id holds half of a surrogate pair: {@link
+ * #requirePairedSurrogates} runs in the constructors, on the read path too. The reasoning above
+ * does not reach it. A control character is stored as it is, so a constructor that refused it would
+ * make a stored row unreadable; half of a pair has no UTF-8 form and is stored as {@code ?}, so the
+ * row reads back as an id the constructor accepts. And the harm is not in the row that holds the
+ * value but in the row of another id that is stored under the same bytes.
  */
 public final class IdConstraints {
 
@@ -228,6 +235,37 @@ public final class IdConstraints {
         throw new IllegalArgumentException(
             name + " must not contain control characters (U+0000-U+001F, U+007F, U+0080-U+009F)");
       }
+    }
+  }
+
+  /**
+   * Refuses half of a surrogate pair. Unlike the rules above, this one holds at every door: the
+   * constructor of each id type that is a key, a part of one or a caller's identity applies it.
+   *
+   * <p>UTF-8 has no form for such a half, and {@code getBytes(UTF_8)}, the database drivers
+   * included, writes {@code ?} for each. Two ids that differ only in their halves are unequal in
+   * Java and one row, one encryption key or one stream in storage. No store that writes an id
+   * through a driver holds a half, so refusing one in the constructor makes no stored row
+   * unreadable: what is read back is the {@code ?}, which is accepted.
+   *
+   * @param value the identifier value; never {@code null}
+   * @param name the identifier's name, used in the failure message
+   * @throws IllegalArgumentException if {@code value} holds an unpaired surrogate; the message
+   *     names {@code name} but never echoes the value
+   */
+  public static void requirePairedSurrogates(String value, String name) {
+    for (int i = 0; i < value.length(); i++) {
+      char c = value.charAt(i);
+      if (!Character.isSurrogate(c)) {
+        continue;
+      }
+      if (Character.isHighSurrogate(c)
+          && i + 1 < value.length()
+          && Character.isLowSurrogate(value.charAt(i + 1))) {
+        i++;
+        continue;
+      }
+      throw new IllegalArgumentException(name + " holds an unpaired surrogate");
     }
   }
 }

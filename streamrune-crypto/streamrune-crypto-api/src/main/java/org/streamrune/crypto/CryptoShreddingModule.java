@@ -1370,12 +1370,32 @@ public final class CryptoShreddingModule extends SimpleModule {
                 + subjectIdField
                 + "' is null");
       }
-      String subjectId = String.valueOf(subjectIdValue);
       String plaintext = String.valueOf(value);
+      PlaintextCheck check =
+          prov.getAttribute(PlaintextCheck.class) instanceof PlaintextCheck set ? set : null;
+
+      SubjectId subjectId;
+      try {
+        subjectId = SubjectId.of(String.valueOf(subjectIdValue));
+      } catch (IllegalArgumentException refused) {
+        if (check != null) {
+          gen.writeFieldName(_name);
+          check.refusedSubject(gen, refused.getMessage());
+          return;
+        }
+        throw new CryptoMappingException(
+            "Cannot encrypt field '"
+                + getName()
+                + "' on "
+                + bean.getClass().getName()
+                + ": "
+                + refused.getMessage(),
+            refused);
+      }
 
       // An event store's check pass (PlaintextCheck): no encryption, so no key is created, and no
       // plaintext in the output.
-      if (prov.getAttribute(PlaintextCheck.class) instanceof PlaintextCheck check) {
+      if (check != null) {
         // The declared name as a SerializableString, as a bean property writes it.
         gen.writeFieldName(_name);
         check.encryptedValue(gen, plaintext, maxStoredLength(plaintext));
@@ -1384,9 +1404,7 @@ public final class CryptoShreddingModule extends SimpleModule {
 
       byte[] encrypted;
       try {
-        encrypted =
-            cryptoEngine.encrypt(
-                SubjectId.of(subjectId), plaintext.getBytes(StandardCharsets.UTF_8));
+        encrypted = cryptoEngine.encrypt(subjectId, plaintext.getBytes(StandardCharsets.UTF_8));
       } catch (SubjectForgottenException e) {
         // Re-serializing an already-forgotten aggregate's state (e.g. snapshotting
         // after a subject was crypto-shredded) must succeed instead of failing forever. Only do

@@ -665,6 +665,70 @@ class StorableJsonTest {
         .hasMessageContaining("its payload type holds U+0000");
   }
 
+  /**
+   * The rule reads the text: half of a pair written as an escape is refused, the same half written
+   * as a character is not, and neither is a whole pair or an escaped backslash before a {@code u}.
+   */
+  @Test
+  void halfASurrogatePairWrittenAsAnEscapeIsRefused() {
+    String why = " holds half of a surrogate pair written as an escape";
+    for (String half :
+        List.of(
+            "\\ud83d",
+            "\\uD83Dx",
+            "\\ude00",
+            "\\ude00\\ud83d",
+            "\\ud83d\\ud83d\\ude00",
+            "\\ud83d\\ude00\\ude00",
+            "\\ud83d\\n\\ude00",
+            "\\\\\\ud83d")) {
+      assertThat(StorableJson.escapeRefusal("{\"a\":[1,\"x" + half + "\"]}"))
+          .as(half)
+          .startsWith("the string at /*/1" + why);
+      assertThat(StorableJson.escapeRefusal("{\"" + half + "\":1}"))
+          .as(half)
+          .startsWith("the property name at the root" + why);
+    }
+    // Parsed, the escape and the character make a whole pair, so no string is named.
+    assertThat(StorableJson.escapeRefusal("[\"\\ud83d\uDE00\"]")).startsWith("the text" + why);
+    for (String stored :
+        List.of(
+            "",
+            "plain",
+            "\\n\\t",
+            "\\u0001",
+            "\\ud7ff\\ue000",
+            "\\ud83d\\ude00",
+            "\\uD83D\\uDE00\\ud83d\\ude00",
+            "\\\\ud83d",
+            "\\u005cud83d",
+            "\uD83D",
+            "\\u0001\uDE00")) {
+      assertThat(StorableJson.escapeRefusal("{\"" + stored + "\":\"" + stored + "\"}"))
+          .as(stored)
+          .isNull();
+    }
+    assertThat(StorableJson.escapeRefusal("\\ud83d")).isEqualTo("the text is not a JSON document");
+    assertThat(StorableJson.escapeRefusal("\\ud8")).isNull();
+  }
+
+  /** A mapper that escapes, a serializer that writes raw, an outbox payload, a command. */
+  @Test
+  void everyTextIsHeldToTheRuleForEscapes() throws Exception {
+    ObjectMapper escaping = mapper(JsonFactory.builder().build());
+    escaping.getFactory().enable(JsonGenerator.Feature.ESCAPE_NON_ASCII);
+
+    assertThat(refusalOf(escaping, new Named("x\uD83D"))).contains("the string at /*", "escape");
+    assertThat(payloadOf(escaping, new Named("\uD83D\uDE00")))
+        .isEqualToIgnoringCase("{\"name\":\"\\ud83d\\ude00\"}");
+    assertThat(payloadOf(MAPPER, new Named("x\uD83D"))).isEqualTo("{\"name\":\"x\uD83D\"}");
+    assertThat(refusalOf(new Raw("\"\\ude00\""))).contains("the string at /*", "escape");
+    assertThat(new StorableJson(MAPPER).refusal("[\"\\ude00\"]")).startsWith("the string at /0");
+    List<OutboxEntry> entries =
+        List.of(OutboxEntry.pending(OutboxEntryId.of("o-6"), "[\"\\ud83d\"]", "Named", STREAM));
+    assertThrows(UnstorableValueException.class, () -> StorableJson.requireStorable(entries));
+  }
+
   // ── The shared numeric predicates ───────────────────────────────────────────────────────────
 
   @Test

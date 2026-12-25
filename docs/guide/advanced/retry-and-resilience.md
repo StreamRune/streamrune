@@ -108,7 +108,8 @@ JSON `null` payload plus the command type and error metadata — instead of losi
 never falls back to `command.toString()`, which would re-emit `@Encrypted` PII. The bus records the
 same metadata-only entry, and logs a WARN naming the rule, when the serialized command holds a value
 the queue's store cannot hold or the mapper cannot read back (a U+0000 in a text field the decider
-did not copy into an event, a number PostgreSQL's `numeric` refuses): the `jsonb` column of the
+did not copy into an event, half of a surrogate pair that the mapper writes as an escape, a number
+PostgreSQL's `numeric` refuses): the `jsonb` column of the
 PostgreSQL queue would refuse the insert, and the entry would be lost; every queue holds the same
 entry. The entry's error message starts with why it holds no payload (`[no payload recorded: the
 command could not be serialized (…)]` or `[no payload recorded: the command's JSON cannot be
