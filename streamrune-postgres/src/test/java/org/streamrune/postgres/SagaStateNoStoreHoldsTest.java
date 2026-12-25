@@ -41,6 +41,7 @@ import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStateSerializationException;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
+import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
@@ -302,6 +303,7 @@ class SagaStateNoStoreHoldsTest {
             .eventStore(events)
             .offsetStore(offsets)
             .sagaRunner(runner)
+            .startAt(StartPosition.BEGINNING)
             .config(SubscriptionConfig.pollingOnly(Duration.ofMillis(20)))
             .fetchSize(PAGE)
             .build();

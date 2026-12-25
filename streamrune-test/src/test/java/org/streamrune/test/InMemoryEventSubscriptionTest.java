@@ -31,6 +31,7 @@ import org.streamrune.core.StreamRuneContext;
 import org.streamrune.core.UserAuthority;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaOrigin;
+import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CausationId;
@@ -99,6 +100,43 @@ class InMemoryEventSubscriptionTest {
     sub.start();
 
     assertEquals(1, received.size(), "poll-after-LISTEN must catch up missed events");
+  }
+
+  @Test
+  void atTheHead_deliversOnlyEventsAppendedAfterStart() {
+    append(STREAM, 1, "before the subscription exists");
+    var sub = new InMemoryEventSubscription(store, received::addAll, 10, StartPosition.HEAD);
+    append(STREAM, 2, "before it starts");
+
+    sub.start();
+    assertTrue(received.isEmpty());
+    assertEquals(2, sub.lastDeliveredOffset());
+    append(STREAM, 3, "after");
+
+    assertEquals(List.of(3L), received.stream().map(e -> e.globalOffset().value()).toList());
+  }
+
+  @Test
+  void atTheHead_aFailedDeliveryIsRepeated_andTheHeadIsNotTakenAgain() {
+    append(STREAM, 1, "before");
+    var failNext = new AtomicBoolean(true);
+    var sub =
+        new InMemoryEventSubscription(
+            store,
+            events -> {
+              if (failNext.getAndSet(false)) {
+                throw new IllegalStateException("mail server down");
+              }
+              received.addAll(events);
+            },
+            10,
+            StartPosition.HEAD);
+    sub.start();
+
+    append(STREAM, 2, "after");
+    sub.poll();
+
+    assertEquals(List.of(2L), received.stream().map(e -> e.globalOffset().value()).toList());
   }
 
   @Test

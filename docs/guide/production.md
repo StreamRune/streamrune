@@ -450,6 +450,7 @@ single source of truth — the table below tracks it):
 | `streamrune.saga.faulted` | Counter | Sagas that transitioned into `FAULTED`, from any path (step execution, the saga runner's poison handler, the compensation-retry sweeper giving up, the timeout runner) — **alert on this** to detect faulted sagas (see [Operations runbook](#operations-runbook-faulted-sagas) below). Tagged by `saga.type` |
 | `streamrune.saga.skipped_while_faulted` | Counter | Correlated events delivered to an already-`FAULTED` saga and therefore **recorded instead of processed**. A strict subset of `saga.quarantined`, as is `saga.event_held`, so `quarantined − skipped_while_faulted − event_held` is the genuine-poison count (a NEW defect, a forward command quarantined for a type name or a registration, or a start event that met another saga type's row — except the event path's refusals to resume a compensation episode older than the command-inbox retention window, which go through the same poison handler and are recognizable by the entry's error type `org.streamrune.runtime.SagaStaleCompensationEpisodeException`) while this series is the **blast radius** of a fault you already know about — a rising rate means business events are piling up behind a halted saga, i.e. how urgent the pending `SagaDeadLetterReplayer.replayAll(sagaId)` is. Replayed events are not counted, nor is an event already recorded when its page is delivered again — the poison event itself, or an event held before — whose entry is kept as it is. Tagged by `saga.type` |
 | `streamrune.saga.event_held` | Counter | Correlated events **held** — recorded in the saga dead-letter store instead of processed — because their known saga cannot consume them yet. Tagged by `saga.type` and `hold.reason`: `GENESIS_PENDING` (the saga's start step has not committed), `BACKLOG_PENDING` (the saga already owns dead-letter entries, and later events wait behind them), `BEFORE_START` (the saga has no row but already owns a dead-letter entry). A strict subset of `saga.quarantined`; the `FAULTED` hold keeps its own series, `saga.skipped_while_faulted`. An event already recorded is not counted again when its page is delivered again. Every held event waits for a `SagaDeadLetterReplayer.replayAll(sagaId)` |
+| `streamrune.saga.event_dropped` | Counter | Correlated events **dropped** because their saga has no state and no dead-letter entry. Tagged by `saga.type`. Expected for a while after a saga began at the head of the event store ([Where a subscription starts](advanced/subscription-lifecycle.md#where-a-subscription-starts)): these events belong to sagas that would have started before it. A rate that does not fall means that `correlateByEventData` names sagas no start event creates |
 | `streamrune.saga.replay_deferred` | Counter | Dead-letter entries a `replayAll` drain deferred behind a saga genesis that is not applied yet, without feeding them (outcome `SAGA_ROW_PENDING`). Never a `saga.replayed` sample. Tagged by `saga.type` |
 | `streamrune.saga.compensation` | Counter | Saga compensation attempts, tagged by `saga.type` and `outcome`: `COMPENSATED` and `FAILED` (terminal), `RETRY` (a transient failure — the saga stays `COMPENSATING` for a resume) and `RETRY_REFUSED` (every failed compensation command attempted nothing — refused admission by an open circuit breaker, a closing bus or an interceptor veto, or refused by a replica behind the stored schema of its aggregate; the saga also stays `COMPENSATING`). A dashboard that counts only `outcome="RETRY"` misses the refused attempts |
 | `streamrune.saga.compensation_retries` | Counter | Compensation episodes re-driven out of band by `SagaCompensationRetrySweeper` — a no-timeout saga whose compensation failed transiently. A sustained nonzero rate means compensations are not completing on the first attempt; alert alongside `saga.faulted`. Counts only re-drives that actually dispatched: one refused admission wholesale (open circuit breaker, closing bus, interceptor veto) is not counted — it shows as `saga.compensation{outcome="RETRY_REFUSED"}` and an INFO log line. Tagged by `saga.type` |
@@ -2647,7 +2648,18 @@ plaintext data; the Vault and AWS KMS backends keep key material out of the data
    *after* the restore point refers to events that do not exist in the store — reconcile it.
    `SKIPPED` rows are terminal and are not redelivered after a restore; `FAILED` rows restored as
    `FAILED` stay blocking on a strict channel until resolved.
-5. **Rebuild or reconcile read models kept outside the restored database.** Projections resume from
+5. **Give a saga its checkpoint back if it was lost.** When the event store is restored without the
+   row of a saga's subscription in `subscription_checkpoint`, a saga that states no start is refused:
+   it delivers nothing, logs one `ERROR`, stops, and its health entry reads `DOWN`. One that states
+   `startAt(StartPosition.BEGINNING)` handles the whole history again, and one that states `HEAD`
+   skips what was appended since its last page, so check the row before you start either. Find the
+   last offset the saga handled, in another copy of the table for example, and save it while every
+   replica is stopped: `offsetStore.saveOffset(ProjectionName.of("order-saga"), offset)`. A lower
+   offset is safer than a higher one as long as `saga_state` and `command_inbox` were restored to the
+   same point: the runner skips what a saga has applied. If the offset is not known, state `HEAD`
+   when the sagas in flight may end at their deadline, or `BEGINNING` when repeating every command is
+   harmless.
+6. **Rebuild or reconcile read models kept outside the restored database.** Projections resume from
    the restored checkpoints, but an external read model still carries the effects of events after the
    restore point; rewind its projection's checkpoint in the target it is routed to (see
    [Offset reset / rebuild path](#offset-reset--rebuild-path): `subscription_checkpoint` through the
@@ -2655,7 +2667,7 @@ plaintext data; the Vault and AWS KMS backends keep key material out of the data
    `readmodel_checkpoint`) or reconcile it. A read-model store on another database that was not
    restored to the same point is such an external read model: reset and rebuild every projection
    routed to it (pair above).
-6. The command dead-letter queue and the saga dead-letter store hold exactly what they held at the
+7. The command dead-letter queue and the saga dead-letter store hold exactly what they held at the
    restore point; work them off as usual (`streamrune.dlq.pending`, `streamrune.saga.faulted_backlog`).
 
 **Drill checklist.** Run it against a production-sized copy and record the results next to your

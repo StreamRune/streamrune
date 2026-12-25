@@ -364,6 +364,7 @@ class MicrometerStreamRuneMetricsPrometheusTest {
     metrics.recordSagaFaulted("OrderSaga");
     metrics.recordSagaSkippedWhileFaulted("OrderSaga");
     metrics.recordSagaEventHeld("OrderSaga", "GENESIS_PENDING");
+    metrics.recordSagaEventDropped("OrderSaga");
     metrics.recordSagaReplayDeferred("OrderSaga");
     metrics.recordSagaCompensation("OrderSaga", "SUCCESS");
     metrics.recordSagaCompensationRetry("OrderSaga");

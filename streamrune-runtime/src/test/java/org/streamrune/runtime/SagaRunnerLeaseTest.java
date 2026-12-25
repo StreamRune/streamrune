@@ -19,6 +19,7 @@ import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.subscription.LeaseRole;
+import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.SubscriptionName;
@@ -129,6 +130,7 @@ class SagaRunnerLeaseTest {
               .offsetStore(new InMemoryOffsetStore())
               .config(SubscriptionConfig.pollingOnly(Duration.ofMillis(20)))
               .sagaRunner(process.runner)
+              .startAt(StartPosition.BEGINNING)
               .build();
       subscription.start();
       try (subscription) {

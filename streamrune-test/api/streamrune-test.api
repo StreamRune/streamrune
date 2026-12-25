@@ -811,6 +811,7 @@ public static final class org.streamrune.test.InMemoryEventStoreFactory$Builder
 public final class org.streamrune.test.InMemoryEventSubscription implements org.streamrune.core.subscription.EventSubscription
   public <init>(org.streamrune.test.InMemoryEventStore, org.streamrune.core.subscription.EventListener)
   public <init>(org.streamrune.test.InMemoryEventStore, org.streamrune.core.subscription.EventListener, int)
+  public <init>(org.streamrune.test.InMemoryEventStore, org.streamrune.core.subscription.EventListener, int, org.streamrune.core.subscription.StartPosition)
   public boolean isRunning()
   public long deliveryFailureCount()
   public long droppedNotificationCount()
@@ -1310,6 +1311,7 @@ public class org.streamrune.test.RecordingStreamRuneMetrics implements org.strea
   public void recordSagaCompensationUnderForwardStep(java.lang.String)
   public void recordSagaDeadLetterSwept(long)
   public void recordSagaDeliveryRetried(java.lang.String)
+  public void recordSagaEventDropped(java.lang.String)
   public void recordSagaEventHeld(java.lang.String, java.lang.String)
   public void recordSagaFaulted(java.lang.String)
   public void recordSagaFaultedBacklog(long)

@@ -20,7 +20,7 @@ stateDiagram-v2
     PAUSED --> RUNNING : resume()
     RUNNING --> STOPPED : close()
     PAUSED --> STOPPED : close()
-    RUNNING --> STOPPED : unrecoverable Error / read-poison bound (see Failure handling)
+    RUNNING --> STOPPED : unrecoverable Error / read-poison bound / refused start (see Failure handling)
 ```
 
 `SubscriptionLifecycle` extends `EventSubscription` with `pause()`, `resume()`, and `state()`.
@@ -39,17 +39,64 @@ A saga subscription (built with `.sagaRunner(runner)`) ends a page when its slow
 
 `close()` uses `AtomicReference.set()` (not CAS) — wins regardless of concurrent `pause()` calls. Transitions to `STOPPED` permanently.
 
+## Where a subscription starts
+
+A subscription that has never run has no checkpoint. Its builder says where it begins:
+
+```java
+PollingEventSubscription mails = PollingEventSubscription.builder()
+    .subscriptionName(SubscriptionName.of("order-mails"))
+    .eventStore(eventStore)
+    .offsetStore(offsetStore)
+    .listener(events -> sendMails(events))
+    .startAt(StartPosition.HEAD)      // only events appended from now on
+    .config(SubscriptionConfig.DEFAULT)
+    .build();
+
+mails.start();
+GlobalOffset begun = mails.awaitBegun(Duration.ofSeconds(30)).orElseThrow();
+```
+
+| `startAt(...)` | A subscription that has never begun | One that has begun |
+|---|---|---|
+| `StartPosition.HEAD` | Delivers only the events appended after its start is recorded | Goes on from its checkpoint |
+| `StartPosition.BEGINNING` | Delivers every stored event | Goes on from its checkpoint |
+| not called | As `BEGINNING`. A saga's subscription is refused when the event store holds events | Goes on from its checkpoint |
+
+`PollingEventSubscription`, `HybridEventSubscription`, `PostgresNotificationSubscription` and `StreamEventSubscription` take the option. It covers sagas and event subscriptions; the projection runners begin every projection at the first event.
+
+**The start is recorded once.** The subscription records the offset it begins after in the column `start_offset` of its checkpoint, before its first read, and every later start of any instance goes by that row. When several instances start together, the first one to record a start decides, whatever the others state. An instance that stops before the start is recorded leaves nothing behind, and the next one takes the head of that later moment. A store that does not answer fails no `start()`: the subscription delivers nothing and tries again with its usual backoff.
+
+**Wait for the start before you accept commands.** The head is read in the poll loop, after `start()` returned. An event appended before that is below the head and is not delivered. `awaitBegun(timeout)` waits until a start is recorded, by this instance or another one, and returns its offset; it is empty after the timeout and when the subscription stopped or runs without a recorded start. Call it before the application opens its web server.
+
+**`HEAD` does not move a subscription that has begun.** It logs a `WARN` at every start instead, with the checkpoint it goes on from: `is configured with startAt(HEAD), but it began at the first event`. A subscription that began at the head of an *empty* event store logs it too, because there the head and the first event are the same offset; state `BEGINNING` to end the warning. To begin again at the head on purpose, stop the subscription on every instance, call `offsetStore.discard(ProjectionName.of("order-mails"))` and start it again. `discard` deletes the checkpoint, so the option applies; `reset` moves the checkpoint to the first event and records that as the start, so the subscription replays everything and `HEAD` stays without effect.
+
+**Upgrading from `1.0.0`.** Every checkpoint of the upgraded database counts as begun at the first event. Finish the rollout on every instance before you configure `HEAD` or add a subscription that uses it, and do not reset a checkpoint from a `1.0.0` instance in between: that release records no start, so a checkpoint it leaves at `0` looks like one that never began, and `HEAD` would skip its events.
+
+**A custom `OffsetStore`** has to implement `beginAt`, `startOffset` and `discard` for `HEAD`, and an `OffsetStore` that wraps another one has to forward them. Without `beginAt` a subscription that states `HEAD` and has no checkpoint stops with the message `cannot record a start` and delivers nothing. Every other subscription runs over such a store by its checkpoint alone. An `EventStore` has to implement `lastGlobalOffset()` for `HEAD`.
+
+### A saga states its start
+
+A saga that begins on a store with history handles every past event as if it happened now and sends its commands for each. So a saga's subscription (built with `.sagaRunner(runner)`) that states no position, has no recorded start and no checkpoint above 0 does not start when the event store holds events. It delivers nothing, logs one `ERROR` that names the two positions, stops, and its health entry reads `DOWN`; `startRefusal()` returns the exception. Only the instance that leads decides this, so a standby waits. A saga that has run before is not affected.
+
+- **A new saga in a running system:** `startAt(StartPosition.HEAD)`. An event that correlates to a saga which would have started before the head finds no saga state. It is dropped and counted in `streamrune.saga.event_dropped`.
+- **A saga of a new application:** `startAt(StartPosition.BEGINNING)`. On an empty event store the option can be left out, but an event appended before the first poll counts as history and the saga is then refused, so state it.
+- **A restored database without its checkpoints:** see [Restarting after a restore](../production.md#backup-restore-and-disaster-recovery).
+
+A runner wired as `.listener(runner.asEventListener())` is a plain listener to the subscription. It is not refused and begins at the first event.
+
 ## Failure handling
 
 A transient error during a poll — an event-store hiccup, a listener throwing a `RuntimeException` — does **not** stop the subscription. The poll loop is a `ResilientPollLoop`: it logs the failure, sleeps with capped exponential backoff plus jitter, and retries. The subscription stays `RUNNING` throughout; the offset is not advanced past the failed batch, so the retry re-delivers it. Nothing shortens the backoff: an append signal or a LISTEN/NOTIFY notification of a `HybridEventSubscription` ends only the idle wait between two polls that succeeded, and one that arrives during the backoff is served by the retry that ends it, which reads to the head of the stream. `PostgresNotificationSubscription` waits out the same backoff after a failed poll.
 
 A read of the event stream that fails — the store cannot be reached, or one event of the page cannot be read: its type is not registered, its payload does not bind, an upcaster throws — fails the whole page, so the subscription stays at the checkpoint before that page and retries the read. `consecutiveReadFailures()` counts the reads that failed in a row (`0` once a read succeeds, whether or not it found events, and while the subscription stands by for its lease), and a subscription built with `.healthContributor(contributor)` counts them as errors of its health entry, which reads `DEGRADED` until a read succeeds. The first failed read at a checkpoint is logged at `WARN` with that checkpoint. Once a deployment makes the event readable, the subscription goes on from its checkpoint by itself; the production guide describes how to [skip an event that cannot be made readable](../production.md#subscription-resilience-configuration).
 
-A transient poll error never moves the subscription to `STOPPED`, so there is **no** need for an external watchdog that restarts it after a `RuntimeException`. `STOPPED` is entered in exactly three ways:
+A transient poll error never moves the subscription to `STOPPED`, so there is **no** need for an external watchdog that restarts it after a `RuntimeException`. `STOPPED` is entered in exactly four ways:
 
 - **`close()`** — the normal, terminal shutdown.
 - **An unrecoverable `java.lang.Error`** escaping the poll loop (an `AssertionError`, a `LinkageError` from a missing dependency, a `StackOverflowError`). It is not retryable, so the subscription logs it at ERROR and stops terminally rather than leaving a dead poll thread that still reports `RUNNING`.
 - **The read-poison bound, when enabled.** With `Builder.readPoisonBound(n)` set above `0`, `n` consecutive *deterministic* read failures at the same checkpoint — an event that can never be deserialized, such as an unregistered type or a corrupt payload — stop the subscription, and `readPoisonError()` returns the `ProjectionReadPoisonException` naming the cause. The default is `0`: a standalone `PollingEventSubscription` retries such a read, reporting it as above, until the event can be read. The projection runners opt in (`ContinuousProjectionRunner` passes its own read-poison limit, 5 by default), so a poisoned event halts the projection and turns its health `DOWN`. Keep the default on a leased subscription, a saga's above all: every replica reads the same event, so each one that takes the lease stops at the bound in turn, the health of every replica then reads `DOWN`, and no replica holds the lease — none claims the saga type's deadlines.
+- **A start that is refused.** A saga's subscription that has to state its start, or a subscription that states `HEAD` over a store that cannot record it, stops before its first read, and `startRefusal()` returns the reason. See [Where a subscription starts](#where-a-subscription-starts).
 
 `start()` accepts only a `CREATED` subscription, so a `STOPPED` `PollingEventSubscription` cannot be restarted — fix the cause and build a new instance.
 
@@ -97,7 +144,8 @@ PollingEventSubscription sub = PollingEventSubscription.builder()
     .subscriptionName(SubscriptionName.of("inventory-saga-subscription"))
     .eventStore(eventStore)
     .offsetStore(offsetStore)
-    .listener(runner.asEventListener())
+    .sagaRunner(runner)
+    .startAt(StartPosition.BEGINNING)       // see "Where a subscription starts"
     .healthContributor(healthContributor)   // listed in the health check, paused or not
     .config(config)
     .fetchSize(50)
@@ -249,7 +297,7 @@ See [Multi-replica deployment](../production.md#multi-replica-deployment) in the
 
 `build()` refuses two of them that name one thing (`.sagaRunner` with `.listener`, `.lease` or `.leadership`; `.lease` with `.leadership`) with an `IllegalArgumentException` naming both. Without any of them the subscription takes no lease and delivers on every replica that runs it.
 
-A leased subscription opens the lease's anchor on `start()` and asks for the lease at the top of every drain, **before it reads its checkpoint**. A standby reads neither the checkpoint nor the stream and saves nothing; its poll loop sees an ordinary empty cycle. It asks at most once per polling interval, and no notification wakes it (for a `HybridEventSubscription` that is its fallback polling interval, so keep it short on a leased subscription). A lease lost during a drain ends the drain after the page in flight. The anchor writes one `INFO` line (logger `org.streamrune.runtime.SubscriptionLease`, naming the lease) when this process takes the lease and one when a check finds it gone; a standby's polls, a leader's steady polls and a `pause()` or `close()` write none. The lease is resigned only after the poll thread has left its page — on `pause()`, on `close()` and on a terminal exit.
+A leased subscription opens the lease's anchor on `start()` and asks for the lease at the top of every drain, **before it reads its checkpoint**. A standby reads neither the checkpoint nor the stream and saves nothing, except that a stated [start](#where-a-subscription-starts) is recorded once by whichever instance comes first, a standby too; its poll loop sees an ordinary empty cycle. It asks at most once per polling interval, and no notification wakes it (for a `HybridEventSubscription` that is its fallback polling interval, so keep it short on a leased subscription). A lease lost during a drain ends the drain after the page in flight. The anchor writes one `INFO` line (logger `org.streamrune.runtime.SubscriptionLease`, naming the lease) when this process takes the lease and one when a check finds it gone; a standby's polls, a leader's steady polls and a `pause()` or `close()` write none. The lease is resigned only after the poll thread has left its page — on `pause()`, on `close()` and on a terminal exit.
 
 The gate sits in the subscription and not in the listener for a reason: the checkpoint is shared by every replica. A listener that returned without processing on a standby would let the subscription save the checkpoint past events no replica processed, and those events would be lost; a listener that threw instead would put every standby into error backoff, which would then delay the takeover.
 

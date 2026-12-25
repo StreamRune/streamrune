@@ -410,6 +410,9 @@ final class SagaStepLockFixture implements AutoCloseable {
   /** The saga type of every step the runner ran again after a lost compare-and-swap. */
   final List<String> deliveryRetriedSamples = new CopyOnWriteArrayList<>();
 
+  /** The saga type of every correlated event the runner dropped for want of a saga state. */
+  final List<String> droppedEventSamples = new CopyOnWriteArrayList<>();
+
   final StreamRuneMetrics metrics =
       new StreamRuneMetrics() {
         @Override
@@ -420,6 +423,11 @@ final class SagaStepLockFixture implements AutoCloseable {
         @Override
         public void recordSagaDeliveryRetried(String sagaType) {
           deliveryRetriedSamples.add(sagaType);
+        }
+
+        @Override
+        public void recordSagaEventDropped(String sagaType) {
+          droppedEventSamples.add(sagaType);
         }
       };
   private final AtomicInteger triggerIds = new AtomicInteger();

@@ -28,6 +28,7 @@ import org.streamrune.core.saga.SagaOrchestrator;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
+import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.types.EventId;
 import org.streamrune.core.types.GlobalOffset;
@@ -105,22 +106,22 @@ final class CrashingStores {
      * A saga failed with a failure that does not stop the page, every other group ran to its end
      * and the listener threw; the node stops at the redelivery's checkpoint read.
      */
-    AFTER_FAILED_PAGE_THREW(Store.OFFSETS, "getLastOffset", false, 2),
+    AFTER_FAILED_PAGE_THREW(Store.OFFSETS, "getLastOffset", false, 3),
     /**
      * A connection-class failure stopped the page, the items in flight finished and the listener
      * threw; the node stops at the redelivery's checkpoint read.
      */
-    AFTER_PAGE_STOP(Store.OFFSETS, "getLastOffset", false, 2),
+    AFTER_PAGE_STOP(Store.OFFSETS, "getLastOffset", false, 3),
     /**
      * The third failure of the page stopped it, the items in flight finished and the listener
      * threw; the node stops at the redelivery's checkpoint read.
      */
-    AFTER_THIRD_FAILURE_STOP(Store.OFFSETS, "getLastOffset", false, 2),
+    AFTER_THIRD_FAILURE_STOP(Store.OFFSETS, "getLastOffset", false, 3),
     /**
      * Two sagas of the page failed, which does not stop it, and the listener threw; the node stops
      * at the redelivery's checkpoint read.
      */
-    AFTER_SECOND_FAILURE(Store.OFFSETS, "getLastOffset", false, 2),
+    AFTER_SECOND_FAILURE(Store.OFFSETS, "getLastOffset", false, 3),
     /**
      * A saga failed and its page still runs: the node stops after the row write of another saga's
      * group, while the step of a third saga is in flight.
@@ -344,6 +345,7 @@ final class CrashingStores {
               .eventStore(world.eventStore)
               .offsetStore(offsets)
               .sagaRunner(runner)
+              .startAt(StartPosition.BEGINNING)
               .config(new SubscriptionConfig(false, Duration.ofMillis(10), Duration.ZERO))
               .build();
       timeoutRunner =

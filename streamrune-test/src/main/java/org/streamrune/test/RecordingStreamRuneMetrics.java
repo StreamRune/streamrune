@@ -726,6 +726,11 @@ public class RecordingStreamRuneMetrics implements StreamRuneMetrics {
   }
 
   @Override
+  public void recordSagaEventDropped(String sagaType) {
+    record(MetricNames.SAGA_EVENT_DROPPED, 1, MetricNames.TAG_SAGA_TYPE, sagaType);
+  }
+
+  @Override
   public void recordSagaReplayDeferred(String sagaType) {
     record(MetricNames.SAGA_REPLAY_DEFERRED, 1, MetricNames.TAG_SAGA_TYPE, sagaType);
   }

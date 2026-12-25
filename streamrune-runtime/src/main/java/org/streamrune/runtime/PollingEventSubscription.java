@@ -4,11 +4,13 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,6 +22,7 @@ import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.EventListener;
 import org.streamrune.core.subscription.LeaseRole;
+import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.subscription.SubscriptionLifecycle;
@@ -60,6 +63,10 @@ import org.streamrune.core.types.SubscriptionName;
  * ERROR} by the poll loop. Only a {@link Builder#readPoisonBound} above {@code 0} stops the
  * subscription on such a read.
  *
+ * <p><b>Where it starts.</b> A subscription without a checkpoint begins at the first event of the
+ * store, or at its head with {@link Builder#startAt}. The first poll records that start in the
+ * {@link OffsetStore} before anything is read.
+ *
  * <p>Implements {@link SubscriptionLifecycle}: supports {@link #pause()} and {@link #resume()}.
  * Position is stored via {@link OffsetStore} on every batch, so resume continues from the last
  * committed offset automatically.
@@ -70,14 +77,15 @@ import org.streamrune.core.types.SubscriptionName;
  * before it reads the checkpoint (one acquisition attempt per polling interval at most, however
  * many wake-ups arrive), and a drain whose lease left during a page stops after that page. A
  * standby reads neither the checkpoint nor the stream and saves nothing; its poll loop sees an
- * ordinary empty cycle. The gate sits here, in front of the shared checkpoint, never in the
- * listener: a listener that skipped events on a standby would let the subscription save the
- * checkpoint past events no replica processed. The anchor is closed — the lease resigned — only
- * after the poll thread has left the page in flight and after a wake-up drain on another thread has
- * saved its page: on {@link #pause()}, on {@link #close()} and on a terminal exit of the poll
- * thread. {@link #resume()} waits for the paused thread's page before it opens a new anchor —
- * except when it is called from inside the listener, which closes the paused anchor before that
- * page's checkpoint is saved. A subscription without a lease takes none of these steps.
+ * ordinary empty cycle. The one exception is a start stated with {@link Builder#startAt}, which the
+ * first instance that comes up records, leading or not. The gate sits here, in front of the shared
+ * checkpoint, never in the listener: a listener that skipped events on a standby would let the
+ * subscription save the checkpoint past events no replica processed. The anchor is closed — the
+ * lease resigned — only after the poll thread has left the page in flight and after a wake-up drain
+ * on another thread has saved its page: on {@link #pause()}, on {@link #close()} and on a terminal
+ * exit of the poll thread. {@link #resume()} waits for the paused thread's page before it opens a
+ * new anchor — except when it is called from inside the listener, which closes the paused anchor
+ * before that page's checkpoint is saved. A subscription without a lease takes none of these steps.
  */
 public final class PollingEventSubscription
     implements SubscriptionLifecycle, ReadPoisonAware, LeaseRoleAware, ReadFailureAware {
@@ -138,6 +146,13 @@ public final class PollingEventSubscription
   // every use: an integration supplies it to the runner after this subscription may have started).
   private final Supplier<AppendSignal> appendSignal;
 
+  // Where this subscription starts, decided at the top of the first polls.
+  private final SubscriptionStart start;
+
+  // The refusal that ended this subscription before its first event; null otherwise.
+  private final AtomicReference<SubscriptionStartRefusedException> startRefusal =
+      new AtomicReference<>();
+
   // The signal's value before the last read that found the stream's end; written under pollLock,
   // read by the poll thread when it goes idle. An append committed after that read was taken
   // changes the signal's value later than this, so the idle wait returns at once.
@@ -197,6 +212,13 @@ public final class PollingEventSubscription
     this.subscriptionName = builder.subscriptionName;
     this.eventStore = builder.eventStore;
     this.offsetStore = builder.offsetStore;
+    this.start =
+        new SubscriptionStart(
+            subscriptionName,
+            builder.startAt,
+            builder.sagaRunner != null || builder.startMustBeStated,
+            eventStore,
+            offsetStore);
     // The span covers the health tracking, so a listener that already tracks health for this
     // contributor and name is still recognized by tracking() and counted once.
     this.listener =
@@ -529,12 +551,16 @@ public final class PollingEventSubscription
    * a page when the lease left during it.
    */
   private int drainToHead() {
+    decideStatedStart();
     SubscriptionLease.Anchor anchor = currentAnchor();
     if (lease.isGated() && (anchor == null || !anchor.lead(config.pollingInterval()))) {
       // A standby reads no checkpoint, no event, saves nothing: an ordinary empty cycle. A run of
       // failed reads ends with the lease, as the delivery errors of the health entry do.
       endReadFailures();
       return 0;
+    }
+    if (orStop(start::decideUnderLease) && anchor != null && !anchor.stillLeads()) {
+      return 0; // the lease left during the decision: the next leader reads
     }
     ProjectionName name = ProjectionName.of(subscriptionName.value());
     int drained = 0;
@@ -572,6 +598,63 @@ public final class PollingEventSubscription
         return drained; // the lease left during the page: that page is done, no further one
       }
     }
+  }
+
+  /**
+   * Decides a start the builder states, before the lease is asked for. Until it is recorded this
+   * subscription delivers nothing, so a decision that fails counts as a failed read for its health.
+   */
+  private void decideStatedStart() {
+    if (!start.pendingBeforeLease()) {
+      return;
+    }
+    try {
+      orStop(start::decideBeforeLease);
+    } catch (RuntimeException failed) {
+      if (!Thread.currentThread().isInterrupted() && mayContinueDraining()) {
+        readFailures.incrementAndGet();
+      }
+      throw failed;
+    }
+    endReadFailures();
+  }
+
+  /** Runs a decision about the start; a refusal ends this subscription for good. */
+  private boolean orStop(BooleanSupplier decision) {
+    try {
+      return decision.getAsBoolean();
+    } catch (SubscriptionStartRefusedException refused) {
+      startRefusal.set(refused);
+      // set(), not a CAS, as for a read poison: this terminal stop must win. The poll loop logs the
+      // refusal once and ends.
+      lifecycleState.set(SubscriptionLifecycleState.STOPPED);
+      throw refused;
+    }
+  }
+
+  /**
+   * Waits until the start of this subscription is recorded, by this instance or another one that
+   * runs it. {@link #start()} returns before that: an event appended in between may lie at or
+   * before the head a subscription built with {@link StartPosition#HEAD} begins at, and is then not
+   * delivered. Every event appended after this method returned a value is delivered.
+   *
+   * @param timeout how long to wait at most; zero looks once
+   * @return the offset the subscription began after. Empty after the timeout, when the subscription
+   *     has stopped without a start, when the waiting thread is interrupted (its interrupt status
+   *     stays set), and for a subscription that runs without a recorded start: its checkpoint comes
+   *     from a {@code saveOffset} before its first start, or its offset store records no starts
+   */
+  public Optional<GlobalOffset> awaitBegun(Duration timeout) {
+    return start.awaitBegun(
+        timeout, () -> lifecycleState.get() == SubscriptionLifecycleState.STOPPED);
+  }
+
+  /**
+   * Why this subscription ended itself before its first event, or {@code null}: it has no start
+   * position and needs one, or {@link StartPosition#HEAD} cannot be recorded.
+   */
+  public SubscriptionStartRefusedException startRefusal() {
+    return startRefusal.get();
   }
 
   /**
@@ -840,6 +923,8 @@ public final class PollingEventSubscription
     private Clock clock;
     private AppendSignal appendSignal;
     private StreamRuneTracing tracing = StreamRuneTracing.NOOP;
+    private StartPosition startAt;
+    private boolean startMustBeStated;
 
     /** Sets the unique subscription name (required). */
     public Builder subscriptionName(SubscriptionName name) {
@@ -1017,6 +1102,44 @@ public final class PollingEventSubscription
      */
     public Builder tracing(StreamRuneTracing tracing) {
       this.tracing = Objects.requireNonNull(tracing, "tracing is required");
+      return this;
+    }
+
+    /**
+     * Where the subscription starts when it has never begun: with {@link StartPosition#HEAD} it
+     * delivers only the events appended after its start is recorded, with {@link
+     * StartPosition#BEGINNING} every stored event. The start is recorded in the {@link OffsetStore}
+     * once, by the first poll of the first instance, with or without the lease; from then on the
+     * checkpoint decides and this setting changes nothing. A subscription that states {@code HEAD}
+     * and began at the first event logs one {@code WARN} at each start. {@link
+     * PollingEventSubscription#awaitBegun} waits for the record.
+     *
+     * <p>Optional: without it a subscription begins at the first event. Except one built with
+     * {@link #sagaRunner}: when it has no checkpoint and the event store holds events, it delivers
+     * nothing and stops ({@link PollingEventSubscription#startRefusal()}, health {@code DOWN}),
+     * because the saga would send its commands for all of history. State one of the two for a new
+     * saga.
+     *
+     * <p>A subscription of a {@code ContinuousProjectionRunner.SubscriptionFactory} states none:
+     * the runner has delivered the stored events before it builds the subscription.
+     *
+     * @param position the position; not {@code null}
+     * @return this builder
+     */
+    public Builder startAt(StartPosition position) {
+      this.startAt = Objects.requireNonNull(position, "position is required");
+      return this;
+    }
+
+    /**
+     * Refuses a start that is not stated, as for a saga's subscription; for a subscription that
+     * wraps this one and hands it the saga runner's listener.
+     *
+     * @hidden
+     */
+    @Internal
+    public Builder startMustBeStated(boolean mustBeStated) {
+      this.startMustBeStated = mustBeStated;
       return this;
     }
 

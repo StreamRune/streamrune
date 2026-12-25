@@ -682,6 +682,7 @@ public interface org.streamrune.core.StreamRuneMetrics
   public default void recordSagaCompensationUnderForwardStep(java.lang.String)
   public default void recordSagaDeadLetterSwept(long)
   public default void recordSagaDeliveryRetried(java.lang.String)
+  public default void recordSagaEventDropped(java.lang.String)
   public default void recordSagaEventHeld(java.lang.String, java.lang.String)
   public default void recordSagaFaulted(java.lang.String)
   public default void recordSagaFaultedBacklog(long)
@@ -1065,6 +1066,7 @@ public final class org.streamrune.core.metrics.MetricNames
   public static final java.lang.String SAGA_COMPENSATION_UNDER_FORWARD_STEP = "streamrune.saga.compensation_under_forward_step"
   public static final java.lang.String SAGA_DEAD_LETTERS_SWEPT = "streamrune.saga.dead_letters_swept"
   public static final java.lang.String SAGA_DELIVERY_RETRIED = "streamrune.saga.delivery_retried"
+  public static final java.lang.String SAGA_EVENT_DROPPED = "streamrune.saga.event_dropped"
   public static final java.lang.String SAGA_EVENT_HELD = "streamrune.saga.event_held"
   public static final java.lang.String SAGA_FAULTED = "streamrune.saga.faulted"
   public static final java.lang.String SAGA_FAULTED_BACKLOG = "streamrune.saga.faulted_backlog"

@@ -15,10 +15,10 @@ documentation. Notes marked **Axon 5** describe version 5.4.
 - The code: the [concept map](#concept-map) and [the code, side by side](#the-code-side-by-side)
 - The data: [Moving the event history](#moving-the-event-history)
 
-> **The dangerous step.** If you import the event history, save the checkpoints of your sagas and
-> external effects before StreamRune starts for the first time. Without them a saga runs again for
-> every old order, and every old mail is sent again. See
-> [Save the checkpoints before the first start](#save-the-checkpoints-before-the-first-start).
+> **The dangerous step.** If you import the event history, state that your sagas start at the head,
+> and save the checkpoints of external effects, before StreamRune starts for the first time.
+> Otherwise a saga that starts at the first event runs again for every old order, and every old mail
+> is sent again. See [Say where sagas start](#say-where-sagas-start).
 
 ## Before you start
 
@@ -573,8 +573,9 @@ public final class OrderPaymentSaga implements SagaOrchestrator<OrderPaymentSaga
 - **Ending.** The saga ends when `evolve` returns a terminal status. There is no `end()` call.
 - **Start position.** An Axon saga processor
   [starts at the head of the stream](https://docs.axoniq.io/axon-framework-reference/4.13/events/event-processors/streaming/#_initial_tracking_token)
-  by default. A new StreamRune saga subscription starts at the first event. That matters after an
-  import, see [Save the checkpoints before the first start](#save-the-checkpoints-before-the-first-start).
+  by default. A StreamRune saga subscription states it: `startAt(StartPosition.HEAD)`. Without it the
+  subscription is refused on an event store with history, see
+  [Say where sagas start](#say-where-sagas-start).
 
 The [saga guide](advanced/saga.md) shows how to wire the `SagaRunner` and explains its failure
 handling.
@@ -884,8 +885,9 @@ Rules for running it:
   for the same position stops the importer with "another event is stored".
 - **Rehearse.** Run it on a copy of the production data and measure the time. The import reads and
   appends one event at a time, so it is slow on a large store.
-- **Checkpoints.** After the import and before the first start of the application,
-  [save the checkpoints](#save-the-checkpoints-before-the-first-start) of sagas and external effects.
+- **Starts and checkpoints.** Before the first start of the application,
+  [state the start](#say-where-sagas-start) of every saga, and save the checkpoints of external
+  effects after the import.
 
 ### Reading old events on Java 25
 
@@ -945,12 +947,12 @@ commandBus.execute(
     IdempotencyKey.scopedTo("sales-context", message.id()));
 ```
 
-### Save the checkpoints before the first start
+### Say where sagas start
 
 A new consumer in StreamRune has no checkpoint and starts at the first event. Axon's tokens do not
 carry over, because the offsets in StreamRune are new.
 
-For **sagas** this is dangerous after an import. The saga reads the history, starts again for every
+For **sagas** this is dangerous after an import. A saga that starts at the first event reads the history, starts again for every
 order ever placed and dispatches commands for each. A decider that refuses the repeated command does
 not save you, because a refused command makes the saga compensate. In the gift card example the card
 rejects the second payment of an old order. The saga then refunds the card and cancels an order that
@@ -958,22 +960,40 @@ was confirmed long ago.
 
 An **`EXTERNAL_EFFECT` projection** has the same problem. It would send every old mail again.
 
-Keep the application stopped after the import and move these checkpoints to the end of the imported
-history:
+State the start on the builder of each saga's subscription, and on every other subscription of its
+own that must not see the history:
 
 ```java
-GlobalOffset head = eventStore.lastGlobalOffset();
-
-// The name of the saga's subscription.
-new PostgresOffsetStore(dataSource).saveOffset(ProjectionName.of("order-payment"), head);
-
-// An EXTERNAL_EFFECT projection keeps its checkpoint in its read-model store.
-readModelStore.checkpoints().saveOffset(ProjectionName.of("card_mail"), head);
+PollingEventSubscription orderPayment = PollingEventSubscription.builder()
+    .subscriptionName(SubscriptionName.of("order-payment"))
+    .eventStore(eventStore)
+    .offsetStore(offsetStore)
+    .sagaRunner(runner)
+    .startAt(StartPosition.HEAD)
+    .config(SubscriptionConfig.DEFAULT)
+    .build();
 ```
 
-Do the same for every other listener that has its own subscription and must not see the history. Start
-the application only when all of them are saved. A checkpoint only moves forward, and saving it later
-does not undo what a consumer already did.
+Finish the import, then start the application. The head is the last event stored when the
+subscription first runs, and it is recorded once: an event imported after that is delivered to the
+saga, and an event a command appends before that is not. So wait for
+`orderPayment.awaitBegun(timeout)` before you accept commands. A saga that states no start is refused
+on the imported history, so a forgotten one sends nothing. See
+[Where a subscription starts](advanced/subscription-lifecycle.md#where-a-subscription-starts).
+
+An `EXTERNAL_EFFECT` projection has no such option. Keep the application stopped after the import
+and move its checkpoint to the end of the imported history:
+
+```java
+// An EXTERNAL_EFFECT projection keeps its checkpoint in its read-model store.
+readModelStore.checkpoints()
+    .saveOffset(ProjectionName.of("card_mail"), eventStore.lastGlobalOffset());
+```
+
+Start the application only when all of these are saved. A checkpoint only moves forward, and saving
+it later does not undo what a consumer already did. Save the checkpoint of a saga's subscription in
+the same way, in the event store's `OffsetStore`, when it must begin at a known offset that is not the
+head.
 
 For all other **projections** the start at the first event is what you want. They build their read
 models from the imported history. Plan the time this takes. It is also the best test of the import.
@@ -1003,9 +1023,10 @@ For an import and switch, in this order:
    [sagas](#sagas-in-flight) finish.
 3. Wait until the import has copied the last event and ends because the source is idle.
 4. Verify, as described below.
-5. **[Save the checkpoints](#save-the-checkpoints-before-the-first-start) of sagas and external effects
-   at the head.** Do not start StreamRune before this is done.
-6. Start StreamRune without accepting commands, and wait until the projections have caught up. Compare
+5. **Check that every saga [states its start](#say-where-sagas-start) at the head, and save the
+   checkpoints of external effects there.** Do not start StreamRune before this is done.
+6. Start StreamRune without accepting commands, and wait until the sagas have begun and the
+   projections have caught up. Compare
    the read models.
 7. Accept commands in StreamRune.
 

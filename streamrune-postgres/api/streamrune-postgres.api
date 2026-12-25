@@ -4,10 +4,12 @@ public final class org.streamrune.postgres.HybridEventSubscription implements or
   public boolean isRunning()
   public boolean pushHealthy()
   public int consecutiveReadFailures()
+  public java.util.Optional<org.streamrune.core.types.GlobalOffset> awaitBegun(java.time.Duration)
   public org.streamrune.core.subscription.LeaseRole leaseRole()
   public org.streamrune.core.subscription.SubscriptionLifecycleState state()
   public org.streamrune.runtime.ProjectionReadPoisonException readPoisonError()
   public org.streamrune.runtime.PushHealthAware$PushPathStatus pushPathStatus()
+  public org.streamrune.runtime.SubscriptionStartRefusedException startRefusal()
   public static org.streamrune.postgres.HybridEventSubscription$Builder builder()
   public void close()
   public void pause()
@@ -29,6 +31,7 @@ public static final class org.streamrune.postgres.HybridEventSubscription$Builde
   public org.streamrune.postgres.HybridEventSubscription$Builder offsetStore(org.streamrune.core.projection.OffsetStore)
   public org.streamrune.postgres.HybridEventSubscription$Builder readPoisonBound(int)
   public org.streamrune.postgres.HybridEventSubscription$Builder sagaRunner(org.streamrune.runtime.SagaRunner<?>)
+  public org.streamrune.postgres.HybridEventSubscription$Builder startAt(org.streamrune.core.subscription.StartPosition)
   public org.streamrune.postgres.HybridEventSubscription$Builder subscriptionName(org.streamrune.core.types.SubscriptionName)
   public org.streamrune.postgres.HybridEventSubscription$Builder tracing(org.streamrune.core.tracing.StreamRuneTracing)
 
@@ -246,7 +249,9 @@ public final class org.streamrune.postgres.PostgresEventStoreFactory implements 
 
 public final class org.streamrune.postgres.PostgresNotificationSubscription implements org.streamrune.core.subscription.EventSubscription, org.streamrune.runtime.ReadPoisonAware
   public boolean isRunning()
+  public java.util.Optional<org.streamrune.core.types.GlobalOffset> awaitBegun(java.time.Duration)
   public org.streamrune.runtime.ProjectionReadPoisonException readPoisonError()
+  public org.streamrune.runtime.SubscriptionStartRefusedException startRefusal()
   public static org.streamrune.postgres.ListenDataSource createListenDataSource(javax.sql.DataSource)
   public static org.streamrune.postgres.PostgresNotificationSubscription$Builder builder(org.streamrune.core.types.SubscriptionName)
   public void close()
@@ -265,6 +270,7 @@ public static final class org.streamrune.postgres.PostgresNotificationSubscripti
   public org.streamrune.postgres.PostgresNotificationSubscription$Builder offsetStore(org.streamrune.core.projection.OffsetStore)
   public org.streamrune.postgres.PostgresNotificationSubscription$Builder readPoisonBound(int)
   public org.streamrune.postgres.PostgresNotificationSubscription$Builder sagaRunner(org.streamrune.runtime.SagaRunner<?>)
+  public org.streamrune.postgres.PostgresNotificationSubscription$Builder startAt(org.streamrune.core.subscription.StartPosition)
   public org.streamrune.postgres.PostgresNotificationSubscription$Builder tracing(org.streamrune.core.tracing.StreamRuneTracing)
 
 public final class org.streamrune.postgres.PostgresOffsetStore implements org.streamrune.core.projection.OffsetStore

@@ -615,6 +615,16 @@ public interface StreamRuneMetrics {
   default void recordSagaEventHeld(String sagaType, String reason) {}
 
   /**
+   * Records a correlated event that was dropped because its saga has no state and no dead-letter
+   * record: the saga never started, as far as this subscription has delivered. Called on every
+   * delivery of the event. See {@link org.streamrune.core.metrics.MetricNames#SAGA_EVENT_DROPPED}.
+   *
+   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the name
+   *     the saga declares ({@code sagaType()})
+   */
+  default void recordSagaEventDropped(String sagaType) {}
+
+  /**
    * Records a dead-letter entry {@code SagaDeadLetterReplayer} DEFERRED without feeding it (its
    * saga row is absent or its genesis has not been applied yet — a drain feeds it after the start
    * entry lands). Deferrals are not replay attempts, so they are counted here and never under

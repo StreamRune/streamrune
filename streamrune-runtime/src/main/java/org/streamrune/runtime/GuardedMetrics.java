@@ -589,6 +589,11 @@ public final class GuardedMetrics implements StreamRuneMetrics {
   }
 
   @Override
+  public void recordSagaEventDropped(String sagaType) {
+    sampleWith("recordSagaEventDropped", sagaType, StreamRuneMetrics::recordSagaEventDropped);
+  }
+
+  @Override
   public void recordSagaReplayDeferred(String sagaType) {
     sampleWith("recordSagaReplayDeferred", sagaType, StreamRuneMetrics::recordSagaReplayDeferred);
   }

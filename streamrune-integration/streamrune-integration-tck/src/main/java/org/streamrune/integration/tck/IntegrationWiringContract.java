@@ -57,6 +57,7 @@ import org.streamrune.core.outbox.OutboxStore;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.ReadModelStore;
 import org.streamrune.core.subscription.AppendSignal;
+import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.tracing.TraceAttributes;
@@ -2587,6 +2588,7 @@ public abstract class IntegrationWiringContract {
               .offsetStore(handled)
               .config(SubscriptionConfig.pollingOnly(Duration.ofHours(1)))
               .sagaRunner(sagaRunner)
+              .startAt(StartPosition.BEGINNING)
               .build()) {
         saga.start();
         for (int append = 1; append <= 5; append++) {
@@ -2950,6 +2952,7 @@ public abstract class IntegrationWiringContract {
               .offsetStore(new InMemoryOffsetStore())
               .config(SubscriptionConfig.pollingOnly(Duration.ofHours(1)))
               .sagaRunner(application.bean(SagaRunner.class))
+              .startAt(StartPosition.BEGINNING)
               .build()) {
         subscription.start();
         Map<String, Predicate<String>> consumers = new LinkedHashMap<>();
