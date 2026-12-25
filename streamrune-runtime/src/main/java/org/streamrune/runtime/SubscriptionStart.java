@@ -2,13 +2,15 @@ package org.streamrune.runtime;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.Internal;
 import org.streamrune.core.projection.OffsetStore;
@@ -51,6 +53,9 @@ public final class SubscriptionStart {
    * shortly before the application.
    */
   static final Duration HISTORY_MARGIN = Duration.ofHours(1);
+
+  /** How long the check of an application's start waits for the stores. */
+  private static final Duration CHECK_TIMEOUT = Duration.ofSeconds(5);
 
   /** What begins, as the lines about its start name it. */
   private enum Subject {
@@ -161,6 +166,90 @@ public final class SubscriptionStart {
           case AT_LEAST_ONCE_IDEMPOTENT -> Subject.PROJECTION;
         };
     return new SubscriptionStart(subject, name, stated, eventStore, checkpoints);
+  }
+
+  /**
+   * Asks, before the runners of an application start, whether one of {@code starts} would refuse to
+   * begin on history, so that the application does not start at all. It writes nothing. Stores that
+   * give no answer, by a failure or within five seconds, hold up no start: the poll loop then
+   * decides.
+   *
+   * @throws SubscriptionStartRefusedException naming every subscription that would be refused
+   */
+  static void requireStated(List<SubscriptionStart> starts) {
+    requireStated(starts, CHECK_TIMEOUT);
+  }
+
+  static void requireStated(List<SubscriptionStart> starts, Duration timeout) {
+    List<SubscriptionStart> toCheck =
+        starts.stream()
+            .filter(start -> start.stated == null && start.subject.mustStateItsStart())
+            .toList();
+    if (toCheck.isEmpty()) {
+      return;
+    }
+    var answers = new LinkedBlockingQueue<Answer>();
+    // Its own thread: a store without an answer must not hold up the start of the application.
+    Thread.ofVirtual()
+        .name("projection-start-check")
+        .start(() -> toCheck.forEach(start -> answers.add(start.historyRefusal())));
+    List<String> refused = new ArrayList<>();
+    int passed = 0;
+    long begin = System.nanoTime();
+    for (int asked = 0; asked < toCheck.size(); asked++) {
+      Answer answer;
+      try {
+        long left = timeout.toNanos() - (System.nanoTime() - begin);
+        answer = answers.poll(Math.max(left, 0), TimeUnit.NANOSECONDS);
+      } catch (InterruptedException _) {
+        Thread.currentThread().interrupt();
+        break;
+      }
+      if (answer == null) {
+        break;
+      }
+      if (answer.refusal() != null) {
+        refused.add(answer.refusal());
+      } else if (answer.known()) {
+        passed++;
+      }
+    }
+    if (!refused.isEmpty()) {
+      throw refusal(String.join(System.lineSeparator(), refused), null);
+    }
+    if (passed < toCheck.size()) {
+      log.info(
+          "The stores did not answer whether {} of {} external-effect projections may start; each"
+              + " of them decides when it runs",
+          toCheck.size() - passed,
+          toCheck.size());
+    }
+  }
+
+  /**
+   * What the stores said about one start.
+   *
+   * @param known whether they answered
+   * @param refusal why it may not begin; null when it may, and without an answer
+   */
+  private record Answer(boolean known, String refusal) {}
+
+  /** Whether this subscription may begin. */
+  private Answer historyRefusal() {
+    try {
+      if (hasBegun()) {
+        return new Answer(true, null);
+      }
+      return new Answer(
+          true, oldestEvent().filter(this::isHistory).map(this::historyMessage).orElse(null));
+    } catch (RuntimeException unanswered) {
+      log.debug(
+          "{} '{}': the stores did not answer whether it may start",
+          subject.mustStateNoun,
+          shown,
+          unanswered);
+      return new Answer(false, null);
+    }
   }
 
   /** Reports a {@code HEAD} that is not applied at {@code DEBUG}: it has been reported before. */
@@ -419,49 +508,74 @@ public final class SubscriptionStart {
    * start-up and are handled from the first one, whether the first poll comes before or after them.
    */
   private void refuseHistory() {
-    List<EventEnvelope> oldest = eventStore.readGlobalStream(GlobalOffset.initial(), 1);
+    Optional<Instant> oldest = oldestEvent();
     if (oldest.isEmpty()) {
       return;
     }
-    Instant recordedAt = oldest.getFirst().metadata().timestamp();
-    Instant processStart = processStart(built);
-    if (!recordedAt.isBefore(processStart.minus(HISTORY_MARGIN))) {
+    Instant recordedAt = oldest.get();
+    if (!isHistory(recordedAt)) {
       log.warn(
           "{} '{}' states no start and begins at the first event: the event store"
               + " holds {}, the oldest recorded at {}, which is not before the start of this process"
               + " ({}, with a margin of one hour). It handles all of them. State"
               + " startAt(StartPosition.BEGINNING) or startAt(StartPosition.HEAD) {} to"
-              + " make the choice explicit",
+              + " make the choice explicit.{}",
           subject.mustStateNoun,
           shown,
           storedEvents(),
           recordedAt,
-          processStart,
-          subject.where);
+          processStart(built),
+          subject.where,
+          declaredStart());
       return;
     }
     if (hasBegun()) {
       return; // another instance recorded its start after the first look
     }
-    throw refusal(
-        subject.mustStateNoun
-            + " '"
+    throw refusal(historyMessage(recordedAt), null);
+  }
+
+  /** When the oldest stored event was recorded; empty on an empty event store. */
+  private Optional<Instant> oldestEvent() {
+    return eventStore.readGlobalStream(GlobalOffset.initial(), 1).stream()
+        .findFirst()
+        .map(event -> event.metadata().timestamp());
+  }
+
+  private boolean isHistory(Instant recordedAt) {
+    return recordedAt.isBefore(processStart(built).minus(HISTORY_MARGIN));
+  }
+
+  private String historyMessage(Instant recordedAt) {
+    return subject.mustStateNoun
+        + " '"
+        + shown
+        + "' has no recorded start and no checkpoint above 0, and the event store holds "
+        + storedEvents()
+        + ", the oldest recorded at "
+        + recordedAt
+        + ", before this process started. Nothing was delivered. State "
+        + subject.where
+        + " where it starts:"
+        + " startAt(StartPosition.HEAD) handles only events appended from now on;"
+        + " startAt(StartPosition.BEGINNING) handles every stored event from the first one on,"
+        + " and "
+        + subject.effect
+        + " for them."
+        + declaredStart()
+        + " If it had a checkpoint that"
+        + " was lost, for example in a restore, save its offset with OffsetStore.saveOffset"
+        + " instead and start again.";
+  }
+
+  /** Where a projection that an integration registers states its start; empty for a saga. */
+  private String declaredStart() {
+    return subject == Subject.EXTERNAL_EFFECT
+        ? " A projection with @ProjectionConfig states it there, as startAt = Start.HEAD or startAt"
+            + " = Start.BEGINNING, or with the property streamrune.projections."
             + shown
-            + "' has no recorded start and no checkpoint above 0, and the event store holds "
-            + storedEvents()
-            + ", the oldest recorded at "
-            + recordedAt
-            + ", before this process started. Nothing was delivered. State "
-            + subject.where
-            + " where it starts:"
-            + " startAt(StartPosition.HEAD) handles only events appended from now on;"
-            + " startAt(StartPosition.BEGINNING) handles every stored event from the first one on,"
-            + " and "
-            + subject.effect
-            + " for them. If it had a checkpoint that"
-            + " was lost, for example in a restore, save its offset with OffsetStore.saveOffset"
-            + " instead and start again.",
-        null);
+            + ".start-at, as head or beginning."
+        : "";
   }
 
   private String storedEvents() {

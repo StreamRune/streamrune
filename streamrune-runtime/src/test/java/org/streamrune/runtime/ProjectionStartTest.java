@@ -1,8 +1,10 @@
 package org.streamrune.runtime;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.streamrune.core.projection.ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT;
 import static org.streamrune.core.projection.ProjectionDeliveryMode.EXTERNAL_EFFECT;
 import static org.streamrune.core.projection.ProjectionDeliveryMode.TRANSACTIONAL_LOCAL;
@@ -18,7 +20,9 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
@@ -539,6 +543,158 @@ class ProjectionStartTest {
 
     await().atMost(PATIENCE).until(() -> isDown(health));
     assertRefused(health);
+  }
+
+  @Test
+  void theStartupCheck_namesEveryProjectionThatWouldBeRefused_andWritesNothing() {
+    append(3, HISTORY);
+    var other = ProjectionName.of("invoices");
+    var runner =
+        MultiProjectionRunner.builder()
+            .eventStore(events)
+            .offsetStore(offsets)
+            .atomicProcessor(offsets)
+            .register(NAME, projection, EXTERNAL_EFFECT)
+            .register(other, projection, EXTERNAL_EFFECT)
+            .register(ProjectionName.of("read-model"), projection, TRANSACTIONAL_LOCAL)
+            .build();
+
+    assertThatThrownBy(runner::requireStatedStarts)
+        .isInstanceOf(SubscriptionStartRefusedException.class)
+        .hasMessageContainingAll(
+            "'order-mails'",
+            "@ProjectionConfig",
+            "streamrune.projections.order-mails.start-at",
+            "streamrune.projections.invoices.start-at")
+        .message()
+        .doesNotContain("read-model");
+
+    assertThat(offsets.startOffset(NAME)).isEmpty();
+    offsets.beginAt(other, GlobalOffset.initial());
+    offsets.saveOffset(NAME, GlobalOffset.of(1));
+    runner.requireStatedStarts();
+  }
+
+  @Test
+  void theStartupCheck_ofTheScheduledRunner_readsTheCheckpointsOfTheTarget() {
+    append(3, HISTORY);
+    offsets.saveOffset(NAME, GlobalOffset.of(1));
+    var unstated = scheduled(offsets, ONCE_A_YEAR, EXTERNAL_EFFECT, readModels(), null, null);
+    assertThatThrownBy(unstated::requireStatedStarts)
+        .isInstanceOf(SubscriptionStartRefusedException.class);
+
+    scheduled(offsets, ONCE_A_YEAR, EXTERNAL_EFFECT, readModels(), HEAD, null)
+        .requireStatedStarts();
+    models.saveOffset(NAME, GlobalOffset.of(1));
+    unstated.requireStatedStarts();
+  }
+
+  @Test
+  void theStartupCheck_passesOnTheApplicationsOwnEvents() {
+    append(3);
+
+    scheduled(offsets, ONCE_A_YEAR, EXTERNAL_EFFECT, null, null, null).requireStatedStarts();
+  }
+
+  @Test
+  void theStartupCheck_letsTheApplicationStart_whenTheStoreFails_andTheRunnerThenRefuses() {
+    append(3, HISTORY);
+    var failing = new AtomicBoolean(true);
+    var store =
+        new FaultInjectingEventStore(events) {
+          @Override
+          public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
+            if (failing.get()) {
+              throw new InjectedFaultException("the database is away");
+            }
+            return super.readGlobalStream(after, limit);
+          }
+        };
+    var health = new SubscriptionHealthContributor(events, offsets);
+    var runner =
+        MultiProjectionRunner.builder()
+            .eventStore(store)
+            .offsetStore(offsets)
+            .atomicProcessor(offsets)
+            .healthContributor(health)
+            .register(NAME, projection, EXTERNAL_EFFECT)
+            .build();
+    opened.add(runner);
+
+    assertTimeout(Duration.ofSeconds(4), runner::requireStatedStarts, "a failure is an answer");
+    failing.set(false);
+    runner.start();
+
+    await().atMost(PATIENCE).until(() -> isDown(health));
+    assertRefused(health);
+    assertThat(lines(Level.ERROR))
+        .singleElement()
+        .asString()
+        .contains("streamrune.projections.order-mails.start-at");
+  }
+
+  @Test
+  void theStartupCheck_ofStoresThatFail_logsOneLineWithoutATrace_andEachProjectionAtDebug() {
+    var store =
+        new FaultInjectingEventStore(events) {
+          @Override
+          public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
+            throw new InjectedFaultException("the database is away");
+          }
+        };
+    var runner =
+        MultiProjectionRunner.builder()
+            .eventStore(store)
+            .offsetStore(offsets)
+            .atomicProcessor(offsets)
+            .register(NAME, projection, EXTERNAL_EFFECT)
+            .register(ProjectionName.of("invoices"), projection, EXTERNAL_EFFECT)
+            .build();
+    var log = (Logger) LoggerFactory.getLogger(SubscriptionStart.class);
+    Level level = log.getLevel();
+    log.setLevel(Level.DEBUG);
+    try {
+      runner.requireStatedStarts();
+    } finally {
+      log.setLevel(level);
+    }
+
+    assertThat(lines(Level.INFO))
+        .singleElement()
+        .asString()
+        .contains("whether 2 of 2 external-effect projections may start");
+    assertThat(lines(Level.DEBUG))
+        .hasSize(2)
+        .anyMatch(line -> line.contains("'order-mails'"))
+        .anyMatch(line -> line.contains("'invoices'"));
+    assertThat(appender.list)
+        .filteredOn(line -> line.getLevel() != Level.DEBUG)
+        .allMatch(line -> line.getThrowableProxy() == null);
+  }
+
+  @Test
+  void theStartupCheck_waitsNoLongerThanItsTimeout() {
+    append(3, HISTORY);
+    var never = new CountDownLatch(1);
+    var store =
+        new FaultInjectingEventStore(events) {
+          @Override
+          public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
+            try {
+              never.await();
+            } catch (InterruptedException e) {
+              throw new IllegalStateException(e);
+            }
+            return super.readGlobalStream(after, limit);
+          }
+        };
+    var start = SubscriptionStart.ofProjection(NAME, null, EXTERNAL_EFFECT, store, offsets);
+    try {
+      assertThatCode(() -> SubscriptionStart.requireStated(List.of(start), Duration.ofMillis(50)))
+          .doesNotThrowAnyException();
+    } finally {
+      never.countDown();
+    }
   }
 
   @Test

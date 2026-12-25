@@ -231,6 +231,13 @@ public class StreamRuneLifecycle {
             DeadLetterRetryRunner.class,
             StreamRuneProducers.FRAMEWORK_DEAD_LETTER_RETRY_RUNNER);
 
+    // Both before the first of them starts.
+    if (multiProjectionRunner != null) {
+      multiProjectionRunner.requireStatedStarts();
+    }
+    if (scheduledProjectionRunner != null) {
+      scheduledProjectionRunner.requireStatedStarts();
+    }
     if (multiProjectionRunner != null) {
       startRunner(multiProjectionRunner::start, MultiProjectionRunner.class);
       logger.info("StreamRune: started MultiProjectionRunner");

@@ -187,6 +187,13 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
       case UNREADABLE_SIZES_REFUSED -> this::aSizeThatIsNoPositiveNumberRefusesStart;
       case INLINE_SIZES_WARNED -> this::theSizesOfAnInlineProjectionAreNotReadAndTheStartSaysSo;
       case DISABLED_SIZES_NOT_READ -> this::theSizesOfADisabledProjectionAreNotRead;
+      case DECLARED_START_APPLIED -> this::aProjectionThatDeclaresTheHeadIsHandedNoHistory;
+      case START_PROPERTY_WINS -> this::theStartPropertyOfAProjectionWinsOverItsAnnotation;
+      case HISTORY_WITHOUT_A_START_REFUSED ->
+          this::anExternalEffectWithoutAStartOnHistoryRefusesStart;
+      case UNREADABLE_START_REFUSED -> this::aStartThatIsNoPositionRefusesStart;
+      case INLINE_START_REFUSED -> this::aStartOfAnInlineProjectionRefusesStart;
+      case DISABLED_START_NOT_READ -> this::theStartOfADisabledProjectionIsNotRead;
       case MISSING_INVALIDATOR_STARTS -> this::aDeclaredProjectionWithoutAnInvalidatorStartsAndRuns;
       case EVICTS_THE_QUERY_CACHE -> this::aProjectionThatDeclaresItEvictsTheCachedAnswer;
       case ONE_CACHE_INVALIDATOR -> this::twoCacheInvalidatorBeansRefuseStart;

@@ -436,6 +436,7 @@ public final record org.streamrune.core.PageRequest
   public abstract java.lang.String name()
   public abstract java.lang.String readModelStore() default ""
   public abstract org.streamrune.core.ProjectionConfig$Mode mode() default org.streamrune.core.ProjectionConfig$Mode.CONTINUOUS
+  public abstract org.streamrune.core.ProjectionConfig$Start startAt() default org.streamrune.core.ProjectionConfig$Start.NOT_STATED
   public abstract org.streamrune.core.projection.ProjectionDeliveryMode deliveryMode()
   public abstract org.streamrune.core.projection.ProjectionErrorStrategy errorStrategy() default org.streamrune.core.projection.ProjectionErrorStrategy.HALT
 
@@ -446,6 +447,14 @@ public static enum org.streamrune.core.ProjectionConfig$Mode
   public static final org.streamrune.core.ProjectionConfig$Mode SCHEDULED
   public static org.streamrune.core.ProjectionConfig$Mode valueOf(java.lang.String)
   public static org.streamrune.core.ProjectionConfig$Mode[] values()
+
+public static enum org.streamrune.core.ProjectionConfig$Start
+  constants NOT_STATED, BEGINNING, HEAD
+  public static final org.streamrune.core.ProjectionConfig$Start BEGINNING
+  public static final org.streamrune.core.ProjectionConfig$Start HEAD
+  public static final org.streamrune.core.ProjectionConfig$Start NOT_STATED
+  public static org.streamrune.core.ProjectionConfig$Start valueOf(java.lang.String)
+  public static org.streamrune.core.ProjectionConfig$Start[] values()
 
 public interface org.streamrune.core.Query<R>
 

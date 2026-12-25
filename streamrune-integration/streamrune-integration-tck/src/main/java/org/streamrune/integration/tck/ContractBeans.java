@@ -19,6 +19,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongConsumer;
 import java.util.function.Supplier;
 import org.streamrune.core.AggregateLocker;
 import org.streamrune.core.AggregateState;
@@ -56,6 +57,7 @@ import org.streamrune.core.outbox.OutboxStore;
 import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.Projection;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
+import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.projection.ReadModelStore;
 import org.streamrune.core.saga.SagaCommand;
 import org.streamrune.core.saga.SagaDecider;
@@ -1313,6 +1315,106 @@ public final class ContractBeans {
     public static final String NAME = "contract_sized_inline_projection";
   }
 
+  /**
+   * A projection with external effects that keeps the offsets of the events it is handed, which
+   * stand for the effects it causes.
+   */
+  public abstract static class EffectRecordingProjection implements Projection {
+
+    private final List<Long> offsets = new CopyOnWriteArrayList<>();
+
+    @Override
+    public void process(List<EventEnvelope> batch) {
+      batch.forEach(event -> offsets.add(event.globalOffset().value()));
+    }
+
+    @Override
+    public void process(List<EventEnvelope> batch, ProjectionRepository repository) {
+      process(batch);
+    }
+
+    @Override
+    public boolean writesThroughRepository() {
+      return true;
+    }
+
+    /**
+     * The global offsets of the events it was handed, in their order.
+     *
+     * @return the offsets
+     */
+    public List<Long> offsets() {
+      return List.copyOf(offsets);
+    }
+  }
+
+  /** A continuous external-effect projection, named {@value #NAME}, that starts at the head. */
+  @ProjectionConfig(
+      name = HeadStartProjection.NAME,
+      deliveryMode = ProjectionDeliveryMode.EXTERNAL_EFFECT,
+      startAt = ProjectionConfig.Start.HEAD)
+  public static final class HeadStartProjection extends EffectRecordingProjection {
+
+    /** The projection's name. */
+    public static final String NAME = "contract_head_start_projection";
+  }
+
+  /**
+   * A scheduled external-effect projection, named {@value #NAME}, that starts at the head. Its cron
+   * fires every second.
+   */
+  @ProjectionConfig(
+      name = HeadStartScheduledProjection.NAME,
+      mode = ProjectionConfig.Mode.SCHEDULED,
+      cron = "* * * * * *",
+      deliveryMode = ProjectionDeliveryMode.EXTERNAL_EFFECT,
+      startAt = ProjectionConfig.Start.HEAD)
+  public static final class HeadStartScheduledProjection extends EffectRecordingProjection {
+
+    /** The projection's name. */
+    public static final String NAME = "contract_head_start_scheduled_projection";
+  }
+
+  /** A continuous external-effect projection, named {@value #NAME}, that states no start. */
+  @ProjectionConfig(
+      name = UnstatedStartProjection.NAME,
+      deliveryMode = ProjectionDeliveryMode.EXTERNAL_EFFECT)
+  public static final class UnstatedStartProjection extends EffectRecordingProjection {
+
+    /** The projection's name. */
+    public static final String NAME = "contract_unstated_start_projection";
+  }
+
+  /**
+   * A scheduled external-effect projection, named {@value #NAME}, that states no start. Its cron
+   * fires every second.
+   */
+  @ProjectionConfig(
+      name = UnstatedStartScheduledProjection.NAME,
+      mode = ProjectionConfig.Mode.SCHEDULED,
+      cron = "* * * * * *",
+      deliveryMode = ProjectionDeliveryMode.EXTERNAL_EFFECT)
+  public static final class UnstatedStartScheduledProjection extends EffectRecordingProjection {
+
+    /** The projection's name. */
+    public static final String NAME = "contract_unstated_start_scheduled_projection";
+  }
+
+  /** An inline projection, named {@value #NAME}, that states a start, which it cannot have. */
+  @ProjectionConfig(
+      name = HeadStartInlineProjection.NAME,
+      mode = ProjectionConfig.Mode.INLINE,
+      deliveryMode = ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT,
+      startAt = ProjectionConfig.Start.HEAD)
+  public static final class HeadStartInlineProjection implements Projection {
+
+    /** The projection's name. */
+    public static final String NAME = "contract_head_start_inline_projection";
+
+    @Override
+    public void process(List<EventEnvelope> batch) {}
+  }
+
   /** A continuous projection, named {@value #NAME}, that declares no size. */
   @ProjectionConfig(
       name = UnsizedProjection.NAME,
@@ -1800,7 +1902,7 @@ public final class ContractBeans {
   }
 
   /** A saga that no event starts. */
-  static final class ContractSagaOrchestrator implements SagaOrchestrator<ContractSagaState> {
+  static class ContractSagaOrchestrator implements SagaOrchestrator<ContractSagaState> {
     @Override
     public SagaType sagaType() {
       return CONTRACT_SAGA;
@@ -1841,6 +1943,29 @@ public final class ContractBeans {
         ContractSagaState state, Throwable failure, SagaCommand failedCommand) {
       return List.of();
     }
+  }
+
+  /**
+   * The runner of a saga that no event starts, for a subscription the test builds; {@code handled}
+   * is told the global offset of every event the subscription hands it.
+   */
+  static SagaRunner<ContractSagaState> sagaRunnerHandling(LongConsumer handled) {
+    var orchestrator =
+        new ContractSagaOrchestrator() {
+          @Override
+          public boolean isStartEvent(EventEnvelope event) {
+            handled.accept(event.globalOffset().value());
+            return false;
+          }
+        };
+    var sagaStore = new InMemorySagaStore();
+    return SagaRunner.<ContractSagaState>builder()
+        .orchestrator(orchestrator)
+        .sagaStore(sagaStore)
+        .commandBus(new NoCommandBus())
+        .sagaDeadLetterStore(new InMemorySagaDeadLetterStore(sagaStore))
+        .forwardFence(false)
+        .build();
   }
 
   /** A command bus that executes nothing: the contract's saga sends no command. */

@@ -61,14 +61,17 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   is not discovered. See
   [Query cache](docs/guide/advanced/query-cache.md#framework-integration).
 - **Quarkus 4.** The tests of `streamrune-quarkus` run on Quarkus 4.0.2.1 as well as on 3.40.2.1, on
-  the JVM. One artifact serves both: it is compiled against 3.40 and its POM asks for that line, so an
-  application on 3.40 keeps it, and one on Quarkus 4 imports the BOM of 4.0.2.1 or later. A native
-  image on Quarkus 4 needs GraalVM or Mandrel 25.0.4 or later. See
+  the JVM. One artifact serves both: it is compiled against 3.40.2.1 and its POM asks for that version.
+  An application on 3.40 stays on it when it imports the Quarkus BOM with Gradle's
+  `enforcedPlatform` or Maven's `dependencyManagement`. A plain Gradle `platform` of an older 3.40
+  patch gives a mix of two patch versions: use `enforcedPlatform` there. One on Quarkus 4 imports the
+  BOM of 4.0.2.1 or later. A native image on Quarkus 4 needs GraalVM or Mandrel 25.0.4 or later. See
   [Supported versions](docs/guide/frameworks.md#supported-versions).
 - **Micronaut 5.3.** The tests of `streamrune-micronaut` run on micronaut-core 5.3.3 as well as on
-  5.2.27. The module is compiled against 5.2.27 and its POM asks for that version, so an application
-  on Micronaut 5.2 keeps its version; one on 5.3 imports `io.micronaut:micronaut-core-bom` to have all
-  core modules at one version. See
+  5.2.27. The module is compiled against 5.2.27 and its POM asks for that version. An application
+  whose BOM brings a later 5.2 patch keeps that patch. With an older one, a plain Gradle `platform`
+  gives a mix of two patch versions: raise the BOM, or import it with `enforcedPlatform`. One on 5.3
+  imports `io.micronaut:micronaut-core-bom` to have all core modules at one version. See
   [Supported versions](docs/guide/frameworks.md#supported-versions).
 - **Bulk methods on `ProjectionRepository`.** `findAllById`, `saveAll` and `deleteAllById` read,
   save and delete the read models of many ids in one call, and `BaseProjection` has a helper for
@@ -119,7 +122,7 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   `InMemoryEventSubscription` takes the position as a constructor argument. Finish the rollout from
   `1.0.0` on every instance before you configure `HEAD`, and do not reset a checkpoint from a `1.0.0`
   instance in between. See
-  [Where a subscription starts](docs/guide/advanced/subscription-lifecycle.md#where-a-subscription-starts).
+  [Where a saga, a subscription or a projection starts](docs/guide/advanced/start-positions.md).
 - **`startAt(StartPosition)` for projections, and `ProjectionOptions`.** A registration takes its
   optional settings as one immutable `ProjectionOptions`: `startAt(StartPosition)` and
   `batching(ProjectionBatching)`. `MultiProjectionRunner.Builder.register`,
@@ -131,6 +134,12 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   `ScheduledProjectionRunner` waits for it. A read model that begins at `HEAD` does not hold the
   earlier events, which its runner logs as a `WARN`; a `reset` replays it from the first event. See
   [Where a projection starts](docs/guide/concepts.md#where-a-projection-starts).
+- **`startAt` in `@ProjectionConfig`.** With the Spring Boot, Quarkus and Micronaut integrations a
+  projection states its start in the annotation, as `Start.HEAD` or `Start.BEGINNING`, or with the
+  property `streamrune.projections.<name>.start-at` (`head` or `beginning`), which wins over it.
+  Another value of the property refuses the start of the application, and so does a start stated for
+  an `INLINE` projection, which has no checkpoint. See
+  [Where a saga, a subscription or a projection starts](docs/guide/advanced/start-positions.md).
 - **`begun` and `startOffset` in the health details** of each subscription and projection, and
   `SubscriptionHealth.startOffset()`. An entry's `lag` counts from its checkpoint, so one that began
   at the head reports no lag for the events before it.
@@ -156,10 +165,16 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
 - **A new `EXTERNAL_EFFECT` projection states where it begins.** One that has no recorded start, no
   checkpoint above 0 and no `startAt(...)` is refused on history, by the same rule as a saga (next
-  entry): it processes nothing, logs one `ERROR`, stops and reads `DOWN` in the health check. In
-  `1.0.0` it repeats its effects for every past event. Add
-  `ProjectionOptions.DEFAULT.startAt(StartPosition.HEAD)` or `BEGINNING` to its registration. The
-  other delivery modes begin at the first event, as in `1.0.0`.
+  entry). With the Spring Boot, Quarkus and Micronaut integrations the application does not start,
+  and the exception names the projection, the annotation and the property. On a runner you build, the
+  projection processes nothing, logs one `ERROR`, stops and reads `DOWN` in the health check. In
+  `1.0.0` it repeats its effects for every past event. One that has never committed a page counts as
+  new, such as a scheduled one that has not fired yet. Add `startAt = Start.HEAD` or `BEGINNING` to
+  its `@ProjectionConfig`, or set the property `streamrune.projections.<name>.start-at` to `head` or
+  `beginning`, which needs no new build. On a runner you build, add
+  `ProjectionOptions.DEFAULT.startAt(StartPosition.HEAD)` to its registration. The other delivery
+  modes begin at the first event, as in `1.0.0`. See
+  [Upgrading from 1.0.0](docs/guide/advanced/start-positions.md#upgrading-from-100).
 - **A new saga states where it begins.** A subscription of a `SagaRunner` that has no recorded
   start, no checkpoint above 0 and no `startAt(...)` is refused on history: when the oldest stored
   event was recorded more than one hour before the process started. It delivers nothing, logs one

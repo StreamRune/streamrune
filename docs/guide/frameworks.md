@@ -34,6 +34,11 @@ version of its BOM. With a plain `platform` of a version before 3.40.2.1, Gradle
 `quarkus-core`, `quarkus-arc` and what they bring to the 3.40.2.1 that `streamrune-quarkus` asks for
 and leaves the other Quarkus modules behind.
 
+**Micronaut.** Use a platform that brings micronaut-core 5.2.27 or later. With a plain Gradle
+`platform` of an older one, Gradle raises the modules `streamrune-micronaut` asks for to 5.2.27 and
+leaves the others, such as `micronaut-http-client`, behind. `enforcedPlatform` keeps every module at
+the version of the BOM.
+
 **Quarkus 4.** Use 4.0.2.1 or later, as the version of the Gradle plugin and of the BOM in the build
 file below. 4.0.2.1 is a
 [security release](https://github.com/quarkusio/quarkus/releases/tag/4.0.2.1), and an application on

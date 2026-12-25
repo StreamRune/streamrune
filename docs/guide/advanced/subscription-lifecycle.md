@@ -41,52 +41,17 @@ A saga subscription (built with `.sagaRunner(runner)`) ends a page when its slow
 
 ## Where a subscription starts
 
-A subscription that has never run has no checkpoint. Its builder says where it begins:
-
-```java
-PollingEventSubscription mails = PollingEventSubscription.builder()
-    .subscriptionName(SubscriptionName.of("order-mails"))
-    .eventStore(eventStore)
-    .offsetStore(offsetStore)
-    .listener(events -> sendMails(events))
-    .startAt(StartPosition.HEAD)      // only events appended from now on
-    .config(SubscriptionConfig.DEFAULT)
-    .build();
-
-mails.start();
-GlobalOffset begun = mails.awaitBegun(Duration.ofSeconds(30)).orElseThrow();
-```
-
-| `startAt(...)` | A subscription that has never begun | One that has begun |
-|---|---|---|
-| `StartPosition.HEAD` | Delivers only the events appended after its start is recorded | Goes on from its checkpoint |
-| `StartPosition.BEGINNING` | Delivers every stored event | Goes on from its checkpoint |
-| not called | As `BEGINNING`. A saga's subscription is refused when the event store holds history, see [below](#a-saga-states-its-start) | Goes on from its checkpoint |
-
-`PollingEventSubscription`, `HybridEventSubscription`, `PostgresNotificationSubscription` and `StreamEventSubscription` take the option. A projection takes it at its registration, see [Where a projection starts](../concepts.md#where-a-projection-starts).
-
-**The start is recorded once.** The subscription records the offset it begins after in the column `start_offset` of its checkpoint, before its first read, and every later start of any instance goes by that row. When several instances start together, the first one to record a start decides, whatever the others state. An instance that stops before the start is recorded leaves nothing behind, and the next one takes the head of that later moment. A store that does not answer fails no `start()`: the subscription delivers nothing and tries again with its usual backoff.
-
-**Wait for the start before you accept commands.** The head is read in the poll loop, after `start()` returned. An event appended before that is below the head and is not delivered. `awaitBegun(timeout)` waits until a start is recorded, by this instance or another one, and returns its offset; it is empty after the timeout and when the subscription stopped or runs without a recorded start. Call it before the application opens its web server.
-
-**`HEAD` does not move a subscription that has begun.** One whose checkpoint has no recorded start logs a `WARN` at every start, with the checkpoint it goes on from. One that began at offset `0` logs an `INFO`: that is the first event, or the head of an event store that was empty, and the two cannot be told apart. To begin again at the head on purpose, stop the subscription on every instance, call `offsetStore.discard(ProjectionName.of("order-mails"))` and start it again. `discard` deletes the checkpoint, so the option applies; `reset` moves the checkpoint to the first event and records that as the start, so the subscription replays everything and `HEAD` stays without effect.
-
-**Upgrading from `1.0.0`.** Every checkpoint of the upgraded database counts as begun at the first event. Finish the rollout on every instance before you configure `HEAD` or add a subscription that uses it, and do not reset a checkpoint from a `1.0.0` instance in between: that release records no start, so a checkpoint it leaves at `0` looks like one that never began, and `HEAD` would skip its events.
-
-**A custom `OffsetStore`** has to implement `beginAt`, `startOffset` and `discard` for `HEAD`, and an `OffsetStore` that wraps another one has to forward them. Without `beginAt` a subscription that states `HEAD` and has no checkpoint stops with the message `cannot record a start` and delivers nothing. Every other subscription runs over such a store by its checkpoint alone. An `EventStore` has to implement `lastGlobalOffset()` for `HEAD`.
+A subscription that has never run begins at the first event, or where `startAt(...)` on its builder
+says: `StartPosition.HEAD` delivers only the events appended from now on, `StartPosition.BEGINNING`
+every stored event. The start is recorded once, in its checkpoint, and one that has begun goes on
+from there. [Where a saga, a subscription or a projection starts](start-positions.md) has the rules:
+waiting for the start, beginning again, custom stores and the upgrade from `1.0.0`.
 
 ### A saga states its start
 
-A saga that begins on a store with history handles every past event as if it happened now and sends its commands for each. So a saga's subscription (built with `.sagaRunner(runner)`) that states no position, has no recorded start and no checkpoint above 0 does not start on history. It delivers nothing, logs one `ERROR` that names the two positions, stops, and its health entry reads `DOWN`; `startRefusal()` returns the exception. Only the instance that leads decides this, so a standby waits. A saga that has run before is not affected.
-
-**History is an event recorded before this process started, by more than one hour.** The subscription compares the timestamp of the oldest stored event with the start of the process. Events that the application itself appends while it starts are therefore not history, in whatever order its parts start: the saga handles them from the first one, records its start and logs one `WARN` that asks for a stated start. The hour covers clocks that differ between instances and a job that fills a new system shortly before the application starts; it is not configurable, because `startAt` is the setting. A new saga on a store younger than that hour begins at the first event with the `WARN`. An event with a timestamp in the future is not history; one with a placeholder such as `1970-01-01` is.
-
-- **A new saga in a running system:** `startAt(StartPosition.HEAD)`. An event that correlates to a saga which would have started before the head finds no saga state. It is dropped and counted in `streamrune.saga.event_dropped`.
-- **A saga of a new application:** `startAt(StartPosition.BEGINNING)`. It can be left out, and stating it saves the `WARN`. State it when the application starts on events loaded from outside with their old timestamps.
-- **During the rollout from `1.0.0`:** deploy a new saga only when no `1.0.0` instance runs. A refused leader gives its lease back, and a `1.0.0` instance that takes it handles the whole history.
-- **A restored database without its checkpoints:** see [Restarting after a restore](../production.md#backup-restore-and-disaster-recovery).
-
-The rule covers a subscription built with `.listener(runner.asEventListener())` too. A listener of your own that wraps it is a plain listener: it is not refused and begins at the first event.
+A saga's subscription that has never run and states no start is refused on an event store with
+history, because it would send its commands for every past event. See
+[A saga and an external effect state their start](start-positions.md#a-saga-and-an-external-effect-state-their-start).
 
 ## Failure handling
 

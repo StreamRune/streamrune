@@ -25,9 +25,9 @@ import org.streamrune.core.types.LogSanitizer;
 /**
  * Refuses the start when a key under {@code streamrune.projections.} is not one the projection
  * discovery reads: {@code auto-discovery.enabled}, or {@code <name>.enabled}, {@code
- * <name>.error-strategy}, {@code <name>.batch-size} or {@code <name>.fetch-size} where {@code
- * <name>} is the name of a {@link ProjectionConfig} projection bean (a quoted name, {@code
- * "orders.v2".enabled}, names {@code orders.v2}).
+ * <name>.error-strategy}, {@code <name>.batch-size}, {@code <name>.fetch-size} or {@code
+ * <name>.start-at} where {@code <name>} is the name of a {@link ProjectionConfig} projection bean
+ * (a quoted name, {@code "orders.v2".enabled}, names {@code orders.v2}).
  *
  * <p>The configuration mapping declares every key under {@code streamrune.projections.} as one map
  * ({@link StreamRuneQuarkusProperties#projections()}), so that SmallRye accepts the keys the
@@ -55,7 +55,7 @@ public class ProjectionKeysValidator {
   private static final String AUTO_DISCOVERY = "auto-discovery.enabled";
 
   private static final List<String> SUFFIXES =
-      List.of(".enabled", ".error-strategy", ".batch-size", ".fetch-size");
+      List.of(".enabled", ".error-strategy", ".batch-size", ".fetch-size", ".start-at");
 
   /** The switches of SmallRye's own refusal of an unknown key, as Quarkus and SmallRye name it. */
   private static final List<String> VALIDATE_UNKNOWN =
@@ -149,7 +149,7 @@ public class ProjectionKeysValidator {
               + " the projection discovery reads: under "
               + PREFIX
               + " it reads auto-discovery.enabled, <name>.enabled, <name>.error-strategy,"
-              + " <name>.batch-size and <name>.fetch-size");
+              + " <name>.batch-size, <name>.fetch-size and <name>.start-at");
     }
     if (!unknownName.isEmpty()) {
       problems.add(

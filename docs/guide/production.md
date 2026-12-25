@@ -2051,7 +2051,10 @@ recorded result.
   there: a logged slow statement holds the values in its text.
 - **`autosave=always`** and `autosave=conservative` send no savepoint for the batch with pgjdbc
   42.7.10, the driver version the framework brings and is tested with; appends behave as without
-  it. Check it again when you run another driver version.
+  it. Check it again when you run another driver version. With `always` the driver does
+  send a savepoint before each statement of a projection's batch, so a write that fails and that the
+  projection catches leaves the transaction alive, and the batch commits its other writes and its
+  checkpoint.
 - **A driver or proxy that describes the statement first** (`prepareThreshold=-1`, a tool that asks
   for the statement's metadata) works, at the price of a round trip before the batch, which holds
   no lane. The session's `default_transaction_isolation` must then be `read committed`, the
@@ -2429,7 +2432,7 @@ UPDATE readmodel_checkpoint SET last_offset = 0, start_offset = 0, updated_at = 
 
 Then restart (or let the runner naturally re-read) the projection — it replays from offset 0.
 
-That holds for a projection that began at the head too: a reset goes to the first event, so it also processes the events before its start, and the runner logs one `WARN` when it resets one. An `EXTERNAL_EFFECT` projection then repeats its effects for all of history; use `discard` instead when it is to begin at the head again (see [Where a projection starts](concepts.md#where-a-projection-starts)).
+That holds for a projection that began at the head too: a reset goes to the first event, so it also processes the events before its start, and the runner logs one `WARN` when it resets one. An `EXTERNAL_EFFECT` projection then repeats its effects for all of history; use `discard` instead when it is to begin at the head again (see [Where a saga, a subscription or a projection starts](advanced/start-positions.md#the-start-is-recorded-once)).
 
 During the replay the projection's lag is the whole event history, on every replica, until the active consumer catches up: its health detail reads `DEGRADED` and `streamrune.subscriptions.lag` jumps to the size of the store. That is expected and leaves the health check `UP`, so the replicas stay in the readiness probe; silence lag alerts for the rebuilt projection for the length of the replay, and watch the gauge fall to confirm it is progressing.
 
@@ -2463,6 +2466,24 @@ cannot see what an earlier mode left behind. When you change a projection's `del
    writes outside every store), discard the projection's dead-letter entries and replay from offset
    0, as in step 2; "needs no rebuild" and "nothing to migrate" above hold only while the projection
    keeps writing to the same store.
+
+   **Not for a projection that began at the head.** Its start is in the row of the old table: a reset
+   in the new one replays the events before that start too, and an `EXTERNAL_EFFECT` projection
+   repeats its effects. Carry the row over instead, while every instance is stopped. From the event
+   store's table to a store's in the same database (swap the two names for the other direction):
+
+   ```sql
+   INSERT INTO readmodel_checkpoint (projection_name, last_offset, start_offset)
+   SELECT projection_name, last_offset, start_offset
+     FROM subscription_checkpoint
+    WHERE projection_name = 'order_mails'
+   ON CONFLICT (projection_name) DO UPDATE
+      SET last_offset = EXCLUDED.last_offset, start_offset = EXCLUDED.start_offset;
+   ```
+
+   Between two databases, read the two numbers in the old one and insert them in the new one. For a
+   read model that has to be filled again, write the old `start_offset` into both columns: it then
+   replays the events from its start on.
 5. **Redeploy**, and confirm the INFO line and the gauge below report the new mode.
 
 ### Verifying a projection's mode at runtime

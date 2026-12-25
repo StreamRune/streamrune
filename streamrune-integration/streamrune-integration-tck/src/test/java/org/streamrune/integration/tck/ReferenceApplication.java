@@ -12,12 +12,16 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -81,6 +85,7 @@ import org.streamrune.integration.MisspelledPropertyNames;
 import org.streamrune.integration.OutboxWiringMessages;
 import org.streamrune.integration.ProjectionBatchingSetting;
 import org.streamrune.integration.ProjectionDiscoveryMessages;
+import org.streamrune.integration.ProjectionStartSetting;
 import org.streamrune.integration.RequestIdentityPolicy;
 import org.streamrune.integration.SagaParallelismSetting;
 import org.streamrune.integration.SingleActiveConsumerSetting;
@@ -97,6 +102,7 @@ import org.streamrune.integration.tck.ContractBeans.ContractProjection;
 import org.streamrune.integration.tck.ContractBeans.ContractScheduledProjection;
 import org.streamrune.integration.tck.ContractBeans.DefaultAliasProjection;
 import org.streamrune.integration.tck.ContractBeans.DispatchingRoute;
+import org.streamrune.integration.tck.ContractBeans.EffectRecordingProjection;
 import org.streamrune.integration.tck.ContractBeans.EvictingInlineProjection;
 import org.streamrune.integration.tck.ContractBeans.RecordingAuditStore;
 import org.streamrune.runtime.CacheAwareProjection;
@@ -207,6 +213,12 @@ final class ReferenceApplication implements Application {
     UNREADABLE_SIZES_REFUSED,
     INLINE_SIZES_WARNED,
     DISABLED_SIZES_NOT_READ,
+    DECLARED_START_APPLIED,
+    START_PROPERTY_WINS,
+    HISTORY_WITHOUT_A_START_REFUSED,
+    UNREADABLE_START_REFUSED,
+    INLINE_START_REFUSED,
+    DISABLED_START_NOT_READ,
     MISSING_INVALIDATOR_STARTS,
     EVICTS_THE_QUERY_CACHE,
     ONE_CACHE_INVALIDATOR,
@@ -279,11 +291,23 @@ final class ReferenceApplication implements Application {
   private MultiProjectionRunner projectionRunner;
 
   /** What an application that breaks the one-runner rule hands out: a runner beside the running. */
-  private java.util.function.Supplier<MultiProjectionRunner> unstartedCopy;
+  private Supplier<MultiProjectionRunner> unstartedCopy;
 
   private ScheduledProjectionRunner scheduledRunner;
   private SseEventFeed sseEventFeed;
   private OutboxPoller outboxPoller;
+
+  /** What each database holds, for the next application started on it. */
+  private static final Map<DataSource, Map<String, Object>> DATABASES =
+      Collections.synchronizedMap(new WeakHashMap<>());
+
+  @SuppressWarnings("unchecked")
+  private static <T> T kept(DataSource database, String what, Supplier<T> empty) {
+    return (T)
+        DATABASES
+            .computeIfAbsent(database, _ -> new ConcurrentHashMap<>())
+            .computeIfAbsent(what, _ -> empty.get());
+  }
 
   private ReferenceApplication(
       DataSource dataSource,
@@ -489,6 +513,9 @@ final class ReferenceApplication implements Application {
               if (!keeps(Rule.DISABLED_SIZES_NOT_READ)) {
                 sizes(config);
               }
+              if (!keeps(Rule.DISABLED_START_NOT_READ)) {
+                options(config);
+              }
               return runs(config);
             })
         .toList();
@@ -535,6 +562,26 @@ final class ReferenceApplication implements Application {
         ? sizes
         : new ProjectionBatching(
             sizes.batchSize(), Math.min(sizes.fetchSize(), ProjectionBatching.DEFAULT.fetchSize()));
+  }
+
+  /**
+   * The options of the projection's registration: its sizes and its start, as the integrations
+   * resolve them. Each broken rule drops what its test asserts.
+   */
+  private ProjectionOptions options(ProjectionConfig config) {
+    ProjectionOptions sized = ProjectionOptions.DEFAULT.batching(sizes(config));
+    if (!keeps(Rule.DECLARED_START_APPLIED)) {
+      return sized;
+    }
+    try {
+      return ProjectionStartSetting.applyTo(
+          sized, config, keeps(Rule.START_PROPERTY_WINS) ? properties::get : _ -> null);
+    } catch (IllegalStateException refusal) {
+      if (keeps(Rule.UNREADABLE_START_REFUSED)) {
+        throw refusal;
+      }
+      return sized;
+    }
   }
 
   /** The integration's startup line, with the count of the projections it runs. */
@@ -906,7 +953,8 @@ final class ReferenceApplication implements Application {
     if (dataSource == null) {
       return new InMemoryEventStore(TYPES);
     }
-    var store = new InMemoryEventStore(declaredEventTypes(), null);
+    var store =
+        kept(dataSource, "events", () -> new InMemoryEventStore(declaredEventTypes(), null));
     if (!keeps(Rule.STORE_TRACED)) {
       return signalling(withOutbox(store));
     }
@@ -941,7 +989,7 @@ final class ReferenceApplication implements Application {
     if (dataSource == null) {
       return;
     }
-    stores = new ReferenceBackendStores(backend());
+    stores = kept(dataSource, "stores", () -> new ReferenceBackendStores(backend()));
     beans.add(keeps(Rule.BACKEND_STORES_EXPOSED) ? stores : new ReferenceBackendStores(backend()));
     beans.add(stores.offsetStore());
     // The application's own signal replaces the backend's, unless the rule is broken: then the
@@ -1030,6 +1078,10 @@ final class ReferenceApplication implements Application {
     for (Projection inline : discovered(ProjectionConfig.Mode.INLINE)) {
       ProjectionName name =
           ProjectionName.of(inline.getClass().getAnnotation(ProjectionConfig.class).name());
+      if (keeps(Rule.INLINE_START_REFUSED)) {
+        ProjectionStartSetting.requireNoneInline(
+            inline.getClass().getAnnotation(ProjectionConfig.class), properties::get);
+      }
       if (keeps(Rule.INLINE_SIZES_WARNED)) {
         ProjectionBatchingSetting.warnOfInlineSizes(
             inline.getClass().getAnnotation(ProjectionConfig.class),
@@ -1170,7 +1222,7 @@ final class ReferenceApplication implements Application {
             errorStrategy(config),
             config.deliveryMode(),
             null,
-            ProjectionOptions.DEFAULT.batching(sizes(config)));
+            options(config));
       }
       scheduledRunner = runner.build();
       scheduledRunner.start();
@@ -1193,7 +1245,7 @@ final class ReferenceApplication implements Application {
             errorStrategy(config),
             config.deliveryMode(),
             null,
-            ProjectionOptions.DEFAULT.batching(sizes(config)));
+            options(config));
       }
       projectionRunner = runner.build();
       unstartedCopy = runner::build;
@@ -1211,6 +1263,9 @@ final class ReferenceApplication implements Application {
               duration(properties.getOrDefault("streamrune.sse.polling-interval", "1s")),
               appendSignal);
       sseEventFeed.start();
+    }
+    if (dataSource != null && !beansOf(EffectRecordingProjection.class).isEmpty()) {
+      startEffects(continuous, scheduled);
     }
     if (dataSource != null && !beansOf(DefaultAliasProjection.class).isEmpty()) {
       // The alias names the default store: its checkpoints hold the position, unless the rule is
@@ -1251,6 +1306,59 @@ final class ReferenceApplication implements Application {
               .tracing(tracing)
               .build();
       outboxPoller.start();
+    }
+  }
+
+  /**
+   * The runners of the external-effect projections, each on the default read-model store. Both are
+   * asked for unstated starts before the first of them starts, unless the rule is broken.
+   */
+  private void startEffects(List<Projection> continuous, List<Projection> scheduled) {
+    var store = stores.defaultReadModelStore().checkpointTarget();
+    var multi =
+        MultiProjectionRunner.builder()
+            .eventStore(eventStore)
+            .subscriptionConfig(
+                new SubscriptionConfig(true, Duration.ofMillis(50), Duration.ofMillis(10)));
+    for (Projection projection : continuous) {
+      ProjectionConfig config = projection.getClass().getAnnotation(ProjectionConfig.class);
+      multi.register(
+          ProjectionName.of(config.name()),
+          projection,
+          errorStrategy(config),
+          config.deliveryMode(),
+          store,
+          options(config));
+    }
+    var cron = ScheduledProjectionRunner.builder().eventStore(eventStore);
+    for (Projection projection : scheduled) {
+      ProjectionConfig config = projection.getClass().getAnnotation(ProjectionConfig.class);
+      cron.register(
+          ProjectionName.of(config.name()),
+          projection,
+          config.cron(),
+          errorStrategy(config),
+          config.deliveryMode(),
+          store,
+          options(config));
+    }
+    if (!continuous.isEmpty()) {
+      projectionRunner = multi.build();
+    }
+    if (!scheduled.isEmpty()) {
+      scheduledRunner = cron.build();
+    }
+    if (projectionRunner != null && keeps(Rule.HISTORY_WITHOUT_A_START_REFUSED)) {
+      projectionRunner.requireStatedStarts();
+    }
+    if (scheduledRunner != null && keeps(Rule.HISTORY_WITHOUT_A_START_REFUSED)) {
+      scheduledRunner.requireStatedStarts();
+    }
+    if (projectionRunner != null) {
+      projectionRunner.start();
+    }
+    if (scheduledRunner != null) {
+      scheduledRunner.start();
     }
   }
 

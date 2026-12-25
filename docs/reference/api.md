@@ -771,7 +771,7 @@ windows without losing position — the next `resume()` continues from the last 
 
 `startAt(StartPosition)` on the builders says where a subscription that has never run begins, at the
 first event or at the head of the stream; `awaitBegun(Duration)` waits until that start is recorded.
-See [Where a subscription starts](../guide/advanced/subscription-lifecycle.md#where-a-subscription-starts).
+See [Where a saga, a subscription or a projection starts](../guide/advanced/start-positions.md).
 
 `PollingEventSubscription.Builder.appendSignal(AppendSignal)` has an event store's appends wake the
 subscription from its idle wait (`ContinuousProjectionRunner` and `MultiProjectionRunner` take it

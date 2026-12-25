@@ -18,6 +18,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.SmartLifecycle;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Condition;
 import org.springframework.context.annotation.ConditionContext;
@@ -47,6 +48,7 @@ import org.streamrune.core.types.ProjectionName;
 import org.streamrune.integration.ProjectionBatchingSetting;
 import org.streamrune.integration.ProjectionDiscoveryMessages;
 import org.streamrune.integration.ProjectionRoutes;
+import org.streamrune.integration.ProjectionStartSetting;
 import org.streamrune.integration.ProjectionStoreRouting;
 import org.streamrune.integration.ReadModelStores;
 import org.streamrune.runtime.CacheAwareProjection;
@@ -194,8 +196,11 @@ public class ProjectionAutoConfig {
           e.errorStrategy(),
           e.deliveryMode(),
           routes.target(e.name()),
-          ProjectionOptions.DEFAULT.batching(
-              ProjectionBatchingSetting.resolve(e.config(), env::getProperty)));
+          ProjectionStartSetting.applyTo(
+              ProjectionOptions.DEFAULT.batching(
+                  ProjectionBatchingSetting.resolve(e.config(), env::getProperty)),
+              e.config(),
+              env::getProperty));
     }
     return builder.build();
   }
@@ -282,8 +287,11 @@ public class ProjectionAutoConfig {
           e.errorStrategy(),
           e.deliveryMode(),
           routes.target(e.name()),
-          ProjectionOptions.DEFAULT.batching(
-              ProjectionBatchingSetting.resolve(e.config(), env::getProperty)));
+          ProjectionStartSetting.applyTo(
+              ProjectionOptions.DEFAULT.batching(
+                  ProjectionBatchingSetting.resolve(e.config(), env::getProperty)),
+              e.config(),
+              env::getProperty));
     }
     return builder.build();
   }
@@ -305,6 +313,17 @@ public class ProjectionAutoConfig {
       return null;
     }
     return new RunnerLifecycle("ScheduledProjectionRunner", runner::start, runner::stop);
+  }
+
+  /**
+   * Checks both runners above before either starts, so that an application refused for one of them
+   * has started none. An application's own runner is not checked here: it refuses when it runs.
+   */
+  @Bean
+  SmartLifecycle streamRuneProjectionStartCheck(
+      @Qualifier(MULTI_RUNNER) ObjectProvider<MultiProjectionRunner> continuous,
+      @Qualifier(SCHEDULED_RUNNER) ObjectProvider<ScheduledProjectionRunner> scheduled) {
+    return new ProjectionStartCheck(continuous, scheduled);
   }
 
   /**
@@ -338,6 +357,7 @@ public class ProjectionAutoConfig {
       // INLINE has no checkpoint to be transactional with: only AT_LEAST_ONCE_IDEMPOTENT boots.
       ProjectionStoreRouting.requireInlineMode(e.name(), e.deliveryMode());
       warnNoInlineRecoveryPath(e.name());
+      ProjectionStartSetting.requireNoneInline(e.config(), env::getProperty);
       ProjectionBatchingSetting.warnOfInlineSizes(e.config(), env::getProperty, log::warn);
       log.info(ProjectionStoreRouting.INLINE_INFO, LogSanitizer.sanitizeForLog(e.name()));
       metricsProvider.ifAvailable(

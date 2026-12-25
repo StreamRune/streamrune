@@ -12,7 +12,8 @@ import org.streamrune.core.projection.ProjectionErrorStrategy;
  *
  * <p>Per-projection properties at {@code streamrune.projections.<name>.*} override annotation
  * values (precedence: properties &gt; annotation) for {@code enabled}, {@code error-strategy},
- * {@code batch-size} and {@code fetch-size}; the delivery mode has no property override.
+ * {@code batch-size}, {@code fetch-size} and {@code start-at}; the delivery mode has no property
+ * override.
  */
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.TYPE)
@@ -50,6 +51,25 @@ public @interface ProjectionConfig {
    * Mode#INLINE} projection, as {@link #batchSize()}.
    */
   int fetchSize() default -1;
+
+  /**
+   * Where the projection begins when it has never run: at the first event of the global stream, or
+   * at its head, so that only events appended from then on reach it. The start is recorded once, in
+   * the checkpoint of the projection; one that has begun goes on from its checkpoint, whatever is
+   * stated here.
+   *
+   * <p>{@link Start#NOT_STATED}, the default, begins at the first event. Except for an {@link
+   * ProjectionDeliveryMode#EXTERNAL_EFFECT} projection: when it has never begun and the oldest
+   * stored event was recorded more than an hour before the process started, the application refuses
+   * to start, because the projection would repeat its effects for all of history. State {@link
+   * Start#HEAD} or {@link Start#BEGINNING} for such a projection.
+   *
+   * <p>An {@link Mode#INLINE} projection has no checkpoint and so no start: a value given there
+   * refuses the start of the application.
+   *
+   * @return the stated start
+   */
+  Start startAt() default Start.NOT_STATED;
 
   /**
    * The delivery guarantee this projection declares. Required — there is no default: a missing
@@ -125,6 +145,20 @@ public @interface ProjectionConfig {
    * @return {@code true} to evict cached query results after each processed batch
    */
   boolean invalidatesQueryCache() default false;
+
+  /**
+   * The start a projection states. A registration on a runner takes the last two as a {@link
+   * org.streamrune.core.subscription.StartPosition}; an annotation needs a value for its default
+   * too.
+   */
+  enum Start {
+    /** None is stated. */
+    NOT_STATED,
+    /** The first event of the global stream. */
+    BEGINNING,
+    /** The head of the global stream at the moment the projection first starts. */
+    HEAD
+  }
 
   enum Mode {
     /** Continuous polling — runs on {@code MultiProjectionRunner}. */

@@ -55,6 +55,11 @@ class MicronautSqliteIntegrationWiringContractTest extends IntegrationWiringCont
   }
 
   @Override
+  protected DataSource reopened(DataSource database) {
+    return databases.reopen(database);
+  }
+
+  @Override
   protected boolean logsThatCommandValidationHasNothingToCheck() {
     return contract.logsThatCommandValidationHasNothingToCheck();
   }

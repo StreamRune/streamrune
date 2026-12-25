@@ -121,6 +121,8 @@ streamrune.projections.auto-discovery.enabled=true
 # unset: the sizes of its @ProjectionConfig, then batches of 50 and pages of 100
 # streamrune.projections.<name>.batch-size=
 # streamrune.projections.<name>.fetch-size=
+# beginning or head; unset: the startAt of its @ProjectionConfig
+# streamrune.projections.<name>.start-at=
 streamrune.projection-dlq-enabled=false
 streamrune.subscription.health.lag-threshold=1000
 # unset: true on streamrune.backend=postgres, false on sqlite (true fails the start there)
