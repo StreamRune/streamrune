@@ -311,7 +311,16 @@ public final class SchemaValidator {
         for (String col : requiredCols) {
           if (!actualCols.contains(col)) {
             issues.add(
-                new SchemaIssue(SchemaIssue.Severity.ERROR, table, "Missing column: " + col));
+                new SchemaIssue(
+                    SchemaIssue.Severity.ERROR,
+                    table,
+                    "Missing column: "
+                        + col
+                        + ("start_offset".equals(col)
+                            ? " — apply V002__subscription_start_offset.sql of"
+                                + " classpath:db/streamrune-migration with the Flyway run that"
+                                + " applied V001; the read-model series has a V002 too"
+                            : "")));
           }
         }
       }
@@ -428,7 +437,7 @@ public final class SchemaValidator {
                         + ("start_offset".equals(col)
                             ? " — apply V002__readmodel_start_offset.sql of"
                                 + " classpath:db/readmodel-migration with the Flyway run that"
-                                + " applied V001"
+                                + " applied V001; the event-store series has a V002 too"
                             : "")));
           }
         }

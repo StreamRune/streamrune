@@ -87,7 +87,12 @@ class SqliteSchemaValidatorTest {
             new Issue(Severity.ERROR, "projection_dead_letters", "Required table missing"),
             new Issue(
                 Severity.ERROR, "saga_dead_letters", "Missing column: first_replay_started_at"),
-            new Issue(Severity.ERROR, "subscription_checkpoint", "Missing column: start_offset"));
+            new Issue(
+                Severity.ERROR,
+                "subscription_checkpoint",
+                "Missing column: start_offset — apply V002__subscription_start_offset.sql of"
+                    + " classpath:db/sqlite-migration with the Flyway run that applied V001; the"
+                    + " read-model series has a V002 too"));
     assertThatThrownBy(() -> db.validate(SqliteSchemaSeries.EVENT_STORE))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage(
@@ -97,7 +102,9 @@ class SqliteSchemaValidatorTest {
               - [outbox_events] Missing column: trace_id
               - [projection_dead_letters] Required table missing
               - [saga_dead_letters] Missing column: first_replay_started_at
-              - [subscription_checkpoint] Missing column: start_offset""");
+              - [subscription_checkpoint] Missing column: start_offset — apply \
+            V002__subscription_start_offset.sql of classpath:db/sqlite-migration with the Flyway \
+            run that applied V001; the read-model series has a V002 too""");
   }
 
   @Test
@@ -117,7 +124,7 @@ class SqliteSchemaValidatorTest {
                 "readmodel_checkpoint",
                 "Missing column: start_offset — apply V002__readmodel_start_offset.sql of"
                     + " classpath:db/sqlite-readmodel-migration with the Flyway run that applied"
-                    + " V001"));
+                    + " V001; the event-store series has a V002 too"));
 
     execute(ds, "DROP TABLE readmodel_checkpoint");
     assertThat(SqliteSchemaValidator.validate(ds, SqliteSchemaSeries.READ_MODEL))

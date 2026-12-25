@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.List;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -142,8 +143,40 @@ class SchemaValidatorTest {
                                 "Missing column: start_offset — apply"
                                     + " V002__readmodel_start_offset.sql of"
                                     + " classpath:db/readmodel-migration with the Flyway run that"
-                                    + " applied V001")),
+                                    + " applied V001; the event-store series has a V002 too")),
         () -> "Should report the missing start_offset column: " + broken.issues());
+  }
+
+  @Test
+  void missingStartOffsetOfTheEventStoreNamesTheScriptToApply() throws Exception {
+    try (var conn = dataSource.getConnection();
+        var stmt = conn.createStatement()) {
+      stmt.execute("CREATE SCHEMA event_store_at_v001");
+    }
+    var ds = new PGSimpleDataSource();
+    ds.setUrl(PG.getJdbcUrl() + "&currentSchema=event_store_at_v001");
+    ds.setUser(PG.getUsername());
+    ds.setPassword(PG.getPassword());
+    ShippedMigrationSeries.EVENT_STORE
+        .configure(ds)
+        .table("flyway_schema_history_streamrune")
+        .target("1")
+        .load()
+        .migrate();
+
+    assertEquals(
+        List.of(
+            new SchemaIssue(
+                SchemaIssue.Severity.ERROR,
+                "subscription_checkpoint",
+                "Missing column: start_offset — apply V002__subscription_start_offset.sql of"
+                    + " classpath:db/streamrune-migration with the Flyway run that applied V001;"
+                    + " the read-model series has a V002 too"),
+            new SchemaIssue(
+                SchemaIssue.Severity.ERROR,
+                "flyway_schema_history_streamrune",
+                "Database schema version (1) is behind expected version (2) — run migrations")),
+        SchemaValidator.validate(ds).issues());
   }
 
   @Test
