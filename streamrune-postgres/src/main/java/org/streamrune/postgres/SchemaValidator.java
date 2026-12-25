@@ -420,7 +420,16 @@ public final class SchemaValidator {
         for (String col : entry.getValue()) {
           if (!actualCols.contains(col)) {
             issues.add(
-                new SchemaIssue(SchemaIssue.Severity.ERROR, table, "Missing column: " + col));
+                new SchemaIssue(
+                    SchemaIssue.Severity.ERROR,
+                    table,
+                    "Missing column: "
+                        + col
+                        + ("start_offset".equals(col)
+                            ? " — apply V002__readmodel_start_offset.sql of"
+                                + " classpath:db/readmodel-migration with the Flyway run that"
+                                + " applied V001"
+                            : "")));
           }
         }
       }

@@ -5,14 +5,19 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.streamrune.sqlite.SqliteSchemaSeriesTest.execute;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
 import javax.sql.DataSource;
+import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.configuration.FluentConfiguration;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.streamrune.sqlite.SqliteSchemaValidator.Issue;
 import org.streamrune.sqlite.SqliteSchemaValidator.Severity;
 
@@ -107,7 +112,12 @@ class SqliteSchemaValidatorTest {
     assertThat(SqliteSchemaValidator.validate(ds, SqliteSchemaSeries.READ_MODEL))
         .containsExactly(
             new Issue(Severity.ERROR, "readmodel_checkpoint", "Missing column: epoch"),
-            new Issue(Severity.ERROR, "readmodel_checkpoint", "Missing column: start_offset"));
+            new Issue(
+                Severity.ERROR,
+                "readmodel_checkpoint",
+                "Missing column: start_offset — apply V002__readmodel_start_offset.sql of"
+                    + " classpath:db/sqlite-readmodel-migration with the Flyway run that applied"
+                    + " V001"));
 
     execute(ds, "DROP TABLE readmodel_checkpoint");
     assertThat(SqliteSchemaValidator.validate(ds, SqliteSchemaSeries.READ_MODEL))
@@ -116,6 +126,52 @@ class SqliteSchemaValidatorTest {
     assertThatThrownBy(() -> db.validate(SqliteSchemaSeries.READ_MODEL))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("Schema validation failed:\n  - [readmodel_checkpoint] Required table missing");
+  }
+
+  /** An application with auto-initialization off that keeps to its own Flyway run. */
+  @ParameterizedTest
+  @EnumSource(names = {"EVENT_STORE", "READ_MODEL"})
+  void theFlywayRunThatAppliedTheBaselineUpgradesASelfManagedSchema(SqliteSchemaSeries series) {
+    FluentConfiguration flyway = ownFlyway(series);
+    flyway.target("1").load().migrate();
+    assertThatThrownBy(() -> db.validate(series)).isInstanceOf(IllegalStateException.class);
+
+    flyway.target("latest").load().migrate();
+
+    assertThat(SqliteSchemaValidator.validate(ds, series)).isEmpty();
+  }
+
+  /** The bare script adds the column and leaves the history at 1. */
+  @ParameterizedTest
+  @EnumSource(names = {"EVENT_STORE", "READ_MODEL"})
+  void theBareScriptDoesNotUpgradeASchemaThatFlywayManages(SqliteSchemaSeries series)
+      throws Exception {
+    ownFlyway(series).target("1").load().migrate();
+    String script = "/" + series.directory() + "/" + series.scripts().get(1);
+    try (var in = getClass().getResourceAsStream(script);
+        var connection = ds.getConnection();
+        var statement = connection.createStatement()) {
+      // The driver runs one statement per call.
+      for (String sql : new String(in.readAllBytes(), StandardCharsets.UTF_8).split(";\\R")) {
+        statement.execute(sql);
+      }
+    }
+
+    assertThat(SqliteSchemaValidator.validate(ds, series))
+        .singleElement()
+        .satisfies(
+            issue -> {
+              assertThat(issue.severity()).isEqualTo(Severity.ERROR);
+              assertThat(issue.table()).isEqualTo(series.historyTable());
+              assertThat(issue.message()).contains("behind expected version (2)");
+            });
+  }
+
+  private FluentConfiguration ownFlyway(SqliteSchemaSeries series) {
+    return Flyway.configure()
+        .dataSource(ds)
+        .locations("classpath:" + series.directory())
+        .table(series.historyTable());
   }
 
   @Test

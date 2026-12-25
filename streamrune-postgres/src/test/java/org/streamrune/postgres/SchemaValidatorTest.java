@@ -137,7 +137,12 @@ class SchemaValidatorTest {
             .anyMatch(
                 i ->
                     "readmodel_checkpoint".equals(i.table())
-                        && i.message().contains("Missing column: start_offset")),
+                        && i.message()
+                            .equals(
+                                "Missing column: start_offset — apply"
+                                    + " V002__readmodel_start_offset.sql of"
+                                    + " classpath:db/readmodel-migration with the Flyway run that"
+                                    + " applied V001")),
         () -> "Should report the missing start_offset column: " + broken.issues());
   }
 
