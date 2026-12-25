@@ -57,6 +57,7 @@ import org.streamrune.core.outbox.OutboxStore;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.ReadModelStore;
 import org.streamrune.core.subscription.AppendSignal;
+import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.tracing.TraceAttributes;
@@ -120,11 +121,15 @@ import org.streamrune.integration.tck.ContractBeans.DeadLetterQueueBean;
 import org.streamrune.integration.tck.ContractBeans.DefaultAliasProjection;
 import org.streamrune.integration.tck.ContractBeans.DenyingPolicy;
 import org.streamrune.integration.tck.ContractBeans.DispatchingRoute;
+import org.streamrune.integration.tck.ContractBeans.EffectRecordingProjection;
 import org.streamrune.integration.tck.ContractBeans.EventsProcessed;
 import org.streamrune.integration.tck.ContractBeans.EvictingInlineProjection;
 import org.streamrune.integration.tck.ContractBeans.EvictingProjection;
 import org.streamrune.integration.tck.ContractBeans.EvictingScheduledProjection;
 import org.streamrune.integration.tck.ContractBeans.FirstLeadership;
+import org.streamrune.integration.tck.ContractBeans.HeadStartInlineProjection;
+import org.streamrune.integration.tck.ContractBeans.HeadStartProjection;
+import org.streamrune.integration.tck.ContractBeans.HeadStartScheduledProjection;
 import org.streamrune.integration.tck.ContractBeans.IdentifiedCallers;
 import org.streamrune.integration.tck.ContractBeans.NameResolvingEventTypes;
 import org.streamrune.integration.tck.ContractBeans.NoEventTypeRegistry;
@@ -146,6 +151,8 @@ import org.streamrune.integration.tck.ContractBeans.SizedScheduledProjection;
 import org.streamrune.integration.tck.ContractBeans.UngatedSagaRunner;
 import org.streamrune.integration.tck.ContractBeans.UnsizedProjection;
 import org.streamrune.integration.tck.ContractBeans.UnsizedScheduledProjection;
+import org.streamrune.integration.tck.ContractBeans.UnstatedStartProjection;
+import org.streamrune.integration.tck.ContractBeans.UnstatedStartScheduledProjection;
 import org.streamrune.integration.tck.ContractBeans.ZeroSizedProjection;
 import org.streamrune.runtime.CommandConstraints;
 import org.streamrune.runtime.DeadLetterRetryRunner;
@@ -228,6 +235,17 @@ public abstract class IntegrationWiringContract {
    * @return the data source
    */
   protected abstract DataSource database();
+
+  /**
+   * A {@code DataSource} on the same database as {@code database}, for an application that starts
+   * after the container of an earlier one closed it.
+   *
+   * @param database a data source {@link #database()} returned
+   * @return {@code database} itself, unless a subclass hands out one that a container closes
+   */
+  protected DataSource reopened(DataSource database) {
+    return database;
+  }
 
   /**
    * The name of the backend the applications started on {@link #database()} run on, as their {@code
@@ -1797,21 +1815,227 @@ public abstract class IntegrationWiringContract {
     }
   }
 
+  // ---- where a projection starts -------------------------------------------------------------
+
+  /**
+   * On an event store with history, projections that declare {@code startAt = Start.HEAD} and a
+   * saga whose subscription states it are handed no event of the history and every one appended
+   * after they began. The projections record that start in the checkpoints of their read-model
+   * store; the saga's subscription, which the application builds, in the checkpoint store the
+   * integration hands out.
+   */
+  @Test
+  public void aProjectionThatDeclaresTheHeadIsHandedNoHistory() throws InterruptedException {
+    DataSource database = databaseWithHistory();
+    try (Application application =
+        start(
+            database,
+            promptly(Map.of()),
+            Set.of(
+                ContractEventTypes.class,
+                HeadStartProjection.class,
+                HeadStartScheduledProjection.class))) {
+      assertStarted(application);
+      EventStore events = application.bean(EventStore.class);
+      BackendStores stores = application.bean(BackendStores.class);
+      GlobalOffset head = events.lastGlobalOffset();
+      List<Long> handledBySaga = new CopyOnWriteArrayList<>();
+      try (PollingEventSubscription saga =
+          PollingEventSubscription.builder()
+              .subscriptionName(SubscriptionName.of("contract-head-start-saga"))
+              .eventStore(events)
+              .offsetStore(stores.offsetStore())
+              .config(SubscriptionConfig.pollingOnly(Duration.ofMillis(50)))
+              .sagaRunner(ContractBeans.sagaRunnerHandling(handledBySaga::add))
+              .startAt(StartPosition.HEAD)
+              .build()) {
+        saga.start();
+        assertEquals(Optional.of(head), saga.awaitBegun(patience()));
+        OffsetStore checkpoints = stores.defaultReadModelStore().checkpoints();
+        for (Class<?> projection :
+            List.of(HeadStartProjection.class, HeadStartScheduledProjection.class)) {
+          await(
+              () -> checkpoints.startOffset(nameOf(projection)).equals(Optional.of(head)),
+              nameOf(projection).value() + " must begin at the head, " + head.value());
+        }
+
+        List<Long> appended = storeRecordedAt(application, 2, Instant.now());
+
+        for (Class<? extends EffectRecordingProjection> projection :
+            List.of(HeadStartProjection.class, HeadStartScheduledProjection.class)) {
+          awaitOffsets(application.bean(projection), appended);
+        }
+        await(() -> handledBySaga.size() >= appended.size(), "the saga must handle new events");
+        assertEquals(appended, handledBySaga);
+      }
+    }
+  }
+
+  /** {@code streamrune.projections.<name>.start-at} takes the place of the declared start. */
+  @Test
+  public void theStartPropertyOfAProjectionWinsOverItsAnnotation() throws InterruptedException {
+    DataSource database = databaseWithHistory();
+    try (Application application =
+        start(
+            database,
+            promptly(
+                Map.of(
+                    startKey(HeadStartProjection.NAME), "beginning",
+                    startKey(HeadStartScheduledProjection.NAME), "BEGINNING",
+                    startKey(UnstatedStartProjection.NAME), "head")),
+            Set.of(
+                ContractEventTypes.class,
+                HeadStartProjection.class,
+                HeadStartScheduledProjection.class,
+                UnstatedStartProjection.class))) {
+      assertStarted(application);
+      List<Long> history =
+          application.bean(EventStore.class).readGlobalStream(GlobalOffset.initial(), 10).stream()
+              .map(event -> event.globalOffset().value())
+              .toList();
+      awaitOffsets(application.bean(HeadStartProjection.class), history);
+      awaitOffsets(application.bean(HeadStartScheduledProjection.class), history);
+      assertEquals(List.of(), application.bean(UnstatedStartProjection.class).offsets());
+    }
+  }
+
+  /**
+   * An external-effect projection that states no start and has never begun, on an event store with
+   * history, refuses the start of the application. The message names the projection and the two
+   * places where its start is stated.
+   */
+  @Test
+  public void anExternalEffectWithoutAStartOnHistoryRefusesStart() {
+    for (Map.Entry<String, Class<?>> projection :
+        List.<Map.Entry<String, Class<?>>>of(
+            Map.entry(UnstatedStartProjection.NAME, UnstatedStartProjection.class),
+            Map.entry(
+                UnstatedStartScheduledProjection.NAME, UnstatedStartScheduledProjection.class))) {
+      try (Application application =
+          start(
+              databaseWithHistory(),
+              promptly(Map.of()),
+              Set.of(ContractEventTypes.class, projection.getValue()))) {
+        assertRefused(
+            application,
+            projection.getKey(),
+            "@ProjectionConfig",
+            "startAt = Start.HEAD",
+            startKey(projection.getKey()));
+      }
+    }
+  }
+
+  /** A start that is neither position refuses the start, naming the property and its value. */
+  @Test
+  public void aStartThatIsNoPositionRefusesStart() {
+    for (String text : List.of("now", "0", "not-stated")) {
+      try (Application application =
+          start(
+              null,
+              promptly(Map.of(startKey(UnsizedProjection.NAME), text)),
+              Set.of(UnsizedProjection.class))) {
+        assertRefused(
+            application, startKey(UnsizedProjection.NAME), "'" + text + "'", "beginning", "head");
+      }
+    }
+  }
+
+  /**
+   * An inline projection has no checkpoint and so no start: one stated for it, in its annotation or
+   * by the property, refuses the start.
+   */
+  @Test
+  public void aStartOfAnInlineProjectionRefusesStart() {
+    try (Application application =
+        start(
+            null,
+            promptly(Map.of()),
+            Set.of(HeadStartInlineProjection.class, ContractCommandRegistration.class))) {
+      assertRefused(
+          application, HeadStartInlineProjection.NAME, "@ProjectionConfig.startAt", "INLINE");
+    }
+    try (Application application =
+        start(
+            null,
+            promptly(Map.of(startKey(ContractInlineProjection.NAME), "beginning")),
+            Set.of(ContractInlineProjection.class, ContractCommandRegistration.class))) {
+      assertRefused(
+          application,
+          ContractInlineProjection.NAME,
+          startKey(ContractInlineProjection.NAME),
+          "INLINE");
+    }
+  }
+
+  /** A disabled projection does not start, so neither its start nor the lack of one is refused. */
+  @Test
+  public void theStartOfADisabledProjectionIsNotRead() {
+    DataSource database = databaseWithHistory();
+    try (Application application =
+        start(
+            database,
+            promptly(
+                Map.of(
+                    disabling(UnstatedStartProjection.NAME), "false",
+                    disabling(HeadStartProjection.NAME), "false",
+                    startKey(HeadStartProjection.NAME), "now")),
+            Set.of(
+                ContractEventTypes.class,
+                UnstatedStartProjection.class,
+                HeadStartProjection.class))) {
+      assertStarted(application);
+    }
+  }
+
+  private static String startKey(String projection) {
+    return "streamrune.projections." + projection + ".start-at";
+  }
+
+  /** A database whose event store holds three events recorded two days ago. */
+  private DataSource databaseWithHistory() {
+    DataSource database = database();
+    try (Application filling = start(database, Map.of(), Set.of(ContractEventTypes.class))) {
+      assertStarted(filling);
+      storeRecordedAt(filling, 3, Instant.now().minus(Duration.ofDays(2)));
+    }
+    return reopened(database);
+  }
+
+  private void awaitOffsets(EffectRecordingProjection projection, List<Long> expected)
+      throws InterruptedException {
+    // Three seconds more than a test's own patience: a cron that fires every second.
+    long deadline = System.nanoTime() + patience().plusSeconds(3).toNanos();
+    while (projection.offsets().size() < expected.size() && System.nanoTime() < deadline) {
+      Thread.sleep(20);
+    }
+    assertEquals(expected, projection.offsets(), nameOf(projection.getClass()).value());
+  }
+
   private static ProjectionName nameOf(Class<?> projection) {
     return ProjectionName.of(projection.getAnnotation(ProjectionConfig.class).name());
   }
 
   /** One append of {@code count} events, so that a reader finds all of them or none. */
   private static void storeAtOnce(Application application, int count) {
+    storeRecordedAt(application, count, Instant.now());
+  }
+
+  /** As {@link #storeAtOnce}, recorded at {@code recordedAt}; answers the events' offsets. */
+  private static List<Long> storeRecordedAt(
+      Application application, int count, Instant recordedAt) {
+    EventStore store = application.bean(EventStore.class);
     StreamId stream = contractStream("sized");
     EventType type = new ContractEventTypes().get().eventTypeOf(ContractCommandExecuted.class);
+    Version stored = store.load(stream).version();
+    GlobalOffset before = store.lastGlobalOffset();
     List<EventEnvelope> events = new ArrayList<>();
     for (int i = 1; i <= count; i++) {
       events.add(
           new EventEnvelope(
               GlobalOffset.of(0),
               stream,
-              new Version(i),
+              new Version(stored.value() + i),
               type,
               new ContractCommandExecuted("sized-" + i),
               new EventMetadata(
@@ -1821,9 +2045,12 @@ public abstract class IntegrationWiringContract {
                   IdGenerator.generateCorrelationId(),
                   null,
                   null,
-                  Instant.now())));
+                  recordedAt)));
     }
-    application.bean(EventStore.class).append(stream, events, Version.initial());
+    store.append(stream, events, stored);
+    return store.readGlobalStream(before, count).stream()
+        .map(event -> event.globalOffset().value())
+        .toList();
   }
 
   // ---- projections that evict cached query results -------------------------------------------

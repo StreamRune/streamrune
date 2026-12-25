@@ -122,7 +122,7 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   `InMemoryEventSubscription` takes the position as a constructor argument. Finish the rollout from
   `1.0.0` on every instance before you configure `HEAD`, and do not reset a checkpoint from a `1.0.0`
   instance in between. See
-  [Where a subscription starts](docs/guide/advanced/subscription-lifecycle.md#where-a-subscription-starts).
+  [Where a saga, a subscription or a projection starts](docs/guide/advanced/start-positions.md).
 - **`startAt(StartPosition)` for projections, and `ProjectionOptions`.** A registration takes its
   optional settings as one immutable `ProjectionOptions`: `startAt(StartPosition)` and
   `batching(ProjectionBatching)`. `MultiProjectionRunner.Builder.register`,
@@ -134,6 +134,12 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   `ScheduledProjectionRunner` waits for it. A read model that begins at `HEAD` does not hold the
   earlier events, which its runner logs as a `WARN`; a `reset` replays it from the first event. See
   [Where a projection starts](docs/guide/concepts.md#where-a-projection-starts).
+- **`startAt` in `@ProjectionConfig`.** With the Spring Boot, Quarkus and Micronaut integrations a
+  projection states its start in the annotation, as `Start.HEAD` or `Start.BEGINNING`, or with the
+  property `streamrune.projections.<name>.start-at` (`head` or `beginning`), which wins over it.
+  Another value of the property refuses the start of the application, and so does a start stated for
+  an `INLINE` projection, which has no checkpoint. See
+  [Where a saga, a subscription or a projection starts](docs/guide/advanced/start-positions.md).
 - **`begun` and `startOffset` in the health details** of each subscription and projection, and
   `SubscriptionHealth.startOffset()`. An entry's `lag` counts from its checkpoint, so one that began
   at the head reports no lag for the events before it.
@@ -159,10 +165,14 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
 - **A new `EXTERNAL_EFFECT` projection states where it begins.** One that has no recorded start, no
   checkpoint above 0 and no `startAt(...)` is refused on history, by the same rule as a saga (next
-  entry): it processes nothing, logs one `ERROR`, stops and reads `DOWN` in the health check. In
-  `1.0.0` it repeats its effects for every past event. Add
-  `ProjectionOptions.DEFAULT.startAt(StartPosition.HEAD)` or `BEGINNING` to its registration. The
-  other delivery modes begin at the first event, as in `1.0.0`.
+  entry). With the Spring Boot, Quarkus and Micronaut integrations the application does not start,
+  and the exception names the projection, the annotation and the property. On a runner you build, the
+  projection processes nothing, logs one `ERROR`, stops and reads `DOWN` in the health check. In
+  `1.0.0` it repeats its effects for every past event. One that has never committed a page counts as
+  new, such as a scheduled one that has not fired yet. Add `startAt = Start.HEAD` or `BEGINNING` to
+  its `@ProjectionConfig`, or `ProjectionOptions.DEFAULT.startAt(StartPosition.HEAD)` to its
+  registration. The other delivery modes begin at the first event, as in `1.0.0`. See
+  [Upgrading from 1.0.0](docs/guide/advanced/start-positions.md#upgrading-from-100).
 - **A new saga states where it begins.** A subscription of a `SagaRunner` that has no recorded
   start, no checkpoint above 0 and no `startAt(...)` is refused on history: when the oldest stored
   event was recorded more than one hour before the process started. It delivers nothing, logs one

@@ -979,24 +979,25 @@ subscription first runs, and it is recorded once: an event imported after that i
 saga, and an event a command appends before that is not. So wait for
 `orderPayment.awaitBegun(timeout)` before you accept commands. A saga that states no start is refused
 on the imported history, so a forgotten one sends nothing. See
-[Where a subscription starts](advanced/subscription-lifecycle.md#where-a-subscription-starts).
+[Where a saga, a subscription or a projection starts](advanced/start-positions.md).
 
-An `EXTERNAL_EFFECT` projection takes the same option at its registration on a runner you build
-yourself, `ProjectionOptions.DEFAULT.startAt(StartPosition.HEAD)`, and is refused on the imported
-history without it. See [Where a projection starts](concepts.md#where-a-projection-starts). With
-`@ProjectionConfig`, keep the application stopped after the import and move the projection's
-checkpoint to the end of the imported history:
+An `EXTERNAL_EFFECT` projection states it in its annotation, and the application does not start on the
+imported history without it:
 
 ```java
-// An EXTERNAL_EFFECT projection keeps its checkpoint in its read-model store.
-readModelStore.checkpoints()
-    .saveOffset(ProjectionName.of("card_mail"), eventStore.lastGlobalOffset());
+@ProjectionConfig(
+    name = "card_mail",
+    deliveryMode = ProjectionDeliveryMode.EXTERNAL_EFFECT,
+    startAt = ProjectionConfig.Start.HEAD)
 ```
 
-Start the application only when all of these are saved. A checkpoint only moves forward, and saving
-it later does not undo what a consumer already did. Save the checkpoint of a saga's subscription in
-the same way, in the event store's `OffsetStore`, when it must begin at a known offset that is not the
-head.
+On a runner you build yourself it is `ProjectionOptions.DEFAULT.startAt(StartPosition.HEAD)` at the
+registration. A read model is built from the imported history, so it states nothing.
+
+When a consumer must begin at a known offset that is not the head, save that offset as its checkpoint
+while the application is stopped: `saveOffset` on the event store's `OffsetStore` for a saga's
+subscription, on `readModelStore.checkpoints()` for an `EXTERNAL_EFFECT` projection. A checkpoint
+only moves forward, and saving it later does not undo what a consumer already did.
 
 For all other **projections** the start at the first event is what you want. They build their read
 models from the imported history. Plan the time this takes. It is also the best test of the import.

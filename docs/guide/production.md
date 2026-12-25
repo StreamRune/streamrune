@@ -2432,7 +2432,7 @@ UPDATE readmodel_checkpoint SET last_offset = 0, start_offset = 0, updated_at = 
 
 Then restart (or let the runner naturally re-read) the projection — it replays from offset 0.
 
-That holds for a projection that began at the head too: a reset goes to the first event, so it also processes the events before its start, and the runner logs one `WARN` when it resets one. An `EXTERNAL_EFFECT` projection then repeats its effects for all of history; use `discard` instead when it is to begin at the head again (see [Where a projection starts](concepts.md#where-a-projection-starts)).
+That holds for a projection that began at the head too: a reset goes to the first event, so it also processes the events before its start, and the runner logs one `WARN` when it resets one. An `EXTERNAL_EFFECT` projection then repeats its effects for all of history; use `discard` instead when it is to begin at the head again (see [Where a saga, a subscription or a projection starts](advanced/start-positions.md#the-start-is-recorded-once)).
 
 During the replay the projection's lag is the whole event history, on every replica, until the active consumer catches up: its health detail reads `DEGRADED` and `streamrune.subscriptions.lag` jumps to the size of the store. That is expected and leaves the health check `UP`, so the replicas stay in the readiness probe; silence lag alerts for the rebuilt projection for the length of the replay, and watch the gauge fall to confirm it is progressing.
 

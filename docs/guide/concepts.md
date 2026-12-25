@@ -756,7 +756,17 @@ replay. A larger batch also holds the projection's checkpoint row for longer.
 
 A projection that has never run begins at the first event of the store. That is right for a read
 model, which is built from history. It is wrong for a new projection that sends mail in a system with
-years of events. State the start at its registration:
+years of events. With an integration, state the start in the annotation, or with the property
+`streamrune.projections.<name>.start-at`, which wins:
+
+```java
+@ProjectionConfig(
+    name = "order_mails",
+    deliveryMode = ProjectionDeliveryMode.EXTERNAL_EFFECT,
+    startAt = ProjectionConfig.Start.HEAD)
+```
+
+On a runner you build, state it at the registration:
 
 ```java
 MultiProjectionRunner runner = MultiProjectionRunner.builder()
@@ -780,40 +790,12 @@ runner.awaitBegun(ProjectionName.of("order_mails"), Duration.ofSeconds(30)).orEl
 sizes. `ScheduledProjectionRunner.Builder.register`, `StreamRune.Builder.registerProjection` and
 `ProjectionRunner.run` take them too.
 
-| `startAt(...)` | A projection that has never begun | One that has begun |
-|---|---|---|
-| `StartPosition.HEAD` | Processes only the events appended after its start is recorded | Goes on from its checkpoint |
-| `StartPosition.BEGINNING` | Processes every stored event | Goes on from its checkpoint |
-| not stated | As `BEGINNING`. An `EXTERNAL_EFFECT` projection is refused when the event store holds history | Goes on from its checkpoint |
-
-The start is recorded once, in the row of the checkpoint the projection commits to: in
-`readmodel_checkpoint` for one that lives in a read-model store, otherwise in
-`subscription_checkpoint`. Every later start of any instance goes by that row. The rules are those of
-a subscription, the rollout from `1.0.0` and custom stores included: see
-[Where a subscription starts](advanced/subscription-lifecycle.md#where-a-subscription-starts).
-
-**Wait for the start before you accept commands.** An event appended before the head is recorded is
-not processed. `awaitBegun(name, timeout)` returns once a start is recorded. A runner records a
-stated start when it starts, on a standby too, and a scheduled one does not wait for its first fire.
-`PollingProjectionRunner` records it in its first `run`, which returns after that.
-
-**A read model that begins at the head lacks the events before it.** Its runner logs one `WARN` with
-the offset. An event about an order placed earlier finds no row, so the projection has to handle
-that. To add the earlier events, reset the projection.
-
-**A reset goes to the first event, not to the head.** `reset` records the first event as the start,
-so `HEAD` stays without effect, and the projection processes all of history. A runner logs one `WARN`
-when it resets a projection that began at a head. For an `EXTERNAL_EFFECT` projection that repeats
-its effects. To begin again at the head instead, stop the projection on every instance, call
-`store.checkpoints().discard(name)` and start it.
-
-**An `EXTERNAL_EFFECT` projection states its start.** Without `startAt`, a recorded start and a
-checkpoint above 0 it does not begin on history: when the oldest stored event was recorded more than
-one hour before the process started. It processes nothing, logs one `ERROR` that names the two
-positions, stops, and its health entry reads `DOWN`. The rule is
-[the one of a saga](advanced/subscription-lifecycle.md#a-saga-states-its-start). During the rollout
-from `1.0.0`, deploy such a projection only when no `1.0.0` instance runs. Projections of the other
-delivery modes are not refused.
+`HEAD` applies once, to a projection that has never begun; every later start goes on from the
+checkpoint. An `EXTERNAL_EFFECT` projection that states no start is refused on an event store with
+history, and with an integration the application then does not start. A read model that begins at the
+head lacks the events before it. A reset goes to the first event, not to the head.
+[Where a saga, a subscription or a projection starts](advanced/start-positions.md) explains all of
+these.
 
 ### When to rebuild
 

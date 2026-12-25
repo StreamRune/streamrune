@@ -49,6 +49,7 @@ import org.streamrune.core.types.ProjectionName;
 import org.streamrune.integration.ProjectionBatchingSetting;
 import org.streamrune.integration.ProjectionDiscoveryMessages;
 import org.streamrune.integration.ProjectionRoutes;
+import org.streamrune.integration.ProjectionStartSetting;
 import org.streamrune.integration.ProjectionStoreRouting;
 import org.streamrune.integration.ReadModelStores;
 import org.streamrune.runtime.CacheAwareProjection;
@@ -314,8 +315,11 @@ public class ProjectionFactory {
           e.errorStrategy(),
           e.deliveryMode(),
           routed.target(e.name()),
-          ProjectionOptions.DEFAULT.batching(
-              ProjectionBatchingSetting.resolve(e.config(), textOf(env))));
+          ProjectionStartSetting.applyTo(
+              ProjectionOptions.DEFAULT.batching(
+                  ProjectionBatchingSetting.resolve(e.config(), textOf(env))),
+              e.config(),
+              textOf(env)));
     }
 
     return builder.build();
@@ -428,8 +432,11 @@ public class ProjectionFactory {
           e.errorStrategy(),
           e.deliveryMode(),
           routed.target(e.name()),
-          ProjectionOptions.DEFAULT.batching(
-              ProjectionBatchingSetting.resolve(e.config(), textOf(env))));
+          ProjectionStartSetting.applyTo(
+              ProjectionOptions.DEFAULT.batching(
+                  ProjectionBatchingSetting.resolve(e.config(), textOf(env))),
+              e.config(),
+              textOf(env)));
     }
 
     return builder.build();
@@ -513,6 +520,7 @@ public class ProjectionFactory {
       // INLINE has no checkpoint to be transactional with: only AT_LEAST_ONCE_IDEMPOTENT boots.
       ProjectionStoreRouting.requireInlineMode(e.name(), e.deliveryMode());
       warnNoInlineRecoveryPath(e.name());
+      ProjectionStartSetting.requireNoneInline(e.config(), textOf(env));
       ProjectionBatchingSetting.warnOfInlineSizes(e.config(), textOf(env), log::warn);
       log.info(ProjectionStoreRouting.INLINE_INFO, LogSanitizer.sanitizeForLog(e.name()));
       if (metrics != null) {

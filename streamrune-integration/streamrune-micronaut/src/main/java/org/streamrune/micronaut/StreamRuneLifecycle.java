@@ -119,6 +119,13 @@ public class StreamRuneLifecycle
 
   @Override
   public void onApplicationEvent(StartupEvent event) {
+    // Both before the first of them starts.
+    if (multiProjectionRunner != null) {
+      multiProjectionRunner.requireStatedStarts();
+    }
+    if (scheduledProjectionRunner != null) {
+      scheduledProjectionRunner.requireStatedStarts();
+    }
     if (multiProjectionRunner != null) {
       multiProjectionRunner.start();
       logger.info("Started MultiProjectionRunner");

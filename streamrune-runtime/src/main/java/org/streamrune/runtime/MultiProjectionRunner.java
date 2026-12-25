@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventStore;
+import org.streamrune.core.Internal;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.CheckpointTarget;
@@ -116,6 +117,30 @@ public final class MultiProjectionRunner implements AutoCloseable {
   }
 
   /**
+   * Refuses the start of an application whose external-effect projections would begin on history
+   * without a stated start. The integrations call it before they start this runner; a runner that
+   * the application builds refuses each such projection when it runs. Stores that do not answer
+   * within five seconds hold up no start.
+   *
+   * @throws SubscriptionStartRefusedException naming every such projection
+   * @hidden
+   */
+  @Internal
+  public void requireStatedStarts() {
+    SubscriptionStart.requireStated(
+        registrations.stream()
+            .map(
+                reg ->
+                    SubscriptionStart.ofProjection(
+                        reg.name(),
+                        reg.options().startAt().orElse(null),
+                        reg.deliveryMode(),
+                        eventStore,
+                        checkpoints.get(reg.name()).checkpoints()))
+            .toList());
+  }
+
+  /**
    * Starts all registered projections, each on its own virtual thread. Logs nothing about delivery
    * modes itself: each per-registration {@code ContinuousProjectionRunner.run} logs its verdict
    * once.
@@ -209,6 +234,9 @@ public final class MultiProjectionRunner implements AutoCloseable {
    * projection begins at, and is then not processed. Every event appended after this method
    * returned a value is.
    *
+   * <p>Call it after {@link #start()}: before, it does not wait, it looks once and returns what is
+   * recorded.
+   *
    * <p>A projection that states no start records it once it leads.
    *
    * @param name the registered projection
@@ -234,9 +262,6 @@ public final class MultiProjectionRunner implements AutoCloseable {
    * Threads are interrupted so backoff sleeps and live-mode waits end promptly; an in-flight batch
    * is not cut short: the interrupt is held until its commit finishes, as in {@link
    * ContinuousProjectionRunner#close()}.
-   * <p>Call it after {@link #start()}: before, it does not wait, it looks once and returns what is
-   * recorded.
-   *
    *
    * <p>If a thread does not exit within the timeout (e.g. stuck inside a projection), this runner
    * stays in the started state and {@link #start()} keeps throwing {@link IllegalStateException} —

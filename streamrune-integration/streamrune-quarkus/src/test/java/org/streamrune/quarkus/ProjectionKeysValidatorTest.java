@@ -70,6 +70,7 @@ class ProjectionKeysValidatorTest {
                 "streamrune.projections.\"orders.v2\".enabled", "false",
                 "streamrune.projections.order-totals.error-strategy", "SKIP",
                 "streamrune.projections.order-totals.batch-size", "200",
+                "streamrune.projections.order-totals.start-at", "head",
                 "streamrune.projections.\"orders.v2\".fetch-size", "200"),
             Map.of());
 
@@ -93,7 +94,7 @@ class ProjectionKeysValidatorTest {
         "streamrune.projections.order-totals.batchsize, streamrune.projections.orders.enabeld"
             + " are not keys the projection discovery reads: under streamrune.projections. it"
             + " reads auto-discovery.enabled, <name>.enabled, <name>.error-strategy,"
-            + " <name>.batch-size and <name>.fetch-size.",
+            + " <name>.batch-size, <name>.fetch-size and <name>.start-at.",
         refused.getMessage());
   }
 
@@ -107,7 +108,7 @@ class ProjectionKeysValidatorTest {
     assertEquals(
         "streamrune.projections.enabled is not a key the projection discovery reads: under"
             + " streamrune.projections. it reads auto-discovery.enabled, <name>.enabled,"
-            + " <name>.error-strategy, <name>.batch-size and <name>.fetch-size.",
+            + " <name>.error-strategy, <name>.batch-size, <name>.fetch-size and <name>.start-at.",
         refused.getMessage());
   }
 
@@ -127,7 +128,7 @@ class ProjectionKeysValidatorTest {
     assertEquals(
         "streamrune.projections.orders.paused is not a key the projection discovery reads: under"
             + " streamrune.projections. it reads auto-discovery.enabled, <name>.enabled,"
-            + " <name>.error-strategy, <name>.batch-size and <name>.fetch-size. streamrune.projections.order-total.enabled,"
+            + " <name>.error-strategy, <name>.batch-size, <name>.fetch-size and <name>.start-at. streamrune.projections.order-total.enabled,"
             + " streamrune.projections.unannotated.batch-size name no @ProjectionConfig"
             + " projection; the projections are order-totals, orders, orders.v2.",
         refused.getMessage());
