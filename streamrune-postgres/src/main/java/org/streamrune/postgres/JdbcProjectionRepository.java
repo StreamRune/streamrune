@@ -16,9 +16,6 @@ import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.sql.DataSource;
-import org.postgresql.core.TransactionState;
-import org.postgresql.jdbc.PgConnection;
-import org.postgresql.util.PSQLState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventEnvelope;
@@ -413,7 +410,8 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
    *
    * <p>One statement per 1,000 ids, on one connection. More ids than that are read from several
    * snapshots. The rows are deserialised after the connection is returned; an {@code Encrypted}
-   * component costs one call of the crypto engine per value, as in {@link #findById}.
+   * component costs one call of the crypto engine per value, as in {@link #findById}: with the
+   * PostgreSQL key store, one read of its key unless a cache holds the decrypted value.
    */
   @Override
   public <T> Map<String, T> findAllById(
@@ -480,7 +478,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
    * <p>One transaction, all rows or none: one upsert per 1,000 rows or 8 MB of JSON, in ascending
    * id order. Every read model is serialised before a connection is borrowed; an {@code Encrypted}
    * component costs one call of the crypto engine per value, as in {@link #save(ProjectionName,
-   * String, Object)}.
+   * String, Object)}: with the PostgreSQL key store, one transaction on the key table.
    */
   @Override
   public <T> void saveAll(ProjectionName projectionName, Map<String, T> readModels) {
@@ -1732,20 +1730,13 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
     /**
      * Fails a bulk call without rows as the statement of one with rows would fail, with the same
      * SQL state, so that an updater cannot take its success for a sign that the transaction lives.
-     * Asks the driver only: no round trip.
      *
      * @throws EventStoreException if a statement of the transaction has failed, or the batch or
      *     replay has ended and its connection was returned
      */
     private void requireLiveTransaction(String failure, ProjectionName projectionName) {
       try {
-        // The first call fails on a connection that was closed or given back to its pool.
-        if (conn.isWrapperFor(PgConnection.class)
-            && conn.unwrap(PgConnection.class).getTransactionState() == TransactionState.FAILED) {
-          throw new SQLException(
-              "The projection transaction is aborted by an earlier failure",
-              PSQLState.IN_FAILED_SQL_TRANSACTION.getState());
-        }
+        PostgresTransactions.requireNotFailed(conn, "projection");
       } catch (SQLException e) {
         throw new EventStoreException(failure + ReadModelRules.shown(projectionName), e);
       }

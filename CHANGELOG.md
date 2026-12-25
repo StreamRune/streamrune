@@ -133,8 +133,9 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
     well, where a retry could have healed it: replay the entry, or answer `TRANSIENT` for `23505`
     or `23503` in a `ProjectionErrorClassifier`.
   - A read model the `ObjectMapper` cannot write is `POISON` too. The three repositories report it
-    with the `ReadModelSerializationException` they throw from `save`, an `EventStoreException`. An
-    `@Encrypted` component whose key store does not answer stays `TRANSIENT`.
+    with the `ReadModelSerializationException` they throw from `save` and `saveAll`, an
+    `EventStoreException`. An `@Encrypted` component whose key store does not answer stays
+    `TRANSIENT`.
   - An application's own classifier keeps its answers; one that delegates to
     `ProjectionErrorClassifier.DEFAULT` gets the new ones.
   - A `ProjectionRepository` of your own needs no change: a plain `EventStoreException` stays

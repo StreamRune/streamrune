@@ -70,16 +70,21 @@ class JdbcProjectionErrorClassTest {
   void aRowThatBreaksACheckIsPoison() {
     assertClassified(tx -> tx.save(P, "row", Map.of("v", "refused")), POISON, "23514");
     assertClassified(tx -> tx.save(P, "row", Map.of("v", "refused"), 0), POISON, "23514");
+    assertClassified(
+        tx -> tx.saveAll(P, Map.of("a", ROW, "row", Map.of("v", "refused"))), POISON, "23514");
   }
 
   @Test
   void aValueTheColumnCannotHoldIsPoison() {
     assertClassified(tx -> tx.save(P, "x".repeat(256), ROW), POISON, "22001");
+    assertClassified(tx -> tx.saveAll(P, Map.of("a", ROW, "x".repeat(256), ROW)), POISON, "22001");
   }
 
   @Test
   void aStringHoldingUPlus0000IsPoison() {
     assertClassified(tx -> tx.save(P, "nul", Map.of("v", "\u0000")), POISON, "22P05");
+    assertClassified(
+        tx -> tx.saveAll(P, Map.of("a", ROW, "nul", Map.of("v", "\u0000"))), POISON, "22P05");
   }
 
   @Test
@@ -118,21 +123,20 @@ class JdbcProjectionErrorClassTest {
         List.of(
             catchThrowable(() -> target.save(P, "u", readModel)),
             catchThrowable(() -> target.save(P, "u", readModel, 0)),
-            catchThrowable(
-                () ->
-                    target.executeAtomically(
-                        P,
-                        List.of(),
-                        GlobalOffset.of(1),
-                        0L,
-                        tx -> tx.save(P, "u", readModel),
-                        null)))) {
+            catchThrowable(() -> target.saveAll(P, Map.of("u", readModel))),
+            catchThrowable(() -> inBatch(target, tx -> tx.save(P, "u", readModel))),
+            catchThrowable(() -> inBatch(target, tx -> tx.saveAll(P, Map.of("u", readModel)))))) {
       assertThat(refusal)
           .isExactlyInstanceOf(ReadModelSerializationException.class)
           .hasCauseInstanceOf(JsonMappingException.class)
           .hasRootCauseInstanceOf(cause);
       assertThat(ProjectionErrorClassifier.DEFAULT.classify(refusal)).isEqualTo(expected);
     }
+  }
+
+  private static void inBatch(
+      JdbcProjectionRepository target, Consumer<ProjectionRepository> updater) {
+    target.executeAtomically(P, List.of(), GlobalOffset.of(1), 0L, updater::accept, null);
   }
 
   private static CryptoEngine failingWith(RuntimeException failure) {
@@ -166,6 +170,8 @@ class JdbcProjectionErrorClassTest {
 
       assertClassified(tx -> tx.save(P, "row", ROW), TRANSIENT, "55P03");
       assertClassified(tx -> tx.delete(P, "row"), TRANSIENT, "55P03");
+      assertClassified(tx -> tx.saveAll(P, Map.of("row", ROW)), TRANSIENT, "55P03");
+      assertClassified(tx -> tx.deleteAllById(P, List.of("row")), TRANSIENT, "55P03");
 
       other.rollback();
     }
@@ -180,6 +186,7 @@ class JdbcProjectionErrorClassTest {
   void aBatchThatCaughtTheRefusalOfARowIsPoison() {
     assertCaught(tx -> tx.save(P, "row", Map.of("v", "refused")), "23514", POISON);
     assertCaught(tx -> tx.save(P, "nul", Map.of("v", "\u0000")), "22P05", POISON);
+    assertCaught(tx -> tx.saveAll(P, Map.of("nul", Map.of("v", "\u0000"))), "22P05", POISON);
   }
 
   @Test
@@ -198,7 +205,12 @@ class JdbcProjectionErrorClassTest {
   private static void assertCaught(
       Consumer<ProjectionRepository> firstFailure, String sqlState, ProjectionErrorClass expected) {
     List<Consumer<ProjectionRepository>> laterOnes =
-        List.of(tx -> tx.findById(P, "row", Map.class), tx -> tx.save(P, "later", ROW));
+        List.of(
+            tx -> tx.findById(P, "row", Map.class),
+            tx -> tx.save(P, "later", ROW),
+            tx -> tx.findAllById(P, List.of(), Map.class),
+            tx -> tx.saveAll(P, Map.of()),
+            tx -> tx.deleteAllById(P, List.of()));
     for (var later : List.of(List.<Consumer<ProjectionRepository>>of(), laterOnes)) {
       Throwable failure =
           catchThrowable(
@@ -211,11 +223,14 @@ class JdbcProjectionErrorClassTest {
                       tx -> {
                         assertThat(catchThrowable(() -> firstFailure.accept(tx))).isNotNull();
                         for (var statement : later) {
-                          assertThat(catchThrowable(() -> statement.accept(tx)))
+                          Throwable aborted = catchThrowable(() -> statement.accept(tx));
+                          assertThat(aborted)
                               .cause()
                               .isInstanceOfSatisfying(
                                   SQLException.class,
                                   e -> assertThat(e.getSQLState()).isEqualTo("25P02"));
+                          assertThat(ProjectionErrorClassifier.DEFAULT.classify(aborted))
+                              .isEqualTo(expected);
                         }
                       },
                       null));
@@ -236,11 +251,7 @@ class JdbcProjectionErrorClassTest {
       Consumer<ProjectionRepository> write, ProjectionErrorClass expected, String sqlState) {
     for (Throwable failure :
         List.of(
-            catchThrowable(() -> write.accept(repo)),
-            catchThrowable(
-                () ->
-                    repo.executeAtomically(
-                        P, List.of(), GlobalOffset.of(1), 0L, write::accept, null)))) {
+            catchThrowable(() -> write.accept(repo)), catchThrowable(() -> inBatch(repo, write)))) {
       assertThat(failure)
           .rootCause()
           .isInstanceOfSatisfying(
