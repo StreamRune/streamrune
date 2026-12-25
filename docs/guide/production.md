@@ -2466,6 +2466,24 @@ cannot see what an earlier mode left behind. When you change a projection's `del
    writes outside every store), discard the projection's dead-letter entries and replay from offset
    0, as in step 2; "needs no rebuild" and "nothing to migrate" above hold only while the projection
    keeps writing to the same store.
+
+   **Not for a projection that began at the head.** Its start is in the row of the old table: a reset
+   in the new one replays the events before that start too, and an `EXTERNAL_EFFECT` projection
+   repeats its effects. Carry the row over instead, while every instance is stopped. From the event
+   store's table to a store's in the same database (swap the two names for the other direction):
+
+   ```sql
+   INSERT INTO readmodel_checkpoint (projection_name, last_offset, start_offset)
+   SELECT projection_name, last_offset, start_offset
+     FROM subscription_checkpoint
+    WHERE projection_name = 'order_mails'
+   ON CONFLICT (projection_name) DO UPDATE
+      SET last_offset = EXCLUDED.last_offset, start_offset = EXCLUDED.start_offset;
+   ```
+
+   Between two databases, read the two numbers in the old one and insert them in the new one. For a
+   read model that has to be filled again, write the old `start_offset` into both columns: it then
+   replays the events from its start on.
 5. **Redeploy**, and confirm the INFO line and the gauge below report the new mode.
 
 ### Verifying a projection's mode at runtime

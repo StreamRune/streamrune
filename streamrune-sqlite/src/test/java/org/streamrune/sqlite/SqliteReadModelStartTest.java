@@ -2,6 +2,8 @@ package org.streamrune.sqlite;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.streamrune.core.projection.ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT;
+import static org.streamrune.core.projection.ProjectionDeliveryMode.EXTERNAL_EFFECT;
 import static org.streamrune.core.projection.ProjectionDeliveryMode.TRANSACTIONAL_LOCAL;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
@@ -21,6 +23,7 @@ import org.streamrune.core.IdGenerator;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.projection.AtomicBatchProcessor;
+import org.streamrune.core.projection.CheckpointTarget;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.Projection;
 import org.streamrune.core.projection.ProjectionOptions;
@@ -130,6 +133,53 @@ class SqliteReadModelStartTest {
 
     assertThat(processed).hasSize(3);
     assertThat(models.checkpoints().startOffset(NAME)).contains(GlobalOffset.initial());
+  }
+
+  /**
+   * The statement the production guide gives for a projection that began at the head and moves to
+   * another checkpoint table.
+   */
+  @Test
+  void aCheckpointCarriedOverInSql_goesOnInTheNewTable_andKeepsItsStart() throws Exception {
+    append(3);
+    long head = events.lastGlobalOffset().value();
+    var onTheEventStore =
+        new CheckpointTarget(
+            "subscription_checkpoint",
+            subscriptionCheckpoints,
+            AtomicBatchProcessor.nonAtomicAtLeastOnce());
+    Projection idempotent =
+        batch -> batch.forEach(event -> processed.add(event.globalOffset().value()));
+    runner().run(NAME, idempotent, AT_LEAST_ONCE_IDEMPOTENT, onTheEventStore, HEAD);
+    append(1);
+    runner().run(NAME, idempotent, AT_LEAST_ONCE_IDEMPOTENT, onTheEventStore, HEAD);
+    append(2);
+
+    try (var conn = TestDatabases.dataSource(dir.resolve("start.db")).getConnection();
+        var carry =
+            conn.prepareStatement(
+                """
+                INSERT INTO readmodel_checkpoint (projection_name, last_offset, start_offset)
+                SELECT projection_name, last_offset, start_offset
+                  FROM subscription_checkpoint
+                 WHERE projection_name = ?
+                ON CONFLICT (projection_name) DO UPDATE
+                   SET last_offset = EXCLUDED.last_offset, start_offset = EXCLUDED.start_offset
+                """)) {
+      carry.setString(1, NAME.value());
+      assertThat(carry.executeUpdate()).isEqualTo(1);
+    }
+    runner()
+        .run(
+            NAME,
+            summary(false),
+            EXTERNAL_EFFECT,
+            models.checkpointTarget(),
+            ProjectionOptions.DEFAULT);
+
+    assertThat(processed).containsExactly(head + 1, head + 2, head + 3);
+    assertThat(models.checkpoints().startOffset(NAME)).contains(GlobalOffset.of(head));
+    assertThat(models.checkpoints().getLastOffset(NAME)).isEqualTo(GlobalOffset.of(head + 3));
   }
 
   private void run(Projection projection) {

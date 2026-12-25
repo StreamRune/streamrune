@@ -561,6 +561,9 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
               var state = statuses.get(name).state;
               return stopping.get()
                   || state == ScheduledProjectionState.STOPPED
+   * <p>Call it after {@link #start()}: before, it does not wait, it looks once and returns what is
+   * recorded.
+   *
                   || state == ScheduledProjectionState.ERROR;
             })
         : pair.checkpoints().startOffset(name);

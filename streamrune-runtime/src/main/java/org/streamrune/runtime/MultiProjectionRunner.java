@@ -234,6 +234,9 @@ public final class MultiProjectionRunner implements AutoCloseable {
    * Threads are interrupted so backoff sleeps and live-mode waits end promptly; an in-flight batch
    * is not cut short: the interrupt is held until its commit finishes, as in {@link
    * ContinuousProjectionRunner#close()}.
+   * <p>Call it after {@link #start()}: before, it does not wait, it looks once and returns what is
+   * recorded.
+   *
    *
    * <p>If a thread does not exit within the timeout (e.g. stuck inside a projection), this runner
    * stays in the started state and {@link #start()} keeps throwing {@link IllegalStateException} —
