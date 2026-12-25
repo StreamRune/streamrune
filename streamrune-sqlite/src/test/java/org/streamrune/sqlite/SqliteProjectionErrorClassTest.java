@@ -81,10 +81,13 @@ class SqliteProjectionErrorClassTest {
   @Test
   void aSaveThatBreaksACheckIsPoison() {
     assertRefused(tx -> tx.save(P, TOO_LONG, ROW), SQLIntegrityConstraintViolationException.class);
+    assertRefused(
+        tx -> tx.saveAll(P, Map.of("a", ROW, TOO_LONG, ROW)),
+        SQLIntegrityConstraintViolationException.class);
   }
 
   @Test
-  void aVersionedSaveAndADeleteATriggerRefusesArePoison() throws SQLException {
+  void aVersionedSaveAndTheDeletesATriggerRefusesArePoison() throws SQLException {
     execute(
         "CREATE TRIGGER no_update BEFORE UPDATE ON classified_view"
             + " BEGIN SELECT RAISE(ABORT, 'frozen'); END");
@@ -94,6 +97,9 @@ class SqliteProjectionErrorClassTest {
 
     assertRefused(tx -> tx.save(P, "row", ROW, 0), SQLIntegrityConstraintViolationException.class);
     assertRefused(tx -> tx.delete(P, "row"), SQLIntegrityConstraintViolationException.class);
+    assertRefused(
+        tx -> tx.deleteAllById(P, List.of("a", "row")),
+        SQLIntegrityConstraintViolationException.class);
   }
 
   @Test
@@ -101,6 +107,9 @@ class SqliteProjectionErrorClassTest {
     for (String number : List.of("1E+131072", "0E+1073741824")) {
       assertRefused(
           tx -> tx.save(P, "n", Map.of("v", new RawValue(number))), SQLDataException.class);
+      assertRefused(
+          tx -> tx.saveAll(P, Map.of("n", Map.of("v", new RawValue(number)))),
+          SQLDataException.class);
     }
   }
 
@@ -125,25 +134,33 @@ class SqliteProjectionErrorClassTest {
   @Test
   void aStringHoldingUPlus0000IsPoison() {
     assertRefused(tx -> tx.save(P, "nul", Map.of("v", "\u0000")), SQLDataException.class);
+    assertRefused(
+        tx -> tx.saveAll(P, Map.of("a", ROW, "nul", Map.of("v", "\u0000"))),
+        SQLDataException.class);
   }
 
   /** The batch fails with the refusal its updater caught, also after a further write. */
   @Test
   void aBatchThatCaughtTheRefusalOfARowIsPoison() {
-    for (boolean goesOn : List.of(false, true)) {
-      Throwable failure =
-          catchThrowable(
-              () ->
-                  batch(
-                      tx -> {
-                        assertThat(catchThrowable(() -> tx.save(P, TOO_LONG, ROW))).isNotNull();
-                        if (goesOn) {
-                          assertThat(catchThrowable(() -> tx.save(P, "later", ROW))).isNotNull();
-                        }
-                      }));
-      assertThat(failure).isInstanceOf(EventStoreException.class);
-      assertThat(ProjectionErrorClassifier.DEFAULT.classify(failure))
-          .isEqualTo(ProjectionErrorClass.POISON);
+    List<Consumer<ProjectionRepository>> refused =
+        List.of(
+            tx -> tx.save(P, TOO_LONG, ROW), tx -> tx.saveAll(P, Map.of("a", ROW, TOO_LONG, ROW)));
+    List<Consumer<ProjectionRepository>> further =
+        List.of(tx -> tx.save(P, "later", ROW), tx -> tx.saveAll(P, Map.of()));
+    for (var write : refused) {
+      for (var later : List.of(List.<Consumer<ProjectionRepository>>of(), further)) {
+        Throwable failure =
+            catchThrowable(
+                () ->
+                    batch(
+                        tx -> {
+                          assertThat(catchThrowable(() -> write.accept(tx))).isNotNull();
+                          for (var next : later) {
+                            assertPoison(catchThrowable(() -> next.accept(tx)));
+                          }
+                        }));
+        assertPoison(failure);
+      }
     }
   }
 
@@ -189,21 +206,21 @@ class SqliteProjectionErrorClassTest {
         List.of(
             catchThrowable(() -> target.save(P, "u", readModel)),
             catchThrowable(() -> target.save(P, "u", readModel, 0)),
+            catchThrowable(() -> target.saveAll(P, Map.of("u", readModel))),
+            catchThrowable(() -> firstBatch(target, tx -> tx.save(P, "u", readModel))),
             catchThrowable(
-                () ->
-                    target.executeAtomically(
-                        P,
-                        List.of(),
-                        GlobalOffset.of(1),
-                        0L,
-                        tx -> tx.save(P, "u", readModel),
-                        null)))) {
+                () -> firstBatch(target, tx -> tx.saveAll(P, Map.of("u", readModel)))))) {
       assertThat(refusal)
           .isExactlyInstanceOf(ReadModelSerializationException.class)
           .hasCauseInstanceOf(JsonMappingException.class)
           .hasRootCauseInstanceOf(cause);
       assertThat(ProjectionErrorClassifier.DEFAULT.classify(refusal)).isEqualTo(expected);
     }
+  }
+
+  private static void firstBatch(
+      SqliteProjectionRepository target, Consumer<ProjectionRepository> updater) {
+    target.executeAtomically(P, List.of(), GlobalOffset.of(1), 0L, updater::accept, null);
   }
 
   private static CryptoEngine failingWith(RuntimeException failure) {
@@ -235,6 +252,8 @@ class SqliteProjectionErrorClassTest {
       st.execute("BEGIN IMMEDIATE");
 
       assertTransient(catchThrowable(() -> repo.save(P, "row", ROW)));
+      assertTransient(catchThrowable(() -> repo.saveAll(P, Map.of("row", ROW))));
+      assertTransient(catchThrowable(() -> repo.deleteAllById(P, List.of("row"))));
       assertTransient(catchThrowable(() -> batch(tx -> tx.save(P, "row", ROW))));
 
       st.execute("ROLLBACK");
@@ -246,6 +265,7 @@ class SqliteProjectionErrorClassTest {
     execute("DROP TABLE classified_view");
 
     assertTransient(catchThrowable(() -> repo.save(P, "row", ROW)));
+    assertTransient(catchThrowable(() -> repo.saveAll(P, Map.of("row", ROW))));
     assertTransient(catchThrowable(() -> batch(tx -> tx.save(P, "row", ROW))));
   }
 
@@ -327,6 +347,12 @@ class SqliteProjectionErrorClassTest {
       assertThat(ProjectionErrorClassifier.DEFAULT.classify(refusal))
           .isEqualTo(ProjectionErrorClass.POISON);
     }
+  }
+
+  private static void assertPoison(Throwable failure) {
+    assertThat(failure).isInstanceOf(EventStoreException.class);
+    assertThat(ProjectionErrorClassifier.DEFAULT.classify(failure))
+        .isEqualTo(ProjectionErrorClass.POISON);
   }
 
   private static void assertTransient(Throwable failure) {
