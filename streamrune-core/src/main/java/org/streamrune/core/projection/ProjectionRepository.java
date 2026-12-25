@@ -64,6 +64,8 @@ public interface ProjectionRepository {
    * @param projectionName the name of the projection
    * @param id the unique identifier of the read model
    * @param readModel the read model to save
+   * @throws IllegalArgumentException if {@code id} is {@code null}, blank or holds an unpaired
+   *     surrogate
    * @throws org.streamrune.core.ReadModelSerializationException if the read model cannot be written
    *     as JSON
    */
@@ -76,6 +78,8 @@ public interface ProjectionRepository {
    * @param id the unique identifier of the read model
    * @param type the class type of the read model
    * @return an Optional containing the read model if found, empty otherwise
+   * @throws IllegalArgumentException if {@code id} is {@code null}, blank or holds an unpaired
+   *     surrogate
    */
   <T> Optional<T> findById(ProjectionName projectionName, String id, Class<T> type);
 
@@ -93,6 +97,8 @@ public interface ProjectionRepository {
    *
    * @param projectionName the name of the projection
    * @param id the unique identifier of the read model to delete
+   * @throws IllegalArgumentException if {@code id} is {@code null}, blank or holds an unpaired
+   *     surrogate
    */
   void delete(ProjectionName projectionName, String id);
 
@@ -250,6 +256,8 @@ public interface ProjectionRepository {
    * @param type the class type of the read model
    * @param lockMode the lock mode to use
    * @return an Optional containing the versioned read model if found, empty otherwise
+   * @throws IllegalArgumentException if {@code id} is {@code null}, blank or holds an unpaired
+   *     surrogate
    */
   <T> Optional<Versioned<T>> findById(
       ProjectionName projectionName, String id, Class<T> type, LockMode lockMode);
@@ -262,6 +270,8 @@ public interface ProjectionRepository {
    * @param id the unique identifier of the read model
    * @param readModel the read model to save
    * @param expectedVersion the version expected to be in the store
+   * @throws IllegalArgumentException if {@code id} is {@code null}, blank or holds an unpaired
+   *     surrogate
    * @throws OptimisticLockException if the current version does not match expectedVersion
    * @throws org.streamrune.core.ReadModelSerializationException if the read model cannot be written
    *     as JSON

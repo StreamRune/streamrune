@@ -211,6 +211,8 @@ class ReadModelRulesTest {
     assertRefused(() -> ReadModelRules.validateInputs(P, null), "id cannot be null or blank");
     assertRefused(() -> ReadModelRules.validateInputs(P, " "), "id cannot be null or blank");
     assertRefused(
+        () -> ReadModelRules.validateInputs(P, "a\uD83D"), "id holds an unpaired surrogate");
+    assertRefused(
         () -> ReadModelRules.validateFilteredRead(null, Item.class, filter, page),
         "projectionName cannot be null");
     assertRefused(

@@ -321,6 +321,20 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   compare, hash or sign such text before it is stored; the guide says
   [what is stored](docs/guide/getting-started.md#text-and-numbers-the-event-store-refuses).
   `EventStoreContract` has a case for it.
+- **A read model is not stored under the id of another.** `save`, the versioned `save`, both
+  `findById` and `delete` of a `ProjectionRepository` refuse an id that holds half of a surrogate
+  pair, with the `IllegalArgumentException` of the bulk methods. PostgreSQL and SQLite write such a
+  half as `?`, so in `1.0.0` the ids `"a\ud83db"`, `"a\ude00b"` and `"a?b"` read, write and delete one
+  row. A row `1.0.0` stored for such an id lies under `"a?b"`: it is read and deleted by that id. A
+  projection a runner feeds sees the stored text of an event, which holds the `?`. An `INLINE`
+  projection sees the text the command produced: one that takes its row id from such text fails for
+  that event, which is logged. `InMemoryProjectionRepository` refuses the same ids.
+- **A read model with half of a surrogate pair as an escape is refused on SQLite and in memory too.**
+  `SqliteProjectionRepository` and `InMemoryProjectionRepository` fail the write with an
+  `EventStoreException`, as `JdbcProjectionRepository` does, and the default
+  `ProjectionErrorClassifier` calls it `POISON`. In `1.0.0` SQLite stores `?` for the half. Only a
+  serializer that writes raw JSON, or an `ObjectMapper` with `ESCAPE_NON_ASCII`, writes such an
+  escape; the half written as a character is stored as `?` on both databases, as in `1.0.0`.
 - **The keepalive of the Micronaut SSE endpoint is a comment on Micronaut 5.3 too.** On Micronaut 5.2
   and 5.3 `GET /api/sse/{aggregateType}/{aggregateId}` writes the opening frame and every keepalive as
   `: keepalive` alone, the frame the Spring and Quarkus integrations write, and a client dispatches no

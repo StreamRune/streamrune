@@ -25,6 +25,7 @@ import org.streamrune.core.Sort;
 import org.streamrune.core.SortDirection;
 import org.streamrune.core.Versioned;
 import org.streamrune.core.crypto.Encrypted;
+import org.streamrune.core.projection.BulkArguments;
 import org.streamrune.core.projection.FieldEquals;
 import org.streamrune.core.projection.ProjectionIndex;
 import org.streamrune.core.types.LogSanitizer;
@@ -331,9 +332,7 @@ public final class ReadModelRules {
    */
   public static void validateInputs(ProjectionName projectionName, String id) {
     validateProjectionName(projectionName);
-    if (id == null || id.isBlank()) {
-      throw new IllegalArgumentException("id cannot be null or blank");
-    }
+    BulkArguments.requireId(id);
   }
 
   /**

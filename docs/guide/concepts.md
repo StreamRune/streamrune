@@ -272,6 +272,9 @@ shows a whole projection in each form.
 - `saveAll` is one save of each row: `version` is 0 for a row it inserts and one higher for a row it
   updates, however many events the new value takes in. `version` counts saves, not events.
 - `deleteAllById` skips an id without a row.
+- Every method, a single-row one too, refuses an id that holds half of a surrogate pair with an
+  `IllegalArgumentException`: UTF-8 cannot write it, and a database would keep the row under the id
+  with `?` in its place.
 - A `null` argument, id or read model, a blank id and a map that holds one id twice are refused with
   an `IllegalArgumentException` before the first read or write, and empty input does nothing. The
   PostgreSQL and SQLite repositories refuse an illegal projection name with empty input too. A read

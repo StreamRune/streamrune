@@ -139,6 +139,36 @@ class SqliteProjectionErrorClassTest {
         SQLDataException.class);
   }
 
+  /** As the cast to {@code jsonb} refuses it on PostgreSQL. */
+  @Test
+  void halfOfASurrogatePairWrittenAsAnEscapeIsPoison() {
+    var half = Map.of("v", new RawValue("\"x\\ud83d\""));
+    assertRefusedAsInvalidText(tx -> tx.save(P, "half", half));
+    assertRefusedAsInvalidText(tx -> tx.save(P, "row", half, 0));
+    assertRefusedAsInvalidText(tx -> tx.saveAll(P, Map.of("a", ROW, "half", half)));
+    assertRefusedAsInvalidText(
+        tx -> tx.save(P, "half", new RawValue("{\"\\ude00\": 1, \"\\ude00\": 2}")));
+    assertThat(repo.findAll(P, Map.class)).containsExactly(ROW);
+  }
+
+  private void assertRefusedAsInvalidText(Consumer<ProjectionRepository> write) {
+    assertRefused(write, SQLDataException.class);
+    assertThat(catchThrowable(() -> write.accept(repo)))
+        .hasMessageContaining("half of a surrogate pair")
+        .cause()
+        .isInstanceOfSatisfying(
+            SQLException.class, e -> assertThat(e.getSQLState()).isEqualTo("22P02"));
+  }
+
+  @Test
+  void aWholePairWrittenAsAnEscapeAndHalfOfOneWrittenAsACharacterAreStored() {
+    repo.save(P, "pair", Map.of("v", new RawValue("\"\\ud83d\\ude00\"")));
+    repo.save(P, "half", Map.of("v", "x\ud83d"));
+
+    assertThat(repo.findById(P, "pair", Map.class)).contains(Map.of("v", "\ud83d\ude00"));
+    assertThat(repo.findById(P, "half", Map.class)).contains(Map.of("v", "x?"));
+  }
+
   /** The batch fails with the refusal its updater caught, also after a further write. */
   @Test
   void aBatchThatCaughtTheRefusalOfARowIsPoison() {

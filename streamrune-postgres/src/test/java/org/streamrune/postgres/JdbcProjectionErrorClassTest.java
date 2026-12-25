@@ -7,6 +7,7 @@ import static org.streamrune.core.projection.ProjectionErrorClass.TRANSIENT;
 
 import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.exc.InvalidDefinitionException;
+import com.fasterxml.jackson.databind.util.RawValue;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -85,6 +86,14 @@ class JdbcProjectionErrorClassTest {
     assertClassified(tx -> tx.save(P, "nul", Map.of("v", "\u0000")), POISON, "22P05");
     assertClassified(
         tx -> tx.saveAll(P, Map.of("a", ROW, "nul", Map.of("v", "\u0000"))), POISON, "22P05");
+  }
+
+  @Test
+  void halfOfASurrogatePairWrittenAsAnEscapeIsPoison() {
+    var half = Map.of("v", new RawValue("\"x\\ud83d\""));
+    assertClassified(tx -> tx.save(P, "half", half), POISON, "22P02");
+    assertClassified(tx -> tx.save(P, "row", half, 0), POISON, "22P02");
+    assertClassified(tx -> tx.saveAll(P, Map.of("a", ROW, "half", half)), POISON, "22P02");
   }
 
   @Test

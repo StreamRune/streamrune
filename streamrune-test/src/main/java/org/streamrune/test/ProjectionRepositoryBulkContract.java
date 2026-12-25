@@ -419,6 +419,43 @@ public abstract class ProjectionRepositoryBulkContract {
     refused("one id twice", () -> repo.saveAll(name, twice));
   }
 
+  /**
+   * The single-row calls refuse the ids the bulk calls refuse, with the same message: half of a
+   * surrogate pair would read, write or delete the row of the id that holds {@code ?} in its place.
+   * That row is an ordinary one.
+   */
+  @Test
+  public void aSingleRowCallRefusesAnIdWithHalfASurrogatePair() {
+    var name = freshName();
+    run(name, repo -> repo.saveAll(name, rows("x", "a?b", "a??")));
+    run(
+        name,
+        repo -> {
+          var row = new BulkRow("a", "y");
+          for (String half : new String[] {"a\uD83Db", "a\uDE00b", "a\uDE00\uD83D", "a\uD83D?"}) {
+            refusedAsAHalf(() -> repo.save(name, half, row));
+            refusedAsAHalf(() -> repo.save(name, half, row, 0));
+            refusedAsAHalf(() -> repo.findById(name, half, BulkRow.class));
+            refusedAsAHalf(() -> repo.findById(name, half, BulkRow.class, LockMode.OPTIMISTIC));
+            refusedAsAHalf(() -> repo.delete(name, half));
+            refusedAsAHalf(() -> repo.findAllById(name, List.of(half), BulkRow.class));
+          }
+        });
+    assertContents(name, Map.of("a?b", "x v0", "a??", "x v0"));
+    run(
+        name,
+        repo -> {
+          assertTrue(repo.findById(name, "a?b", BulkRow.class).isPresent());
+          repo.delete(name, "a?b");
+        });
+    assertContents(name, Map.of("a??", "x v0"));
+  }
+
+  private static void refusedAsAHalf(Runnable call) {
+    var refused = assertThrows(IllegalArgumentException.class, call::run);
+    assertEquals("id holds an unpaired surrogate", refused.getMessage());
+  }
+
   private static void refused(String what, Runnable call) {
     assertThrows(IllegalArgumentException.class, call::run, what);
   }

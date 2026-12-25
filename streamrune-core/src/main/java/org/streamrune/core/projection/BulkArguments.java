@@ -17,8 +17,9 @@ import org.streamrune.core.types.ProjectionName;
 
 /**
  * The argument rules and the row order of the bulk methods of {@link ProjectionRepository}, in one
- * place for the default methods and for the repositories that override them. Every method copies
- * the caller's collection while it checks it, so what was checked is what is then read or written.
+ * place for the default methods and for the repositories that override them, and the rule for a row
+ * id, which the single-row methods apply too. Every bulk method copies the caller's collection
+ * while it checks it, so what was checked is what is then read or written.
  *
  * @hidden
  */
@@ -122,7 +123,15 @@ public final class BulkArguments {
     require(ids != null, "ids cannot be null");
   }
 
-  private static String requireId(String id) {
+  /**
+   * Checks the id of one row, for the single-row methods as for the bulk ones.
+   *
+   * @param id the id
+   * @return {@code id}
+   * @throws IllegalArgumentException if {@code id} is {@code null}, blank or holds an unpaired
+   *     surrogate
+   */
+  public static String requireId(String id) {
     require(id != null && !id.isBlank(), "id cannot be null or blank");
     IdConstraints.requirePairedSurrogates(id, "id");
     return id;
