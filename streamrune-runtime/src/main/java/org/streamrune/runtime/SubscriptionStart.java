@@ -188,50 +188,67 @@ public final class SubscriptionStart {
     if (toCheck.isEmpty()) {
       return;
     }
-    var refusals = new LinkedBlockingQueue<Optional<String>>();
+    var answers = new LinkedBlockingQueue<Answer>();
     // Its own thread: a store without an answer must not hold up the start of the application.
     Thread.ofVirtual()
         .name("projection-start-check")
-        .start(() -> toCheck.forEach(start -> refusals.add(start.historyRefusal())));
+        .start(() -> toCheck.forEach(start -> answers.add(start.historyRefusal())));
     List<String> refused = new ArrayList<>();
+    int passed = 0;
     long begin = System.nanoTime();
-    for (int answered = 0; answered < toCheck.size(); answered++) {
-      Optional<String> refusal;
+    for (int asked = 0; asked < toCheck.size(); asked++) {
+      Answer answer;
       try {
         long left = timeout.toNanos() - (System.nanoTime() - begin);
-        refusal = refusals.poll(Math.max(left, 0), TimeUnit.NANOSECONDS);
+        answer = answers.poll(Math.max(left, 0), TimeUnit.NANOSECONDS);
       } catch (InterruptedException _) {
         Thread.currentThread().interrupt();
         break;
       }
-      if (refusal == null) {
-        log.info(
-            "The event store did not answer within {} whether the external-effect projections may"
-                + " start; each of them decides when it runs",
-            timeout);
+      if (answer == null) {
         break;
       }
-      refusal.ifPresent(refused::add);
+      if (answer.refusal() != null) {
+        refused.add(answer.refusal());
+      } else if (answer.known()) {
+        passed++;
+      }
     }
     if (!refused.isEmpty()) {
       throw refusal(String.join(System.lineSeparator(), refused), null);
     }
+    if (passed < toCheck.size()) {
+      log.info(
+          "The stores did not answer whether {} of {} external-effect projections may start; each"
+              + " of them decides when it runs",
+          toCheck.size() - passed,
+          toCheck.size());
+    }
   }
 
-  /** Why this subscription may not begin; empty when it may, and when the stores do not answer. */
-  private Optional<String> historyRefusal() {
+  /**
+   * What the stores said about one start.
+   *
+   * @param known whether they answered
+   * @param refusal why it may not begin; null when it may, and without an answer
+   */
+  private record Answer(boolean known, String refusal) {}
+
+  /** Whether this subscription may begin. */
+  private Answer historyRefusal() {
     try {
       if (hasBegun()) {
-        return Optional.empty();
+        return new Answer(true, null);
       }
-      return oldestEvent().filter(this::isHistory).map(this::historyMessage);
+      return new Answer(
+          true, oldestEvent().filter(this::isHistory).map(this::historyMessage).orElse(null));
     } catch (RuntimeException unanswered) {
-      log.info(
-          "{} '{}': the stores did not answer whether it may start; it decides when it runs",
+      log.debug(
+          "{} '{}': the stores did not answer whether it may start",
           subject.mustStateNoun,
           shown,
           unanswered);
-      return Optional.empty();
+      return new Answer(false, null);
     }
   }
 

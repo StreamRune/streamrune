@@ -170,8 +170,10 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   projection processes nothing, logs one `ERROR`, stops and reads `DOWN` in the health check. In
   `1.0.0` it repeats its effects for every past event. One that has never committed a page counts as
   new, such as a scheduled one that has not fired yet. Add `startAt = Start.HEAD` or `BEGINNING` to
-  its `@ProjectionConfig`, or `ProjectionOptions.DEFAULT.startAt(StartPosition.HEAD)` to its
-  registration. The other delivery modes begin at the first event, as in `1.0.0`. See
+  its `@ProjectionConfig`, or set the property `streamrune.projections.<name>.start-at` to `head` or
+  `beginning`, which needs no new build. On a runner you build, add
+  `ProjectionOptions.DEFAULT.startAt(StartPosition.HEAD)` to its registration. The other delivery
+  modes begin at the first event, as in `1.0.0`. See
   [Upgrading from 1.0.0](docs/guide/advanced/start-positions.md#upgrading-from-100).
 - **A new saga states where it begins.** A subscription of a `SagaRunner` that has no recorded
   start, no checkpoint above 0 and no `startAt(...)` is refused on history: when the oldest stored

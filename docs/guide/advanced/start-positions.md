@@ -143,17 +143,20 @@ your own that wraps it is a plain listener: it is not refused and begins at the 
 | Saga | Its subscription delivers nothing, logs one `ERROR` and stops. Its health entry, when it has a `healthContributor`, reads `DOWN`, and `startRefusal()` returns the exception. Only the instance that leads decides this, so a standby waits |
 
 An application that does not start stops a rolling deployment at its first instance, while the
-others go on. The check asks the event store before the runners start and waits at most five
-seconds. When the stores do not answer, the application starts, and the projection's runner decides
-as in the second row once they do.
+others go on. The check asks the event store before the first runner starts and waits at most five
+seconds for each runner. When the stores do not answer, the application starts, and the projection's
+runner decides as in the second row once they do.
 
 ## Upgrading from 1.0.0
 
 - **Nothing changes for a consumer that has a checkpoint above 0.** It goes on from there. A row at
   `0` counts as begun at the first event, because the migration `V002` records that for every row.
 - **An `EXTERNAL_EFFECT` projection that has never committed a page counts as new**, for example a
-  scheduled one that has not fired, or a disabled one that you switch on. State its start.
-  A saga whose subscription has never saved a checkpoint is new in the same way.
+  scheduled one that has not fired, or a disabled one that you switch on. On history it does not
+  begin, and an application that registers it with an integration does not start until its start is
+  stated. The property `streamrune.projections.<name>.start-at`, set to `head` or `beginning`, is
+  enough: it needs no change of the code and no new build. A saga whose subscription has never saved
+  a checkpoint is new in the same way.
 - **Finish the rollout first.** Deploy a new saga, a new `EXTERNAL_EFFECT` projection or a stated
   `HEAD` only when no `1.0.0` instance runs. That release knows no start: an instance of it that
   takes the lease handles the whole history. Do not reset a checkpoint from a `1.0.0` instance in

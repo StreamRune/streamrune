@@ -634,6 +634,45 @@ class ProjectionStartTest {
   }
 
   @Test
+  void theStartupCheck_ofStoresThatFail_logsOneLineWithoutATrace_andEachProjectionAtDebug() {
+    var store =
+        new FaultInjectingEventStore(events) {
+          @Override
+          public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
+            throw new InjectedFaultException("the database is away");
+          }
+        };
+    var runner =
+        MultiProjectionRunner.builder()
+            .eventStore(store)
+            .offsetStore(offsets)
+            .atomicProcessor(offsets)
+            .register(NAME, projection, EXTERNAL_EFFECT)
+            .register(ProjectionName.of("invoices"), projection, EXTERNAL_EFFECT)
+            .build();
+    var log = (Logger) LoggerFactory.getLogger(SubscriptionStart.class);
+    Level level = log.getLevel();
+    log.setLevel(Level.DEBUG);
+    try {
+      runner.requireStatedStarts();
+    } finally {
+      log.setLevel(level);
+    }
+
+    assertThat(lines(Level.INFO))
+        .singleElement()
+        .asString()
+        .contains("whether 2 of 2 external-effect projections may start");
+    assertThat(lines(Level.DEBUG))
+        .hasSize(2)
+        .anyMatch(line -> line.contains("'order-mails'"))
+        .anyMatch(line -> line.contains("'invoices'"));
+    assertThat(appender.list)
+        .filteredOn(line -> line.getLevel() != Level.DEBUG)
+        .allMatch(line -> line.getThrowableProxy() == null);
+  }
+
+  @Test
   void theStartupCheck_waitsNoLongerThanItsTimeout() {
     append(3, HISTORY);
     var never = new CountDownLatch(1);
