@@ -134,6 +134,10 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   `enforcedPlatform` or Maven's `dependencyManagement` keeps the version of its BOM, so raise the BOM
   to get the fix. With a plain Gradle `platform`, import 3.40.2.1 or later: an older one gives a mix of
   two Quarkus versions. See [Supported versions](docs/guide/frameworks.md#supported-versions).
+- **A custom `AtomicBatchProcessor` is checked for a write failure its updater caught.**
+  `AtomicBatchProcessorContract` has the case `aCaughtWriteFailureCommitsNothing`: such a batch or
+  replay throws an `EventStoreException` and commits nothing. A processor that commits it passes the
+  suite of `1.0.0` and fails this one.
 
 ### Fixed
 
