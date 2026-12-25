@@ -11,8 +11,8 @@ import org.streamrune.core.projection.ProjectionErrorStrategy;
  * Marks a {@link org.streamrune.core.projection.Projection} bean for framework auto-registration.
  *
  * <p>Per-projection properties at {@code streamrune.projections.<name>.*} override annotation
- * values (precedence: properties &gt; annotation) for {@code enabled} and {@code error-strategy};
- * the delivery mode has no property override.
+ * values (precedence: properties &gt; annotation) for {@code enabled}, {@code error-strategy},
+ * {@code batch-size} and {@code fetch-size}; the delivery mode has no property override.
  */
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.TYPE)
@@ -33,10 +33,22 @@ public @interface ProjectionConfig {
   /** Error strategy. Default {@link ProjectionErrorStrategy#HALT}. */
   ProjectionErrorStrategy errorStrategy() default ProjectionErrorStrategy.HALT;
 
-  /** Per-projection batch size. {@code -1} = use runner default. */
+  /**
+   * The most events the projection is handed at a time, at least 1. {@code -1}, the default, stands
+   * for the runner's 50, or for {@link #fetchSize()} when that is given alone and smaller. The
+   * batch is what {@code SKIP} and {@code DLQ} leave out when they give it up. While the projection
+   * catches up, a batch holds at most the fetch size: a batch size above a given fetch size refuses
+   * the start. An {@link Mode#INLINE} projection has no such size, its batch is the events of one
+   * command: a value given there is not read, and the start logs one WARN.
+   */
   int batchSize() default -1;
 
-  /** Per-projection fetch size. {@code -1} = use runner default. */
+  /**
+   * The most events the runner reads and holds in memory at a time while the projection catches up,
+   * and on each page of a {@link Mode#SCHEDULED} one, at least 1. {@code -1}, the default, stands
+   * for the runner's 100, or for {@link #batchSize()} when that is larger. Not read for an {@link
+   * Mode#INLINE} projection, as {@link #batchSize()}.
+   */
   int fetchSize() default -1;
 
   /**

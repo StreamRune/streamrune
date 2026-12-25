@@ -327,6 +327,7 @@ public static final class org.streamrune.runtime.MultiProjectionRunner$Builder
   public org.streamrune.runtime.MultiProjectionRunner$Builder register(org.streamrune.core.types.ProjectionName, org.streamrune.core.projection.Projection, org.streamrune.core.projection.ProjectionDeliveryMode)
   public org.streamrune.runtime.MultiProjectionRunner$Builder register(org.streamrune.core.types.ProjectionName, org.streamrune.core.projection.Projection, org.streamrune.core.projection.ProjectionErrorStrategy, org.streamrune.core.projection.ProjectionDeliveryMode)
   public org.streamrune.runtime.MultiProjectionRunner$Builder register(org.streamrune.core.types.ProjectionName, org.streamrune.core.projection.Projection, org.streamrune.core.projection.ProjectionErrorStrategy, org.streamrune.core.projection.ProjectionDeliveryMode, org.streamrune.core.projection.CheckpointTarget)
+  public org.streamrune.runtime.MultiProjectionRunner$Builder register(org.streamrune.core.types.ProjectionName, org.streamrune.core.projection.Projection, org.streamrune.core.projection.ProjectionErrorStrategy, org.streamrune.core.projection.ProjectionDeliveryMode, org.streamrune.core.projection.CheckpointTarget, org.streamrune.core.projection.ProjectionBatching)
   public org.streamrune.runtime.MultiProjectionRunner$Builder stopTimeout(java.time.Duration)
   public org.streamrune.runtime.MultiProjectionRunner$Builder subscriptionConfig(org.streamrune.core.subscription.SubscriptionConfig)
   public org.streamrune.runtime.MultiProjectionRunner$Builder tracing(org.streamrune.core.tracing.StreamRuneTracing)
@@ -732,6 +733,7 @@ public static final class org.streamrune.runtime.ScheduledProjectionRunner$Build
   public org.streamrune.runtime.ScheduledProjectionRunner$Builder register(org.streamrune.core.types.ProjectionName, org.streamrune.core.projection.Projection, java.lang.String, org.streamrune.core.projection.ProjectionDeliveryMode)
   public org.streamrune.runtime.ScheduledProjectionRunner$Builder register(org.streamrune.core.types.ProjectionName, org.streamrune.core.projection.Projection, java.lang.String, org.streamrune.core.projection.ProjectionErrorStrategy, org.streamrune.core.projection.ProjectionDeliveryMode)
   public org.streamrune.runtime.ScheduledProjectionRunner$Builder register(org.streamrune.core.types.ProjectionName, org.streamrune.core.projection.Projection, java.lang.String, org.streamrune.core.projection.ProjectionErrorStrategy, org.streamrune.core.projection.ProjectionDeliveryMode, org.streamrune.core.projection.CheckpointTarget)
+  public org.streamrune.runtime.ScheduledProjectionRunner$Builder register(org.streamrune.core.types.ProjectionName, org.streamrune.core.projection.Projection, java.lang.String, org.streamrune.core.projection.ProjectionErrorStrategy, org.streamrune.core.projection.ProjectionDeliveryMode, org.streamrune.core.projection.CheckpointTarget, org.streamrune.core.projection.ProjectionBatching)
   public org.streamrune.runtime.ScheduledProjectionRunner$Builder tracing(org.streamrune.core.tracing.StreamRuneTracing)
 
 public enum org.streamrune.runtime.ScheduledProjectionState

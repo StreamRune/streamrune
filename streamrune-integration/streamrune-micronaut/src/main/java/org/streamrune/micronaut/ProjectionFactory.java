@@ -23,6 +23,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventStore;
@@ -44,6 +45,7 @@ import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
+import org.streamrune.integration.ProjectionBatchingSetting;
 import org.streamrune.integration.ProjectionDiscoveryMessages;
 import org.streamrune.integration.ProjectionRoutes;
 import org.streamrune.integration.ProjectionStoreRouting;
@@ -310,7 +312,8 @@ public class ProjectionFactory {
           registered(e, () -> orNull(invalidator)),
           e.errorStrategy(),
           e.deliveryMode(),
-          routed.target(e.name()));
+          routed.target(e.name()),
+          ProjectionBatchingSetting.resolve(e.config(), textOf(env)));
     }
 
     return builder.build();
@@ -422,7 +425,8 @@ public class ProjectionFactory {
           e.cron(),
           e.errorStrategy(),
           e.deliveryMode(),
-          routed.target(e.name()));
+          routed.target(e.name()),
+          ProjectionBatchingSetting.resolve(e.config(), textOf(env)));
     }
 
     return builder.build();
@@ -506,6 +510,7 @@ public class ProjectionFactory {
       // INLINE has no checkpoint to be transactional with: only AT_LEAST_ONCE_IDEMPOTENT boots.
       ProjectionStoreRouting.requireInlineMode(e.name(), e.deliveryMode());
       warnNoInlineRecoveryPath(e.name());
+      ProjectionBatchingSetting.warnOfInlineSizes(e.config(), textOf(env), log::warn);
       log.info(ProjectionStoreRouting.INLINE_INFO, LogSanitizer.sanitizeForLog(e.name()));
       if (metrics != null) {
         metrics.recordProjectionDeliveryMode(ProjectionName.of(e.name()), e.deliveryMode());
@@ -988,7 +993,8 @@ public class ProjectionFactory {
                     strategy,
                     pc.deliveryMode(),
                     pc.readModelStore(),
-                    pc.invalidatesQueryCache())));
+                    pc.invalidatesQueryCache(),
+                    pc)));
       }
     }
 
@@ -1075,6 +1081,11 @@ public class ProjectionFactory {
     }
   }
 
+  /** The text of a property by its name, {@code null} when it is not set. */
+  private static UnaryOperator<String> textOf(Environment env) {
+    return key -> env.getProperty(key, String.class).orElse(null);
+  }
+
   private record DiscoveredEntry(
       String name,
       Projection projection,
@@ -1082,5 +1093,6 @@ public class ProjectionFactory {
       ProjectionErrorStrategy errorStrategy,
       ProjectionDeliveryMode deliveryMode,
       String readModelStore,
-      boolean invalidatesQueryCache) {}
+      boolean invalidatesQueryCache,
+      ProjectionConfig config) {}
 }

@@ -1187,6 +1187,46 @@ class ProjectionFactoryTest {
     runner.close();
   }
 
+  /** A YAML file hands a number over as an {@code Integer}, not as text. */
+  @Test
+  void aBatchSizeThatIsANumberInTheConfigurationIsRead() {
+    try (var context = io.micronaut.context.ApplicationContext.builder().build()) {
+      Environment env =
+          context
+              .getEnvironment()
+              .addPropertySource(
+                  io.micronaut.context.env.PropertySource.of(
+                      "yaml",
+                      java.util.Map.<String, Object>of(
+                          "streamrune.projections.mcont.batch-size", 0)));
+      env.start();
+      List<Projection> projections = List.of(new ContProjection());
+      var checkpoint = subscriptionCheckpoint(mock(OffsetStore.class));
+
+      var refused =
+          assertThrows(
+              IllegalStateException.class,
+              () ->
+                  new ProjectionFactory()
+                      .multiProjectionRunner(
+                          projections,
+                          mock(EventStore.class),
+                          routes(projections, noStores(), checkpoint, null, env),
+                          Collections.emptyList(),
+                          null,
+                          null,
+                          null,
+                          null,
+                          StreamRuneMicronautProperties.withDefaults(),
+                          env,
+                          org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+                          null,
+                          noInvalidator()));
+
+      assertTrue(refused.getMessage().endsWith("got: '0'"), refused.getMessage());
+    }
+  }
+
   @Test
   void errorStrategyOverrideFromConfig() {
     var factory = new ProjectionFactory();

@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -50,6 +51,7 @@ import org.streamrune.core.outbox.OutboxStore;
 import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.Projection;
+import org.streamrune.core.projection.ProjectionBatching;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.projection.ReadModelStore;
@@ -76,6 +78,7 @@ import org.streamrune.integration.EventTypeRegistryWiringMessages;
 import org.streamrune.integration.ListenNotifySetting;
 import org.streamrune.integration.MisspelledPropertyNames;
 import org.streamrune.integration.OutboxWiringMessages;
+import org.streamrune.integration.ProjectionBatchingSetting;
 import org.streamrune.integration.ProjectionDiscoveryMessages;
 import org.streamrune.integration.RequestIdentityPolicy;
 import org.streamrune.integration.SagaParallelismSetting;
@@ -195,6 +198,14 @@ final class ReferenceApplication implements Application {
     SCHEDULED_PROJECTIONS_EVICT,
     INLINE_PROJECTIONS_EVICT,
     EVICTING_KEEPS_THE_ERROR_STRATEGY,
+    CONTINUOUS_PROJECTIONS_SIZED,
+    CONTINUOUS_SIZE_PROPERTIES,
+    SCHEDULED_PROJECTIONS_SIZED,
+    ONE_SIZE_FOLLOWS_THE_OTHER,
+    BATCH_ABOVE_THE_PAGE_REFUSED,
+    UNREADABLE_SIZES_REFUSED,
+    INLINE_SIZES_WARNED,
+    DISABLED_SIZES_NOT_READ,
     MISSING_INVALIDATOR_STARTS,
     EVICTS_THE_QUERY_CACHE,
     ONE_CACHE_INVALIDATOR,
@@ -471,7 +482,13 @@ final class ReferenceApplication implements Application {
         .filter(
             projection -> {
               var config = projection.getClass().getAnnotation(ProjectionConfig.class);
-              return config != null && config.mode() == mode && runs(config);
+              if (config == null || config.mode() != mode) {
+                return false;
+              }
+              if (!keeps(Rule.DISABLED_SIZES_NOT_READ)) {
+                sizes(config);
+              }
+              return runs(config);
             })
         .toList();
   }
@@ -481,6 +498,42 @@ final class ReferenceApplication implements Application {
     return override == null || !keeps(Rule.EVICTING_KEEPS_THE_ERROR_STRATEGY)
         ? config.errorStrategy()
         : ProjectionErrorStrategy.valueOf(override);
+  }
+
+  /**
+   * The sizes the projection runs with, as the integrations resolve them. Each broken rule drops
+   * what its test asserts: the sizes of a mode, the properties, the size that follows the other, or
+   * a refusal.
+   */
+  private ProjectionBatching sizes(ProjectionConfig config) {
+    boolean read =
+        switch (config.mode()) {
+          case CONTINUOUS -> keeps(Rule.CONTINUOUS_PROJECTIONS_SIZED);
+          case SCHEDULED -> keeps(Rule.SCHEDULED_PROJECTIONS_SIZED);
+          case INLINE -> false;
+        };
+    if (!read) {
+      return ProjectionBatching.DEFAULT;
+    }
+    UnaryOperator<String> lookup =
+        keeps(Rule.CONTINUOUS_SIZE_PROPERTIES) ? properties::get : _ -> null;
+    ProjectionBatching sizes;
+    try {
+      sizes = ProjectionBatchingSetting.resolve(config, lookup);
+    } catch (IllegalStateException refusal) {
+      Rule rule =
+          refusal.getMessage().contains("is above the fetch size")
+              ? Rule.BATCH_ABOVE_THE_PAGE_REFUSED
+              : Rule.UNREADABLE_SIZES_REFUSED;
+      if (keeps(rule)) {
+        throw refusal;
+      }
+      return ProjectionBatching.DEFAULT;
+    }
+    return keeps(Rule.ONE_SIZE_FOLLOWS_THE_OTHER)
+        ? sizes
+        : new ProjectionBatching(
+            sizes.batchSize(), Math.min(sizes.fetchSize(), ProjectionBatching.DEFAULT.fetchSize()));
   }
 
   /** The integration's startup line, with the count of the projections it runs. */
@@ -976,6 +1029,12 @@ final class ReferenceApplication implements Application {
     for (Projection inline : discovered(ProjectionConfig.Mode.INLINE)) {
       ProjectionName name =
           ProjectionName.of(inline.getClass().getAnnotation(ProjectionConfig.class).name());
+      if (keeps(Rule.INLINE_SIZES_WARNED)) {
+        ProjectionBatchingSetting.warnOfInlineSizes(
+            inline.getClass().getAnnotation(ProjectionConfig.class),
+            properties::get,
+            line -> logLines.add("WARN org.streamrune.reference.Projections: " + line));
+      }
       Projection registered = registered(inline, Rule.INLINE_PROJECTIONS_EVICT);
       interceptors.add(
           InlineProjectionInterceptor.builder()
@@ -1108,7 +1167,9 @@ final class ReferenceApplication implements Application {
             registered(projection, Rule.SCHEDULED_PROJECTIONS_EVICT),
             config.cron(),
             errorStrategy(config),
-            config.deliveryMode());
+            config.deliveryMode(),
+            null,
+            sizes(config));
       }
       scheduledRunner = runner.build();
       scheduledRunner.start();
@@ -1129,7 +1190,9 @@ final class ReferenceApplication implements Application {
             ProjectionName.of(config.name()),
             registered(projection, Rule.CONTINUOUS_PROJECTIONS_EVICT),
             errorStrategy(config),
-            config.deliveryMode());
+            config.deliveryMode(),
+            null,
+            sizes(config));
       }
       projectionRunner = runner.build();
       unstartedCopy = runner::build;

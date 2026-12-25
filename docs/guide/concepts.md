@@ -695,6 +695,42 @@ an `@ApplicationScoped` projection (whose client proxy creates it when it is fir
 Micronaut. The integrations refuse to start on an INLINE projection that needs the bus any other
 way, and name it.
 
+### Batch size and fetch size
+
+A runner hands a projection its events in batches of at most `batchSize` (50 by default). While the
+projection catches up, and on each tick of a `SCHEDULED` one, the runner reads a page of at most
+`fetchSize` events (100 by default) and cuts it into batches, so a batch holds at most the smaller
+of the two. Once a `CONTINUOUS` projection is live, only `batchSize` counts. An `INLINE` projection
+has neither: its batch is the events of one command, and a size written for it logs one `WARN`.
+
+With the Spring Boot, Quarkus and Micronaut integrations, set them per projection:
+
+```java
+@ProjectionConfig(name = "orders", deliveryMode = ProjectionDeliveryMode.TRANSACTIONAL_LOCAL,
+    batchSize = 200)
+```
+
+```properties
+streamrune.projections.<name>.batch-size=500
+streamrune.projections.<name>.fetch-size=1000
+```
+
+A property wins over the annotation, and the annotation over the default. Given a batch size alone,
+the fetch size is 100 or the batch size, whichever is larger; given a fetch size alone, the batch
+size is 50 or the fetch size, whichever is smaller. When both are given and the batch size is the
+larger, the application does not start: no batch could reach that size during catch-up. A value below
+`1` or one that is no whole number fails the start too. There is no upper limit, but a page is held
+in memory.
+
+A runner you build yourself takes `batchSize(int)` and `fetchSize(int)`, and
+`MultiProjectionRunner` and `ScheduledProjectionRunner` also a `ProjectionBatching` for one
+registration. A batch size above the fetch size logs one `WARN` there and runs.
+
+**The batch is the unit of `SKIP` and `DLQ`.** An event that the strategy gives up takes its
+whole batch with it, and a retry before that runs the whole batch again. With a batch size of 500,
+`SKIP` leaves up to 500 events out of the read model, and `DLQ` records a range of up to 500 to
+replay. A larger batch also holds the projection's checkpoint row for longer.
+
 ### When to rebuild
 
 Because the source of truth is the event log, a projection can always be reconstructed.

@@ -78,6 +78,7 @@ import org.streamrune.integration.tck.ContractBeans;
 import org.streamrune.integration.tck.ContractHttp;
 import org.streamrune.integration.tck.HttpResponse;
 import org.streamrune.integration.tck.IntegrationWiringContract;
+import org.streamrune.runtime.MultiProjectionRunner;
 import org.streamrune.runtime.SagaRunner;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
@@ -941,6 +942,14 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
             arc.container()
                 .instance(new TypeLiteral<SagaRunner<ContractBeans.ContractSagaState>>() {})
                 .get());
+      }
+      if (type == MultiProjectionRunner.class) {
+        // The runner bean is dependent-scoped: the one that runs is the lifecycle's.
+        MultiProjectionRunner started =
+            arc.container().instance(StreamRuneLifecycle.class).get().multiProjectionRunner();
+        if (started != null) {
+          return type.cast(started);
+        }
       }
       return arc.container().instance(type).get();
     }

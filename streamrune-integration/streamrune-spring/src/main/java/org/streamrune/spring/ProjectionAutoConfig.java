@@ -43,6 +43,7 @@ import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
+import org.streamrune.integration.ProjectionBatchingSetting;
 import org.streamrune.integration.ProjectionDiscoveryMessages;
 import org.streamrune.integration.ProjectionRoutes;
 import org.streamrune.integration.ProjectionStoreRouting;
@@ -191,7 +192,8 @@ public class ProjectionAutoConfig {
           registered(e, ctx),
           e.errorStrategy(),
           e.deliveryMode(),
-          routes.target(e.name()));
+          routes.target(e.name()),
+          ProjectionBatchingSetting.resolve(e.config(), env::getProperty));
     }
     return builder.build();
   }
@@ -277,7 +279,8 @@ public class ProjectionAutoConfig {
           e.cron(),
           e.errorStrategy(),
           e.deliveryMode(),
-          routes.target(e.name()));
+          routes.target(e.name()),
+          ProjectionBatchingSetting.resolve(e.config(), env::getProperty));
     }
     return builder.build();
   }
@@ -332,6 +335,7 @@ public class ProjectionAutoConfig {
       // INLINE has no checkpoint to be transactional with: only AT_LEAST_ONCE_IDEMPOTENT boots.
       ProjectionStoreRouting.requireInlineMode(e.name(), e.deliveryMode());
       warnNoInlineRecoveryPath(e.name());
+      ProjectionBatchingSetting.warnOfInlineSizes(e.config(), env::getProperty, log::warn);
       log.info(ProjectionStoreRouting.INLINE_INFO, LogSanitizer.sanitizeForLog(e.name()));
       metricsProvider.ifAvailable(
           m -> m.recordProjectionDeliveryMode(ProjectionName.of(e.name()), e.deliveryMode()));
@@ -515,7 +519,8 @@ public class ProjectionAutoConfig {
               strategy,
               pc.deliveryMode(),
               pc.readModelStore(),
-              pc.invalidatesQueryCache()));
+              pc.invalidatesQueryCache(),
+              pc));
     }
     return entries;
   }
@@ -641,5 +646,6 @@ public class ProjectionAutoConfig {
       ProjectionErrorStrategy errorStrategy,
       ProjectionDeliveryMode deliveryMode,
       String readModelStore,
-      boolean invalidatesQueryCache) {}
+      boolean invalidatesQueryCache,
+      ProjectionConfig config) {}
 }

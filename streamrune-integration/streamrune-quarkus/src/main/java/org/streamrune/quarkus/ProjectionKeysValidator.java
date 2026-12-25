@@ -24,9 +24,10 @@ import org.streamrune.core.types.LogSanitizer;
 
 /**
  * Refuses the start when a key under {@code streamrune.projections.} is not one the projection
- * discovery reads: {@code auto-discovery.enabled}, or {@code <name>.enabled} or {@code
- * <name>.error-strategy} where {@code <name>} is the name of a {@link ProjectionConfig} projection
- * bean (a quoted name, {@code "orders.v2".enabled}, names {@code orders.v2}).
+ * discovery reads: {@code auto-discovery.enabled}, or {@code <name>.enabled}, {@code
+ * <name>.error-strategy}, {@code <name>.batch-size} or {@code <name>.fetch-size} where {@code
+ * <name>} is the name of a {@link ProjectionConfig} projection bean (a quoted name, {@code
+ * "orders.v2".enabled}, names {@code orders.v2}).
  *
  * <p>The configuration mapping declares every key under {@code streamrune.projections.} as one map
  * ({@link StreamRuneQuarkusProperties#projections()}), so that SmallRye accepts the keys the
@@ -53,7 +54,8 @@ public class ProjectionKeysValidator {
 
   private static final String AUTO_DISCOVERY = "auto-discovery.enabled";
 
-  private static final List<String> SUFFIXES = List.of(".enabled", ".error-strategy");
+  private static final List<String> SUFFIXES =
+      List.of(".enabled", ".error-strategy", ".batch-size", ".fetch-size");
 
   /** The switches of SmallRye's own refusal of an unknown key, as Quarkus and SmallRye name it. */
   private static final List<String> VALIDATE_UNKNOWN =
@@ -146,7 +148,8 @@ public class ProjectionKeysValidator {
               + (notRead.size() == 1 ? " is not a key" : " are not keys")
               + " the projection discovery reads: under "
               + PREFIX
-              + " it reads auto-discovery.enabled, <name>.enabled and <name>.error-strategy");
+              + " it reads auto-discovery.enabled, <name>.enabled, <name>.error-strategy,"
+              + " <name>.batch-size and <name>.fetch-size");
     }
     if (!unknownName.isEmpty()) {
       problems.add(
@@ -165,8 +168,8 @@ public class ProjectionKeysValidator {
   }
 
   /**
-   * The projection name of {@code <name>.enabled} or {@code <name>.error-strategy}, without the
-   * double quotes of a quoted name; {@code null} for any other key.
+   * The projection name in a key that ends with one of {@link #SUFFIXES}, without the double quotes
+   * of a quoted name; {@code null} for any other key.
    */
   private static String nameOf(String key) {
     for (String suffix : SUFFIXES) {

@@ -50,8 +50,9 @@ names the property and the value:
 - **A name that reads like a property but is none.** Quarkus refuses every `streamrune.` name its
   configuration mapping does not declare. Under `streamrune.projections.` the names hold the names
   of the application's projections, so the mapping declares every name there, and the start is
-  refused for one that is not `auto-discovery.enabled`, or `<name>.enabled` or
-  `<name>.error-strategy` for the name of a `@ProjectionConfig` projection; as SmallRye does, it
+  refused for one that is not `auto-discovery.enabled`, or `<name>.enabled`,
+  `<name>.error-strategy`, `<name>.batch-size` or `<name>.fetch-size` for the name of a
+  `@ProjectionConfig` projection; as SmallRye does, it
   checks no name set in the process environment or a `.env` file, and none when
   `quarkus.config.mapping.validate-unknown=false`. The `<name>` is checked against the projection
   beans of the running application, so write a key for a projection that exists in one profile
@@ -150,6 +151,8 @@ The connection settings, the instance guard and everything else that differs are
 | `streamrune.projections.auto-discovery.enabled` | `true` | Whether the integration builds and starts the runners of the `@ProjectionConfig` projections. |
 | `streamrune.projections.<name>.enabled` | `true` | Whether the projection of that name is discovered. |
 | `streamrune.projections.<name>.error-strategy` | — | The error strategy of that projection; unset, the one its `@ProjectionConfig` names. |
+| `streamrune.projections.<name>.batch-size` | — | The most events that projection is handed at a time, a whole number of at least `1`; unset, the `batchSize` of its `@ProjectionConfig`, and without one `50`, or its fetch size when only that is given and smaller. The batch is the unit of the commit and of `SKIP` and `DLQ`. Above a fetch size that is given too, the start fails, naming the projection and where both are written. Not read for an `INLINE` projection, which has neither size: the start logs one `WARN`. See [Batch size and fetch size](concepts.md#batch-size-and-fetch-size). |
+| `streamrune.projections.<name>.fetch-size` | — | The most events the runner reads, and holds in memory, at a time while that projection catches up or on a scheduled drain, a whole number of at least `1`; unset, the `fetchSize` of its `@ProjectionConfig`, and without one the larger of `100` and its batch size. |
 | `streamrune.projection-dlq-enabled` | `false` | Whether the backend's projection dead-letter store is created (with a `DataSource`). |
 | `streamrune.subscription.health.lag-threshold` | `1000` | Lag, in events, at or above which a running subscription reads `DEGRADED`. |
 | `streamrune.subscription.single-active-consumer.enabled` | — | Whether a lease elects one replica per subscription (with a `DataSource`). Unset: on with `streamrune.backend=postgres`, off with `sqlite`, where `true` fails the start (SQLite is single-instance). |
