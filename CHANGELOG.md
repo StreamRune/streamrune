@@ -83,10 +83,20 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   however many events the saved value takes in: `version` counts saves, not events. In a
   `BaseProjection` subclass, a method of its own named `saveAll(Map)`,
   `findAllById(Collection, Class)` or `deleteAllById(Collection)`, whatever its type arguments,
-  either overrides the new one or does not compile: rename it. The same holds for an implementation of `ProjectionRepository`, with the
-  projection name as the first parameter. `ProjectionRepositoryBulkContract` in `streamrune-test` is
-  the suite of the three methods. See
+  either overrides the new one or does not compile: rename it. The same holds for an implementation
+  of `ProjectionRepository`, with the projection name as the first parameter. The three methods
+  refuse an id with an unpaired surrogate. `ProjectionRepositoryBulkContract` in `streamrune-test`
+  is the suite of the three methods. See
   [The `Projection` interface](docs/guide/concepts.md#the-projection-interface).
+- **`ReadModelRows`.** A `BaseProjection` can load the rows of a batch with `loadRows(ids, type)`,
+  apply the events to them in memory and write the result with `writeRows(rows)`: one
+  `findAllById`, one `saveAll` and one `deleteAllById` per batch. `loadMore(rows, ids)` adds rows
+  that only the first ones reveal. `get` of an id that was not loaded throws instead of reading one
+  row, and so does a second `writeRows` of the same rows. A projection that calls `findById`, `save`
+  and `delete` per event needs no change. In a `BaseProjection` subclass, a method of its own named
+  `loadRows(Collection, Class)`, `loadMore(ReadModelRows, Collection)` or
+  `writeRows(ReadModelRows)` either overrides the new one or does not compile: rename it. See
+  [Read-model stores](docs/guide/read-model-stores.md#reading-and-writing-a-batch-at-once).
 - **A checkpoint records where its projection began.** The new column `start_offset` of
   `subscription_checkpoint` and `readmodel_checkpoint` holds the offset the projection or
   subscription started after. `OffsetStore` has three new methods over it: `beginAt(name, start)`

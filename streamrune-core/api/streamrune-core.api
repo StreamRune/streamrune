@@ -1253,8 +1253,11 @@ public static interface org.streamrune.core.projection.AtomicBatchProcessor$Proj
 public abstract class org.streamrune.core.projection.BaseProjection implements org.streamrune.core.projection.Projection
   protected <T> java.util.Map<java.lang.String, T> findAllById(java.util.Collection<java.lang.String>, java.lang.Class<T>)
   protected <T> java.util.Optional<T> findById(java.lang.String, java.lang.Class<T>)
+  protected <T> org.streamrune.core.projection.ReadModelRows<T> loadRows(java.util.Collection<java.lang.String>, java.lang.Class<T>)
+  protected <T> void loadMore(org.streamrune.core.projection.ReadModelRows<T>, java.util.Collection<java.lang.String>)
   protected <T> void save(java.lang.String, T)
   protected <T> void saveAll(java.util.Map<java.lang.String, T>)
+  protected <T> void writeRows(org.streamrune.core.projection.ReadModelRows<T>)
   protected <init>(org.streamrune.core.projection.ProjectionRepository, java.lang.String)
   protected final org.streamrune.core.projection.ProjectionRepository repository
   protected org.streamrune.core.types.ProjectionName projectionName()
@@ -1420,6 +1423,13 @@ public interface org.streamrune.core.projection.ProjectionRunner
   public abstract void run(org.streamrune.core.types.ProjectionName, org.streamrune.core.projection.Projection, org.streamrune.core.projection.ProjectionDeliveryMode)
   public default void reset(org.streamrune.core.types.ProjectionName, org.streamrune.core.projection.CheckpointTarget)
   public default void run(org.streamrune.core.types.ProjectionName, org.streamrune.core.projection.Projection, org.streamrune.core.projection.ProjectionDeliveryMode, org.streamrune.core.projection.CheckpointTarget)
+
+public final class org.streamrune.core.projection.ReadModelRows<T>
+  public java.util.Map<java.lang.String, T> changed()
+  public java.util.Optional<T> get(java.lang.String)
+  public java.util.Set<java.lang.String> removed()
+  public void put(java.lang.String, T)
+  public void remove(java.lang.String)
 
 public interface org.streamrune.core.projection.ReadModelStore
   public abstract java.lang.String name()

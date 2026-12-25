@@ -898,7 +898,7 @@ Polling interval: `streamrune.polling-interval`, default `5s`. It is the safety 
 
 Jitter: keep at 20–30% of polling interval.
 
-`fetchSize`: increase to 500–1000 for high-throughput catch-up, reduce to 100 for steady-state.
+`fetchSize`: increase to 500–1000 for high-throughput catch-up, reduce to 100 for steady-state. This is the setting of a subscription; for the `batchSize` and `fetchSize` of a projection runner see [Reading and writing a batch at once](read-model-stores.md#reading-and-writing-a-batch-at-once).
 
 Use `SubscriptionConfig.DEFAULT` for production (LISTEN/NOTIFY enabled). Use `pollingOnly()` only if PostgreSQL `LISTEN/NOTIFY` is not available (e.g., PgBouncer in transaction pooling mode). Note that `pollingOnly()` addresses only the push path — single-active-consumer leadership and its epoch fencing are already safe under any pooling mode, including transaction mode, so there is nothing else to configure for leadership. Prepared statements, session-level settings and schema migration behind a pooler are separate settings, covered in the [PgBouncer note](#postgresql-setup) above; see also [Single-active-consumer leadership](#single-active-consumer-leadership).
 

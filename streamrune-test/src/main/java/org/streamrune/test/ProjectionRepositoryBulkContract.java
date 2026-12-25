@@ -401,7 +401,9 @@ public abstract class ProjectionRepositoryBulkContract {
     refused("no ids", () -> repo.deleteAllById(name, null));
     refused("no projection name, no rows", () -> repo.saveAll(null, Map.of()));
     refused("no type, no ids", () -> repo.findAllById(name, List.of(), null));
-    for (String illegal : new String[] {null, "", "  "}) {
+    // A half of a surrogate pair has no UTF-8 form: a store would take it for "?".
+    for (String illegal :
+        new String[] {null, "", "  ", "c\uD83D", "\uDE00c", "\uD83Dc", "\uDE00\uD83D"}) {
       var withIllegal = Arrays.asList("a", "b", illegal);
       String what = "id '" + illegal + "'";
       refused(what, () -> repo.findAllById(name, withIllegal, BulkRow.class));

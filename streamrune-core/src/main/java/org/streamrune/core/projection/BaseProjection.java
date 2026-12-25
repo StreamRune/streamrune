@@ -24,15 +24,16 @@ import org.streamrune.core.types.ProjectionName;
  * <p><b>Atomic offset checkpointing.</b> When a runner drives this projection through an {@link
  * AtomicBatchProcessor} it invokes {@link #process(List, ProjectionRepository)} with a
  * transaction-scoped repository. {@code BaseProjection} routes every inherited {@code
- * save()/findById()/delete()} call, and every {@code saveAll()/findAllById()/deleteAllById()} call,
- * through that repository for the duration of the batch, so the read-model write and the offset
- * checkpoint commit — or roll back — together under the monotonic guard. A
- * re-delivered/already-applied batch (or a superseded split-brain leader) therefore rolls the
- * read-model write back instead of committing it a second time. Subclasses only implement {@link
- * #process(List)} and use these helpers; the routing is transparent. When no transaction-scoped
- * repository is supplied — an {@link ProjectionDeliveryMode#AT_LEAST_ONCE_IDEMPOTENT} registration,
- * the nonatomic processor, or a direct call to {@code process(batch)} — the helpers write through
- * the captured {@link #repository}, autocommit, outside any checkpoint transaction.
+ * save()/findById()/delete()} call, every {@code saveAll()/findAllById()/deleteAllById()} call and
+ * every {@code loadRows()/loadMore()/writeRows()} call through that repository for the duration of
+ * the batch, so the read-model write and the offset checkpoint commit — or roll back — together
+ * under the monotonic guard. A re-delivered/already-applied batch (or a superseded split-brain
+ * leader) therefore rolls the read-model write back instead of committing it a second time.
+ * Subclasses only implement {@link #process(List)} and use these helpers; the routing is
+ * transparent. When no transaction-scoped repository is supplied — an {@link
+ * ProjectionDeliveryMode#AT_LEAST_ONCE_IDEMPOTENT} registration, the nonatomic processor, or a
+ * direct call to {@code process(batch)} — the helpers write through the captured {@link
+ * #repository}, autocommit, outside any checkpoint transaction.
  *
  * <p><b>Inside {@code process}, write only through the helpers.</b> The {@link #repository} field
  * is the captured repository, never the batch's transaction: any write through it, such as {@code
@@ -185,6 +186,83 @@ public abstract class BaseProjection implements Projection {
    */
   protected void deleteAllById(Collection<String> ids) {
     activeRepository().deleteAllById(projectionName(), ids);
+  }
+
+  /**
+   * Loads the rows of {@code ids} with one {@link ProjectionRepository#findAllById findAllById}, to
+   * apply a batch's events to them in memory. Every id counts as loaded, also one without a row.
+   * Reads through the batch's transaction-scoped repository when one is bound, and not through
+   * {@link #findAllById(Collection, Class)}, so an override of that helper does not apply here.
+   *
+   * @param ids the ids of the rows the batch touches
+   * @param type the class type of the read model
+   * @param <T> the read-model type
+   * @return the rows, for this batch only; see {@link ReadModelRows}
+   * @throws IllegalArgumentException if an argument is {@code null}, or an id is {@code null},
+   *     blank or holds an unpaired surrogate
+   */
+  protected <T> ReadModelRows<T> loadRows(Collection<String> ids, Class<T> type) {
+    Collection<String> distinct = BulkArguments.idsToFind(projectionName(), ids, type);
+    var rows = new ReadModelRows<>(type);
+    rows.loaded(distinct, activeRepository().findAllById(projectionName(), distinct, type));
+    return rows;
+  }
+
+  /**
+   * Loads more rows into {@code rows} with one {@link ProjectionRepository#findAllById
+   * findAllById}, for ids that only the rows loaded first reveal. An id that {@code rows} already
+   * knows is not read again: a loaded, put or removed row stays as the batch has left it. When
+   * every id is known, nothing is read. Reads through the same repository as {@link #loadRows}.
+   *
+   * @param rows the rows of this batch
+   * @param ids the ids to add
+   * @param <T> the read-model type
+   * @throws IllegalArgumentException if an argument is {@code null}, or an id is {@code null},
+   *     blank or holds an unpaired surrogate
+   */
+  protected <T> void loadMore(ReadModelRows<T> rows, Collection<String> ids) {
+    requireRows(rows);
+    List<String> unknown =
+        rows.unknown(BulkArguments.idsToFind(projectionName(), ids, rows.type()));
+    if (!unknown.isEmpty()) {
+      rows.loaded(unknown, activeRepository().findAllById(projectionName(), unknown, rows.type()));
+    }
+  }
+
+  /**
+   * Writes what the batch changed: one {@link ProjectionRepository#saveAll saveAll} of {@link
+   * ReadModelRows#changed()}, then one {@link ProjectionRepository#deleteAllById deleteAllById} of
+   * {@link ReadModelRows#removed()}. Call it once, at the end of {@code process}: a second call
+   * with the same {@code rows} throws. A call that failed can be repeated. A saved row's {@code
+   * version} grows by one, however many events its value takes in.
+   *
+   * <p>Each of the two calls locks its rows in ascending id order, the pair does not. Two writers
+   * of the same rows, both in a transaction, can therefore deadlock; one projection has one writer.
+   *
+   * <p>Writes through the batch's transaction-scoped repository when one is bound, and not through
+   * {@link #saveAll(Map)} and {@link #deleteAllById(Collection)}, so an override of those helpers
+   * does not apply here. Without a batch transaction ({@link
+   * ProjectionDeliveryMode#AT_LEAST_ONCE_IDEMPOTENT}) the two calls commit separately: a crash
+   * between them leaves the saves without the deletes until the batch is delivered again.
+   *
+   * @param rows the rows of this batch
+   * @param <T> the read-model type
+   * @throws IllegalArgumentException if {@code rows} is {@code null}, or it holds an id with an
+   *     unpaired surrogate
+   * @throws IllegalStateException if {@code rows} was written
+   */
+  protected <T> void writeRows(ReadModelRows<T> rows) {
+    requireRows(rows);
+    rows.requireNotStored();
+    activeRepository().saveAll(projectionName(), rows.changed());
+    activeRepository().deleteAllById(projectionName(), rows.removed());
+    rows.markStored();
+  }
+
+  private static void requireRows(ReadModelRows<?> rows) {
+    if (rows == null) {
+      throw new IllegalArgumentException("rows cannot be null");
+    }
   }
 
   /** Returns the projection name, the namespace of its read models in the repository. */

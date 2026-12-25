@@ -7,14 +7,16 @@ an application.
 
 Most applications never need this page: with a `DataSource`, the integrations create one store,
 named after the backend (`postgres`, or `sqlite` on the [SQLite backend](sqlite.md)), and every projection that writes to it checkpoints there. Read on when a projection
-writes somewhere else, when you want a read model in a second database, or when startup refuses a
-projection and names a store.
+writes somewhere else, when you want a read model in a second database, when startup refuses a
+projection and names a store, or when a projection is too slow
+([Reading and writing a batch at once](#reading-and-writing-a-batch-at-once)).
 
 - [What a store is](#what-a-store-is)
 - [The checkpoint lives with the read model](#the-checkpoint-lives-with-the-read-model)
 - [The two checkpoint tables](#the-two-checkpoint-tables)
 - [How a projection finds its store](#how-a-projection-finds-its-store)
 - [Leadership needs a fencing store](#leadership-needs-a-fencing-store)
+- [Reading and writing a batch at once](#reading-and-writing-a-batch-at-once)
 - [Several stores in one application](#several-stores-in-one-application)
 - [Replacing the default store](#replacing-the-default-store)
 - [Without a container](#without-a-container)
@@ -212,6 +214,216 @@ re-reads on the second.
 The lease lives in the event store whatever store a projection uses. The epoch is just a number
 handed to each registration's processor, so a read-model store in a different database is fenced
 exactly like a local one.
+
+## Reading and writing a batch at once
+
+This section is about how a projection reads and writes its rows. It applies to every store.
+
+A projection receives its events in batches. The simple form handles one event after the other and
+reads and writes the row of each:
+
+```java
+sealed interface OrderEvent extends DomainEvent {
+  String orderId();
+}
+
+record OrderPlaced(String orderId) implements OrderEvent {}
+
+record OrderConfirmed(String orderId) implements OrderEvent {}
+
+record OrderPurged(String orderId) implements OrderEvent {}
+
+record OrderView(String orderId, String status) {}
+
+static class OrdersPerEvent extends BaseProjection {
+
+  OrdersPerEvent(ProjectionRepository repository) {
+    super(repository, "orders");
+  }
+
+  @Override
+  public void process(List<EventEnvelope> batch) {
+    for (var envelope : batch) {
+      switch (envelope.event()) {
+        case OrderPlaced e -> save(e.orderId(), new OrderView(e.orderId(), "PLACED"));
+        case OrderConfirmed e -> {
+          if (findById(e.orderId(), OrderView.class).isPresent()) {
+            save(e.orderId(), new OrderView(e.orderId(), "CONFIRMED"));
+          }
+        }
+        case OrderPurged e -> delete(e.orderId());
+        default -> {}
+      }
+    }
+  }
+}
+```
+
+On a database, every `findById`, `save` and `delete` is a round trip. For most projections that is
+fast enough, and this form is the one to start with. When a projection cannot keep up, or a rebuild
+takes too long, write it so that each batch reads its rows once and writes them once. The same
+projection with `ReadModelRows`:
+
+```java
+static class OrdersPerBatch extends BaseProjection {
+
+  OrdersPerBatch(ProjectionRepository repository) {
+    super(repository, "orders");
+  }
+
+  @Override
+  public void process(List<EventEnvelope> batch) {
+    // 1. Which rows does the batch touch?
+    var ids = new LinkedHashSet<String>();
+    for (var envelope : batch) {
+      if (envelope.event() instanceof OrderEvent e) {
+        ids.add(e.orderId());
+      }
+    }
+    // 2. Read them in one call.
+    ReadModelRows<OrderView> orders = loadRows(ids, OrderView.class);
+    // 3. Apply the events in order, in memory.
+    for (var envelope : batch) {
+      switch (envelope.event()) {
+        case OrderPlaced e -> orders.put(e.orderId(), new OrderView(e.orderId(), "PLACED"));
+        case OrderConfirmed e -> {
+          if (orders.get(e.orderId()).isPresent()) {
+            orders.put(e.orderId(), new OrderView(e.orderId(), "CONFIRMED"));
+          }
+        }
+        case OrderPurged e -> orders.remove(e.orderId());
+        default -> {}
+      }
+    }
+    // 4. Write the result: one saveAll, one deleteAllById.
+    writeRows(orders);
+  }
+}
+```
+
+`ReadModelRows` (`org.streamrune.core.projection`) holds the rows of one batch in memory. Its
+methods never call the store; the three helpers of `BaseProjection` do:
+
+| Call | What it does |
+|---|---|
+| `loadRows(ids, type)` | One `findAllById`. An id without a row counts as loaded. |
+| `rows.get(id)` | The row as the batch has left it so far, or empty. Throws an `IllegalStateException` for an id that was not loaded, put or removed. |
+| `rows.put(id, value)` | Sets the row and marks it for saving. The id need not be loaded. `null` is refused. |
+| `rows.remove(id)` | Removes the row and marks it for deletion. The id need not be loaded. |
+| `loadMore(rows, ids)` | One more `findAllById`, for ids that only the first rows reveal. An id the batch already loaded, put or removed is not read again and keeps its state. |
+| `writeRows(rows)` | One `saveAll` of the rows whose last operation was `put`, then one `deleteAllById` of those whose last operation was `remove`. Throws an `IllegalStateException` for rows that were written. |
+
+`loadMore` is for ids that only a loaded row reveals, here the parents of some categories. A `null`
+id is refused, so a root category, which has no parent, is left out:
+
+```java
+ReadModelRows<CategoryView> categories = loadRows(ids, CategoryView.class);
+var parents = new LinkedHashSet<String>();
+for (String id : ids) {
+  categories.get(id).map(CategoryView::parentId).ifPresent(parents::add);
+}
+loadMore(categories, parents);
+```
+
+One `ReadModelRows` holds rows of one read-model type. For rows of another type, call `loadRows`
+again and write each of the two with its own `writeRows`.
+
+`ReadModelRows` is bookkeeping only. The same projection with a map and two sets:
+
+```java
+static class OrdersWithAMap extends BaseProjection {
+
+  OrdersWithAMap(ProjectionRepository repository) {
+    super(repository, "orders");
+  }
+
+  @Override
+  public void process(List<EventEnvelope> batch) {
+    var ids = new LinkedHashSet<String>();
+    for (var envelope : batch) {
+      if (envelope.event() instanceof OrderEvent e) {
+        ids.add(e.orderId());
+      }
+    }
+    Map<String, OrderView> orders = new HashMap<>(findAllById(ids, OrderView.class));
+    var changed = new HashSet<String>();
+    var removed = new HashSet<String>();
+    for (var envelope : batch) {
+      switch (envelope.event()) {
+        case OrderPlaced e -> {
+          orders.put(e.orderId(), new OrderView(e.orderId(), "PLACED"));
+          changed.add(e.orderId());
+          removed.remove(e.orderId());
+        }
+        case OrderConfirmed e -> {
+          if (orders.containsKey(e.orderId())) {
+            orders.put(e.orderId(), new OrderView(e.orderId(), "CONFIRMED"));
+            changed.add(e.orderId());
+          }
+        }
+        case OrderPurged e -> {
+          orders.remove(e.orderId());
+          changed.remove(e.orderId());
+          removed.add(e.orderId());
+        }
+        default -> {}
+      }
+    }
+    orders.keySet().retainAll(changed);
+    saveAll(orders);
+    deleteAllById(removed);
+  }
+}
+```
+
+What the three bulk calls promise, and what they cost on each store, is in
+[The `Projection` interface](concepts.md#the-projection-interface).
+
+**What to watch for**
+
+- **Several events of one row.** The second event must see the result of the first. Read the row with
+  `rows.get`: a `findById` in the loop returns the row as it was before the batch.
+- **Delete and create again.** The last operation of an id decides, so a row that is removed and then
+  put is saved, and one that is put and then removed is deleted.
+- **One style per projection.** `writeRows` overwrites what a `save` in the same loop wrote. For the
+  same reason, load an id into one `ReadModelRows` only.
+- **Mutable read models.** `get` returns the object itself, not a copy. A change made to it in place
+  is saved only when the object is `put` again. A test on `InMemoryProjectionRepository` does not
+  catch this: it stores the object itself. Records avoid the question.
+- **One `ReadModelRows` per batch.** Create it in `process` and call `writeRows` once, at the end. A
+  second call throws.
+- **`version` counts writes.** A row that ten events of one batch change is saved once, and its
+  `version` grows by one. After a rebuild it is lower than after a row-by-row history. Do not use
+  `version` as a count of events.
+- **`AT_LEAST_ONCE_IDEMPOTENT`.** No transaction joins the writes and the checkpoint, so after a
+  crash the whole batch is delivered again, and a crash between the two calls of `writeRows` leaves
+  the saves without the deletes until then. A projection that counts or appends must recognize an
+  event it has applied, as it must with `save`: store the event's `globalOffset()` in the row and
+  leave out an event at or below it.
+- **Dead-letter replay.** A replay hands the recorded events to `process` again, after later events
+  have already changed the rows. A projection with the guard above then ignores the replayed events
+  for those rows. If its rows count or sum events, they stay wrong: rebuild the read model.
+- **`INLINE` projections.** Their batch is the events of one command. Stay with `findById` and
+  `save`.
+
+**Testing.** Run `process` with a batch against `InMemoryProjectionRepository` and assert the rows.
+Run it once more with the same events cut into two batches: a mistake with several events of one row
+shows only when the events share a batch.
+
+**Batch size.** A batch holds at most 50 events by default. A larger one helps a projection that
+uses `loadRows` and `writeRows`, and does little for one that works row by row. It also keeps the
+projection's checkpoint row locked for longer. Start with 200 to 500 and measure: the projection's
+lag, and how long a batch holds its transaction. With the Spring Boot, Quarkus and Micronaut
+integrations, set `batchSize` in `@ProjectionConfig` or
+`streamrune.projections.<name>.batch-size`; a runner you build yourself takes `batchSize(int)` and
+`fetchSize(int)`, and there raise both. See
+[Batch size and fetch size](concepts.md#batch-size-and-fetch-size).
+
+**The batch is the unit of `SKIP` and `DLQ`.** An event that the strategy gives up takes its whole
+batch with it: with a `batchSize` of 500, up to 500 events are missing from the read model.
+Prefer `DLQ` for large batches, because it records the range for a
+[replay](advanced/retry-and-resilience.md#projection-dead-letter-replay); `SKIP` records nothing. A
+transient failure is retried first, and each retry runs the whole batch again.
 
 ## Several stores in one application
 

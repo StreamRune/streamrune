@@ -109,8 +109,8 @@ public interface ProjectionRepository {
    * @param <T> the read-model type
    * @return the read models found, by id, iterating in the order in which the ids first occur in
    *     {@code ids}; empty if none was found. The map is unmodifiable
-   * @throws IllegalArgumentException if an argument is {@code null}, or an id is {@code null} or
-   *     blank
+   * @throws IllegalArgumentException if an argument is {@code null}, or an id is {@code null},
+   *     blank or holds an unpaired surrogate
    */
   default <T> Map<String, T> findAllById(
       ProjectionName projectionName, Collection<String> ids, Class<T> type) {
@@ -137,9 +137,9 @@ public interface ProjectionRepository {
    * @param projectionName the name of the projection
    * @param readModels the read models to save, by id
    * @param <T> the read-model type
-   * @throws IllegalArgumentException if an argument is {@code null}, an id is {@code null} or
-   *     blank, a read model is {@code null}, or the map holds equal ids twice (an {@link
-   *     java.util.IdentityHashMap} can)
+   * @throws IllegalArgumentException if an argument is {@code null}, an id is {@code null}, blank
+   *     or holds an unpaired surrogate, a read model is {@code null}, or the map holds equal ids
+   *     twice (an {@link java.util.IdentityHashMap} can)
    */
   default <T> void saveAll(ProjectionName projectionName, Map<String, T> readModels) {
     BulkArguments.readModelsToSave(projectionName, readModels)
@@ -155,8 +155,8 @@ public interface ProjectionRepository {
    *
    * @param projectionName the name of the projection
    * @param ids the ids to delete, in any order
-   * @throws IllegalArgumentException if an argument is {@code null}, or an id is {@code null} or
-   *     blank
+   * @throws IllegalArgumentException if an argument is {@code null}, or an id is {@code null},
+   *     blank or holds an unpaired surrogate
    */
   default void deleteAllById(ProjectionName projectionName, Collection<String> ids) {
     BulkArguments.idsToDelete(projectionName, ids).forEach(id -> delete(projectionName, id));

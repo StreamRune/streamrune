@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import org.streamrune.core.Internal;
+import org.streamrune.core.types.IdConstraints;
 import org.streamrune.core.types.ProjectionName;
 
 /**
@@ -40,8 +41,8 @@ public final class BulkArguments {
    * @param ids the ids to find
    * @param type the read-model type
    * @return the distinct ids in the order of their first occurrence, the order of the result
-   * @throws IllegalArgumentException if an argument is {@code null}, or an id is {@code null} or
-   *     blank
+   * @throws IllegalArgumentException if an argument is {@code null}, or an id is {@code null},
+   *     blank or holds an unpaired surrogate
    */
   public static Set<String> idsToFind(
       ProjectionName projectionName, Collection<String> ids, Class<?> type) {
@@ -60,8 +61,8 @@ public final class BulkArguments {
    * @param projectionName the projection
    * @param ids the ids to delete
    * @return the distinct ids in ascending code-point order
-   * @throws IllegalArgumentException if an argument is {@code null}, or an id is {@code null} or
-   *     blank
+   * @throws IllegalArgumentException if an argument is {@code null}, or an id is {@code null},
+   *     blank or holds an unpaired surrogate
    */
   public static NavigableSet<String> idsToDelete(
       ProjectionName projectionName, Collection<String> ids) {
@@ -80,8 +81,8 @@ public final class BulkArguments {
    * @param readModels the read models by id
    * @param <T> the read-model type
    * @return the read models in ascending code-point order of their ids
-   * @throws IllegalArgumentException if an argument is {@code null}, an id is {@code null} or
-   *     blank, a read model is {@code null}, or two entries have equal ids
+   * @throws IllegalArgumentException if an argument is {@code null}, an id is {@code null}, blank
+   *     or holds an unpaired surrogate, a read model is {@code null}, or two entries have equal ids
    */
   public static <T> NavigableMap<String, T> readModelsToSave(
       ProjectionName projectionName, Map<String, T> readModels) {
@@ -123,6 +124,7 @@ public final class BulkArguments {
 
   private static String requireId(String id) {
     require(id != null && !id.isBlank(), "id cannot be null or blank");
+    IdConstraints.requirePairedSurrogates(id, "id");
     return id;
   }
 
