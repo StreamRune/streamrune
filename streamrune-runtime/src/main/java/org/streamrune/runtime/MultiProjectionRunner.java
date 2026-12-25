@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
@@ -22,10 +23,12 @@ import org.streamrune.core.projection.ProjectionBatching;
 import org.streamrune.core.projection.ProjectionDeadLetterStore;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
+import org.streamrune.core.projection.ProjectionOptions;
 import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.tracing.StreamRuneTracing;
+import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
 
@@ -131,7 +134,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
       // The registration's own pair: the offset store it reads and the processor that commits it
       // always come from the same target (or both from the runner's default).
       RegistrationCheckpoints pair = checkpoints.get(reg.name());
-      ProjectionBatching sizes = reg.batching() != null ? reg.batching() : batching;
+      ProjectionBatching sizes = reg.options().batching().orElse(batching);
       var builder =
           ContinuousProjectionRunner.builder()
               .eventStore(eventStore)
@@ -173,7 +176,10 @@ public final class MultiProjectionRunner implements AutoCloseable {
               .start(
                   () -> {
                     try {
-                      runner.run(reg.name(), reg.projection(), reg.deliveryMode());
+                      runner.run(
+                          reg.name(), reg.projection(), reg.deliveryMode(), null, startOf(reg));
+                    } catch (SubscriptionStartRefusedException _) {
+                      // The runner has logged it.
                     } catch (Throwable e) {
                       // Catch Throwable, not just Exception. An Error propagating out
                       // of run() (e.g. an AssertionError during catch-up) would otherwise unwind
@@ -187,6 +193,40 @@ public final class MultiProjectionRunner implements AutoCloseable {
 
       threads.put(reg.name(), thread);
     }
+  }
+
+  /** The start the registration states; its runner is built with the sizes. */
+  private static ProjectionOptions startOf(ProjectionRegistration reg) {
+    return reg.options()
+        .startAt()
+        .map(ProjectionOptions.DEFAULT::startAt)
+        .orElse(ProjectionOptions.DEFAULT);
+  }
+
+  /**
+   * Waits until the start of {@code name} is recorded, by this instance or another one. {@link
+   * #start()} returns before that: an event appended in between may lie at or before the head the
+   * projection begins at, and is then not processed. Every event appended after this method
+   * returned a value is.
+   *
+   * <p>A projection that states no start records it once it leads.
+   *
+   * @param name the registered projection
+   * @param timeout how long to wait at most; zero looks once
+   * @return the global offset the projection began after. Empty after the timeout, when the
+   *     projection has ended without a start or the runner is not started, when the waiting thread
+   *     is interrupted (its interrupt status stays set), and for a projection whose checkpoint
+   *     store records no start
+   * @throws IllegalArgumentException if no projection of that name is registered
+   */
+  public Optional<GlobalOffset> awaitBegun(ProjectionName name, Duration timeout) {
+    RegistrationCheckpoints pair = checkpoints.get(name);
+    if (pair == null) {
+      throw new IllegalArgumentException(
+          "No projection registered as '" + LogSanitizer.sanitizeForLog(name.value()) + "'");
+    }
+    ContinuousProjectionRunner runner = started.get() ? runners.get(name) : null;
+    return runner != null ? runner.awaitBegun(name, timeout) : pair.checkpoints().startOffset(name);
   }
 
   /**
@@ -335,8 +375,9 @@ public final class MultiProjectionRunner implements AutoCloseable {
 
     /**
      * The most events read from the event store at a time while a projection catches up (100 by
-     * default), for every registration without a {@link ProjectionBatching} of its own. It limits
-     * the batch: see {@link #batchSize(int)}.
+     * default), for every registration without {@linkplain
+     * ProjectionOptions#batching(ProjectionBatching) sizes} of its own. It limits the batch: see
+     * {@link #batchSize(int)}.
      *
      * @param size the fetch size, at least 1
      * @return this builder
@@ -348,9 +389,9 @@ public final class MultiProjectionRunner implements AutoCloseable {
 
     /**
      * The most events handed to a projection at a time (50 by default), for every registration
-     * without a {@link ProjectionBatching} of its own. While a projection catches up, a batch holds
-     * at most {@link #fetchSize(int)} events: with a larger batch size {@link #build()} logs one
-     * WARN.
+     * without {@linkplain ProjectionOptions#batching(ProjectionBatching) sizes} of its own. While a
+     * projection catches up, a batch holds at most {@link #fetchSize(int)} events: with a larger
+     * batch size {@link #build()} logs one WARN.
      *
      * @param size the batch size, at least 1
      * @return this builder
@@ -539,8 +580,8 @@ public final class MultiProjectionRunner implements AutoCloseable {
 
     /**
      * Registers a projection as {@link #register(ProjectionName, Projection,
-     * ProjectionErrorStrategy, ProjectionDeliveryMode, CheckpointTarget)} does, with a batch size
-     * and a fetch size of its own.
+     * ProjectionErrorStrategy, ProjectionDeliveryMode, CheckpointTarget)} does, with the settings
+     * of {@code options}.
      *
      * @param name unique projection name
      * @param projection the projection
@@ -548,8 +589,9 @@ public final class MultiProjectionRunner implements AutoCloseable {
      * @param mode the delivery guarantee this projection declares
      * @param target the pair this registration reads and commits through; {@code null} uses the
      *     runner's default pair
-     * @param batching the sizes of this registration; {@code null} uses the runner's {@link
-     *     #batchSize(int)} and {@link #fetchSize(int)}
+     * @param options the settings of this registration: its start position, and sizes instead of
+     *     the runner's {@link #batchSize(int)} and {@link #fetchSize(int)}; {@code null} states
+     *     nothing
      * @return this builder
      */
     public Builder register(
@@ -558,9 +600,9 @@ public final class MultiProjectionRunner implements AutoCloseable {
         ProjectionErrorStrategy strategy,
         ProjectionDeliveryMode mode,
         CheckpointTarget target,
-        ProjectionBatching batching) {
+        ProjectionOptions options) {
       registrations.add(
-          new ProjectionRegistration(name, projection, strategy, mode, target, batching));
+          new ProjectionRegistration(name, projection, strategy, mode, target, options));
       return this;
     }
 
@@ -631,7 +673,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
       var sizes = new ProjectionBatching(batchSize, fetchSize);
       var sizesByName = new LinkedHashMap<String, ProjectionBatching>();
       for (var reg : registrations) {
-        sizesByName.put(reg.name().value(), reg.batching() != null ? reg.batching() : sizes);
+        sizesByName.put(reg.name().value(), reg.options().batching().orElse(sizes));
       }
       ProjectionBatchingWarning.logEach(logger, RUNNER_NAME, sizesByName);
 

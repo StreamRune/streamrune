@@ -343,6 +343,48 @@ class StreamRuneHealthCheckTest {
 
   @Test
   @SuppressWarnings("unchecked")
+  void rendersWhereASubscriptionBegan_andThatOneHasNotBegun() throws Exception {
+    DataSource ds = mock(DataSource.class);
+    Connection conn = mock(Connection.class);
+    when(ds.getConnection()).thenReturn(conn);
+    when(conn.isValid(anyInt())).thenReturn(true);
+    SubscriptionHealthContributor contributor = mock(SubscriptionHealthContributor.class);
+    var routed =
+        new org.streamrune.core.subscription.SubscriptionHealth(
+            SubscriptionName.of("order-summary"),
+            org.streamrune.core.subscription.SubscriptionLifecycleState.RUNNING,
+            0L,
+            0,
+            org.streamrune.core.subscription.SubscriptionHealth.Status.UP,
+            org.streamrune.core.subscription.LeaseRole.LEADING,
+            "postgres",
+            org.streamrune.core.types.GlobalOffset.of(42));
+    var listener =
+        new org.streamrune.core.subscription.SubscriptionHealth(
+            SubscriptionName.of("listener"),
+            org.streamrune.core.subscription.SubscriptionLifecycleState.RUNNING,
+            0L,
+            0,
+            org.streamrune.core.subscription.SubscriptionHealth.Status.UP,
+            org.streamrune.core.subscription.LeaseRole.NOT_REPORTED);
+    when(contributor.health()).thenReturn(List.of(routed, listener));
+    Instance<SubscriptionHealthContributor> healthInstance = mock(Instance.class);
+    when(healthInstance.isUnsatisfied()).thenReturn(false);
+    when(healthInstance.get()).thenReturn(contributor);
+
+    var check =
+        new StreamRuneHealthCheck(dataSource(ds), healthInstance, noEventStore(), noRelay());
+    HealthCheckResponse response = check.call();
+
+    var data = response.getData().orElseThrow();
+    assertEquals(true, data.get("subscription.order-summary.begun"));
+    assertEquals(42L, data.get("subscription.order-summary.startOffset"));
+    assertEquals(false, data.get("subscription.listener.begun"));
+    assertFalse(data.containsKey("subscription.listener.startOffset"));
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
   void shouldReportSubscriptionHealthDown() throws Exception {
     DataSource ds = mock(DataSource.class);
     Connection conn = mock(Connection.class);

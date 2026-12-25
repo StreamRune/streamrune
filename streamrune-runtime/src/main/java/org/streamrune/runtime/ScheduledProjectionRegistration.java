@@ -2,9 +2,9 @@ package org.streamrune.runtime;
 
 import org.streamrune.core.projection.CheckpointTarget;
 import org.streamrune.core.projection.Projection;
-import org.streamrune.core.projection.ProjectionBatching;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
+import org.streamrune.core.projection.ProjectionOptions;
 import org.streamrune.core.types.ProjectionName;
 
 /**
@@ -18,8 +18,8 @@ import org.streamrune.core.types.ProjectionName;
  *     ProjectionRegistration#deliveryMode()}. Required; no registration path supplies a default.
  * @param target the pair this registration reads its checkpoint from and commits through, or {@code
  *     null} to use the runner's default pair; see {@link ProjectionRegistration#target()}
- * @param batching the sizes this registration is read and processed with, or {@code null} for the
- *     runner's
+ * @param options the settings of this registration that have a default; {@code null} is {@link
+ *     ProjectionOptions#DEFAULT}
  */
 record ScheduledProjectionRegistration(
     ProjectionName name,
@@ -28,7 +28,7 @@ record ScheduledProjectionRegistration(
     ProjectionErrorStrategy errorStrategy,
     ProjectionDeliveryMode deliveryMode,
     CheckpointTarget target,
-    ProjectionBatching batching) {
+    ProjectionOptions options) {
 
   /** Creates a registration on the runner's default pair. */
   ScheduledProjectionRegistration(
@@ -56,5 +56,6 @@ record ScheduledProjectionRegistration(
     if (deliveryMode == null) {
       throw new IllegalArgumentException("deliveryMode is required");
     }
+    options = options == null ? ProjectionOptions.DEFAULT : options;
   }
 }

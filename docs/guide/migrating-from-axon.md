@@ -981,8 +981,11 @@ saga, and an event a command appends before that is not. So wait for
 on the imported history, so a forgotten one sends nothing. See
 [Where a subscription starts](advanced/subscription-lifecycle.md#where-a-subscription-starts).
 
-An `EXTERNAL_EFFECT` projection has no such option. Keep the application stopped after the import
-and move its checkpoint to the end of the imported history:
+An `EXTERNAL_EFFECT` projection takes the same option at its registration on a runner you build
+yourself, `ProjectionOptions.DEFAULT.startAt(StartPosition.HEAD)`, and is refused on the imported
+history without it. See [Where a projection starts](concepts.md#where-a-projection-starts). With
+`@ProjectionConfig`, keep the application stopped after the import and move the projection's
+checkpoint to the end of the imported history:
 
 ```java
 // An EXTERNAL_EFFECT projection keeps its checkpoint in its read-model store.

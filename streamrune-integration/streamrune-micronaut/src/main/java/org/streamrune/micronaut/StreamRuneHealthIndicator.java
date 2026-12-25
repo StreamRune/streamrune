@@ -139,6 +139,10 @@ public class StreamRuneHealthIndicator implements HealthIndicator {
         subDetails.put("errorCount", sub.errorCount());
         subDetails.put("status", sub.status().name());
         subDetails.put("role", sub.role().name());
+        subDetails.put("begun", sub.startOffset() != null);
+        if (sub.startOffset() != null) {
+          subDetails.put("startOffset", sub.startOffset().value());
+        }
         if (sub.store() != null) {
           subDetails.put("store", sub.store());
         }

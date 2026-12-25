@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,6 +18,7 @@ import org.streamrune.core.projection.Projection;
 import org.streamrune.core.projection.ProjectionBatching;
 import org.streamrune.core.projection.ProjectionCheckpointSaveException;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
+import org.streamrune.core.projection.ProjectionOptions;
 import org.streamrune.core.projection.ProjectionRunner;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.LogSanitizer;
@@ -75,6 +77,8 @@ public final class PollingProjectionRunner implements ProjectionRunner {
   // The pair each projection last ran on, so reset() rewinds it where its run reads it.
   private final Map<ProjectionName, RegistrationCheckpoints> lastRunPairs =
       new ConcurrentHashMap<>();
+  // The projections this runner has run: the first cycle of each reports a start not applied.
+  private final Set<ProjectionName> seen = ConcurrentHashMap.newKeySet();
 
   /**
    * Creates a new runner with no metrics collector.
@@ -148,7 +152,7 @@ public final class PollingProjectionRunner implements ProjectionRunner {
   @Override
   public void run(
       ProjectionName projectionName, Projection projection, ProjectionDeliveryMode mode) {
-    run(projectionName, projection, mode, ownPair);
+    run(projectionName, projection, mode, ownPair, ProjectionOptions.DEFAULT);
   }
 
   /**
@@ -170,14 +174,45 @@ public final class PollingProjectionRunner implements ProjectionRunner {
         projection,
         mode,
         RegistrationCheckpoints.ofTarget(
-            target, RUNNER_NAME, projectionName, "run(name, projection, mode)"));
+            target, RUNNER_NAME, projectionName, "run(name, projection, mode)"),
+        ProjectionOptions.DEFAULT);
+  }
+
+  /**
+   * Runs the projection like the other {@code run} methods, with the start position and the sizes
+   * {@code options} states. The first cycle records the start before it reads; a later one goes on
+   * from the checkpoint.
+   *
+   * @param target the checkpoints of this projection, or {@code null} for the runner's own pair
+   * @param options the settings of this projection; {@code null} states nothing
+   * @throws SubscriptionStartRefusedException when the projection has never begun and may not begin
+   *     as it is registered: it has external effects, states no start and the store holds history,
+   *     or it states {@code HEAD} and the head cannot be read or recorded. Nothing was processed
+   */
+  @Override
+  public void run(
+      ProjectionName projectionName,
+      Projection projection,
+      ProjectionDeliveryMode mode,
+      CheckpointTarget target,
+      ProjectionOptions options) {
+    run(
+        projectionName,
+        projection,
+        mode,
+        target == null
+            ? ownPair
+            : RegistrationCheckpoints.ofTarget(
+                target, RUNNER_NAME, projectionName, "run(name, projection, mode)"),
+        options == null ? ProjectionOptions.DEFAULT : options);
   }
 
   private void run(
       ProjectionName projectionName,
       Projection projection,
       ProjectionDeliveryMode mode,
-      RegistrationCheckpoints pair) {
+      RegistrationCheckpoints pair,
+      ProjectionOptions options) {
     AtomicBatchProcessor atomicProcessor = pair.processor();
     // A name the processor cannot store read models under fails before any event is read.
     atomicProcessor.checkProjectionName(projectionName);
@@ -197,15 +232,28 @@ public final class PollingProjectionRunner implements ProjectionRunner {
         pair.processorLabel(),
         verdict.describe());
     recordDeliveryMode(projectionName, mode);
+    ProjectionBatching sizes =
+        options.batching().orElseGet(() -> new ProjectionBatching(batchSize, fetchSize));
+    var start =
+        SubscriptionStart.ofProjection(
+            projectionName, options.startAt().orElse(null), mode, eventStore, pair.checkpoints());
+    if (seen.add(projectionName)) {
+      options.batching().ifPresent(own -> ProjectionBatchingWarning.log(logger, RUNNER_NAME, own));
+    } else {
+      start.quietly();
+    }
+    start.decideBeforeLease();
     int consecutiveSaveFailures = 0;
     while (true) {
-      GlobalOffset lastOffset = pair.checkpoints().getLastOffset(projectionName);
-      var events = eventStore.readGlobalStream(lastOffset, fetchSize);
+      GlobalOffset lastOffset =
+          start.decideUnderLeaseAt(pair.checkpoints().getLastOffset(projectionName));
+      var events = eventStore.readGlobalStream(lastOffset, sizes.fetchSize());
       if (events.isEmpty()) {
         return;
       }
 
       boolean reReadFromCheckpoint = false;
+      int batchSize = sizes.batchSize();
       for (int i = 0; i < events.size() && !reReadFromCheckpoint; i += batchSize) {
         var batch = events.subList(i, Math.min(i + batchSize, events.size()));
         try {

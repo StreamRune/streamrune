@@ -509,6 +509,7 @@ public final class SubscriptionHealthContributor {
     String store = source == null ? null : source.store();
     LagSample sample = computeLag(name);
     long lag = sample.lag();
+    GlobalOffset startOffset = startOffsetOf(name);
     // The metrics are guarded (GuardedMetrics): computeHealth() runs once per subscription for
     // EVERY health() call, and a metrics-backend hiccup must not fail the whole /health scrape.
     // The guard logs the first failure and then at most once per interval, so a persistently
@@ -522,12 +523,12 @@ public final class SubscriptionHealthContributor {
               ? entry.subscription().state()
               : SubscriptionLifecycleState.STOPPED;
       return new SubscriptionHealth(
-          name, state, lag, errors, SubscriptionHealth.Status.DOWN, role, store);
+          name, state, lag, errors, SubscriptionHealth.Status.DOWN, role, store, startOffset);
     }
     SubscriptionLifecycleState state = entry.subscription().state();
     SubscriptionHealth.Status status = determineStatus(state, sample, errors);
     status = applyPushPathHealth(name, entry, state, status);
-    return new SubscriptionHealth(name, state, lag, errors, status, role, store);
+    return new SubscriptionHealth(name, state, lag, errors, status, role, store, startOffset);
   }
 
   /**
@@ -644,6 +645,13 @@ public final class SubscriptionHealthContributor {
    */
   private record LagSample(long lag, boolean checkpointAhead) {
     static final LagSample UNKNOWN = new LagSample(0, false);
+  }
+
+  /** The start recorded in the checkpoint the lag is measured against; {@code null} for none. */
+  private GlobalOffset startOffsetOf(SubscriptionName name) {
+    CheckpointSource source = checkpointSources.get(name);
+    OffsetStore checkpoints = source == null ? offsetStore : source.checkpoints();
+    return checkpoints.startOffset(ProjectionName.of(name.value())).orElse(null);
   }
 
   private LagSample computeLag(SubscriptionName name) {

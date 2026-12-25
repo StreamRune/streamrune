@@ -259,6 +259,48 @@ class StreamRuneHealthIndicatorTest {
   }
 
   @Test
+  void rendersWhereASubscriptionBegan_andThatOneHasNotBegun() throws Exception {
+    DataSource ds = validDataSource();
+    SubscriptionHealthContributor contributor = mock(SubscriptionHealthContributor.class);
+    var routed =
+        new org.streamrune.core.subscription.SubscriptionHealth(
+            SubscriptionName.of("order-summary"),
+            org.streamrune.core.subscription.SubscriptionLifecycleState.RUNNING,
+            0L,
+            0,
+            org.streamrune.core.subscription.SubscriptionHealth.Status.UP,
+            org.streamrune.core.subscription.LeaseRole.LEADING,
+            "postgres",
+            org.streamrune.core.types.GlobalOffset.of(42));
+    var listener =
+        new org.streamrune.core.subscription.SubscriptionHealth(
+            SubscriptionName.of("listener"),
+            org.streamrune.core.subscription.SubscriptionLifecycleState.RUNNING,
+            0L,
+            0,
+            org.streamrune.core.subscription.SubscriptionHealth.Status.UP,
+            org.streamrune.core.subscription.LeaseRole.NOT_REPORTED);
+    when(contributor.health()).thenReturn(List.of(routed, listener));
+
+    var indicator = new StreamRuneHealthIndicator(ds, contributor);
+    HealthResult result = Mono.from(indicator.getResult()).block();
+
+    assertNotNull(result);
+    @SuppressWarnings("unchecked")
+    Map<String, Object> details = (Map<String, Object>) result.getDetails();
+    @SuppressWarnings("unchecked")
+    Map<String, Object> routedDetails =
+        (Map<String, Object>) details.get("subscription.order-summary");
+    @SuppressWarnings("unchecked")
+    Map<String, Object> listenerDetails =
+        (Map<String, Object>) details.get("subscription.listener");
+    assertEquals(true, routedDetails.get("begun"));
+    assertEquals(42L, routedDetails.get("startOffset"));
+    assertEquals(false, listenerDetails.get("begun"));
+    assertFalse(listenerDetails.containsKey("startOffset"));
+  }
+
+  @Test
   void shouldReportSubscriptionHealthDown() throws Exception {
     DataSource ds = mock(DataSource.class);
     Connection conn = mock(Connection.class);

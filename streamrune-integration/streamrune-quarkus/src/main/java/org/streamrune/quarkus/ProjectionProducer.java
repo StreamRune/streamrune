@@ -28,6 +28,7 @@ import org.streamrune.core.projection.ProjectionDeadLetterStore;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ProjectionErrorClassifier;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
+import org.streamrune.core.projection.ProjectionOptions;
 import org.streamrune.core.projection.ReadModelStore;
 import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionConfig;
@@ -229,7 +230,8 @@ public class ProjectionProducer {
           e.errorStrategy(),
           e.deliveryMode(),
           routes.target(e.name()),
-          ProjectionBatchingSetting.resolve(e.config(), textOf(config)));
+          ProjectionOptions.DEFAULT.batching(
+              ProjectionBatchingSetting.resolve(e.config(), textOf(config))));
     }
 
     return builder.build();
@@ -319,7 +321,8 @@ public class ProjectionProducer {
           e.errorStrategy(),
           e.deliveryMode(),
           routes.target(e.name()),
-          ProjectionBatchingSetting.resolve(e.config(), textOf(config)));
+          ProjectionOptions.DEFAULT.batching(
+              ProjectionBatchingSetting.resolve(e.config(), textOf(config))));
     }
 
     return builder.build();

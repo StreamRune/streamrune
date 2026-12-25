@@ -36,6 +36,7 @@ import org.streamrune.core.projection.ProjectionEpochRegressionException;
 import org.streamrune.core.projection.ProjectionErrorClass;
 import org.streamrune.core.projection.ProjectionErrorClassifier;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
+import org.streamrune.core.projection.ProjectionOptions;
 import org.streamrune.core.subscription.LeaseRole;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.subscription.SubscriptionLifecycle;
@@ -124,6 +125,9 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
   // alike, across the drains that retry them. A successful read and a standby tick remove the
   // entry. The projection's health view reports it (ReadFailureAware).
   private final ConcurrentHashMap<ProjectionName, Integer> failedReads = new ConcurrentHashMap<>();
+  // Per projection: where it starts, new with every start().
+  private final ConcurrentHashMap<ProjectionName, SubscriptionStart> starts =
+      new ConcurrentHashMap<>();
   // Per projection: tells a commit rejection the next tick's re-read resolves from one that repeats
   // at an unchanged checkpoint (see CommitRejectionTracker).
   private final ConcurrentHashMap<ProjectionName, CommitRejectionTracker> commitRejections =
@@ -153,7 +157,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
                         reg.errorStrategy(),
                         reg.deliveryMode(),
                         reg.target(),
-                        b.sizesOf(reg)))
+                        reg.options().batching(b.sizesOf(reg))))
             .toList();
     this.checkpoints = Map.copyOf(b.resolvedCheckpoints);
     this.eventStore = b.eventStore;
@@ -221,6 +225,14 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
           verdict.describe());
       runnerMetrics.recordDeliveryMode(reg.name(), reg.deliveryMode());
       interrupts.put(reg.name(), new InterruptDeferral());
+      starts.put(
+          reg.name(),
+          SubscriptionStart.ofProjection(
+              reg.name(),
+              reg.options().startAt().orElse(null),
+              reg.deliveryMode(),
+              eventStore,
+              pair.checkpoints()));
       // Published before it starts, so the thread finds itself in the map (runHeldFromStop).
       Thread t =
           Thread.ofVirtual()
@@ -317,7 +329,9 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
   private void runLoop(ScheduledProjectionRegistration reg) {
     setState(reg.name(), ScheduledProjectionState.SLEEPING);
     try {
-      while (!stopping.get()) {
+      // Before the first fire: otherwise everything appended up to it would lie before the head.
+      boolean begun = settleStatedStart(reg);
+      while (begun && !stopping.get()) {
         Instant nextFire = reg.cron().nextFire(time.instant());
 
         // Guard: Instant.MAX means the cron will never fire again.
@@ -459,6 +473,97 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
         }
       }
     }
+  }
+
+  /**
+   * Decides the start the registration states and records it, without a lease, on a standby too;
+   * asks a store that does not answer again after the backoff of a failed drain. Each failure
+   * counts in the health entry as a failed read does.
+   *
+   * @return {@code false} when the runner is stopping or the start was refused (state ERROR)
+   */
+  private boolean settleStatedStart(ScheduledProjectionRegistration reg) {
+    SubscriptionStart start = starts.get(reg.name());
+    int failures = 0;
+    while (start.pendingBeforeLease()) {
+      if (stopping.get()) {
+        return false;
+      }
+      try {
+        runHeldFromStop(reg.name(), start::decideBeforeLease);
+        failedReads.remove(reg.name());
+        clearTransientError(reg.name());
+      } catch (SubscriptionStartRefusedException refused) {
+        endBy(reg.name(), refused);
+        return false;
+      } catch (RuntimeException failed) {
+        if (stopping.get()) {
+          return false;
+        }
+        failures++;
+        failedReads.merge(reg.name(), 1, Integer::sum);
+        recordTransientError(reg.name(), failed);
+        Duration backoff =
+            ResilientPollLoop.backoffDelay(
+                drainRetryInitialBackoff, drainRetryMaxBackoff, failures);
+        logger.error(
+            "Projection '{}' could not decide where it starts ({} consecutive failure(s)). Nothing"
+                + " is processed before that; trying again in {} ms",
+            LogSanitizer.sanitizeForLog(reg.name().value()),
+            failures,
+            backoff.toMillis(),
+            failed);
+        try {
+          Thread.sleep(backoff.toMillis());
+        } catch (InterruptedException _) {
+          Thread.currentThread().interrupt();
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  /** Records a refused start: state ERROR, so that the loop's finally marks the health DOWN. */
+  private void endBy(ProjectionName name, SubscriptionStartRefusedException refused) {
+    logger.error("{} The projection has stopped", refused.getMessage(), refused);
+    setError(name, refused);
+  }
+
+  /**
+   * Waits until the start of {@code name} is recorded, by this instance or another one. {@link
+   * #start()} returns before that: an event appended in between may lie at or before the head the
+   * projection begins at, and is then not processed. Every event appended after this method
+   * returned a value is.
+   *
+   * <p>A stated start is recorded when the runner starts, not at the first fire of the cron. A
+   * projection that states none records it at the first fire at which it leads.
+   *
+   * @param name the registered projection
+   * @param timeout how long to wait at most; zero looks once
+   * @return the global offset the projection began after. Empty after the timeout, when the
+   *     projection has ended without a start or the runner is not started, when the waiting thread
+   *     is interrupted (its interrupt status stays set), and for a projection whose checkpoint
+   *     store records no start
+   * @throws IllegalArgumentException if no projection of that name is registered
+   */
+  public Optional<GlobalOffset> awaitBegun(ProjectionName name, Duration timeout) {
+    RegistrationCheckpoints pair = checkpoints.get(name);
+    if (pair == null) {
+      throw new IllegalArgumentException(
+          "No projection registered as '" + LogSanitizer.sanitizeForLog(name.value()) + "'");
+    }
+    SubscriptionStart start = started.get() ? starts.get(name) : null;
+    return start != null
+        ? start.awaitBegun(
+            timeout,
+            () -> {
+              var state = statuses.get(name).state;
+              return stopping.get()
+                  || state == ScheduledProjectionState.STOPPED
+                  || state == ScheduledProjectionState.ERROR;
+            })
+        : pair.checkpoints().startOffset(name);
   }
 
   /**
@@ -633,6 +738,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
 
   private long drain(ScheduledProjectionRegistration reg) {
     long batches = 0;
+    ProjectionBatching sizes = reg.options().batching().orElseThrow();
     while (!stopping.get()) {
       // Re-check leadership before reading the next page: leadership can be lost mid-drain (leader
       // connection blip / failover). If we are not the leader, stop draining this tick so a
@@ -649,10 +755,16 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
           checkpointsOf(reg.name()).checkpoints().getLastOffset(reg.name());
       List<EventEnvelope> events;
       try {
-        events = eventStore.readGlobalStream(currentOffset, reg.batching().fetchSize());
+        GlobalOffset lastOffset =
+            runHeldFromStop(
+                reg.name(), () -> starts.get(reg.name()).decideUnderLeaseAt(currentOffset));
+        events = eventStore.readGlobalStream(lastOffset, sizes.fetchSize());
         // A successful read clears any accumulated read-poison streak and the run of failed reads.
         readPoisonFailures.remove(reg.name());
         failedReads.remove(reg.name());
+      } catch (SubscriptionStartRefusedException refused) {
+        endBy(reg.name(), refused);
+        return batches; // runLoop observes ERROR and breaks the loop
       } catch (RuntimeException readError) {
         // Counted in the health entry (ScheduledSubscriptionView): a projection that cannot read
         // its next page has stopped advancing, as one whose chunks fail has. drainWithRetry
@@ -693,7 +805,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
       }
 
       // Chunk by batchSize
-      int batchSize = reg.batching().batchSize();
+      int batchSize = sizes.batchSize();
       for (int i = 0; i < events.size(); i += batchSize) {
         var chunk = events.subList(i, Math.min(i + batchSize, events.size()));
         long start = time.nanoTime();
@@ -1497,7 +1609,8 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
 
     /**
      * Maximum number of events fetched per read call (default: 100), for every registration without
-     * a {@link ProjectionBatching} of its own. It limits the batch: see {@link #batchSize(int)}.
+     * {@linkplain ProjectionOptions#batching(ProjectionBatching) sizes} of its own. It limits the
+     * batch: see {@link #batchSize(int)}.
      */
     public Builder fetchSize(int n) {
       this.fetchSize = n;
@@ -1506,8 +1619,9 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
 
     /**
      * Maximum number of events passed to the projection per {@code process()} call (default: 50),
-     * for every registration without a {@link ProjectionBatching} of its own. A batch holds at most
-     * {@link #fetchSize(int)} events: with a larger batch size {@link #build()} logs one WARN.
+     * for every registration without {@linkplain ProjectionOptions#batching(ProjectionBatching)
+     * sizes} of its own. A batch holds at most {@link #fetchSize(int)} events: with a larger batch
+     * size {@link #build()} logs one WARN.
      */
     public Builder batchSize(int n) {
       this.batchSize = n;
@@ -1704,8 +1818,8 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
 
     /**
      * Registers a projection as {@link #register(ProjectionName, Projection, String,
-     * ProjectionErrorStrategy, ProjectionDeliveryMode, CheckpointTarget)} does, with a batch size
-     * and a fetch size of its own.
+     * ProjectionErrorStrategy, ProjectionDeliveryMode, CheckpointTarget)} does, with the settings
+     * of {@code options}.
      *
      * @param name unique projection name
      * @param p the projection
@@ -1714,8 +1828,9 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
      * @param mode the delivery guarantee this projection declares
      * @param target the pair this registration reads and commits through; {@code null} uses the
      *     runner's default pair
-     * @param batching the sizes of this registration; {@code null} uses the runner's {@link
-     *     #batchSize(int)} and {@link #fetchSize(int)}
+     * @param options the settings of this registration: its start position, and sizes instead of
+     *     the runner's {@link #batchSize(int)} and {@link #fetchSize(int)}; {@code null} states
+     *     nothing
      * @return this builder
      * @throws IllegalArgumentException if the cron is invalid
      */
@@ -1726,16 +1841,16 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
         ProjectionErrorStrategy strategy,
         ProjectionDeliveryMode mode,
         CheckpointTarget target,
-        ProjectionBatching batching) {
+        ProjectionOptions options) {
       var parsed = CronExpression.parse(cron, ZoneOffset.UTC);
       registrations.add(
-          new ScheduledProjectionRegistration(name, p, parsed, strategy, mode, target, batching));
+          new ScheduledProjectionRegistration(name, p, parsed, strategy, mode, target, options));
       return this;
     }
 
     /** The registration's own sizes, or the runner's. */
     private ProjectionBatching sizesOf(ScheduledProjectionRegistration reg) {
-      return reg.batching() != null ? reg.batching() : new ProjectionBatching(batchSize, fetchSize);
+      return reg.options().batching().orElseGet(() -> new ProjectionBatching(batchSize, fetchSize));
     }
 
     /**
