@@ -87,6 +87,32 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
 ### Changed
 
+- **`DLQ` dead-letters a batch at once when the database refuses one of its rows.** The default
+  `ProjectionErrorClassifier` calls an `SQLException` of SQLSTATE class `22` (a value too long, out
+  of range or malformed), `23` (a violated constraint) or `44` (a view's `WITH CHECK OPTION`)
+  `POISON`; in `1.0.0` it is `TRANSIENT`, and the batch is dead-lettered after 50 attempts and about
+  45 minutes. Every other `SQLException` stays `TRANSIENT`, as do `2200H` (a sequence at its limit)
+  and `22P07` (a stored composite value whose row type was altered). `25P02`, which PostgreSQL
+  answers once a statement of the transaction has failed, is judged by that first failure: a refusal
+  the projection caught is `POISON` too, a deadlock it caught stays `TRANSIENT`. The SQLite and
+  in-memory read-model repositories report what they refuse so that the default calls it `POISON`
+  too. What an application with a `DLQ` projection notices:
+  - The dead-letter entry and `streamrune.projections.dead_lettered` appear at once, and the
+    projection goes on with the next batch.
+  - A unique or foreign key violation that a race with another writer caused is dead-lettered as
+    well, where a retry could have healed it: replay the entry, or answer `TRANSIENT` for `23505`
+    or `23503` in a `ProjectionErrorClassifier`.
+  - A read model the `ObjectMapper` cannot write is `POISON` too. The three repositories report it
+    with the `ReadModelSerializationException` they throw from `save`, an `EventStoreException`. An
+    `@Encrypted` component whose key store does not answer stays `TRANSIENT`.
+  - An application's own classifier keeps its answers; one that delegates to
+    `ProjectionErrorClassifier.DEFAULT` gets the new ones.
+  - A `ProjectionRepository` of your own needs no change: a plain `EventStoreException` stays
+    `TRANSIENT`, and the contract suites do not ask for a class. To have `DLQ` give a refused read
+    model up at once, throw an `EventStoreException` with a `java.sql.SQLDataException` as its cause,
+    whatever the storage, or a `ReadModelSerializationException` for one the mapper cannot write.
+
+  See [Delivery modes](docs/guide/concepts.md#delivery-modes--what-a-projection-promises).
 - **A denied request is answered with `403`.** The Spring, Quarkus and Micronaut integrations answer
   an `AuthorizationException` that no exception handler of the application matches with `403`,
   `text/plain;charset=UTF-8` and the body `Forbidden`; in `1.0.0` it ends in the web framework's
@@ -108,6 +134,10 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   `enforcedPlatform` or Maven's `dependencyManagement` keeps the version of its BOM, so raise the BOM
   to get the fix. With a plain Gradle `platform`, import 3.40.2.1 or later: an older one gives a mix of
   two Quarkus versions. See [Supported versions](docs/guide/frameworks.md#supported-versions).
+- **A custom `AtomicBatchProcessor` is checked for a write failure its updater caught.**
+  `AtomicBatchProcessorContract` has the case `aCaughtWriteFailureCommitsNothing`: such a batch or
+  replay throws an `EventStoreException` and commits nothing. A processor that commits it passes the
+  suite of `1.0.0` and fails this one.
 
 ### Fixed
 

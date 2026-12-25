@@ -23,6 +23,7 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLDataException;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Clock;
@@ -42,6 +43,7 @@ import org.streamrune.core.LockMode;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.Page;
 import org.streamrune.core.PageRequest;
+import org.streamrune.core.ReadModelSerializationException;
 import org.streamrune.core.Sort;
 import org.streamrune.core.SortDirection;
 import org.streamrune.core.StreamRuneMetrics;
@@ -238,6 +240,18 @@ public final class SqliteProjectionRepository
           + NUMERIC_EXPONENT
           + ", which PostgreSQL's numeric refuses (value overflows numeric format)";
 
+  /** The SQLSTATE of PostgreSQL's refusal of a number beyond {@code numeric}. */
+  private static final String NUMERIC_OUT_OF_RANGE = "22003";
+
+  /** The SQLSTATE of PostgreSQL's refusal of U+0000 in {@code jsonb}. */
+  private static final String UNTRANSLATABLE_CHARACTER = "22P05";
+
+  /** The SQLSTATE of PostgreSQL's refusal of text that is not JSON. */
+  private static final String INVALID_TEXT_REPRESENTATION = "22P02";
+
+  /** The SQLSTATE of a refusal PostgreSQL does not make: a data exception with no finer code. */
+  private static final String DATA_EXCEPTION = "22000";
+
   private static final String NOT_JSON_REFUSAL =
       "the read model serializes to text that is not JSON, which PostgreSQL's jsonb refuses";
 
@@ -393,6 +407,7 @@ public final class SqliteProjectionRepository
         });
   }
 
+  /** Runs the upsert of one row; a row SQLite refuses fails as {@link SqliteDataFailures} says. */
   private static void upsert(
       Connection conn, ProjectionName projectionName, String id, String json, long now)
       throws SQLException {
@@ -402,6 +417,8 @@ public final class SqliteProjectionRepository
       ps.setString(2, json);
       ps.setLong(3, now);
       ps.executeUpdate();
+    } catch (SQLException e) {
+      throw SqliteDataFailures.translated(e);
     }
   }
 
@@ -490,12 +507,15 @@ public final class SqliteProjectionRepository
         });
   }
 
+  /** Runs the delete of one row; a refusal fails as {@link SqliteDataFailures} says. */
   private static void deleteRow(Connection conn, ProjectionName projectionName, String id)
       throws SQLException {
     try (PreparedStatement ps =
         conn.prepareStatement(String.format(DELETE, tableName(projectionName)))) {
       ps.setString(1, id);
       ps.executeUpdate();
+    } catch (SQLException e) {
+      throw SqliteDataFailures.translated(e);
     }
   }
 
@@ -877,6 +897,7 @@ public final class SqliteProjectionRepository
     requireUpdated(updated, projectionName, id, expectedVersion);
   }
 
+  /** Runs the versioned update; a row SQLite refuses fails as {@link SqliteDataFailures} says. */
   private static int versionedUpdate(
       Connection conn,
       ProjectionName projectionName,
@@ -892,6 +913,8 @@ public final class SqliteProjectionRepository
       ps.setString(3, id);
       ps.setLong(4, expectedVersion);
       return ps.executeUpdate();
+    } catch (SQLException e) {
+      throw SqliteDataFailures.translated(e);
     }
   }
 
@@ -942,7 +965,8 @@ public final class SqliteProjectionRepository
     try {
       return objectMapper.writeValueAsString(readModel);
     } catch (JsonProcessingException e) {
-      throw new EventStoreException(failure + ReadModelRules.shown(projectionName, id), e);
+      throw new ReadModelSerializationException(
+          failure + ReadModelRules.shown(projectionName, id), e);
     }
   }
 
@@ -955,7 +979,9 @@ public final class SqliteProjectionRepository
    * &plusmn;{@value #NUMERIC_EXPONENT}, and a number with more digits than {@code numeric} stores.
    * So is a document nested deeper than {@value #MAX_NESTING_DEPTH} levels, which SQLite's JSON
    * functions cannot store. Every failure here is the database refusing the document, the failed
-   * INSERT on PostgreSQL, so the transaction-scoped repository aborts its batch on it.
+   * INSERT on PostgreSQL, so the transaction-scoped repository aborts its batch on it. Every
+   * refusal has an {@link SQLDataException} as its cause, with PostgreSQL's SQLSTATE, or {@code
+   * 22000} for the nesting depth, which PostgreSQL does not refuse.
    *
    * @throws EventStoreException on every refusal and every failure, naming the read model
    */
@@ -970,19 +996,26 @@ public final class SqliteProjectionRepository
         tree = JSONB.readTree(json);
       }
     } catch (StreamConstraintsException e) {
-      throw new EventStoreException(what + ": " + constraintRefusal(e), e);
+      throw refused(what, constraintRefusal(e), DATA_EXCEPTION, e);
     } catch (IOException | RuntimeException e) {
-      throw new EventStoreException(what + ": " + NOT_JSON_REFUSAL, e);
+      throw refused(what, NOT_JSON_REFUSAL, INVALID_TEXT_REPRESENTATION, e);
     }
-    String reason = refusalReason(exponentRefused, tree);
-    if (reason != null) {
-      throw new EventStoreException(what + ": " + reason);
+    SQLDataException refusal = refusal(exponentRefused, tree);
+    if (refusal != null) {
+      throw new EventStoreException(what + ": " + refusal.getMessage(), refusal);
     }
     try {
       return JSONB.writeValueAsString(plainNumbers(tree));
     } catch (JsonProcessingException | RuntimeException e) {
       throw new EventStoreException(what, e);
     }
+  }
+
+  /** The refusal of a document the parser failed on, with the parser's exception beneath it. */
+  private static EventStoreException refused(
+      String what, String reason, String sqlState, Exception parserFailure) {
+    return new EventStoreException(
+        what + ": " + reason, new SQLDataException(reason, sqlState, parserFailure));
   }
 
   /**
@@ -1055,20 +1088,26 @@ public final class SqliteProjectionRepository
     return false;
   }
 
-  /** Why PostgreSQL jsonb would refuse the document, or {@code null} when it would store it. */
-  private static String refusalReason(boolean exponentRefused, JsonNode tree) {
+  /**
+   * Why PostgreSQL jsonb would refuse the document, with the SQLSTATE it would give, or {@code
+   * null} when it would store it.
+   */
+  private static SQLDataException refusal(boolean exponentRefused, JsonNode tree) {
     if (exponentRefused) {
-      return EXPONENT_REFUSAL;
+      return new SQLDataException(EXPONENT_REFUSAL, NUMERIC_OUT_OF_RANGE);
     }
     if (holdsNul(tree)) {
-      return "a string holds U+0000, which PostgreSQL jsonb cannot store";
+      return new SQLDataException(
+          "a string holds U+0000, which PostgreSQL jsonb cannot store", UNTRANSLATABLE_CHARACTER);
     }
     if (overflowsNumeric(tree)) {
-      return "a number has more digits than PostgreSQL's numeric stores ("
-          + StorableJson.NUMERIC_INTEGER_DIGITS
-          + " before the decimal point, "
-          + StorableJson.NUMERIC_FRACTION_DIGITS
-          + " after)";
+      return new SQLDataException(
+          "a number has more digits than PostgreSQL's numeric stores ("
+              + StorableJson.NUMERIC_INTEGER_DIGITS
+              + " before the decimal point, "
+              + StorableJson.NUMERIC_FRACTION_DIGITS
+              + " after)",
+          NUMERIC_OUT_OF_RANGE);
     }
     return null;
   }

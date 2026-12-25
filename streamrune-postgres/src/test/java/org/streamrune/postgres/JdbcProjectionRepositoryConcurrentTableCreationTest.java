@@ -26,6 +26,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.Sort;
+import org.streamrune.core.projection.ProjectionErrorClass;
+import org.streamrune.core.projection.ProjectionErrorClassifier;
+import org.streamrune.core.projection.ProjectionIndex;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.testsupport.PostgresTestImage;
@@ -143,7 +147,8 @@ class JdbcProjectionRepositoryConcurrentTableCreationTest {
 
     assertThatThrownBy(() -> repo.findById(name, "id-1", View.class))
         .isInstanceOf(EventStoreException.class)
-        .hasMessageContaining("dup_thrice_view");
+        .hasMessageContaining("dup_thrice_view")
+        .satisfies(JdbcProjectionRepositoryConcurrentTableCreationTest::isALostRaceToRetry);
     assertThat(injecting.creates.get()).isEqualTo(3);
     assertThat(tableExists("dup_thrice_view")).isFalse();
 
@@ -151,6 +156,37 @@ class JdbcProjectionRepositoryConcurrentTableCreationTest {
     assertThat(repo.findById(name, "id-1", View.class)).isEmpty();
     assertThat(injecting.creates.get()).isEqualTo(4);
     assertThat(tableExists("dup_thrice_view")).isTrue();
+  }
+
+  @Test
+  void anIndexCollisionThatPersists_failsAfterThreeAttempts_andTheNextCallCreatesTheIndex() {
+    var injecting = new FailingCreate(dataSource, "CREATE INDEX", true, "23505", 3);
+    var repo = new JdbcProjectionRepository(injecting.proxy());
+    var index = ProjectionIndex.forSort(ProjectionName.of("dup_index"), Sort.by("id"));
+
+    assertThatThrownBy(() -> repo.declareIndex(index))
+        .isInstanceOf(EventStoreException.class)
+        .hasMessageContaining("Failed to create projection index")
+        .satisfies(JdbcProjectionRepositoryConcurrentTableCreationTest::isALostRaceToRetry);
+    assertThat(injecting.creates.get()).isEqualTo(3);
+
+    repo.declareIndex(index);
+    assertThat(injecting.creates.get()).isEqualTo(4);
+  }
+
+  /**
+   * The unique violation is on the catalog, not on a row of the batch: a projection runner retries.
+   */
+  private static void isALostRaceToRetry(Throwable failure) {
+    assertThat(ProjectionErrorClassifier.DEFAULT.classify(failure))
+        .isEqualTo(ProjectionErrorClass.TRANSIENT);
+    assertThat(failure)
+        .cause()
+        .isInstanceOfSatisfying(
+            SQLException.class, e -> assertThat(e.getSQLState()).isEqualTo("55006"))
+        .cause()
+        .isInstanceOfSatisfying(
+            SQLException.class, e -> assertThat(e.getSQLState()).isEqualTo("23505"));
   }
 
   @Test
@@ -186,7 +222,7 @@ class JdbcProjectionRepositoryConcurrentTableCreationTest {
 
   @Test
   void inABatchTransaction_aCollisionThatPersists_failsTheBatch_andTheNextBatchCreatesTheTable() {
-    var injecting = new FailingCreate(dataSource, false, "42P07", 3);
+    var injecting = new FailingCreate(dataSource, false, "23505", 3);
     var repo = new JdbcProjectionRepository(injecting.proxy());
     var name = ProjectionName.of("dup_in_batch_twice");
 
@@ -200,7 +236,8 @@ class JdbcProjectionRepositoryConcurrentTableCreationTest {
                     tx -> tx.save(name, "a", new View("a")),
                     new PostgresReadModelCheckpoints(dataSource)))
         .isInstanceOf(EventStoreException.class)
-        .hasMessageContaining("dup_in_batch_twice_view");
+        .hasMessageContaining("dup_in_batch_twice_view")
+        .satisfies(JdbcProjectionRepositoryConcurrentTableCreationTest::isALostRaceToRetry);
     assertThat(injecting.creates.get()).isEqualTo(3);
     assertThat(tableExists("dup_in_batch_twice_view")).isFalse();
 
@@ -357,17 +394,24 @@ class JdbcProjectionRepositoryConcurrentTableCreationTest {
 
   /**
    * A data source whose connections have the given autoCommit mode and whose first {@code failures}
-   * {@code CREATE TABLE} statements fail with {@code sqlState} instead of running.
+   * statements that start with {@code create} fail with {@code sqlState} instead of running.
    */
   private static final class FailingCreate {
     final AtomicInteger creates = new AtomicInteger();
     private final DataSource target;
+    private final String create;
     private final boolean autoCommit;
     private final String sqlState;
     private final int failures;
 
     FailingCreate(DataSource target, boolean autoCommit, String sqlState, int failures) {
+      this(target, "CREATE TABLE", autoCommit, sqlState, failures);
+    }
+
+    FailingCreate(
+        DataSource target, String create, boolean autoCommit, String sqlState, int failures) {
       this.target = target;
+      this.create = create;
       this.autoCommit = autoCommit;
       this.sqlState = sqlState;
       this.failures = failures;
@@ -396,7 +440,7 @@ class JdbcProjectionRepositoryConcurrentTableCreationTest {
             if ("execute".equals(method.getName())
                 && args != null
                 && args[0] instanceof String sql
-                && sql.startsWith("CREATE TABLE")
+                && sql.startsWith(create)
                 && creates.incrementAndGet() <= failures) {
               throw new SQLException("injected collision", sqlState);
             }

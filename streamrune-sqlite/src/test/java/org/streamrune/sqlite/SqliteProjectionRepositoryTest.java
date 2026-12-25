@@ -35,6 +35,7 @@ import org.streamrune.core.EventStoreException;
 import org.streamrune.core.LockMode;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.PageRequest;
+import org.streamrune.core.ReadModelSerializationException;
 import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.projection.BaseProjection;
@@ -416,7 +417,8 @@ class SqliteProjectionRepositoryTest {
           .hasMessage(
               "Failed to save projection: invalid/i: the read model serializes to text that is"
                   + " not JSON, which PostgreSQL's jsonb refuses")
-          .hasCauseInstanceOf(com.fasterxml.jackson.core.JsonProcessingException.class);
+          .hasCauseInstanceOf(java.sql.SQLDataException.class)
+          .hasRootCauseInstanceOf(com.fasterxml.jackson.core.JsonProcessingException.class);
       assertThatThrownBy(() -> repo.save(name, "i", Map.of("v", new RawValue(notJson)), 0))
           .isExactlyInstanceOf(EventStoreException.class)
           .hasMessageStartingWith("Failed to save projection with version check: invalid/i: ");
@@ -455,10 +457,10 @@ class SqliteProjectionRepositoryTest {
     assertThatThrownBy(() -> repo.save(name, "n", nested))
         .isExactlyInstanceOf(EventStoreException.class);
     assertThatThrownBy(() -> repo.save(name, "u", new Unwritable()))
-        .isExactlyInstanceOf(EventStoreException.class)
+        .isExactlyInstanceOf(ReadModelSerializationException.class)
         .hasMessage("Failed to save projection: refused/u");
     assertThatThrownBy(() -> repo.save(name, "u", new Unwritable(), 0))
-        .isExactlyInstanceOf(EventStoreException.class)
+        .isExactlyInstanceOf(ReadModelSerializationException.class)
         .hasMessage("Failed to save projection with version check: refused/u");
     assertThat(repo.findAll(name, Map.class)).isEmpty();
   }

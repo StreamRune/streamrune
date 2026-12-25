@@ -33,6 +33,7 @@ import org.streamrune.core.LockMode;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.Page;
 import org.streamrune.core.PageRequest;
+import org.streamrune.core.ReadModelSerializationException;
 import org.streamrune.core.Sort;
 import org.streamrune.core.SortDirection;
 import org.streamrune.core.Versioned;
@@ -505,7 +506,8 @@ public final class InMemoryProjectionRepository
   /**
    * Refuses, as the JDBC repository does at save, a read model the field mapper cannot write, and
    * one whose JSON holds U+0000 in a string or a field name, which PostgreSQL's {@code jsonb}
-   * refuses ({@code 22P05}); the stored object itself is kept, not the JSON.
+   * refuses ({@code 22P05}, the SQLSTATE of the refusal's cause); the stored object itself is kept,
+   * not the JSON.
    */
   private void requireWritable(ProjectionName name, String id, Object readModel) {
     requireWritable(name, id, readModel, refusal -> {});
@@ -525,13 +527,14 @@ public final class InMemoryProjectionRepository
     try {
       tree = fieldReader.readTree(fieldMapper.writeValueAsBytes(readModel));
     } catch (java.io.IOException e) {
-      throw new EventStoreException(saveFailure(name, id), e);
+      throw new ReadModelSerializationException(saveFailure(name, id), e);
     }
     if (holdsNul(tree)) {
+      String reason = "a string holds U+0000, which PostgreSQL jsonb cannot store";
       var refusal =
           new EventStoreException(
-              saveFailure(name, id)
-                  + ": a string holds U+0000, which PostgreSQL jsonb cannot store");
+              saveFailure(name, id) + ": " + reason,
+              new java.sql.SQLDataException(reason, "22P05"));
       onStatementFailure.accept(refusal);
       throw refusal;
     }

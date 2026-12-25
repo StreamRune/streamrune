@@ -1,7 +1,7 @@
 open module org.streamrune.core {
   requires com.fasterxml.jackson.annotation;
   // Transitive: javax.sql.DataSource is in exported signatures (org.streamrune.core.backend), and
-  // ProjectionErrorClassifier.DEFAULT classifies java.sql.SQLException causes as TRANSIENT.
+  // ProjectionErrorClassifier.DEFAULT reads the SQLSTATE of a java.sql.SQLException.
   requires transitive java.sql;
 
   exports org.streamrune.core;

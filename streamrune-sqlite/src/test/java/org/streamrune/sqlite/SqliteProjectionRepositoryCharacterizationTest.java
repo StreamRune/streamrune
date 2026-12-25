@@ -30,6 +30,7 @@ import org.streamrune.core.EventStoreException;
 import org.streamrune.core.LockMode;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.PageRequest;
+import org.streamrune.core.ReadModelSerializationException;
 import org.streamrune.core.Sort;
 import org.streamrune.core.SortDirection;
 import org.streamrune.core.StreamRuneMetrics;
@@ -1094,7 +1095,7 @@ class SqliteProjectionRepositoryCharacterizationTest {
     Throwable thrown = catchThrowable(() -> repo.save(P, "a\nb", new Unserializable()));
 
     assertThat(thrown)
-        .isExactlyInstanceOf(EventStoreException.class)
+        .isExactlyInstanceOf(ReadModelSerializationException.class)
         .hasMessage("Failed to save projection: p/ab");
     assertThat(thrown.getCause()).isExactlyInstanceOf(JsonMappingException.class);
     // The table is checked (and created) first; nothing is written.
@@ -1103,7 +1104,7 @@ class SqliteProjectionRepositoryCharacterizationTest {
     recorder.clear();
     Throwable versioned = catchThrowable(() -> repo.save(P, "a", new Unserializable(), 0L));
     assertThat(versioned)
-        .isExactlyInstanceOf(EventStoreException.class)
+        .isExactlyInstanceOf(ReadModelSerializationException.class)
         .hasMessage("Failed to save projection with version check: p/a");
     assertThat(versioned.getCause()).isExactlyInstanceOf(JsonMappingException.class);
     assertThat(recorder.transcript()).isEmpty();
@@ -1144,7 +1145,7 @@ class SqliteProjectionRepositoryCharacterizationTest {
         .containsExactly(
             "Failed to save projection: p/a", "Failed to save projection with version check: p/a");
     assertThat(failures)
-        .allSatisfy(f -> assertThat(f).isExactlyInstanceOf(EventStoreException.class));
+        .allSatisfy(f -> assertThat(f).isExactlyInstanceOf(ReadModelSerializationException.class));
     assertThat(repo.findById(P, "a", Item.class)).contains(new Item("x", 1));
   }
 

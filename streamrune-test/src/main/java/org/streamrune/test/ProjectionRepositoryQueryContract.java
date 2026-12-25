@@ -735,7 +735,16 @@ public abstract class ProjectionRepositoryQueryContract {
     }
   }
 
-  /** A string holding U+0000 is refused at save, as PostgreSQL's jsonb refuses it. */
+  /**
+   * A string holding U+0000 is refused at save, as PostgreSQL's jsonb refuses it.
+   *
+   * <p>The suite does not ask how a projection runner classifies the refusal. For {@code SKIP} and
+   * {@code DLQ} to give such a batch up at the first failure, throw an {@link EventStoreException}
+   * whose cause is a {@link java.sql.SQLDataException}, on any storage technology, and for a read
+   * model your mapper cannot write a {@link org.streamrune.core.ReadModelSerializationException}:
+   * {@link org.streamrune.core.projection.ProjectionErrorClassifier#DEFAULT} calls both {@code
+   * POISON}. A plain {@link EventStoreException} is transient, and the batch is retried first.
+   */
   @Test
   public void aStringHoldingUPlus0000IsRefusedAtSave() {
     var name = freshName();

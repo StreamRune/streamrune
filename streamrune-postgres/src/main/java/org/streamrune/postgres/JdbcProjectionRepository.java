@@ -18,6 +18,7 @@ import org.streamrune.core.EventStoreException;
 import org.streamrune.core.LockMode;
 import org.streamrune.core.Page;
 import org.streamrune.core.PageRequest;
+import org.streamrune.core.ReadModelSerializationException;
 import org.streamrune.core.Sort;
 import org.streamrune.core.SortDirection;
 import org.streamrune.core.StreamRuneMetrics;
@@ -647,7 +648,8 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
                 failure);
           }
           throw new EventStoreException(
-              "Failed to create projection index: " + LogSanitizer.sanitizeForLog(name), failure);
+              "Failed to create projection index: " + LogSanitizer.sanitizeForLog(name),
+              creationFailure(failure));
         }
         log.debug(
             "Projection index {} was created concurrently by another session; checking again",
@@ -873,7 +875,8 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
     try {
       return objectMapper.writeValueAsString(readModel);
     } catch (JsonProcessingException e) {
-      throw new EventStoreException(failure + ReadModelRules.shown(projectionName, id), e);
+      throw new ReadModelSerializationException(
+          failure + ReadModelRules.shown(projectionName, id), e);
     }
   }
 
@@ -950,6 +953,22 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
   private static boolean lostCreationRace(SQLException failure) {
     String state = failure.getSQLState();
     return "23505".equals(state) || "42P07".equals(state) || "42710".equals(state);
+  }
+
+  /**
+   * The cause to report for a creation that failed: a unique violation of the catalog, a race lost
+   * on the last attempt, as {@code 55006} (object in use) with {@code failure} beneath it; any
+   * other failure as it is. The violation is not about a row of the batch, and {@link
+   * org.streamrune.core.projection.ProjectionErrorClassifier#DEFAULT} would take {@code 23505} for
+   * one.
+   */
+  private static SQLException creationFailure(SQLException failure) {
+    return "23505".equals(failure.getSQLState())
+        ? new SQLException(
+            "Another session was creating the same object: " + failure.getMessage(),
+            "55006",
+            failure)
+        : failure;
   }
 
   /**
@@ -1058,7 +1077,8 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
               + "\"))), or grant CREATE on the schema to the role",
           failure);
     }
-    return new EventStoreException("Failed to create projection table: " + table, failure);
+    return new EventStoreException(
+        "Failed to create projection table: " + table, creationFailure(failure));
   }
 
   /**
