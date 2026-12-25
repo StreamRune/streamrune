@@ -270,9 +270,10 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   projection batches in flight fail. The integration stops on `ShutdownEvent`, after the
   application's own listeners and before any bean is destroyed, so the order does not depend on
   which bean closes the pool. An application that closes its own subscriptions in a `@PreDestroy`
-  method has to move that to an `ApplicationEventListener<ShutdownEvent>` as well, which the
-  [Micronaut README](streamrune-integration/streamrune-micronaut/README.md#lifecycle) shows: a
-  `@PreDestroy` method runs after the leadership and the command bus are closed.
+  method or with `@Bean(preDestroy = "close")` has to move that to an
+  `ApplicationEventListener<ShutdownEvent>` as well, which the
+  [Micronaut README](streamrune-integration/streamrune-micronaut/README.md#lifecycle) shows: both
+  run after the leadership and the command bus are closed.
 - **Two ids that differ only in half of a surrogate pair are not one id in storage.** A Java string
   can hold half of a surrogate pair, from a JSON body with `"\ud83d"` in it or from text cut in the
   middle of an emoji. PostgreSQL, SQLite and the key stores write that half as `?`. In `1.0.0` two

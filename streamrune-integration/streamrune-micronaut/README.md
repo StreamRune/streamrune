@@ -241,7 +241,8 @@ through a batch when your subscription gives up the lease goes on with that batc
 the framework closes the sweeper, while another replica may already hold the lease. The idempotency
 keys the two share and the saga's terminal compare-and-swap make that safe.
 
-Do not leave your own components to a `@PreDestroy` method. It runs after the leadership and the
+Do not leave your own components to a `@PreDestroy` method or to
+`@Bean(preDestroy = "close")`. Both run after the leadership and the
 command bus are closed: until then your subscription goes on without its lease, while another
 replica may already hold it, and the commands it dispatches are refused. The connection pool may be
 closed by then too: Micronaut's JDBC module closes its pools in the bean that made them, which no
