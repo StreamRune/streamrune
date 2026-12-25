@@ -216,7 +216,9 @@ public final class PollingEventSubscription
         new SubscriptionStart(
             subscriptionName,
             builder.startAt,
-            builder.sagaRunner != null || builder.startMustBeStated,
+            builder.startMustBeStated
+                || builder.sagaRunner != null
+                || SubscriptionStart.isSagaListener(builder.listener),
             eventStore,
             offsetStore);
     // The span covers the health tracking, so a listener that already tracks health for this
@@ -619,14 +621,27 @@ public final class PollingEventSubscription
     endReadFailures();
   }
 
+  /**
+   * One cycle of the poll loop. A refused start is logged where it is decided and ends the loop.
+   */
+  private void pollUnlessRefused() {
+    try {
+      pollOnce();
+    } catch (SubscriptionStartRefusedException _) {
+      // STOPPED ends the loop
+    }
+  }
+
   /** Runs a decision about the start; a refusal ends this subscription for good. */
   private boolean orStop(BooleanSupplier decision) {
     try {
       return decision.getAsBoolean();
     } catch (SubscriptionStartRefusedException refused) {
-      startRefusal.set(refused);
-      // set(), not a CAS, as for a read poison: this terminal stop must win. The poll loop logs the
-      // refusal once and ends.
+      // Logged here and not by the poll loop, so the line does not depend on the thread that polls.
+      if (startRefusal.compareAndSet(null, refused)) {
+        logger.error("{} The subscription has stopped", refused.getMessage(), refused);
+      }
+      // set(), not a CAS, as for a read poison: this terminal stop must win.
       lifecycleState.set(SubscriptionLifecycleState.STOPPED);
       throw refused;
     }
@@ -650,11 +665,11 @@ public final class PollingEventSubscription
   }
 
   /**
-   * Why this subscription ended itself before its first event, or {@code null}: it has no start
-   * position and needs one, or {@link StartPosition#HEAD} cannot be recorded.
+   * Why this subscription ended itself before its first event: it has no start position and needs
+   * one, or {@link StartPosition#HEAD} cannot be recorded. Empty when it did not.
    */
-  public SubscriptionStartRefusedException startRefusal() {
-    return startRefusal.get();
+  public Optional<SubscriptionStartRefusedException> startRefusal() {
+    return Optional.ofNullable(startRefusal.get());
   }
 
   /**
@@ -827,7 +842,7 @@ public final class PollingEventSubscription
     // exits when the lifecycle leaves RUNNING (pause/close) or the thread is interrupted — a
     // transient event-store or listener error never silently kills the subscription.
     try {
-      pollLoop.run(this::pollOnce);
+      pollLoop.run(this::pollUnlessRefused);
     } catch (Throwable t) {
       // ResilientPollLoop retries only RuntimeException. An uncaught java.lang.Error
       // (AssertionError, NoClassDefFoundError/LinkageError from a missing optional dependency,
@@ -1110,15 +1125,14 @@ public final class PollingEventSubscription
      * delivers only the events appended after its start is recorded, with {@link
      * StartPosition#BEGINNING} every stored event. The start is recorded in the {@link OffsetStore}
      * once, by the first poll of the first instance, with or without the lease; from then on the
-     * checkpoint decides and this setting changes nothing. A subscription that states {@code HEAD}
-     * and began at the first event logs one {@code WARN} at each start. {@link
+     * checkpoint decides and this setting changes nothing. {@link
      * PollingEventSubscription#awaitBegun} waits for the record.
      *
      * <p>Optional: without it a subscription begins at the first event. Except one built with
-     * {@link #sagaRunner}: when it has no checkpoint and the event store holds events, it delivers
-     * nothing and stops ({@link PollingEventSubscription#startRefusal()}, health {@code DOWN}),
-     * because the saga would send its commands for all of history. State one of the two for a new
-     * saga.
+     * {@link #sagaRunner}: when it has no checkpoint and the oldest stored event was recorded more
+     * than an hour before this process started, it delivers nothing and stops ({@link
+     * PollingEventSubscription#startRefusal()}, health {@code DOWN}), because the saga would send
+     * its commands for all of history. State one of the two for a new saga.
      *
      * <p>A subscription of a {@code ContinuousProjectionRunner.SubscriptionFactory} states none:
      * the runner has delivered the stored events before it builds the subscription.

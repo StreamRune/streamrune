@@ -59,7 +59,6 @@ import org.streamrune.core.saga.SagaOrchestrator;
 import org.streamrune.core.saga.SagaOrigin;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
-import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionHealth;
 import org.streamrune.core.tracing.StreamRuneTracing;
@@ -426,7 +425,6 @@ class SqliteEndToEndIT {
                 .eventStore(eventStore)
                 .offsetStore(stores.offsetStore())
                 .sagaRunner(sagaRunner)
-                .startAt(StartPosition.BEGINNING)
                 .healthContributor(health)
                 .config(polling)
                 .fetchSize(50)

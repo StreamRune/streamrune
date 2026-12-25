@@ -908,7 +908,18 @@ public final class SagaRunner<S extends SagaState> {
    * it returns with its WARN.
    */
   public EventListener asEventListener() {
-    return this::deliverPage;
+    return new PageListener(this);
+  }
+
+  /**
+   * The listener of a runner, as a type of its own: a subscription built with {@code
+   * listener(runner.asEventListener())} is recognised as a saga's.
+   */
+  record PageListener(SagaRunner<?> runner) implements EventListener {
+    @Override
+    public void onEvents(List<EventEnvelope> events) {
+      runner.deliverPage(events);
+    }
   }
 
   /** One page: routed on this thread, then stepped as {@link #asEventListener()} describes. */

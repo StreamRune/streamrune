@@ -32,6 +32,7 @@ import org.streamrune.runtime.SagaRunner;
 import org.streamrune.runtime.SubscriptionHealthContributor;
 import org.streamrune.runtime.SubscriptionLease;
 import org.streamrune.runtime.SubscriptionSources;
+import org.streamrune.runtime.SubscriptionStart;
 import org.streamrune.runtime.SubscriptionStartRefusedException;
 import org.streamrune.runtime.TracingEventListener;
 
@@ -150,7 +151,8 @@ public final class HybridEventSubscription
             // A notification only ends the idle wait of the polling thread, never its failure
             // backoff: the one thread that reads paces a failing page for both paths.
             .appendSignal(notifications)
-            .startMustBeStated(builder.sagaRunner != null);
+            .startMustBeStated(
+                builder.sagaRunner != null || SubscriptionStart.isSagaListener(builder.listener));
     if (builder.startAt != null) {
       polling.startAt(builder.startAt);
     }
@@ -297,10 +299,10 @@ public final class HybridEventSubscription
   }
 
   /**
-   * Why this subscription ended itself before its first event, or {@code null}: it has no start
-   * position and needs one, or {@link StartPosition#HEAD} cannot be recorded.
+   * Why this subscription ended itself before its first event: it has no start position and needs
+   * one, or {@link StartPosition#HEAD} cannot be recorded. Empty when it did not.
    */
-  public SubscriptionStartRefusedException startRefusal() {
+  public Optional<SubscriptionStartRefusedException> startRefusal() {
     return pollingSubscription.startRefusal();
   }
 
@@ -568,15 +570,14 @@ public final class HybridEventSubscription
      * delivers only the events appended after its start is recorded, with {@link
      * StartPosition#BEGINNING} every stored event. The start is recorded in the {@link OffsetStore}
      * once, by the first poll of the first instance, with or without the lease; from then on the
-     * checkpoint decides and this setting changes nothing. A subscription that states {@code HEAD}
-     * and began at the first event logs one {@code WARN} at each start. {@link
+     * checkpoint decides and this setting changes nothing. {@link
      * HybridEventSubscription#awaitBegun} waits for the record.
      *
      * <p>Optional: without it a subscription begins at the first event. Except one built with
-     * {@link #sagaRunner}: when it has no checkpoint and the event store holds events, it delivers
-     * nothing and stops ({@link HybridEventSubscription#startRefusal()}, health {@code DOWN}),
-     * because the saga would send its commands for all of history. State one of the two for a new
-     * saga.
+     * {@link #sagaRunner}: when it has no checkpoint and the oldest stored event was recorded more
+     * than an hour before this process started, it delivers nothing and stops ({@link
+     * HybridEventSubscription#startRefusal()}, health {@code DOWN}), because the saga would send
+     * its commands for all of history. State one of the two for a new saga.
      *
      * <p>A subscription of a {@code ContinuousProjectionRunner.SubscriptionFactory} states none:
      * the runner has delivered the stored events before it builds the subscription.

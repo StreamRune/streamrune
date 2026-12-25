@@ -28,7 +28,6 @@ import org.streamrune.core.saga.SagaOrchestrator;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
-import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.types.EventId;
 import org.streamrune.core.types.GlobalOffset;
@@ -345,7 +344,6 @@ final class CrashingStores {
               .eventStore(world.eventStore)
               .offsetStore(offsets)
               .sagaRunner(runner)
-              .startAt(StartPosition.BEGINNING)
               .config(new SubscriptionConfig(false, Duration.ofMillis(10), Duration.ZERO))
               .build();
       timeoutRunner =

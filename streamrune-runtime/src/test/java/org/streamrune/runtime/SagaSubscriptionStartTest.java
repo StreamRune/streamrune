@@ -2,14 +2,24 @@ package org.streamrune.runtime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.InstanceOfAssertFactories.throwable;
 import static org.awaitility.Awaitility.await;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.subscription.StartPosition;
@@ -38,6 +48,16 @@ class SagaSubscriptionStartTest {
   private static final SubscriptionName NAME = SubscriptionName.of("order-saga");
   private static final ProjectionName KEY = ProjectionName.of("order-saga");
 
+  /** An event of history: older than this process by more than the margin. */
+  private static final Instant BEFORE =
+      SubscriptionStart.PROCESS_START.minus(Duration.ofHours(2)).truncatedTo(ChronoUnit.MILLIS);
+
+  private final Logger log = (Logger) LoggerFactory.getLogger(SubscriptionStart.class);
+  private final Logger subscriptionLog =
+      (Logger) LoggerFactory.getLogger(PollingEventSubscription.class);
+  private final Logger loopLog = (Logger) LoggerFactory.getLogger(ResilientPollLoop.class);
+  private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
+
   private final ScriptedSubscriptionLeadership leadership = new ScriptedSubscriptionLeadership();
   private final SagaStepLockFixture process = new SagaStepLockFixture();
   private final SagaStepLockFixture leased =
@@ -45,8 +65,19 @@ class SagaSubscriptionStartTest {
   private final InMemoryOffsetStore offsets = new InMemoryOffsetStore();
   private final List<AutoCloseable> opened = new ArrayList<>();
 
+  @BeforeEach
+  void captureTheLog() {
+    appender.start();
+    log.addAppender(appender);
+    subscriptionLog.addAppender(appender);
+    loopLog.addAppender(appender);
+  }
+
   @AfterEach
   void closeEverything() throws Exception {
+    log.detachAppender(appender);
+    subscriptionLog.detachAppender(appender);
+    loopLog.detachAppender(appender);
     for (AutoCloseable subscription : opened) {
       subscription.close();
     }
@@ -56,8 +87,8 @@ class SagaSubscriptionStartTest {
 
   @Test
   void withHistory_noCheckpointAndNoPosition_itStops_andDeliversNothing() {
-    process.append(new Opened("1"));
-    process.append(new Opened("2"));
+    process.append(new Opened("1"), BEFORE);
+    process.append(new Opened("2"), BEFORE);
     var health = new SubscriptionHealthContributor(process.eventStore, offsets);
     var subscription = subscription(process, offsets, b -> b.healthContributor(health));
 
@@ -65,8 +96,10 @@ class SagaSubscriptionStartTest {
 
     await().until(() -> subscription.state() == SubscriptionLifecycleState.STOPPED);
     assertThat(subscription.startRefusal())
+        .get(throwable(SubscriptionStartRefusedException.class))
         .hasMessageContaining("Saga subscription 'order-saga' has no recorded start")
-        .hasMessageContaining("the event store holds events up to offset 2")
+        .hasMessageContaining(
+            "the event store holds events up to offset 2, the oldest recorded at " + BEFORE)
         .hasMessageContaining("Nothing was delivered")
         .hasMessageContaining(
             "startAt(StartPosition.HEAD) handles only events appended from now on")
@@ -82,7 +115,7 @@ class SagaSubscriptionStartTest {
 
   @Test
   void afterARefusal_theCorrectedApplicationStarts_atTheHeadOrAtTheFirstEvent() {
-    process.append(new Opened("1"));
+    process.append(new Opened("1"), BEFORE);
     refused(process, offsets, b -> b);
 
     subscription(process, offsets, b -> b.startAt(StartPosition.HEAD)).pollOnce();
@@ -97,9 +130,9 @@ class SagaSubscriptionStartTest {
   void aRestoredStoreWithoutItsCheckpoints_isRefused_andGoesOnFromASavedOffset() {
     var before = subscription(process, offsets, b -> b);
     before.pollOnce();
-    long handled = process.append(new Opened("1")).globalOffset().value();
+    long handled = process.append(new Opened("1"), BEFORE).globalOffset().value();
     before.pollOnce();
-    process.append(new Opened("2"));
+    process.append(new Opened("2"), BEFORE);
     var restored = new InMemoryOffsetStore();
 
     refused(process, restored, b -> b);
@@ -113,7 +146,7 @@ class SagaSubscriptionStartTest {
   @Test
   void onAnEmptyStore_itStarts_andGoesOnAfterARestart_withEventsStoredInBetween() {
     subscription(process, offsets, b -> b).pollOnce();
-    process.append(new Opened("1"));
+    process.append(new Opened("1"), BEFORE);
 
     subscription(process, offsets, b -> b).pollOnce();
 
@@ -122,8 +155,8 @@ class SagaSubscriptionStartTest {
 
   @Test
   void withACheckpoint_itStartsAsBefore_whetherItsRowIsMarkedOrNot() {
-    long first = process.append(new Opened("1")).globalOffset().value();
-    process.append(new Opened("2"));
+    long first = process.append(new Opened("1"), BEFORE).globalOffset().value();
+    process.append(new Opened("2"), BEFORE);
     offsets.saveOffset(KEY, GlobalOffset.of(first));
 
     subscription(process, offsets, b -> b).pollOnce();
@@ -135,7 +168,7 @@ class SagaSubscriptionStartTest {
   @Test
   void withARowAt0ThatHasAStart_itStarts() {
     // What the migration leaves of a row at 0, and what a reset leaves of any.
-    process.append(new Opened("1"));
+    process.append(new Opened("1"), BEFORE);
     offsets.reset(KEY);
 
     subscription(process, offsets, b -> b).pollOnce();
@@ -145,13 +178,13 @@ class SagaSubscriptionStartTest {
 
   @Test
   void aStoreThatDoesNotAnswer_isNoRefusal_theSubscriptionAsksAgain() {
-    var outage = FaultSchedule.none().failOnce("lastGlobalOffset");
+    var outage = FaultSchedule.none().failOnce("readGlobalStream");
     var subscription =
         subscription(
             process, new FaultInjectingEventStore(process.eventStore, outage), offsets, b -> b);
 
     assertThatThrownBy(subscription::pollOnce).isInstanceOf(InjectedFaultException.class);
-    assertThat(subscription.startRefusal()).isNull();
+    assertThat(subscription.startRefusal()).isEmpty();
     subscription.pollOnce();
     process.append(new Opened("1"));
     subscription.pollOnce();
@@ -165,11 +198,11 @@ class SagaSubscriptionStartTest {
     var subscription =
         subscription(process, new FaultInjectingOffsetStore(offsets, refusing), b -> b);
     subscription.pollOnce();
-    process.append(new Opened("1"));
+    process.append(new Opened("1"), BEFORE);
 
     subscription.pollOnce();
 
-    assertThat(subscription.startRefusal()).isNull();
+    assertThat(subscription.startRefusal()).isEmpty();
     assertThat(process.storedOrder("1")).containsExactly("Reserved");
   }
 
@@ -178,10 +211,11 @@ class SagaSubscriptionStartTest {
     var store =
         new FaultInjectingEventStore(process.eventStore) {
           @Override
-          public GlobalOffset lastGlobalOffset() {
-            offsets.beginAt(KEY, GlobalOffset.initial());
-            process.append(new Opened("1"));
-            return super.lastGlobalOffset();
+          public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
+            if (offsets.beginAt(KEY, GlobalOffset.initial())) {
+              process.append(new Opened("1"), BEFORE);
+            }
+            return super.readGlobalStream(after, limit);
           }
         };
 
@@ -200,18 +234,18 @@ class SagaSubscriptionStartTest {
           }
         };
     subscription(process, store, new InMemoryOffsetStore(), b -> b).pollOnce();
-    process.append(new Opened("1"));
+    process.append(new Opened("1"), BEFORE);
 
     var subscription = subscription(process, store, offsets, b -> b);
 
     assertThatThrownBy(subscription::pollOnce)
         .isInstanceOf(SubscriptionStartRefusedException.class)
-        .hasMessageContaining("the event store holds events.");
+        .hasMessageContaining("the event store holds events, the oldest recorded at " + BEFORE);
   }
 
   @Test
   void aStandby_isNotRefused_andTakesOverTheCheckpointOfTheLeader() {
-    leased.append(new Opened("1"));
+    leased.append(new Opened("1"), BEFORE);
     var subscription = subscription(leased, offsets, b -> b);
     subscription.start();
     await().until(() -> leadership.attempts() > 2);
@@ -220,16 +254,16 @@ class SagaSubscriptionStartTest {
     // The leader, of 1.0.0 say, saves its page and leaves.
     offsets.saveOffset(KEY, leased.eventStore.lastGlobalOffset());
     leadership.grant();
-    leased.append(new Opened("2"));
+    leased.append(new Opened("2"), BEFORE);
 
     leased.awaitRow("2");
-    assertThat(subscription.startRefusal()).isNull();
+    assertThat(subscription.startRefusal()).isEmpty();
   }
 
   @Test
   void aRefusedLeader_givesItsLeaseBack() {
     leadership.grant();
-    leased.append(new Opened("1"));
+    leased.append(new Opened("1"), BEFORE);
     var subscription = subscription(leased, offsets, b -> b);
 
     subscription.start();
@@ -252,6 +286,138 @@ class SagaSubscriptionStartTest {
     assertThat(process.droppedEventSamples).containsExactly("state");
     assertThat(process.storedOrder("1")).isEmpty();
     assertThat(process.storedOrder("2")).containsExactly("Reserved", "Shipped");
+  }
+
+  @Test
+  void eventsOfThisProcess_appendedBeforeTheFirstPoll_areHandled_withOneWarning() {
+    process.append(new Opened("1"));
+    process.append(new Opened("2"));
+
+    subscription(process, offsets, b -> b).pollOnce();
+    subscription(process, offsets, b -> b).pollOnce();
+
+    assertThat(process.storedOrder("1")).containsExactly("Reserved");
+    assertThat(process.storedOrder("2")).containsExactly("Reserved");
+    assertThat(offsets.startOffset(KEY)).contains(GlobalOffset.initial());
+    assertThat(lines(Level.WARN))
+        .singleElement()
+        .asString()
+        .contains(
+            "Saga subscription 'order-saga' states no start and begins at the first event",
+            "events up to offset 2",
+            "startAt(StartPosition.BEGINNING) or startAt(StartPosition.HEAD)");
+  }
+
+  @Test
+  void anEventInsideTheMargin_isNoHistory() {
+    process.append(
+        new Opened("1"),
+        SubscriptionStart.PROCESS_START.minus(SubscriptionStart.HISTORY_MARGIN).plusSeconds(1));
+
+    subscription(process, offsets, b -> b).pollOnce();
+
+    assertThat(process.storedOrder("1")).containsExactly("Reserved");
+  }
+
+  @Test
+  void anEventJustPastTheMargin_isHistory() {
+    process.append(
+        new Opened("1"),
+        SubscriptionStart.PROCESS_START.minus(SubscriptionStart.HISTORY_MARGIN).minusSeconds(1));
+
+    refused(process, offsets, b -> b);
+  }
+
+  @Test
+  void anOldOldestEvent_isRefused_whateverThisProcessAppendsBeforeTheFirstPoll() {
+    process.append(new Opened("1"), BEFORE);
+    process.append(new Opened("2"));
+
+    refused(process, offsets, b -> b);
+
+    assertThat(process.storedOrder("2")).isEmpty();
+  }
+
+  @Test
+  void anEventFromTheFuture_isNoHistory() {
+    // A clock that runs ahead, or a test that sets one.
+    process.append(new Opened("1"), Instant.now().plus(Duration.ofDays(3650)));
+
+    subscription(process, offsets, b -> b).pollOnce();
+
+    assertThat(process.storedOrder("1")).containsExactly("Reserved");
+  }
+
+  @Test
+  void anEventWithAPlaceholderForItsTime_isHistory() {
+    process.append(new Opened("1"), Instant.EPOCH);
+
+    refused(process, offsets, b -> b);
+  }
+
+  @Test
+  void theReadOfTheOldestEventFails_isTriedAgain_andDecidesThen() {
+    process.append(new Opened("1"), BEFORE);
+    var outage = FaultSchedule.none().failOnce("readGlobalStream");
+    var subscription =
+        subscription(
+            process, new FaultInjectingEventStore(process.eventStore, outage), offsets, b -> b);
+
+    assertThatThrownBy(subscription::pollOnce).isInstanceOf(InjectedFaultException.class);
+    assertThat(subscription.startRefusal()).isEmpty();
+    assertThatThrownBy(subscription::pollOnce)
+        .isInstanceOf(SubscriptionStartRefusedException.class);
+    assertThat(process.storedOrder("1")).isEmpty();
+  }
+
+  @Test
+  void aSecondInstance_afterTheFirstRecordedItsStart_isNotAsked_howeverOldTheEventsAre() {
+    subscription(process, offsets, b -> b).pollOnce();
+    process.append(new Opened("1"), BEFORE);
+    var reads = FaultSchedule.none();
+
+    subscription(process, new FaultInjectingEventStore(process.eventStore, reads), offsets, b -> b)
+        .pollOnce();
+
+    assertThat(process.storedOrder("1")).containsExactly("Reserved");
+    assertThat(lines(Level.WARN)).isEmpty();
+  }
+
+  @Test
+  void theRefusal_isOneErrorLine_whicheverThreadPolls() {
+    process.append(new Opened("1"), BEFORE);
+    var polledByItsThread = subscription(process, offsets, b -> b);
+    polledByItsThread.start();
+    await().until(() -> polledByItsThread.state() == SubscriptionLifecycleState.STOPPED);
+    polledByItsThread.close(); // waits for the poll thread
+    assertThat(lines(Level.ERROR)).singleElement().asString().contains("Nothing was delivered");
+
+    appender.list.clear();
+    refused(process, offsets, b -> b);
+    assertThat(lines(Level.ERROR)).singleElement().asString().contains("Nothing was delivered");
+  }
+
+  @Test
+  void aRunnerWiredAsAListener_isASagaToo() {
+    process.append(new Opened("1"), BEFORE);
+    var subscription =
+        PollingEventSubscription.builder()
+            .subscriptionName(NAME)
+            .eventStore(process.eventStore)
+            .offsetStore(offsets)
+            .listener(process.runner.asEventListener())
+            .build();
+    opened.add(subscription);
+
+    assertThatThrownBy(subscription::pollOnce)
+        .isInstanceOf(SubscriptionStartRefusedException.class);
+  }
+
+  private List<String> lines(Level level) {
+    return appender.list.stream()
+        .filter(line -> line.getLevel() == level)
+        .map(ILoggingEvent::getFormattedMessage)
+        .toList();
   }
 
   private void refused(

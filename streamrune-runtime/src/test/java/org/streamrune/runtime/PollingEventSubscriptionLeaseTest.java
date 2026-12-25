@@ -40,7 +40,6 @@ import org.streamrune.core.EventStore;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.subscription.EventListener;
 import org.streamrune.core.subscription.LeaseRole;
-import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.subscription.SubscriptionLifecycleState;
@@ -396,7 +395,6 @@ class PollingEventSubscriptionLeaseTest {
                   .offsetStore(new InMemoryOffsetStore())
                   .config(SubscriptionConfig.pollingOnly(POLLING))
                   .sagaRunner(process.runner)
-                  .startAt(StartPosition.BEGINNING)
                   .build());
 
       assertThat(subscription.lease()).isSameAs(process.runner.lease());

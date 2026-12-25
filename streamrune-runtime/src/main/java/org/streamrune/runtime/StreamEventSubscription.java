@@ -365,7 +365,8 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
       start.decideUnderLease();
     } catch (SubscriptionStartRefusedException refused) {
       startRefusal.set(refused);
-      running.set(false); // the poll loop logs the refusal once and ends
+      running.set(false);
+      logger.error("{} The subscription has stopped", refused.getMessage(), refused);
       throw refused;
     }
   }
@@ -388,11 +389,11 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
   }
 
   /**
-   * Why this subscription ended itself before its first event, or {@code null}: {@link
-   * StartPosition#HEAD} cannot be recorded.
+   * Why this subscription ended itself before its first event: {@link StartPosition#HEAD} cannot be
+   * recorded. Empty when it did not.
    */
-  public SubscriptionStartRefusedException startRefusal() {
-    return startRefusal.get();
+  public Optional<SubscriptionStartRefusedException> startRefusal() {
+    return Optional.ofNullable(startRefusal.get());
   }
 
   /**
@@ -505,7 +506,14 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
     try {
       // ResilientPollLoop logs failures and retries with capped exponential backoff; it exits
       // only on close() or interrupt — a transient error never silently kills the subscription.
-      pollLoop.run(this::pollOnce);
+      pollLoop.run(
+          () -> {
+            try {
+              pollOnce();
+            } catch (SubscriptionStartRefusedException _) {
+              // logged where it is decided; the loop ends
+            }
+          });
     } finally {
       // Keep isRunning() truthful even if the thread exits for any reason other than close().
       running.set(false);
@@ -648,8 +656,7 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
      * delivers only the events of its stream appended after its start is recorded, with {@link
      * StartPosition#BEGINNING}, the default, every stored one. The start is an offset of the global
      * stream, recorded in the {@link OffsetStore} once, by the first poll; from then on the
-     * checkpoint decides and this setting changes nothing. A subscription that states {@code HEAD}
-     * and began at the first event logs one {@code WARN} at each start. {@link
+     * checkpoint decides and this setting changes nothing. {@link
      * StreamEventSubscription#awaitBegun} waits for the record.
      *
      * @param position the position; not {@code null}

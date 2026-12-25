@@ -7,7 +7,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
@@ -68,21 +67,6 @@ abstract class SagaLeadershipNodes extends SagaForwardFenceNodes {
       saves.incrementAndGet();
       delegate.saveOffset(projectionName, offset);
     }
-
-    @Override
-    public boolean beginAt(ProjectionName projectionName, GlobalOffset start) {
-      return delegate.beginAt(projectionName, start);
-    }
-
-    @Override
-    public Optional<GlobalOffset> startOffset(ProjectionName projectionName) {
-      return delegate.startOffset(projectionName);
-    }
-
-    @Override
-    public void discard(ProjectionName projectionName) {
-      delegate.discard(projectionName);
-    }
   }
 
   /**
@@ -132,13 +116,8 @@ abstract class SagaLeadershipNodes extends SagaForwardFenceNodes {
               .build();
     }
 
-    /**
-     * Starts the process. It returns once a start is recorded, by this process or another one: the
-     * saga states none, so it has to begin before the test appends.
-     */
     void start() {
       subscription.start();
-      subscription.awaitBegun(Duration.ofSeconds(10));
       node.timeoutRunner.start();
       sweeper.start();
     }

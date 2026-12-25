@@ -563,6 +563,10 @@ final class SagaStepLockFixture implements AutoCloseable {
 
   /** Appends a trigger event as a request stores it. */
   EventEnvelope append(DomainEvent event) {
+    return append(event, Instant.now());
+  }
+
+  EventEnvelope append(DomainEvent event, Instant recordedAt) {
     StreamId streamId =
         StreamId.of(AggregateType.of("trigger"), AggregateId.of("t-" + UUID.randomUUID()));
     var appended =
@@ -582,7 +586,7 @@ final class SagaStepLockFixture implements AutoCloseable {
                         CorrelationId.of("request-" + UUID.randomUUID()),
                         null,
                         null,
-                        Instant.now()))),
+                        recordedAt))),
             Version.initial());
     return eventStore
         .readGlobalStream(GlobalOffset.of(appended.globalOffsets().getFirst().value() - 1), 1)

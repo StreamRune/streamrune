@@ -2,6 +2,7 @@ package org.streamrune.runtime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.InstanceOfAssertFactories.throwable;
 import static org.awaitility.Awaitility.await;
 
 import ch.qos.logback.classic.Level;
@@ -134,7 +135,7 @@ class SubscriptionStartTest {
   }
 
   @Test
-  void head_onASubscriptionThatBeganAtTheFirstEvent_changesNothing_andWarnsAtEveryStart() {
+  void head_onASubscriptionThatBeganAtTheFirstEvent_changesNothing_andNamesBothReadings() {
     append(3);
     polling(events, offsets, b -> b).pollOnce();
     append(1);
@@ -144,19 +145,13 @@ class SubscriptionStartTest {
     restarted.pollOnce();
 
     assertThat(delivered).containsExactly(1L, 2L, 3L, 4L);
-    assertThat(lines(Level.WARN))
+    assertThat(lines(Level.WARN)).isEmpty();
+    assertThat(lines(Level.INFO))
         .singleElement()
         .asString()
         .contains(
-            "startAt(HEAD)",
-            "began at the first event",
-            "checkpoint 3",
-            "The option was not applied",
-            "stop every instance",
-            "OffsetStore.discard(\"order-mails\")");
-
-    polling(events, offsets, b -> b.startAt(StartPosition.HEAD)).pollOnce();
-    assertThat(lines(Level.WARN)).hasSize(2);
+            "startAt(HEAD)", "the first event, or the head of an empty event store", "checkpoint 3")
+        .doesNotContain("discard");
   }
 
   @Test
@@ -170,7 +165,12 @@ class SubscriptionStartTest {
     assertThat(lines(Level.WARN))
         .singleElement()
         .asString()
-        .contains("without a recorded start", "checkpoint 1");
+        .contains(
+            "without a recorded start",
+            "checkpoint 1",
+            "The option was not applied",
+            "stop every instance",
+            "OffsetStore.discard(\"order-mails\")");
   }
 
   @Test
@@ -286,7 +286,8 @@ class SubscriptionStartTest {
     polling(events, second, b -> b.startAt(StartPosition.HEAD)).pollOnce();
 
     assertThat(delivered).containsExactly(1L, 2L, 3L);
-    assertThat(lines(Level.WARN)).singleElement().asString().contains("was not applied");
+    assertThat(lines(Level.WARN)).isEmpty();
+    assertThat(lines(Level.INFO)).singleElement().asString().contains("began at offset 0");
   }
 
   @Test
@@ -406,6 +407,7 @@ class SubscriptionStartTest {
 
     await().until(() -> subscription.state() == SubscriptionLifecycleState.STOPPED);
     assertThat(subscription.startRefusal())
+        .get(throwable(SubscriptionStartRefusedException.class))
         .hasMessageContaining("cannot record a start")
         .hasMessageContaining("wraps another one has to forward beginAt()")
         .hasMessageContaining("Nothing was delivered");
@@ -563,7 +565,9 @@ class SubscriptionStartTest {
     subscription.start();
 
     await().until(() -> !subscription.isRunning());
-    assertThat(subscription.startRefusal()).hasMessageContaining("cannot record a start");
+    assertThat(subscription.startRefusal())
+        .get(throwable(SubscriptionStartRefusedException.class))
+        .hasMessageContaining("cannot record a start");
     assertThat(subscription.awaitBegun(Duration.ofSeconds(20))).isEmpty();
     assertThat(delivered).isEmpty();
   }

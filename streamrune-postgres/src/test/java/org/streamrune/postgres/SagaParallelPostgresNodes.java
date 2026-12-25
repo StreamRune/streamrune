@@ -47,7 +47,6 @@ import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaOrchestrator;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
-import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
@@ -725,7 +724,6 @@ final class SagaParallelPostgresNodes {
               .eventStore(eventStore)
               .offsetStore(new CrashingOffsets(new PostgresOffsetStore(source), crash))
               .sagaRunner(runner)
-              .startAt(StartPosition.BEGINNING)
               .config(new SubscriptionConfig(false, Duration.ofMillis(10), Duration.ZERO))
               .build();
       SagaTimeoutRunner.Builder<ParState> timeouts =

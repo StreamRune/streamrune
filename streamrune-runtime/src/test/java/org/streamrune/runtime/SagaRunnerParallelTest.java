@@ -42,7 +42,6 @@ import org.streamrune.core.saga.SagaOrchestrator;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
-import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.tracing.SpanAttributes;
 import org.streamrune.core.tracing.SpanBaggage;
@@ -1262,7 +1261,6 @@ class SagaRunnerParallelTest {
               .eventStore(world.eventStore)
               .offsetStore(world.offsets)
               .sagaRunner(runner)
-              .startAt(StartPosition.BEGINNING)
               .config(new SubscriptionConfig(false, Duration.ofMillis(10), Duration.ZERO))
               .build();
       subscription.start();

@@ -1,14 +1,18 @@
 package org.streamrune.runtime;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.Internal;
 import org.streamrune.core.projection.OffsetStore;
+import org.streamrune.core.subscription.EventListener;
 import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
@@ -39,6 +43,15 @@ public final class SubscriptionStart {
   /** The pause between two reads of a caller that waits for the start. */
   private static final long AWAIT_INTERVAL_MS = 50;
 
+  /**
+   * How much older than this process an event may be and still not count as history. An event
+   * carries the clock of the instance that appended it, and a job that fills a new system may run
+   * shortly before the application.
+   */
+  static final Duration HISTORY_MARGIN = Duration.ofHours(1);
+
+  static final Instant PROCESS_START = processStart();
+
   private final SubscriptionName subscriptionName;
   private final ProjectionName checkpoint;
   private final StartPosition stated;
@@ -57,7 +70,7 @@ public final class SubscriptionStart {
    * @param subscriptionName the subscription's name, the key of its checkpoint
    * @param stated the position its builder states, or {@code null} for none
    * @param mustBeStated whether a subscription that states none is refused when it has no
-   *     checkpoint and the event store holds events: a saga's
+   *     checkpoint and the event store holds history: a saga's
    * @param eventStore the store the subscription reads
    * @param offsetStore the store of its checkpoint
    */
@@ -105,7 +118,8 @@ public final class SubscriptionStart {
    * @return whether this call settled the start: the caller then asks once more whether it still
    *     leads, because the statements took time
    * @throws SubscriptionStartRefusedException when a position must be stated, the subscription has
-   *     never begun and the event store holds events
+   *     never begun and the event store holds an event recorded more than an hour before this
+   *     process started
    */
   public boolean decideUnderLease() {
     if (stated != null || settled) {
@@ -116,7 +130,7 @@ public final class SubscriptionStart {
       return true;
     }
     if (mustBeStated && !accepted && offsetStore.startOffset(checkpoint).isEmpty()) {
-      refuseWhenHistoryIsStored();
+      refuseHistory();
     }
     accepted = true;
     try {
@@ -246,6 +260,15 @@ public final class SubscriptionStart {
         || offsetStore.startOffset(checkpoint).isPresent();
   }
 
+  /**
+   * Whether {@code listener} is what {@link SagaRunner#asEventListener()} returns, so that its
+   * subscription begins as one built with {@code sagaRunner(...)} does. A listener that wraps it is
+   * not recognised.
+   */
+  public static boolean isSagaListener(EventListener listener) {
+    return listener instanceof SagaRunner.PageListener;
+  }
+
   /** Says when a subscription that states {@code HEAD} did not begin at a head. */
   private void reportHeadNotApplied() {
     Optional<GlobalOffset> start = offsetStore.startOffset(checkpoint);
@@ -259,31 +282,47 @@ public final class SubscriptionStart {
           position);
       return;
     }
+    if (start.isPresent()) {
+      // The two cases share the offset, so a warning would be wrong for every new application.
+      log.info(
+          "Subscription '{}' is configured with startAt(HEAD) and began at offset 0: the first"
+              + " event, or the head of an empty event store. It continues from its checkpoint {}",
+          subscriptionName.value(),
+          position);
+      return;
+    }
     log.warn(
-        "Subscription '{}' is configured with startAt(HEAD), but it began {} and continues from its"
-            + " checkpoint {}. The option was not applied. To apply it: stop every instance,"
-            + " discard the checkpoint (OffsetStore.discard(\"{}\")), start again",
+        "Subscription '{}' is configured with startAt(HEAD), but it began without a recorded start"
+            + " and continues from its checkpoint {}. The option was not applied. To apply it: stop"
+            + " every instance, discard the checkpoint (OffsetStore.discard(\"{}\")), start again",
         subscriptionName.value(),
-        start.isPresent()
-            ? "at the first event (or while the event store was empty, where both are the same)"
-            : "without a recorded start",
         position,
         subscriptionName.value());
   }
 
-  private void refuseWhenHistoryIsStored() {
-    String stored;
-    try {
-      long head = eventStore.lastGlobalOffset().value();
-      if (head == 0) {
-        return;
-      }
-      stored = "events up to offset " + head;
-    } catch (UnsupportedOperationException _) {
-      if (eventStore.readGlobalStream(GlobalOffset.initial(), 1).isEmpty()) {
-        return;
-      }
-      stored = "events";
+  /**
+   * Refuses to begin on history: the oldest stored event was recorded before this process started,
+   * by more than {@link #HISTORY_MARGIN}. Events recorded since then are the application's own
+   * start-up and are handled from the first one, whether the first poll comes before or after them.
+   */
+  private void refuseHistory() {
+    List<EventEnvelope> oldest = eventStore.readGlobalStream(GlobalOffset.initial(), 1);
+    if (oldest.isEmpty()) {
+      return;
+    }
+    Instant recordedAt = oldest.getFirst().metadata().timestamp();
+    if (!recordedAt.isBefore(PROCESS_START.minus(HISTORY_MARGIN))) {
+      log.warn(
+          "Saga subscription '{}' states no start and begins at the first event: the event store"
+              + " holds {}, the oldest recorded at {}, which is not before the start of this process"
+              + " ({}, with a margin of one hour). The saga handles all of them. State"
+              + " startAt(StartPosition.BEGINNING) or startAt(StartPosition.HEAD) on its builder to"
+              + " make the choice explicit",
+          subscriptionName.value(),
+          storedEvents(),
+          recordedAt,
+          PROCESS_START);
+      return;
     }
     if (hasBegun()) {
       return; // another instance recorded its start after the first look
@@ -292,14 +331,35 @@ public final class SubscriptionStart {
         "Saga subscription '"
             + subscriptionName.value()
             + "' has no recorded start and no checkpoint above 0, and the event store holds "
-            + stored
-            + ". Nothing was delivered. State on its builder where it starts:"
+            + storedEvents()
+            + ", the oldest recorded at "
+            + recordedAt
+            + ", before this process started. Nothing was delivered. State on its builder where it"
+            + " starts:"
             + " startAt(StartPosition.HEAD) handles only events appended from now on;"
             + " startAt(StartPosition.BEGINNING) handles every stored event from the first one on,"
             + " and the saga sends its commands for them. If the subscription had a checkpoint that"
             + " was lost, for example in a restore, save its offset with OffsetStore.saveOffset"
             + " instead and start again.",
         null);
+  }
+
+  private String storedEvents() {
+    try {
+      return "events up to offset " + eventStore.lastGlobalOffset().value();
+    } catch (UnsupportedOperationException _) {
+      return "events";
+    }
+  }
+
+  /** The start of this process, or the time this class was loaded when the platform hides it. */
+  private static Instant processStart() {
+    Instant loaded = Instant.now();
+    return ProcessHandle.current()
+        .info()
+        .startInstant()
+        .filter(start -> start.isBefore(loaded))
+        .orElse(loaded);
   }
 
   private static SubscriptionStartRefusedException refusal(String message, Throwable cause) {

@@ -1,6 +1,7 @@
 package org.streamrune.postgres;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.InstanceOfAssertFactories.throwable;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -43,6 +44,7 @@ import org.streamrune.core.types.Version;
 import org.streamrune.runtime.SagaRunner;
 import org.streamrune.runtime.SubscriptionHealthContributor;
 import org.streamrune.runtime.SubscriptionLease;
+import org.streamrune.runtime.SubscriptionStartRefusedException;
 import org.streamrune.test.FaultInjectingEventStore;
 import org.streamrune.test.FaultInjectingOffsetStore;
 import org.streamrune.test.FaultSchedule;
@@ -68,6 +70,10 @@ class PostgresSubscriptionStartTest {
 
   private static final SubscriptionName NAME = SubscriptionName.of("order-mails");
   private static final ProjectionName KEY = ProjectionName.of("order-mails");
+
+  /** Long before this process started. */
+  private static final Instant BEFORE = Instant.now().minus(Duration.ofDays(30));
+
   private static final Duration PATIENCE = Duration.ofSeconds(20);
   private static final SubscriptionConfig FAST =
       new SubscriptionConfig(true, Duration.ofMillis(50), Duration.ZERO);
@@ -163,13 +169,14 @@ class PostgresSubscriptionStartTest {
 
   @Test
   void notification_ofASagaWithoutAPosition_onAStoreWithHistory_stops() {
-    append(3);
+    append(3, BEFORE);
     var subscription = notification(offsets, null, b -> b.sagaRunner(sagaRunner()));
 
     subscription.start();
 
     await().atMost(PATIENCE).until(() -> !subscription.isRunning());
     assertThat(subscription.startRefusal())
+        .get(throwable(SubscriptionStartRefusedException.class))
         .hasMessageContaining("startAt(StartPosition.HEAD)")
         .hasMessageContaining("startAt(StartPosition.BEGINNING)");
     assertThat(subscription.awaitBegun(PATIENCE)).isEmpty();
@@ -197,7 +204,9 @@ class PostgresSubscriptionStartTest {
     subscription.start();
 
     await().atMost(PATIENCE).until(() -> !subscription.isRunning());
-    assertThat(subscription.startRefusal()).hasMessageContaining("cannot record a start");
+    assertThat(subscription.startRefusal())
+        .get(throwable(SubscriptionStartRefusedException.class))
+        .hasMessageContaining("cannot record a start");
   }
 
   @Test
@@ -238,12 +247,12 @@ class PostgresSubscriptionStartTest {
 
     await().atMost(PATIENCE).until(() -> delivered.size() == 2);
     assertThat(delivered).containsExactly(head + 1, head + 2);
-    assertThat(subscription.startRefusal()).isNull();
+    assertThat(subscription.startRefusal()).isEmpty();
   }
 
   @Test
   void hybrid_ofASagaWithoutAPosition_onAStoreWithHistory_stops_andItsHealthIsDown() {
-    append(3);
+    append(3, BEFORE);
     var health = new SubscriptionHealthContributor(events, offsets);
     var subscription = hybrid(b -> b.sagaRunner(sagaRunner()).healthContributor(health));
 
@@ -252,14 +261,42 @@ class PostgresSubscriptionStartTest {
     await()
         .atMost(PATIENCE)
         .until(() -> subscription.state() == SubscriptionLifecycleState.STOPPED);
-    assertThat(subscription.startRefusal()).hasMessageContaining("Saga subscription 'order-mails'");
+    assertThat(subscription.startRefusal())
+        .get(throwable(SubscriptionStartRefusedException.class))
+        .hasMessageContaining("Saga subscription 'order-mails'");
     assertThat(health.overallStatus()).isEqualTo(SubscriptionHealth.Status.DOWN);
     assertThat(delivered).isEmpty();
   }
 
   @Test
-  void hybrid_ofASagaAtTheFirstEvent_deliversTheHistory() {
+  void aRunnerWiredAsAListener_isASagaToo() {
+    append(1, BEFORE);
+    SagaRunner<?> runner = mock(SagaRunner.class);
+    when(runner.asEventListener()).thenCallRealMethod();
+    var hybrid = hybrid(b -> b.listener(runner.asEventListener()));
+    var notification = notification(offsets, runner.asEventListener(), b -> b);
+
+    hybrid.start();
+    notification.start();
+
+    await().atMost(PATIENCE).until(() -> hybrid.startRefusal().isPresent());
+    await().atMost(PATIENCE).until(() -> notification.startRefusal().isPresent());
+  }
+
+  @Test
+  void hybrid_ofASagaWithoutAPosition_onEventsOfThisProcess_deliversThem() {
     append(3);
+    var subscription = hybrid(b -> b.sagaRunner(sagaRunner()));
+
+    subscription.start();
+
+    await().atMost(PATIENCE).until(() -> delivered.size() == 3);
+    assertThat(offsets.startOffset(KEY)).contains(GlobalOffset.initial());
+  }
+
+  @Test
+  void hybrid_ofASagaAtTheFirstEvent_deliversTheHistory() {
+    append(3, BEFORE);
     var subscription = hybrid(b -> b.sagaRunner(sagaRunner()).startAt(StartPosition.BEGINNING));
 
     subscription.start();
@@ -383,6 +420,10 @@ class PostgresSubscriptionStartTest {
   }
 
   private void append(int count) {
+    append(count, Instant.now());
+  }
+
+  private void append(int count, Instant recordedAt) {
     for (int i = 0; i < count; i++) {
       StreamId stream =
           StreamId.of(
@@ -403,7 +444,7 @@ class PostgresSubscriptionStartTest {
                       IdGenerator.generateCorrelationId(),
                       null,
                       null,
-                      Instant.now()))),
+                      recordedAt))),
           Version.initial());
     }
   }

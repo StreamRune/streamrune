@@ -251,7 +251,11 @@ public final class PostgresNotificationSubscription implements EventSubscription
     this.offsetStore = builder.offsetStore;
     this.start =
         new SubscriptionStart(
-            subscriptionName, builder.startAt, builder.sagaRunner != null, eventStore, offsetStore);
+            subscriptionName,
+            builder.startAt,
+            builder.sagaRunner != null || SubscriptionStart.isSagaListener(builder.listener),
+            eventStore,
+            offsetStore);
     this.listener =
         TracingEventListener.traced(resolvedListener, builder.tracing, subscriptionName);
     this.lease = builder.resolvedLease();
@@ -435,14 +439,14 @@ public final class PostgresNotificationSubscription implements EventSubscription
      * delivers only the events appended after its start is recorded, with {@link
      * StartPosition#BEGINNING} every stored event. The start is recorded in the {@link OffsetStore}
      * once, by the first poll of the first instance, with or without the lease; from then on the
-     * checkpoint decides and this setting changes nothing. A subscription that states {@code HEAD}
-     * and began at the first event logs one {@code WARN} at each start. {@link
+     * checkpoint decides and this setting changes nothing. {@link
      * PostgresNotificationSubscription#awaitBegun} waits for the record.
      *
      * <p>Optional: without it a subscription begins at the first event. Except one built with
-     * {@link #sagaRunner}: when it has no checkpoint and the event store holds events, it delivers
-     * nothing and stops ({@link PostgresNotificationSubscription#startRefusal()}), because the saga
-     * would send its commands for all of history. State one of the two for a new saga.
+     * {@link #sagaRunner}: when it has no checkpoint and the oldest stored event was recorded more
+     * than an hour before this process started, it delivers nothing and stops ({@link
+     * PostgresNotificationSubscription#startRefusal()}), because the saga would send its commands
+     * for all of history. State one of the two for a new saga.
      *
      * <p>A subscription of a {@code ContinuousProjectionRunner.SubscriptionFactory} states none:
      * the runner has delivered the stored events before it builds the subscription.
@@ -903,11 +907,11 @@ public final class PostgresNotificationSubscription implements EventSubscription
   }
 
   /**
-   * Why this subscription ended itself before its first event, or {@code null}: it has no start
-   * position and needs one, or {@link StartPosition#HEAD} cannot be recorded.
+   * Why this subscription ended itself before its first event: it has no start position and needs
+   * one, or {@link StartPosition#HEAD} cannot be recorded. Empty when it did not.
    */
-  public SubscriptionStartRefusedException startRefusal() {
-    return startRefusal.get();
+  public Optional<SubscriptionStartRefusedException> startRefusal() {
+    return Optional.ofNullable(startRefusal.get());
   }
 
   /**

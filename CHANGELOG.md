@@ -102,7 +102,7 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   `HEAD` delivers only events appended from then on, `BEGINNING` every stored event. The start is
   recorded once, before the first read, and holds across restarts and instances;
   `awaitBegun(Duration)` waits for it. A subscription that has begun goes on from its checkpoint, and
-  one configured with `HEAD` that did not begin at a head logs a `WARN` at each start.
+  one configured with `HEAD` whose checkpoint has no recorded start logs a `WARN` at each start.
   `InMemoryEventSubscription` takes the position as a constructor argument. Finish the rollout from
   `1.0.0` on every instance before you configure `HEAD`, and do not reset a checkpoint from a `1.0.0`
   instance in between. See
@@ -127,14 +127,16 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
 ### Changed
 
-- **A new saga states where it begins.** A subscription built with `.sagaRunner(runner)` that has no
-  recorded start, no checkpoint above 0 and no `startAt(...)` is refused when the event store holds
-  events: it delivers nothing, logs one `ERROR` that names the two positions, stops with
-  `startRefusal()` and reads `DOWN` in the health check. In `1.0.0` it handles the whole history and
-  sends its commands for every past event. A saga that has run before starts as it did. Add
-  `startAt(StartPosition.HEAD)` or `startAt(StartPosition.BEGINNING)` to a saga that is new, also in
-  tests that append events before the saga starts. A database restored without its checkpoints is
-  refused as well; the guide says how to go on
+- **A new saga states where it begins.** A subscription of a `SagaRunner` that has no recorded
+  start, no checkpoint above 0 and no `startAt(...)` is refused on history: when the oldest stored
+  event was recorded more than one hour before the process started. It delivers nothing, logs one
+  `ERROR` that names the two positions, stops with `startRefusal()` and reads `DOWN` in the health
+  check. In `1.0.0` it handles the whole history and sends its commands for every past event. Add
+  `startAt(StartPosition.HEAD)` or `startAt(StartPosition.BEGINNING)` to a saga that is new. A saga
+  that has run before starts as it did, and so does one whose events the application appends while it
+  starts, with one `WARN`. Deploy a new saga only when no `1.0.0` instance runs: one that takes the
+  lease handles the whole history. A database restored without its checkpoints is refused as well; the
+  guide says how to go on
   ([Restarting after a restore](docs/guide/production.md#backup-restore-and-disaster-recovery)).
 - **`DLQ` dead-letters a batch at once when the database refuses one of its rows.** The default
   `ProjectionErrorClassifier` calls an `SQLException` of SQLSTATE class `22` (a value too long, out

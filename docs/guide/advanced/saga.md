@@ -211,7 +211,7 @@ PollingEventSubscription subscription = PollingEventSubscription.builder()
 subscription.start();
 ```
 
-`startAt(...)` says where the subscription begins when it has never run: `StartPosition.BEGINNING` handles every stored event, `StartPosition.HEAD` only the events appended from now on. Use `HEAD` for a saga you add to a system that has history, or it sends its commands for every past event. A saga's subscription that has never run and states neither is refused when the event store holds events: it delivers nothing, stops, and its health entry reads `DOWN`. See [Where a subscription starts](subscription-lifecycle.md#where-a-subscription-starts).
+`startAt(...)` says where the subscription begins when it has never run: `StartPosition.BEGINNING` handles every stored event, `StartPosition.HEAD` only the events appended from now on. Use `HEAD` for a saga you add to a system that has history, or it sends its commands for every past event. A saga's subscription that has never run and states neither is refused when the oldest stored event was recorded more than an hour before the process started: it delivers nothing, stops, and its health entry reads `DOWN`. See [Where a subscription starts](subscription-lifecycle.md#where-a-subscription-starts).
 
 `healthContributor(...)` lists the subscription in the health check as `subscription.order-saga-subscription`, from `start()` until `close()`: `DEGRADED`, with a rising `errorCount`, while its pages fail or it cannot read the event stream. The integrations do not find a subscription the application builds itself, so without this call it has no health entry and no lag gauge.
 

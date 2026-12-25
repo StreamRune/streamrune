@@ -37,7 +37,6 @@ import org.streamrune.core.saga.SagaOrchestrator;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.subscription.LeaseRole;
-import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionHealth;
 import org.streamrune.core.subscription.SubscriptionLifecycleState;
@@ -307,7 +306,6 @@ class UnreadableEventSubscriptionIT {
               .offsetStore(offsets)
               .config(SubscriptionConfig.pollingOnly(Duration.ofMillis(50)))
               .sagaRunner(runner)
-              .startAt(StartPosition.BEGINNING)
               .healthContributor(health)
               .build();
       processManager =
