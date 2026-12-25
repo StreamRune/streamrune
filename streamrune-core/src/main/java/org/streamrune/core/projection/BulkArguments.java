@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import org.streamrune.core.Internal;
+import org.streamrune.core.types.IdConstraints;
 import org.streamrune.core.types.ProjectionName;
 
 /**
@@ -123,18 +124,8 @@ public final class BulkArguments {
 
   private static String requireId(String id) {
     require(id != null && !id.isBlank(), "id cannot be null or blank");
-    require(!holdsUnpairedSurrogate(id), "id holds an unpaired surrogate");
+    IdConstraints.requirePairedSurrogates(id, "id");
     return id;
-  }
-
-  /**
-   * Whether {@code id} has half of a surrogate pair without the other half. Such a string has no
-   * UTF-8 form: Java encodes the half as {@code ?}, so two different ids would name one row.
-   */
-  private static boolean holdsUnpairedSurrogate(String id) {
-    // codePoints() gives a pair as one code point and an unpaired half as itself.
-    return id.codePoints()
-        .anyMatch(c -> c >= Character.MIN_SURROGATE && c <= Character.MAX_SURROGATE);
   }
 
   private static void require(boolean condition, String message) {

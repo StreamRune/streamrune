@@ -410,19 +410,20 @@ What the three bulk calls promise, and what they cost on each store, is in
 Run it once more with the same events cut into two batches: a mistake with several events of one row
 shows only when the events share a batch.
 
-**Batch size.** The builders of the projection runners take `batchSize` (50 by default) and
-`fetchSize` (100 by default). While a projection catches up, a batch holds at most the smaller of
-the two, so raise both. Once it is live, only `batchSize` counts. A larger batch helps a projection
-that uses `loadRows` and `writeRows`, and does little for one that works row by row. It also keeps
-the projection's checkpoint row locked for longer. Start with 200 to 500 and measure: the
-projection's lag, and how long a batch holds its transaction. The Spring Boot, Quarkus and Micronaut
-integrations start their runners with the defaults and have no setting for them yet; a runner built
-by hand takes them.
+**Batch size.** A batch holds at most 50 events by default. A larger one helps a projection that
+uses `loadRows` and `writeRows`, and does little for one that works row by row. It also keeps the
+projection's checkpoint row locked for longer. Start with 200 to 500 and measure: the projection's
+lag, and how long a batch holds its transaction. With the Spring Boot, Quarkus and Micronaut
+integrations, set `batchSize` in `@ProjectionConfig` or
+`streamrune.projections.<name>.batch-size`; a runner you build yourself takes `batchSize(int)` and
+`fetchSize(int)`, and there raise both. See
+[Batch size and fetch size](concepts.md#batch-size-and-fetch-size).
 
-**The batch is the unit of `SKIP` and `DLQ`.** One event that makes `process` throw takes its whole
+**The batch is the unit of `SKIP` and `DLQ`.** An event that the strategy gives up takes its whole
 batch with it: with a `batchSize` of 500, up to 500 events are missing from the read model.
 Prefer `DLQ` for large batches, because it records the range for a
-[replay](advanced/retry-and-resilience.md#projection-dead-letter-replay); `SKIP` records nothing.
+[replay](advanced/retry-and-resilience.md#projection-dead-letter-replay); `SKIP` records nothing. A
+transient failure is retried first, and each retry runs the whole batch again.
 
 ## Several stores in one application
 
