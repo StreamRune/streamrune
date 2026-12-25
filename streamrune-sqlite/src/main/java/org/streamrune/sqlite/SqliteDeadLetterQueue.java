@@ -73,11 +73,12 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * stop signal asks to stop.
  *
  * <p><b>Failures.</b> A storage failure (a lost connection, the write lock not granted in time, a
- * constraint such as a payload that is not JSON) is an {@link EventStoreException}. A {@code null}
- * argument the interface requires, and a non-positive {@code limit}, are refused with {@link
- * IllegalArgumentException} before any I/O. So is a payload that holds half of a surrogate pair as
- * an escape, which PostgreSQL's {@code jsonb} refuses, with {@link UnstorableValueException}; the
- * command bus checks the payload first and records a metadata-only entry in its place.
+ * constraint) is an {@link EventStoreException}. A {@code null} argument the interface requires,
+ * and a non-positive {@code limit}, are refused with {@link IllegalArgumentException} before any
+ * I/O. So is a payload PostgreSQL's {@code jsonb} refuses (text that is not JSON, U+0000, a number
+ * {@code numeric} cannot hold, half of a surrogate pair as an escape), with {@link
+ * UnstorableValueException}; the command bus checks the payload first and records a metadata-only
+ * entry in its place.
  */
 public final class SqliteDeadLetterQueue implements DeadLetterQueue {
 
@@ -202,7 +203,7 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
     String failure =
         "Failed to publish to dead letter queue: "
             + LogSanitizer.sanitizeForLog(request.commandId().value());
-    String refusal = StorableJson.escapeRefusal(request.commandPayload());
+    String refusal = StorableJson.jsonbRefusal(request.commandPayload());
     if (refusal != null) {
       throw new UnstorableValueException(failure + ": " + refusal);
     }

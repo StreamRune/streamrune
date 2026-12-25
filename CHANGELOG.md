@@ -145,6 +145,45 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   - **Rows `1.0.0` stored on SQLite** read back as in `1.0.0`, except where the half is inside an id:
     such an event, saga state or command does not deserialize. The SQLite guide has
     [the statement that finds such rows, and the repair](docs/guide/sqlite.md#half-of-a-surrogate-pair-in-stored-json).
+- **Saga state no store can hold quarantines the event at once,** on PostgreSQL and on SQLite: state
+  with U+0000 in a string or a property name, a number PostgreSQL's `numeric` refuses, or a value the
+  store's `ObjectMapper` cannot read back. The store throws `SagaStateSerializationException` before
+  it writes, the event goes to the saga dead-letter store, the saga is `FAULTED`, and the
+  subscription goes on. In `1.0.0` the insert or update fails on PostgreSQL with an
+  `EventStoreException`, so the subscription delivers the page again without end: its checkpoint
+  stays, and no saga of that subscription gets the events after the page. The same happens there to
+  state with half of a surrogate pair written as an escape. On SQLite `1.0.0` stores all of it.
+  - **A subscription stuck in `1.0.0` recovers after the upgrade** without a change to the database:
+    the event is delivered once more and quarantined, and the subscription goes on. Then change the
+    orchestrator so that the state does not hold the value, and drain the saga with
+    `SagaDeadLetterReplayer.replayAll(sagaId)`. **Before that, compare how long the subscription was
+    stuck with the command inbox's retention** (`streamrune.inbox.retention-max-age`, 7 days by
+    default). Every delivery sends the event's commands before the refused write. Within the
+    retention the inbox answers the repeats and each command runs once. Past it, the inbox can
+    have forgotten them: they can have run a second time while the subscription was stuck, and can run
+    again at the first delivery after the upgrade and at the replay. A replayer built with
+    `inboxRetentionMaxAge(...)` then feeds nothing and answers `STALE_REDRIVE_BLOCKED`; one built
+    without it sends them. Check what the commands did, and call `replayAll(sagaId, true)`, which
+    sends them again, or discard the entry and call `compensateFaulted(sagaId)`.
+  - **Rows `1.0.0` stored on SQLite** load as in `1.0.0`; the next event whose new state still holds
+    the value is quarantined, and a timeout or a resumed compensation marks the saga `FAULTED`. The
+    SQLite guide has
+    [the statement that finds such rows, and the repair](docs/guide/sqlite.md#saga-state-no-store-holds).
+- **`SqliteDeadLetterQueue.publish` refuses a payload PostgreSQL's `jsonb` refuses** (U+0000, a number
+  `numeric` cannot hold, text that is not JSON) with `UnstorableValueException`, and stores nothing.
+  `1.0.0` stores the first two, and throws `EventStoreException` for text that is not JSON. The
+  command bus checks the payload first and records an entry without it, so this reaches only code
+  that calls the queue itself.
+- **The timeout runner and the compensation-retry sweeper fault a saga whose state cannot be
+  written** for a reason no retry changes (a mapping defect, a forgotten subject, a value no store
+  holds). The fault leaves the stored state as it is, and the runner goes on with the next saga. A
+  WARN names the cause and the call of `SagaDeadLetterReplayer` that goes on after the repair:
+  `compensateFaulted` after a timeout, `resumeFaulted` after a compensation. In `1.0.0` they try the
+  same saga again in every cycle, and a batch full of such sagas holds up the others.
+- **`InMemoryDeadLetterQueue` refuses JSON the PostgreSQL and SQLite queues cannot store,** with
+  `UnstorableValueException`: U+0000, a number `numeric` cannot hold, half of a surrogate pair
+  written as an escape. In `1.0.0` it keeps them, so a test can pass on a payload the PostgreSQL
+  queue refuses. `InMemorySagaStore` keeps the state objects and refuses none of these values.
 - **`InMemoryEventStore` stores half of a surrogate pair in a text as `?`,** as PostgreSQL and SQLite
   do. In `1.0.0` it keeps the half, so a test can pass on text production does not store. Do not
   compare, hash or sign such text before it is stored; the guide says

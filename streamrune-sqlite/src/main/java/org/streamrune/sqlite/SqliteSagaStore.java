@@ -38,6 +38,7 @@ import org.streamrune.core.types.SagaType;
 import org.streamrune.crypto.CryptoShreddingModule;
 import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.SagaRows;
+import org.streamrune.runtime.jdbc.StorableJson;
 import org.streamrune.runtime.jdbc.StoreObjectMappers;
 import org.streamrune.runtime.jdbc.StoredValues;
 
@@ -302,6 +303,7 @@ public final class SqliteSagaStore implements SagaStore {
   private final SqliteWriter writer;
   private final Path file;
   private final ObjectMapper objectMapper;
+  private final StorableJson storableJson;
   private final Clock clock;
 
   /**
@@ -311,6 +313,9 @@ public final class SqliteSagaStore implements SagaStore {
    * <p>There is deliberately no mapper-less constructor: a mapper without {@link
    * CryptoShreddingModule} stores {@code @Encrypted} saga-state fields as plaintext, outside GDPR
    * forget scope. Build it with {@link #createObjectMapper(CryptoEngine)}, or supply your own.
+   *
+   * <p>Configure the mapper before the store is built: the store takes how the mapper writes, and
+   * its read limits, at that moment, and a later change to the mapper does not reach its writes.
    *
    * @param database the database whose {@code saga_state} table the store keeps
    * @param objectMapper the mapper for saga-state (de)serialization
@@ -324,6 +329,9 @@ public final class SqliteSagaStore implements SagaStore {
    * Creates a store over {@code database} that serializes saga state with {@code objectMapper} and
    * stamps {@code created_at}, {@code deadline_from}, {@code updated_at} and {@code
    * episode_claimed_at} with {@code clock}.
+   *
+   * <p>Configure the mapper before the store is built: the store takes how the mapper writes, and
+   * its read limits, at that moment, and a later change to the mapper does not reach its writes.
    *
    * @param database the database whose {@code saga_state} table the store keeps
    * @param objectMapper the mapper for saga-state (de)serialization
@@ -344,6 +352,7 @@ public final class SqliteSagaStore implements SagaStore {
     this.writer = database.writer();
     this.file = database.file();
     this.objectMapper = objectMapper;
+    this.storableJson = new StorableJson(objectMapper);
     this.clock = clock;
   }
 
@@ -951,10 +960,10 @@ public final class SqliteSagaStore implements SagaStore {
    * state-conversion failure, never a storage one (see the class Javadoc).
    *
    * <p>The conversion and its failure mapping are {@link SagaRows#serialize}; this method only
-   * binds the store's mapper.
+   * binds the rules of the store's mapper.
    */
   private String serialize(SagaId sagaId, SagaState state) {
-    return SagaRows.serialize(objectMapper, sagaId, state);
+    return SagaRows.serialize(storableJson, sagaId, state);
   }
 
   private static void bindKey(

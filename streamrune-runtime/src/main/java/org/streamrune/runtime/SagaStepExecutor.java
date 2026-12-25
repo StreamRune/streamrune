@@ -359,14 +359,21 @@ final class SagaStepExecutor<S extends SagaState> {
         if (loaded.isEmpty() || loaded.get().status() != SagaStatus.COMPENSATING) {
           yield StepOutcome.NOT_COMPENSATING;
         }
-        yield compensateEpisode(
-            sagaId,
-            loaded.get().state(),
-            requireStampedEpisode(sagaId, loaded.get(), /* hasTriggeringEvent= */ false),
-            loaded.get().version(),
-            rc.resumeCause(),
-            null,
-            /* catchPoison= */ true);
+        // A terminal write that cannot convert the state is deterministic too: no later re-drive
+        // changes it, so the episode is FAULTED at the version loaded, its stamp kept.
+        try {
+          yield compensateEpisode(
+              sagaId,
+              loaded.get().state(),
+              requireStampedEpisode(sagaId, loaded.get(), /* hasTriggeringEvent= */ false),
+              loaded.get().version(),
+              rc.resumeCause(),
+              null,
+              /* catchPoison= */ true);
+        } catch (SagaPoisonException unwritable) {
+          yield faultUnwritableState(
+              sagaId, loaded.get().version(), "resumeFaulted(sagaId)", unwritable.getCause());
+        }
       }
       case SagaTrigger.ResumeFaultedEpisode rf -> {
         // The operator's resumeFaulted: a give-up FAULTED episode (pre_fault_status COMPENSATING)
@@ -454,6 +461,16 @@ final class SagaStepExecutor<S extends SagaState> {
       sagaStore.claimCompensating(sagaId, type, state, baseVersion, /* episodeCause= */ null);
     } catch (SagaStateSerializationException conversionFailed) {
       // Deterministic conversion failures are poison, outages infrastructure; nothing dispatched.
+      if (loaded.status() != SagaStatus.FAULTED
+          && SagaStateConversion.isDeterministic(conversionFailed)) {
+        // The timeout claim: a later poll would fail the same way. The operator's claim is of a row
+        // that is FAULTED already, and the operator is told.
+        return faultUnwritableState(
+            sagaId,
+            baseVersion,
+            "compensateFaulted(sagaId), or replayAll(sagaId) when dead-letter entries are pending",
+            conversionFailed);
+      }
       throw SagaStateConversion.classify(sagaId, conversionFailed);
     } catch (OptimisticLockException _) {
       recordCasConflict();
@@ -1624,9 +1641,8 @@ final class SagaStepExecutor<S extends SagaState> {
     try {
       sagaStore.update(sagaId, type, state, classified, rowVersion);
     } catch (SagaStateSerializationException conversionFailed) {
-      // Only reachable with a triggering event in scope for catchPoison=false; on the
-      // event-less triggers the poison propagates to the sweeper / timeout runner's per-saga catch,
-      // which logs and re-drives next cycle exactly as it does for any other store failure.
+      // On a resume by the sweeper or the timeout runner the caller faults the episode; after a
+      // timeout claim the row is COMPENSATING and the next re-drive is that resume.
       throw SagaStateConversion.classify(sagaId, conversionFailed);
     } catch (OptimisticLockException _) {
       recordCasConflict();
@@ -1647,15 +1663,40 @@ final class SagaStepExecutor<S extends SagaState> {
    * give-up branch ({@code SagaRunner.faultStuckCompensation}).
    */
   private StepOutcome faultEpisode(SagaId sagaId, long version, Throwable cause) {
-    SagaType type = sagaType;
     LOG.warn(
         "Compensation threw while resuming saga {}; marking FAULTED — fix the orchestrator, then"
             + " resume the episode with"
             + " SagaDeadLetterReplayer.resumeFaulted(sagaId)",
         LogSanitizer.sanitizeForLog(sagaId.value()),
         cause);
+    return markFaulted(sagaId, version);
+  }
+
+  /**
+   * Faults a saga whose state no write can convert, on a path without an event to quarantine: the
+   * claim of a timeout, or the terminal write of a resume. No later poll changes the failure, and a
+   * FAULTED row is in no sweep. The write carries no state, so the stored state stays for the
+   * repair; {@code pre_fault_status} and the episode's stamp tell the operator's call where to go
+   * on.
+   *
+   * @param remedy the call of {@code SagaDeadLetterReplayer} that goes on after the repair
+   */
+  private StepOutcome faultUnwritableState(
+      SagaId sagaId, long version, String remedy, Throwable cause) {
+    LOG.warn(
+        "The state of saga {} cannot be written, and no retry changes that; marking FAULTED, the"
+            + " stored state is unchanged. Repair the stored state or its conversion, then call"
+            + " SagaDeadLetterReplayer.{}",
+        LogSanitizer.sanitizeForLog(sagaId.value()),
+        remedy,
+        cause);
+    return markFaulted(sagaId, version);
+  }
+
+  /** The fault write of a path without an event; a lost one leaves the row to its other writer. */
+  private StepOutcome markFaulted(SagaId sagaId, long version) {
     try {
-      if (sagaStore.markFaulted(sagaId, type, version)) {
+      if (sagaStore.markFaulted(sagaId, sagaType, version)) {
         recordFaulted();
       }
     } catch (OptimisticLockException _) {

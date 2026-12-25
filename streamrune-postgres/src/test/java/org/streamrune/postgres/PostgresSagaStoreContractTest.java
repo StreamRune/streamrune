@@ -105,4 +105,21 @@ class PostgresSagaStoreContractTest extends SagaStoreContract {
     assertThat(stored.state().marker()).isEqualTo("x\uD83D\uDE00");
     assertThat(stored.version()).isEqualTo(1);
   }
+
+  /** What PostgreSQL's {@code jsonb} refuses is a mapping failure before anything is written. */
+  @Test
+  void aStateWithU0000IsRefusedAndTheStoredOneStays() {
+    var nul = new ContractState(SagaStatus.RUNNING, "x\0");
+
+    assertThatThrownBy(() -> store.create(ID, TYPE, nul, SagaStatus.RUNNING))
+        .isInstanceOf(SagaStateSerializationException.class);
+    assertThat(store.load(ID, TYPE, ContractState.class)).isEmpty();
+    store.create(ID, TYPE, new ContractState(SagaStatus.RUNNING, "x"), SagaStatus.RUNNING);
+    assertThatThrownBy(() -> store.update(ID, TYPE, nul, SagaStatus.RUNNING, 1))
+        .isInstanceOf(SagaStateSerializationException.class);
+
+    var stored = store.load(ID, TYPE, ContractState.class).orElseThrow();
+    assertThat(stored.state().marker()).isEqualTo("x");
+    assertThat(stored.version()).isEqualTo(1);
+  }
 }

@@ -81,6 +81,28 @@ class SqliteDeadLetterQueueContractTest extends DeadLetterQueueContract {
     assertThat(queue.read(10)).hasSize(1);
   }
 
+  /** What PostgreSQL's {@code jsonb} refuses in a payload, a text column does not hold either. */
+  @Test
+  void aPayloadWithTextOrANumberJsonbRefusesIsRefusedAndNothingIsStored() {
+    DeadLetterQueue queue = newQueue();
+    for (String payload :
+        List.of(
+            "{\"id\":\"x\\u0000\"}",
+            "{\"\\u0000\":1}",
+            "{\"n\":1E+200000}",
+            "{\"n\":",
+            "",
+            "1 2")) {
+      assertThatThrownBy(() -> queue.publish(request("c-1", payload)))
+          .as(payload)
+          .isInstanceOf(UnstorableValueException.class);
+    }
+    assertThat(queue.read(10)).isEmpty();
+
+    queue.publish(request("c-1", "{\"id\":\"\\\\u0000\",\"n\":1E+131000}"));
+    assertThat(queue.read(10)).hasSize(1);
+  }
+
   private static DeadLetterQueue.DeadLetterPublishRequest request(String id, String payload) {
     return new DeadLetterQueue.DeadLetterPublishRequest(
         payload,

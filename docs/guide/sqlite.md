@@ -568,6 +568,37 @@ UPDATE event_stream SET payload = replace(payload, '\ud83d', '?') WHERE global_o
 `replace` matches the exact spelling, and every occurrence. Where the same escape is also part of a
 whole pair (`\ud83d\ude00`) in that row, or follows a backslash, write the corrected JSON instead.
 
+### Saga state no store holds
+
+A saga's state follows the rules of an event: U+0000 in a string or a property name, a number
+PostgreSQL's `numeric` refuses, or a value the store's `ObjectMapper` cannot read back is refused
+with `SagaStateSerializationException` before anything is written, on SQLite as on PostgreSQL. The
+saga runner quarantines the event and the saga is `FAULTED`
+([State-conversion failures](advanced/saga.md)). A payload handed to the dead-letter queue directly
+is refused with `UnstorableValueException`.
+
+**Rows `1.0.0` stored.** `1.0.0` keeps such state on SQLite. The row loads, and a write whose state
+still holds the value is refused: the saga is faulted at its next event, at its timeout, or when its
+compensation is resumed. The fault leaves the stored state as it is. This statement lists the rows
+with U+0000:
+
+```sql
+SELECT saga_id, saga_type FROM saga_state WHERE state_json GLOB '*\u0000*';
+```
+
+It also lists a row with a backslash followed by the text `u0000` (`\\u0000` in the JSON); write the
+corrected JSON for a row that holds both. To repair any other row, stop the application, back the
+file up, and take the escape out:
+
+```sql
+UPDATE saga_state SET state_json = replace(state_json, '\u0000', '')
+WHERE saga_id = 'order-42' AND saga_type = 'order-fulfillment';
+```
+
+Then go on with a saga that is `FAULTED`: `SagaDeadLetterReplayer.replayAll(sagaId)` when it has
+dead-letter entries, `compensateFaulted(sagaId)` after a timeout, `resumeFaulted(sagaId)` when it was
+faulted while it compensated. The WARN of the fault names the call.
+
 A projection name may not start with `sqlite_`, the prefix SQLite reserves for its own tables; such
 a projection is refused when it is registered with a runner over the SQLite store. The other
 projection-name rules are PostgreSQL's: `[a-z_][a-z0-9_]{0,57}`.

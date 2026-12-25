@@ -11,9 +11,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.databind.JsonMappingException;
+import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializerProvider;
+import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import java.lang.reflect.Proxy;
 import java.sql.SQLException;
@@ -1085,12 +1088,17 @@ class PostgresSagaStoreTest {
 
   /** A mapper whose every write fails, as a deterministic state-conversion failure. */
   private static ObjectMapper refusingMapper() {
-    return new ObjectMapper() {
-      @Override
-      public String writeValueAsString(Object value) throws JsonProcessingException {
-        throw new JsonMappingException(null, "cannot serialize");
-      }
-    };
+    var module = new SimpleModule();
+    module.addSerializer(
+        SagaState.class,
+        new JsonSerializer<>() {
+          @Override
+          public void serialize(SagaState value, JsonGenerator out, SerializerProvider provider)
+              throws JsonMappingException {
+            throw new JsonMappingException(null, "cannot serialize");
+          }
+        });
+    return new ObjectMapper().registerModule(module);
   }
 
   @Test

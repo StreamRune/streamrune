@@ -32,6 +32,7 @@ import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.Internal;
 import org.streamrune.core.UnstorableValueException;
 import org.streamrune.core.outbox.OutboxEntry;
+import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.crypto.PlaintextCheck;
 
@@ -68,9 +69,10 @@ import org.streamrune.crypto.PlaintextCheck;
  * any is encrypted: encrypting a field can create the subject's key, a write of its own. A value
  * without such a field is written once, and that text is what the store stores; one with such a
  * field is written again, encrypting, and checked again. Only text a serializer wrote raw
- * ({@code @JsonRawValue}, {@code writeRaw}) is parsed, once, after the write. The text of an outbox
- * entry and of a dead-lettered command, which arrives already serialized, is parsed ({@link
- * #requireStorable(List)}, {@link #refusal}).
+ * ({@code @JsonRawValue}, {@code writeRaw}) is parsed, once, after the write. A saga's state is
+ * written once ({@link #sagaStateJson}). The text of an outbox entry and of a dead-lettered
+ * command, which arrives already serialized, is parsed ({@link #requireStorable(List)}, {@link
+ * #refusal}, {@link #jsonbRefusal}).
  *
  * @hidden
  */
@@ -253,6 +255,23 @@ public final class StorableJson {
         : encrypted(state, "The snapshot state", shownStream);
   }
 
+  /**
+   * A saga's state as stored: written once, encrypting, and checked as it is written. The plaintext
+   * of an {@code @Encrypted} field is not checked, as the ciphertext is what a store holds.
+   *
+   * @param state the state
+   * @return the state's JSON
+   * @throws JsonProcessingException if the state breaks a rule or cannot be serialized: to the saga
+   *     runner both are a mapping failure, which no retry changes
+   */
+  public String sagaStateJson(SagaState state) throws JsonProcessingException {
+    Written written = write(state, false);
+    if (written.refusal() != null) {
+      throw new JsonMappingException(null, written.refusal());
+    }
+    return written.json();
+  }
+
   private String encrypted(Object value, String what, String shownStream)
       throws JsonProcessingException {
     Written written = write(value, false);
@@ -274,6 +293,38 @@ public final class StorableJson {
   }
 
   /**
+   * Why {@code json}, text no mapper is known to read back (a payload handed to a dead-letter
+   * queue), breaks a {@code jsonb} rule, or {@code null} when it meets them all.
+   *
+   * @param json the text
+   * @return the refusal, without the value, or {@code null}
+   */
+  public static String jsonbRefusal(String json) {
+    return textRefusal(json, null);
+  }
+
+  /**
+   * Whether {@code text} is one JSON document, storable or not: a test double that takes any text
+   * asks it before it asks for the rules.
+   *
+   * @param text the text
+   * @return whether it parses as one document
+   */
+  public static boolean isJson(String text) {
+    try (JsonParser parser = UNBOUNDED.createParser(text)) {
+      int documents = 0;
+      while (parser.nextToken() != null) {
+        if (parser.getParsingContext().inRoot()) {
+          documents++; // a scalar at the root, or the end of an object or an array there
+        }
+      }
+      return documents == 1;
+    } catch (IOException _) {
+      return false;
+    }
+  }
+
+  /**
    * Why PostgreSQL's {@code jsonb} refuses the surrogate escapes of {@code json}, or {@code null}
    * when each is half of an escaped pair. A mapper that escapes non-ASCII text and a serializer
    * that writes raw text can write such an escape. A text column would keep it, and it reads back
@@ -285,7 +336,7 @@ public final class StorableJson {
    * @param json a JSON document
    * @return the refusal with the place of the string, without its value, or {@code null}
    */
-  public static String escapeRefusal(String json) {
+  static String escapeRefusal(String json) {
     if (json.indexOf("\\u") < 0 || !holdsEscapedHalf(json)) {
       return null;
     }

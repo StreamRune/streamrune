@@ -14,9 +14,12 @@ import java.util.stream.Collectors;
 import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.StopSignal;
+import org.streamrune.core.UnstorableValueException;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.IdempotencyKey;
+import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.runtime.jdbc.RetentionBatches;
+import org.streamrune.runtime.jdbc.StorableJson;
 
 /**
  * In-memory {@link DeadLetterQueue} for unit tests.
@@ -56,6 +59,11 @@ import org.streamrune.runtime.jdbc.RetentionBatches;
  * Publishing is serialized, so two concurrent such requests store one entry, as the production
  * unique index does.
  *
+ * <p><b>The payload.</b> JSON that the PostgreSQL and SQLite queues cannot store (U+0000, a number
+ * {@code numeric} cannot hold, half of a surrogate pair written as an escape) is refused with
+ * {@link UnstorableValueException}, and nothing is stored. Those queues also refuse text that is
+ * not JSON; this one stores it, so a test can publish a placeholder.
+ *
  * <p>Use {@link #all()} in assertions to inspect all stored entries directly.
  */
 public final class InMemoryDeadLetterQueue implements DeadLetterQueue {
@@ -76,6 +84,15 @@ public final class InMemoryDeadLetterQueue implements DeadLetterQueue {
   @Override
   public synchronized void publish(DeadLetterPublishRequest request) {
     requireArgument(request, "request");
+    String payload = request.commandPayload();
+    String refusal = StorableJson.isJson(payload) ? StorableJson.jsonbRefusal(payload) : null;
+    if (refusal != null) {
+      throw new UnstorableValueException(
+          "Failed to publish to dead letter queue: "
+              + LogSanitizer.sanitizeForLog(request.commandId().value())
+              + ": "
+              + refusal);
+    }
     if (request.idempotencyKey() != null
         && entries.stream()
             .anyMatch(

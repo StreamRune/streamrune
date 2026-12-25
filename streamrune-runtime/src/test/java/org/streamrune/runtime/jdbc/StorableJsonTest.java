@@ -712,6 +712,28 @@ class StorableJsonTest {
     assertThat(StorableJson.escapeRefusal("\\ud8")).isNull();
   }
 
+  @Test
+  void jsonIsOneWholeDocumentWhateverItHolds() {
+    for (String json :
+        List.of("null", "1E+200000", "\"\\u0000\"", "{\"a\":[{},[]]}", " [\"\\ud83d\"] ")) {
+      assertThat(StorableJson.isJson(json)).as(json).isTrue();
+    }
+    for (String text :
+        List.of("", " ", "payload", "{", "[]]", "1 2", "{} {}", "NaN", "\"\\u0000\" and more")) {
+      assertThat(StorableJson.isJson(text)).as(text).isFalse();
+    }
+  }
+
+  /** The rules of {@code jsonb} alone: no limit of a mapper applies. */
+  @Test
+  void textNoMapperReadsBackIsHeldToJsonbsRules() {
+    assertThat(StorableJson.jsonbRefusal("[1E+1500]")).isNull();
+    assertThat(StorableJson.jsonbRefusal("[1E+200000]")).startsWith("the number at /0 ");
+    assertThat(StorableJson.jsonbRefusal("[\"\\u0000\"]")).startsWith("the string at /0 ");
+    assertThat(StorableJson.jsonbRefusal("[\"\\ud83d\"]")).contains("half of a surrogate pair");
+    assertThat(StorableJson.jsonbRefusal("[")).isEqualTo("the text is not a JSON document");
+  }
+
   /** A mapper that escapes, a serializer that writes raw, an outbox payload, a command. */
   @Test
   void everyTextIsHeldToTheRuleForEscapes() throws Exception {

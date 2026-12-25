@@ -1193,7 +1193,7 @@ Every public type of `streamrune-test` (package `org.streamrune.test`):
 | `InMemoryProjectionRepository` | A `ProjectionRepository`, a fencing `AtomicBatchProcessor` and its own checkpoint in one object, to run a `TRANSACTIONAL_LOCAL` projection without PostgreSQL. |
 | `InMemoryProjectionDeadLetterStore` | A `ProjectionDeadLetterStore`; `all()` returns every entry for an assertion. |
 | `InMemoryCommandInbox` | A `CommandInbox`; the in-memory event store appends and claims under one lock. |
-| `InMemoryDeadLetterQueue` | A `DeadLetterQueue` that stamps `publishedAt` from the `Clock` it is given. |
+| `InMemoryDeadLetterQueue` | A `DeadLetterQueue` that stamps `publishedAt` from the `Clock` it is given and refuses JSON the databases cannot store: U+0000, a number `numeric` cannot hold, half of a surrogate pair written as an escape. The PostgreSQL and SQLite queues also refuse text that is not JSON; this one stores it. |
 | `InMemoryOutboxStore` | An `OutboxStore` with the claim, lease and ordering rules of `PostgresOutboxStore`, its retry times taken from the `Clock` it is given. |
 | `FaultInjectingOutboxStore` | An `OutboxStore` that forwards every call to a delegate and injects the faults of a `FaultSchedule`; or override one method to make that call fail, block or record. |
 | `FaultInjectingEventStore`, `FaultInjectingSagaStore`, `FaultInjectingSagaDeadLetterStore`, `FaultInjectingDeadLetterQueue`, `FaultInjectingOffsetStore`, `FaultInjectingProjectionDeadLetterStore` | The same for the other store ports: every method forwarded, the default methods included, each call consulting the `FaultSchedule`. |
@@ -1202,7 +1202,7 @@ Every public type of `streamrune-test` (package `org.streamrune.test`):
 | `InjectedFaultException` | What a `FaultSchedule` throws unless it names another failure. |
 | `RecordingStreamRuneMetrics` | A `StreamRuneMetrics` that records every call under its `MetricNames` meter and tags; `assertIncremented`, `count`, `total`, `lastGauge`. |
 | `ScriptedSubscriptionLeadership` | A `SubscriptionLeadership` the test grants, denies and revokes, counting attempts, acquisitions and resignations; `granting()` starts granting, the constructor denying. |
-| `InMemorySagaStore` | A `SagaStore` that keeps the state objects themselves and stamps their times from the `Clock` it is given. |
+| `InMemorySagaStore` | A `SagaStore` that keeps the state objects themselves and stamps their times from the `Clock` it is given. It writes no JSON, so it also keeps state the PostgreSQL and SQLite stores refuse, where the runner quarantines the event: U+0000 in a string (a `char` component left at its default is one), a number `numeric` cannot hold, half of a surrogate pair written as an escape. Test a saga whose state can hold such a value on the store it runs on. |
 | `InMemorySagaDeadLetterStore` | A `SagaDeadLetterStore` whose `publish` is an upsert per saga, saga type and event offset, as in PostgreSQL. |
 | `InMemoryCryptoEngine` | An AES-256-GCM `CryptoEngine` with its keys in memory and the terminal erasure of the production engines. |
 | `MutableClock` | A `Clock` the test sets and advances: retry backoff, timeouts and timestamps without sleeping. |
