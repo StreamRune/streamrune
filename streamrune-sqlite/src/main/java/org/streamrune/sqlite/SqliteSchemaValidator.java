@@ -329,15 +329,20 @@ final class SqliteSchemaValidator {
     Set<String> actual = columns(connection, table);
     for (String column : new TreeSet<>(expected)) {
       if (!actual.contains(column)) {
-        String remedy =
-            table.equals("readmodel_checkpoint") && column.equals("start_offset")
-                ? " — apply V002__readmodel_start_offset.sql of"
-                    + " classpath:db/sqlite-readmodel-migration with the Flyway run that applied"
-                    + " V001"
-                : "";
+        String remedy = column.equals("start_offset") ? startOffsetRemedy(table) : "";
         issues.add(new Issue(Severity.ERROR, table, "Missing column: " + column + remedy));
       }
     }
+  }
+
+  private static String startOffsetRemedy(String table) {
+    return table.equals("readmodel_checkpoint")
+        ? " — apply V002__readmodel_start_offset.sql of classpath:db/sqlite-readmodel-migration"
+            + " with the Flyway run that applied V001, or by hand if the schema has no Flyway"
+            + " history table of that series; check the event-store series too"
+        : " — apply V002__subscription_start_offset.sql of classpath:db/sqlite-migration"
+            + " with the Flyway run that applied V001, or by hand if the schema has no Flyway"
+            + " history table of that series; check the read-model series too";
   }
 
   /** The message an invalid schema fails with: every ERROR, one per line, as on Postgres. */
