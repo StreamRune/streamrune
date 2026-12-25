@@ -7,7 +7,7 @@ the health check. The domain code of the quick start (`OrderEvent`, `OrderComman
 `OrderDecider`) is used unchanged; every class below is in the package `com.example`, one public
 type per file.
 
-The build files name the release, `1.0.0`. To build against the preview of the next release before
+The build files name the release, `1.1.0`. To build against the preview of the next release before
 it is on Maven Central, add the snapshot repository and use the version that
 [Preview builds](https://github.com/StreamRune/streamrune/blob/main/README.md#preview-builds) names. Each build file goes with a
 `settings.gradle.kts` of one line, `rootProject.name = "orders"`.
@@ -17,8 +17,8 @@ it is on Maven Central, add the snapshot repository and use the version that
 | Framework | Integration module | Built and tested against |
 |---|---|---|
 | Spring Boot | `streamrune-spring` | Spring Boot 4.2.0 |
-| Quarkus | `streamrune-quarkus` | Quarkus 3.40.2.1; the version after `1.0.0` is tested on Quarkus 4.0.2.1 as well |
-| Micronaut | `streamrune-micronaut` | Micronaut 5.2 (compiled against micronaut-core 5.2.27; a later 5.2 patch works, and the 5.2.10 platform of the build file below resolves 5.2.30); the version after `1.0.0` is tested on micronaut-core 5.3.3 as well |
+| Quarkus | `streamrune-quarkus` | Quarkus 3.40.2.1; tested on Quarkus 4.0.2.1 as well |
+| Micronaut | `streamrune-micronaut` | Micronaut 5.2 (compiled against micronaut-core 5.2.27; a later 5.2 patch works, and the 5.2.10 platform of the build file below resolves 5.2.30); tested on micronaut-core 5.3.3 as well |
 
 Use the same minor line in your application. On Micronaut 5.3, take every `io.micronaut:micronaut-*`
 core module at one version by importing `io.micronaut:micronaut-core-bom`; the tests run there with
@@ -97,13 +97,13 @@ repositories {
 
 dependencies {
     implementation(enforcedPlatform("io.quarkus.platform:quarkus-bom:3.40.2.1"))
-    implementation("org.streamrune:streamrune-quarkus:1.0.0")
+    implementation("org.streamrune:streamrune-quarkus:1.1.0")
     implementation("io.quarkus:quarkus-rest")             // JAX-RS resources
     implementation("io.quarkus:quarkus-rest-jackson")     // JSON bodies
     implementation("io.quarkus:quarkus-agroal")           // the DataSource
     implementation("io.quarkus:quarkus-jdbc-postgresql")  // its PostgreSQL driver
     implementation("io.quarkus:quarkus-smallrye-health")  // /q/health
-    testImplementation("org.streamrune:streamrune-test:1.0.0")
+    testImplementation("org.streamrune:streamrune-test:1.1.0")
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
@@ -368,14 +368,14 @@ dependencies {
     // Writes what Micronaut's validator needs to check constraints on type arguments of commands
     // (List<@NotBlank String>); see Command validation below.
     annotationProcessor("io.micronaut.validation:micronaut-validation-processor")
-    implementation("org.streamrune:streamrune-micronaut:1.0.0")
+    implementation("org.streamrune:streamrune-micronaut:1.1.0")
     implementation("io.micronaut:micronaut-http-server-netty")
     implementation("io.micronaut.serde:micronaut-serde-jackson")   // JSON bodies
     implementation("io.micronaut.sql:micronaut-jdbc-hikari")       // the DataSource
     implementation("io.micronaut:micronaut-management")            // /health
     runtimeOnly("org.postgresql:postgresql")
     runtimeOnly("ch.qos.logback:logback-classic")
-    testImplementation("org.streamrune:streamrune-test:1.0.0")
+    testImplementation("org.streamrune:streamrune-test:1.1.0")
 }
 
 application {

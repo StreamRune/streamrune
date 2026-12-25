@@ -22,9 +22,8 @@ Step-by-step guide to building your first event-sourced application with StreamR
   [SQLite guide](guide/sqlite.md) shows the same wiring on SQLite
 - **Spring Boot 4.2, Quarkus 3.40 or Micronaut 5.2**, if you run StreamRune in one of them — the
   integrations are built and tested against Spring Boot 4.2.0, Quarkus 3.40.2.1 and Micronaut 5.2
-  (compiled against micronaut-core 5.2.27; a later 5.2 patch works). The version after `1.0.0` is
-  tested on Quarkus 4.0.2.1 and micronaut-core 5.3.3 as well. Section 8 runs the service on
-  Spring Boot;
+  (compiled against micronaut-core 5.2.27; a later 5.2 patch works). They are tested on
+  Quarkus 4.0.2.1 and micronaut-core 5.3.3 as well. Section 8 runs the service on Spring Boot;
   [Spring Boot, Quarkus and Micronaut](guide/frameworks.md) runs it on the other two
 
 ---
@@ -33,8 +32,8 @@ Step-by-step guide to building your first event-sourced application with StreamR
 
 StreamRune's modules all share the `org.streamrune` group and one version, and a release resolves
 from `mavenCentral()` — there is no local build step, and each module pulls in the rest of the
-framework it needs transitively. The next section shows a complete `build.gradle.kts` for `1.0.0`, the
-first release (the [CHANGELOG](https://github.com/StreamRune/streamrune/blob/main/CHANGELOG.md) says what it contains). The unsigned
+framework it needs transitively. The next section shows a complete `build.gradle.kts` for `1.1.0`, the
+latest release (the [CHANGELOG](https://github.com/StreamRune/streamrune/blob/main/CHANGELOG.md) says what it contains). The unsigned
 preview of the next release, its version and the Maven Central snapshot repository it needs are in
 [Preview builds](https://github.com/StreamRune/streamrune/blob/main/README.md#preview-builds).
 
@@ -62,11 +61,11 @@ repositories {
 }
 
 dependencies {
-    implementation("org.streamrune:streamrune-core:1.0.0")
-    implementation("org.streamrune:streamrune-runtime:1.0.0")
-    implementation("org.streamrune:streamrune-postgres:1.0.0")
+    implementation("org.streamrune:streamrune-core:1.1.0")
+    implementation("org.streamrune:streamrune-runtime:1.1.0")
+    implementation("org.streamrune:streamrune-postgres:1.1.0")
     // InMemoryEventStore (section 5) and the test fixtures of the testing guide.
-    testImplementation("org.streamrune:streamrune-test:1.0.0")
+    testImplementation("org.streamrune:streamrune-test:1.1.0")
     testImplementation(platform("org.junit:junit-bom:6.1.3"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
@@ -425,11 +424,11 @@ repositories {
 
 dependencies {
     implementation(platform(SpringBootPlugin.BOM_COORDINATES))   // Spring Boot's managed versions
-    implementation("org.streamrune:streamrune-spring:1.0.0")
+    implementation("org.streamrune:streamrune-spring:1.1.0")
     implementation("org.springframework.boot:spring-boot-starter-web")
     implementation("org.springframework.boot:spring-boot-starter-jdbc")       // the DataSource bean
     implementation("org.springframework.boot:spring-boot-starter-actuator")   // /actuator/health
-    testImplementation("org.streamrune:streamrune-test:1.0.0")
+    testImplementation("org.streamrune:streamrune-test:1.1.0")
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }

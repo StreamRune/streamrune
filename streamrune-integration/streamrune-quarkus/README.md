@@ -56,7 +56,7 @@ public Response placeOrder(PlaceOrderCommand cmd) {
 
 ```kotlin
 // build.gradle.kts
-implementation("org.streamrune:streamrune-quarkus:1.0.0")
+implementation("org.streamrune:streamrune-quarkus:1.1.0")
 ```
 
 > A release resolves from `mavenCentral()`; the [Status](../../README.md#status) of the README says

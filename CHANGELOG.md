@@ -14,7 +14,14 @@ migration; a migration that no release has shipped yet can still change between 
 database created by an earlier snapshot can fail Flyway's checksum validation: recreate it (with
 Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
-## [Unreleased]
+## [1.1.0] — 2026-12-28
+
+On PostgreSQL an append wakes the subscriptions and projections of every instance, so a read model
+follows it without waiting for the next poll. A projection can read and write the rows of a batch in
+one call each. A saga, a subscription or a projection can begin at the head of the stream instead of
+the first event, and a new saga or `EXTERNAL_EFFECT` projection on a database with history has to
+say where it begins. `DLQ` gives up at once on a row the database refuses, and `SKIP` retries a
+transient failure. The release also fixes defects of `1.0.0` and brings the migration `V002`.
 
 ### Upgrading from 1.0.0
 

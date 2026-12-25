@@ -79,12 +79,12 @@ Wire the `EventStore` implementation and `CommandBus` via a factory or DI contai
 
 ```groovy
 // build.gradle
-implementation("org.streamrune:streamrune-core:1.0.0")
+implementation("org.streamrune:streamrune-core:1.1.0")
 ```
 
 ```kotlin
 // build.gradle.kts
-implementation("org.streamrune:streamrune-core:1.0.0")
+implementation("org.streamrune:streamrune-core:1.1.0")
 ```
 
 > A release resolves from `mavenCentral()`; the [Status](../README.md#status) of the README says

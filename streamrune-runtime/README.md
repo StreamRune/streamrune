@@ -105,12 +105,12 @@ CommandBus.CommandResult result = streamRune.execute(new PlaceOrderCommand(order
 
 ```groovy
 // build.gradle
-implementation("org.streamrune:streamrune-runtime:1.0.0")
+implementation("org.streamrune:streamrune-runtime:1.1.0")
 ```
 
 ```kotlin
 // build.gradle.kts
-implementation("org.streamrune:streamrune-runtime:1.0.0")
+implementation("org.streamrune:streamrune-runtime:1.1.0")
 ```
 
 > A release resolves from `mavenCentral()`; the [Status](../README.md#status) of the README says

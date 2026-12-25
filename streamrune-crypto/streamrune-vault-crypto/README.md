@@ -101,12 +101,12 @@ Transit key names are `subject-<SHA-256 hex of the subjectId's UTF-8 bytes>`. Th
 
 ```groovy
 // build.gradle
-implementation("org.streamrune:streamrune-vault-crypto:1.0.0")
+implementation("org.streamrune:streamrune-vault-crypto:1.1.0")
 ```
 
 ```kotlin
 // build.gradle.kts
-implementation("org.streamrune:streamrune-vault-crypto:1.0.0")
+implementation("org.streamrune:streamrune-vault-crypto:1.1.0")
 ```
 
 > A release resolves from `mavenCentral()`; the [Status](../../README.md#status) of the README says
