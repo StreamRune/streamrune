@@ -2,7 +2,7 @@
 --
 -- start_offset is the offset a subscription's start was recorded at: it began after that offset.
 -- NULL means no start is recorded, which last_offset alone cannot say: a row at 0 is also what a
--- takeover stamp and a checkpoint reset leave behind.
+-- takeover stamp and the seed of a first batch leave behind, and a checkpoint reset by 1.0.0.
 --
 -- The column is nullable and has no default, so a build that does not know it keeps working on this
 -- schema: its writes leave the column as it is.

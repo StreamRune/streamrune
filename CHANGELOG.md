@@ -98,8 +98,13 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   the contract suite of the three methods; `OffsetStoreContract` is unchanged.
 - **Upgrading: the migration `V002`.** The event-store and read-model series of PostgreSQL and
   SQLite add the column `start_offset`, `0` on every row the table holds. Schema auto-initialization
-  applies it at the first start. With it off, apply the scripts before you start this version, whose
-  startup validation requires the column:
+  applies it at the first start. With it off, apply `V002` before you start this version, through
+  the same Flyway run that applied `V001`: the location of the series and its history table,
+  `flyway_schema_history_streamrune` or `flyway_schema_history_readmodel`. Do not run the script by
+  hand on a schema that has the history table: the history stays at version 1, so the startup
+  validation refuses the schema (on PostgreSQL the event-store series only), and the next Flyway run
+  fails because the column exists. Running it by hand is enough only for a schema without the
+  history table. The scripts are
   `db/streamrune-migration/V002__subscription_start_offset.sql` and
   `db/readmodel-migration/V002__readmodel_start_offset.sql` on PostgreSQL,
   `db/sqlite-migration/V002__subscription_start_offset.sql` and

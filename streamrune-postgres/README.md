@@ -80,7 +80,7 @@ with `SET enable_seqscan = off` or not executable, a checkpoint above the highes
 a `flyway_schema_history_streamrune` version
 behind the one this build ships fails with `SchemaValidationException`; a missing history table only
 logs a warning. To manage the schema yourself, call `autoInitializeSchema(false)` and apply the same
-migration location with your own tooling.
+migration location with your own Flyway run, on the same history table.
 
 ## Usage
 

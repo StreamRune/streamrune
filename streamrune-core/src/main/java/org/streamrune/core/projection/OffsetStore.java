@@ -120,7 +120,9 @@ public interface OffsetStore {
    *
    * @param projectionName unique name of the projection
    * @param start the offset to begin after; {@link GlobalOffset#initial()} begins at the first
-   *     event
+   *     event. An offset above the event store's highest one is the caller's error, which this
+   *     method does not check: the projection would skip the events up to it, and the startup
+   *     schema validation refuses such a checkpoint
    * @return {@code true} if this call recorded the start, {@code false} if the name had begun
    *     before
    * @throws UnsupportedOperationException if not overridden
@@ -138,7 +140,8 @@ public interface OffsetStore {
    *
    * <p>Empty when no start is recorded: the name has never begun, or its checkpoint was written by
    * {@link #saveOffset} or a batch commit alone. The default implementation is always empty: a
-   * store that records no start has none to report.
+   * store that records no start has none to report. So an empty answer does not tell whether the
+   * store records starts; only the {@link UnsupportedOperationException} of {@link #beginAt} does.
    *
    * @param projectionName unique name of the projection
    * @return the recorded start, or empty if none is recorded
@@ -150,7 +153,8 @@ public interface OffsetStore {
   /**
    * Deletes the projection's checkpoint, its recorded start and its fencing epoch, so the name is
    * one that has never begun: {@link #getLastOffset} answers {@link GlobalOffset#initial()} and the
-   * next {@link #beginAt} records a start. A name without a checkpoint is left as it is.
+   * next {@link #beginAt} records a start. A name without a checkpoint is left as it is. The
+   * projection's read models and its dead letters stay.
    *
    * <p>Call it only while the projection is stopped on every instance. A running one keeps its
    * position in the store alone, so its next read starts at the first event, and without the stored
