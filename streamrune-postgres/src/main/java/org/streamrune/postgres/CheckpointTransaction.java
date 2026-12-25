@@ -53,7 +53,8 @@ enum CheckpointTransaction {
 
     /**
      * Runs the transaction's statements on {@code conn}, the first of which locks the checkpoint
-     * row. Returning means the COMMIT is issued next.
+     * row. Returning means the COMMIT is issued next, unless one of them failed and the failure was
+     * caught.
      *
      * @param conn the transaction's connection, autocommit off
      * @return what to run once the COMMIT succeeded, before the connection goes back to the pool;
@@ -83,11 +84,16 @@ enum CheckpointTransaction {
    * closing the connection is logged at WARN and does not fail it ({@link
    * org.streamrune.runtime.jdbc.CommittedWrites}). An {@link Error} from either propagates.
    *
+   * <p>A transaction in which a statement failed is not committed, also when {@code body} caught
+   * the failure and returned ({@link PostgresTransactions#requireNotFailed}): it is rolled back and
+   * reported as a failed statement.
+   *
    * <p>Failures are reported as follows; anything else {@code body} throws propagates unchanged:
    *
    * <ul>
-   *   <li>a {@link SQLException} from {@code body} or from {@code commit()}: an {@link
-   *       EventStoreException} with this transaction's body-failure message;
+   *   <li>a {@link SQLException} from {@code body} or from {@code commit()}, or a failure {@code
+   *       body} caught: an {@link EventStoreException} with this transaction's body-failure
+   *       message;
    *   <li>a {@link SQLException} getting the connection or switching autocommit off: an {@link
    *       EventStoreException} with its connection-failure message.
    * </ul>
@@ -96,15 +102,17 @@ enum CheckpointTransaction {
    * @param storeLog the logger of the store that runs the transaction, for the WARN of a cleanup
    *     that fails after the commit
    * @param body the transaction's statements
+   * @param beforeCommit runs once {@code body} returned and no statement of the transaction had
+   *     failed, just before the COMMIT is issued: from there on the transaction may be durable
    */
-  void run(DataSource dataSource, Logger storeLog, Body body) {
+  void run(DataSource dataSource, Logger storeLog, Body body, Runnable beforeCommit) {
     try {
       PostgresTransactions.runAndClose(
           dataSource,
           storeLog,
           label,
           conn -> {
-            runOn(conn, storeLog, body);
+            runOn(conn, storeLog, body, beforeCommit);
             return null;
           });
     } catch (SQLException e) {
@@ -112,12 +120,20 @@ enum CheckpointTransaction {
     }
   }
 
+  /** {@link #run(DataSource, Logger, Body, Runnable)} with nothing to run before the COMMIT. */
+  void run(DataSource dataSource, Logger storeLog, Body body) {
+    run(dataSource, storeLog, body, () -> {});
+  }
+
   /** The transaction on {@code conn}: returns once it committed and its work on commit ran. */
-  private void runOn(Connection conn, Logger storeLog, Body body) throws SQLException {
+  private void runOn(Connection conn, Logger storeLog, Body body, Runnable beforeCommit)
+      throws SQLException {
     conn.setAutoCommit(false);
     boolean committed = false;
     try {
       Runnable onCommitted = body.run(conn);
+      PostgresTransactions.requireNotFailed(conn, label);
+      beforeCommit.run();
       conn.commit();
       committed = true;
       if (onCommitted != null) {

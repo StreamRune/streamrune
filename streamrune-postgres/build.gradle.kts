@@ -71,7 +71,8 @@ dependencies {
     // Crash tests drive a ContinuousProjectionRunner on a virtual thread and wait for its checkpoint.
     testImplementation(libs.awaitility)
     // PgNotificationListenerCloseTest lends the listener a connection of a real Agroal pool, which
-    // resets a returned connection in its own way. Test scope only.
+    // resets a returned connection in its own way; SwallowedStatementFailureIT runs a batch on one.
+    // Test scope only.
     testImplementation(libs.agroal.api)
     testImplementation(libs.agroal.pool)
     // Log-assertion tests pin operator-facing log lines, whose only observable effect IS the line,

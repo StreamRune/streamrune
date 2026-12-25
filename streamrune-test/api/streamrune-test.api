@@ -12,6 +12,7 @@ public abstract class org.streamrune.test.AtomicBatchProcessorContract
   protected org.streamrune.core.projection.ProjectionRepository repository()
   protected org.streamrune.core.types.ProjectionName freshName()
   protected static java.util.List<org.streamrune.core.EventEnvelope> batch(long, long)
+  public void aCaughtWriteFailureCommitsNothing()
   public void aFailingAfterCommitActionLeavesTheBatchCommitted()
   public void afterCommitRunsAfterTheCommit_andIsDroppedOnRollback()
   public void anUpdatersExceptionReachesTheCallerAsTheSameInstance()

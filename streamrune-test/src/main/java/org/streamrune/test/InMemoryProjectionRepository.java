@@ -23,6 +23,7 @@ import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -67,18 +68,15 @@ import org.streamrune.core.types.ProjectionName;
  * negative expected version with an {@link IllegalArgumentException} at the call. The
  * transaction-scoped view refuses every read and write once its batch has committed or rolled back;
  * an after-commit action registered on it after the commit runs at once, one registered after a
- * rollback is discarded.
+ * rollback is discarded. A save refused for U+0000 fails its transaction, as the failed statement
+ * does on PostgreSQL: if the updater catches the exception, every later read and write of the view
+ * throws, and so does the batch or the replay, which applies nothing.
  *
- * <p>Two deliberate differences. First, a read model that holds U+0000 is refused before anything
- * is staged, so an updater that catches the exception can go on writing and commit. On PostgreSQL
- * the database refuses it and the failed statement aborts the transaction: every later statement of
- * the batch fails and nothing is committed. Let the exception leave the updater.
- *
- * <p>Second, an after-commit action that throws a {@link RuntimeException}. Both repositories still
- * run the remaining actions and keep the batch and its checkpoint applied, but where the JDBC
- * repository logs the failure and returns normally, this one rethrows the first failure from {@link
- * #executeAtomically} once every action has run, so a test sees it. A runner then reports that
- * batch as failed although it is applied, which production never does.
+ * <p>One deliberate difference: an after-commit action that throws a {@link RuntimeException}. Both
+ * repositories still run the remaining actions and keep the batch and its checkpoint applied, but
+ * where the JDBC repository logs the failure and returns normally, this one rethrows the first
+ * failure from {@link #executeAtomically} once every action has run, so a test sees it. A runner
+ * then reports that batch as failed although it is applied, which production never does.
  *
  * <p>A reader on another thread sees a batch's rows and its checkpoint together, never one without
  * the other; it is not blocked while the updater runs, only while the batch is applied.
@@ -510,24 +508,40 @@ public final class InMemoryProjectionRepository
    * refuses ({@code 22P05}); the stored object itself is kept, not the JSON.
    */
   private void requireWritable(ProjectionName name, String id, Object readModel) {
+    requireWritable(name, id, readModel, refusal -> {});
+  }
+
+  /**
+   * {@link #requireWritable(ProjectionName, String, Object)} that hands a refusal to {@code
+   * onStatementFailure} before it throws it, if the JDBC repository meets it as a failed statement:
+   * U+0000 is, an object its mapper cannot write is not, because no statement is sent.
+   */
+  private void requireWritable(
+      ProjectionName name,
+      String id,
+      Object readModel,
+      Consumer<EventStoreException> onStatementFailure) {
+    JsonNode tree;
     try {
-      JsonNode tree = fieldReader.readTree(fieldMapper.writeValueAsBytes(readModel));
-      if (holdsNul(tree)) {
-        throw new EventStoreException(
-            "Failed to save projection: "
-                + LogSanitizer.sanitizeForLog(name.value())
-                + "/"
-                + LogSanitizer.sanitizeForLog(id)
-                + ": a string holds U+0000, which PostgreSQL jsonb cannot store");
-      }
+      tree = fieldReader.readTree(fieldMapper.writeValueAsBytes(readModel));
     } catch (java.io.IOException e) {
-      throw new EventStoreException(
-          "Failed to save projection: "
-              + LogSanitizer.sanitizeForLog(name.value())
-              + "/"
-              + LogSanitizer.sanitizeForLog(id),
-          e);
+      throw new EventStoreException(saveFailure(name, id), e);
     }
+    if (holdsNul(tree)) {
+      var refusal =
+          new EventStoreException(
+              saveFailure(name, id)
+                  + ": a string holds U+0000, which PostgreSQL jsonb cannot store");
+      onStatementFailure.accept(refusal);
+      throw refusal;
+    }
+  }
+
+  private static String saveFailure(ProjectionName name, String id) {
+    return "Failed to save projection: "
+        + LogSanitizer.sanitizeForLog(name.value())
+        + "/"
+        + LogSanitizer.sanitizeForLog(id);
   }
 
   private static boolean holdsNul(JsonNode node) {
@@ -883,6 +897,7 @@ public final class InMemoryProjectionRepository
     try {
       synchronized (lockFor(projectionName)) {
         projectionUpdater.update(tx); // throws → the staged writes are dropped
+        tx.requireNotFailed();
         write(tx::apply);
       }
     } finally {
@@ -922,6 +937,7 @@ public final class InMemoryProjectionRepository
               + "). Rolling back so the read-model write is not applied a second time.");
     }
     projectionUpdater.update(tx); // throws → nothing below runs, the staged writes are dropped
+    tx.requireNotFailed();
     // Re-read like the SQL guard does at UPDATE time: the lock is reentrant, so the updater's own
     // thread could have moved the checkpoint or stamped an epoch through this object.
     Checkpoint current = checkpoints.getOrDefault(projectionName, Checkpoint.NONE);
@@ -953,6 +969,7 @@ public final class InMemoryProjectionRepository
     // updated_at of every row this transaction writes: one tick, as PostgreSQL's NOW() is the
     // transaction's start, so the rows of one transaction tie and the id orders them.
     private final long startedAt = writeClock.incrementAndGet();
+    private EventStoreException failure;
     private volatile boolean closed;
     private volatile boolean ran;
 
@@ -961,6 +978,22 @@ public final class InMemoryProjectionRepository
         throw new IllegalStateException(
             "The transaction is over: a transaction-scoped repository can be used only inside"
                 + " the updater it was handed to");
+      }
+      requireNotFailed();
+    }
+
+    /** Keeps the first failure, as PostgreSQL discards a transaction in which one failed. */
+    private void statementFailed(EventStoreException failure) {
+      this.failure = failure;
+    }
+
+    /** Refuses a read, a write or the commit once a statement has failed, also if it was caught. */
+    void requireNotFailed() {
+      if (failure != null) {
+        throw new EventStoreException(
+            "A write of this transaction failed and its exception was caught, so the whole"
+                + " transaction is discarded. Let the exception of a failed write propagate",
+            failure);
       }
     }
 
@@ -995,7 +1028,7 @@ public final class InMemoryProjectionRepository
     public <T> void save(ProjectionName name, String id, T readModel) {
       ensureOpen();
       validateWrite(name, id, readModel);
-      requireWritable(name, id, readModel);
+      requireWritable(name, id, readModel, this::statementFailed);
       stage(name, id, upserted(readModel, lookup(name, id).orElse(null), startedAt));
     }
 
@@ -1049,7 +1082,7 @@ public final class InMemoryProjectionRepository
     public <T> void saveAll(ProjectionName name, Map<String, T> readModels) {
       ensureOpen();
       var rows = BulkArguments.readModelsToSave(name, readModels);
-      rows.forEach((id, readModel) -> requireWritable(name, id, readModel));
+      rows.forEach((id, readModel) -> requireWritable(name, id, readModel, this::statementFailed));
       rows.forEach(
           (id, readModel) ->
               stage(name, id, upserted(readModel, lookup(name, id).orElse(null), startedAt)));
@@ -1098,7 +1131,7 @@ public final class InMemoryProjectionRepository
     public <T> void save(ProjectionName name, String id, T readModel, long expectedVersion) {
       ensureOpen();
       validateVersionedWrite(name, id, readModel, expectedVersion);
-      requireWritable(name, id, readModel);
+      requireWritable(name, id, readModel, this::statementFailed);
       stage(
           name,
           id,
