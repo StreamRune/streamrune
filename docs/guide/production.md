@@ -168,19 +168,53 @@ Every object is created unqualified, in the connection's current schema (`curren
 
 Apply it through the same Flyway run that applied `V001`: the location and the history table of the series, as in the table above. The script is in this version's `streamrune-postgres` jar (`streamrune-sqlite` for SQLite), so that jar must be on the class path of the run: with the `1.0.0` jar Flyway finds nothing to apply and succeeds. An application that runs Flyway itself before StreamRune opens its stores applies `V002` when it starts on this version. Do not run the script by hand (`psql`) on a schema that has the history table: the history stays at version 1, so the startup validation refuses the event-store series (`Database schema version (1) is behind expected version (2)`), and the next Flyway run of either series fails because the column exists. Running the script by hand is enough only for a schema without the history table; the event-store series then validates with a `WARNING`.
 
-**When the script was run by hand beside a history table.** Record `V002` as applied, without running it again: run Flyway once for that series with `skipExecutingMigrations`, on the same location and history table, with this version's jar on the class path.
+**When the script was run by hand beside a history table.** The schema may hold both statements of the script or only the first. Complete it, then let Flyway record `V002` without running it. Do both for the event store and for the read models.
+
+First, make sure that both statements are in the schema. They change nothing that is already there:
+
+```sql
+ALTER TABLE subscription_checkpoint ADD COLUMN IF NOT EXISTS start_offset BIGINT;
+UPDATE subscription_checkpoint SET start_offset = 0 WHERE start_offset IS NULL;
+
+ALTER TABLE readmodel_checkpoint ADD COLUMN IF NOT EXISTS start_offset BIGINT;
+UPDATE readmodel_checkpoint SET start_offset = 0 WHERE start_offset IS NULL;
+```
+
+SQLite has no `ADD COLUMN IF NOT EXISTS`. Look at the columns first, and add the column only to a table that lacks it. The two `UPDATE` statements are the same:
+
+```sql
+PRAGMA table_info(subscription_checkpoint);
+ALTER TABLE subscription_checkpoint ADD COLUMN start_offset INTEGER; -- only if it is not listed
+
+PRAGMA table_info(readmodel_checkpoint);
+ALTER TABLE readmodel_checkpoint ADD COLUMN start_offset INTEGER; -- only if it is not listed
+```
+
+**Leave out the two `UPDATE` statements if an instance of this version has already worked on the schema.** That is possible with the validation off, and on PostgreSQL when the event store has its `V002` and only the read-model script was run by hand, because validation does not check that history. From then on `NULL` can also mean that a consumer has not begun, and the `UPDATE` would record that it began at the first event: a stated `HEAD` then has no effect, and an `EXTERNAL_EFFECT` projection repeats its effects for all of history. Stop the instances of this version and list the rows in question, in both tables:
+
+```sql
+SELECT projection_name FROM subscription_checkpoint WHERE last_offset = 0 AND start_offset IS NULL;
+SELECT projection_name FROM readmodel_checkpoint WHERE last_offset = 0 AND start_offset IS NULL;
+```
+
+For each consumer that `1.0.0` already ran, set `start_offset = 0` by its `projection_name`. Leave the row of a consumer that is new in this version as it is. A row with a checkpoint above `0` needs nothing: its consumer goes on from there.
+
+Then run Flyway once for each series, with this version's jar on the class path:
 
 ```java
 Flyway.configure()
     .dataSource(dataSource)
     .locations("classpath:db/streamrune-migration")
     .table("flyway_schema_history_streamrune")
+    .target("2") // a later migration in the jar stays pending, and your next run applies it
     .skipExecutingMigrations(true) // for this one run only
     .load()
     .migrate();
 ```
 
-For the read models the location is `classpath:db/readmodel-migration` and the table `flyway_schema_history_readmodel`. Check first that both statements of the script ran, the `ALTER TABLE` and the `UPDATE`. The option records every pending migration of the location as applied, so remove it after the run. The starts already recorded in `start_offset` stay.
+For the read models the location is `classpath:db/readmodel-migration` and the table `flyway_schema_history_readmodel`. On SQLite the locations are `classpath:db/sqlite-migration` and `classpath:db/sqlite-readmodel-migration`, with the same tables. `skipExecutingMigrations` records a migration without looking at the schema, so go back to your usual run afterwards. The starts already recorded in `start_offset` stay.
+
+**If you ran that option without the script,** the history says `2` and the column is missing. Validation refuses the schema, and Flyway has nothing left to apply. Run the statements above, under the same condition for the `UPDATE`. No further Flyway run is needed.
 
 `ALTER TABLE … ADD COLUMN` takes an `ACCESS EXCLUSIVE` lock on the checkpoint table. The migration waits for every open projection batch, and every later statement on the table waits for the migration, so the projections of all instances pause for as long as the longest open batch transaction. Flyway sets no `lock_timeout`: a batch whose session is stuck idle in transaction holds up the starting instance and all projections until that session ends.
 

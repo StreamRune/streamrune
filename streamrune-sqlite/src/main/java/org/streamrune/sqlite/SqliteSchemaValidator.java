@@ -338,9 +338,11 @@ final class SqliteSchemaValidator {
   private static String startOffsetRemedy(String table) {
     return table.equals("readmodel_checkpoint")
         ? " — apply V002__readmodel_start_offset.sql of classpath:db/sqlite-readmodel-migration"
-            + " with the Flyway run that applied V001; the event-store series has a V002 too"
+            + " with the Flyway run that applied V001, or by hand if the schema has no Flyway"
+            + " history table of that series; check the event-store series too"
         : " — apply V002__subscription_start_offset.sql of classpath:db/sqlite-migration"
-            + " with the Flyway run that applied V001; the read-model series has a V002 too";
+            + " with the Flyway run that applied V001, or by hand if the schema has no Flyway"
+            + " history table of that series; check the read-model series too";
   }
 
   /** The message an invalid schema fails with: every ERROR, one per line, as on Postgres. */
