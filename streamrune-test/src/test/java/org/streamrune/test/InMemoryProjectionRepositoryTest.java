@@ -123,7 +123,9 @@ class InMemoryProjectionRepositoryTest {
     for (var refused : List.of(nul, new Unwritable("u"))) {
       assertPoison(() -> repo.save(orders, "a", refused));
       assertPoison(() -> repo.save(orders, "a", refused, 0));
+      assertPoison(() -> repo.saveAll(orders, Map.of("a", refused)));
       assertPoison(() -> batch(tx -> tx.save(orders, "a", refused)));
+      assertPoison(() -> batch(tx -> tx.saveAll(orders, Map.of("a", refused))));
     }
     assertPoison(
         () ->
@@ -135,6 +137,14 @@ class InMemoryProjectionRepositoryTest {
                   assertThrows(EventStoreException.class, () -> tx.save(orders, "a", nul));
                   assertThrows(
                       EventStoreException.class, () -> tx.save(orders, "b", new View("b", 1)));
+                }));
+    assertPoison(
+        () ->
+            batch(
+                tx -> {
+                  assertThrows(
+                      EventStoreException.class, () -> tx.saveAll(orders, Map.of("a", nul)));
+                  tx.saveAll(orders, Map.of());
                 }));
     assertEquals(List.of(), repo.findAll(orders, View.class));
   }

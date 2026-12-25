@@ -301,6 +301,8 @@ class SagaStateWriteRatchetTest {
           Map.entry("JdbcProjectionRepository.UPSERT", READ_MODEL_TABLE),
           Map.entry("JdbcProjectionRepository.VERSIONED_UPDATE", READ_MODEL_TABLE),
           Map.entry("JdbcProjectionRepository.DELETE", READ_MODEL_TABLE),
+          Map.entry("JdbcProjectionRepository.UPSERT_ALL", READ_MODEL_TABLE),
+          Map.entry("JdbcProjectionRepository.DELETE_ALL", READ_MODEL_TABLE),
           Map.entry("SqliteProjectionRepository.UPSERT", READ_MODEL_TABLE),
           Map.entry("SqliteProjectionRepository.VERSIONED_UPDATE", READ_MODEL_TABLE),
           Map.entry("SqliteProjectionRepository.DELETE", READ_MODEL_TABLE),

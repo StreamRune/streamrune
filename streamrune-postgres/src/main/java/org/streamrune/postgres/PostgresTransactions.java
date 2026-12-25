@@ -120,6 +120,62 @@ final class PostgresTransactions {
   }
 
   /**
+   * As {@link #onBorrowed}, for a work of several statements that must commit together: on a
+   * connection in autocommit it switches autocommit off for the work and restores it after the
+   * commit or a successful rollback. A failure to restore it is logged, never thrown.
+   *
+   * @param dataSource the pool to borrow from
+   * @param storeLog the store's logger, for the WARN of a cleanup that fails after the commit
+   * @param transaction what the work is, for the log records of a failed cleanup (a constant, never
+   *     an id)
+   * @param work the statements, run in one transaction
+   * @param <T> the work's result
+   * @return the work's result
+   * @throws SQLException if borrowing the connection, the work or the commit fails
+   */
+  static <T> T inOneTransaction(
+      DataSource dataSource, Logger storeLog, String transaction, ConnectionWork<T> work)
+      throws SQLException {
+    return runAndClose(
+        dataSource,
+        storeLog,
+        transaction,
+        conn -> {
+          if (!conn.getAutoCommit()) {
+            return commitIfManual(conn, transaction, work);
+          }
+          conn.setAutoCommit(false);
+          boolean committed = false;
+          try {
+            T result = work.run(conn);
+            conn.commit();
+            committed = true;
+            return result;
+          } finally {
+            // After a failed rollback the connection is aborted and autocommit left alone: pgjdbc's
+            // setAutoCommit(true) would commit the open transaction.
+            if (committed) {
+              restoreAutoCommitAfterCommit(conn, true, storeLog, transaction);
+            } else if (rollbackOrAbort(conn, transaction)) {
+              restoreAutoCommitAfterRollback(conn, transaction);
+            }
+          }
+        });
+  }
+
+  private static void restoreAutoCommitAfterRollback(Connection conn, String transaction) {
+    try {
+      conn.setAutoCommit(true);
+    } catch (SQLException | RuntimeException restoreFailure) {
+      log.debug(
+          "Restoring autoCommit after the rollback of a {} transaction failed; the pool resets it"
+              + " on return: {}",
+          transaction,
+          restoreFailure.toString());
+    }
+  }
+
+  /**
    * Borrows a connection from {@code dataSource}, runs {@code work} on it and closes it, for a work
    * that commits its writes itself and returns only once they are committed (a reading statement
    * after the commit is part of the work). Once the work returned, its result is returned: a {@link
@@ -200,29 +256,36 @@ final class PostgresTransactions {
    * application code: the code may have caught the failure and returned. PostgreSQL answers the
    * COMMIT of such a transaction with a ROLLBACK, and pgjdbc's {@code commit()} returns normally,
    * so the caller would take the discarded writes for committed. The driver keeps the state the
-   * server last reported, so this costs no round trip. A statement that failed and was undone by a
-   * rollback to a savepoint does not count.
+   * server last reported, so a transaction that lives costs no round trip. A statement that failed
+   * and was undone by a rollback to a savepoint does not count.
    *
-   * <p>On a connection that does not unwrap to pgjdbc's, or that throws when asked, the state is
-   * asked of the server: any statement fails there in a failed transaction.
+   * <p>In a failed transaction, and on a connection that does not unwrap to pgjdbc's or that throws
+   * when asked, one statement is sent: it fails in a failed transaction, and the driver attaches
+   * the failure that came first.
    *
    * @param conn the transaction's connection, before its {@code commit()}
    * @param transaction what the transaction is (a constant, never an id)
-   * @throws SQLException with SQLState {@code 25P02} if the transaction has failed
+   * @throws SQLException with SQLState {@code 25P02} if the transaction has failed, with the
+   *     driver's exception and, beneath it, the first failure as causes
    */
   static void requireNotFailed(Connection conn, String transaction) throws SQLException {
     Optional<TransactionState> state = driverState(conn);
-    if (state.isEmpty()) {
-      try (var statement = conn.createStatement()) {
-        statement.execute("SELECT 1");
+    if (state.isPresent() && state.get() != TransactionState.FAILED) {
+      return;
+    }
+    try (var statement = conn.createStatement()) {
+      statement.execute("SELECT 1");
+    } catch (SQLException e) {
+      if (!PSQLState.IN_FAILED_SQL_TRANSACTION.getState().equals(e.getSQLState())) {
+        throw e;
       }
-    } else if (state.get() == TransactionState.FAILED) {
       throw new SQLException(
           "A statement of the "
               + transaction
               + " transaction failed and its exception was caught, so PostgreSQL discards the whole"
               + " transaction. Let the exception of a failed read or write propagate",
-          PSQLState.IN_FAILED_SQL_TRANSACTION.getState());
+          e.getSQLState(),
+          e);
     }
   }
 

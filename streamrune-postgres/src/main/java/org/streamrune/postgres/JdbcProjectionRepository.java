@@ -5,10 +5,15 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import java.sql.*;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.SortedMap;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
@@ -25,6 +30,7 @@ import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.Versioned;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.projection.AtomicBatchProcessor;
+import org.streamrune.core.projection.BulkArguments;
 import org.streamrune.core.projection.FieldEquals;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.ProjectionEpochRegressionException;
@@ -139,6 +145,33 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
       "SELECT data, version FROM %s WHERE id = ? FOR UPDATE";
   private static final String SELECT_ALL = "SELECT data FROM %s";
   private static final String DELETE = "DELETE FROM %s WHERE id = ?";
+
+  static final String SELECT_BY_IDS = "SELECT id, data FROM %s WHERE id = ANY(?::text[])";
+
+  /**
+   * The rows of two arrays, upserted in the order of the arrays, which the caller sorts by id: a
+   * row is locked when it is upserted. {@code ORDER BY u.ord} makes the order of the selected rows
+   * explicit. That the insert then takes them one by one in that order is observed, not documented
+   * by PostgreSQL. The text is the same for every number of rows.
+   */
+  static final String UPSERT_ALL =
+      "INSERT INTO %1$s (id, data, version, updated_at) "
+          + "SELECT u.id, u.data::jsonb, 0, NOW() "
+          + "FROM unnest(?::text[], ?::text[]) WITH ORDINALITY AS u(id, data, ord) "
+          + "ORDER BY u.ord "
+          + "ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, "
+          + "version = %1$s.version + 1, updated_at = NOW()";
+
+  /**
+   * Deletes the rows of an array of ids, locked in ascending id order whatever the plan. A plain
+   * {@code DELETE ... WHERE id = ANY(?)} locks in the order of its scan, which is the order of the
+   * heap under a sequential or a bitmap scan. Here a row can only be deleted once {@code locked}
+   * has returned its id, and it returns an id after it locked the row; it locks after its sort.
+   */
+  static final String DELETE_ALL =
+      "WITH locked AS MATERIALIZED ("
+          + "SELECT id FROM %1$s WHERE id = ANY(?::text[]) ORDER BY id COLLATE \"C\" FOR UPDATE) "
+          + "DELETE FROM %1$s USING locked WHERE %1$s.id = locked.id";
 
   /**
    * Creates a repository with a crypto-BLIND {@link ObjectMapper} ({@link JavaTimeModule} only, no
@@ -370,6 +403,227 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
       throw new EventStoreException(
           "Failed to delete projection: " + ReadModelRules.shown(projectionName, id), e);
     }
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>One statement per 1,000 ids, on one connection. More ids than that are read from several
+   * snapshots. The rows are deserialised after the connection is returned; an {@code Encrypted}
+   * component costs one call of the crypto engine per value, as in {@link #findById}: with the
+   * PostgreSQL key store, one read of its key unless a cache holds the decrypted value.
+   */
+  @Override
+  public <T> Map<String, T> findAllById(
+      ProjectionName projectionName, Collection<String> ids, Class<T> type) {
+    Set<String> distinct = BulkArguments.idsToFind(projectionName, ids, type);
+    ReadModelRules.tableName(projectionName); // an illegal name is refused with no ids too
+    if (distinct.isEmpty()) {
+      return Map.of();
+    }
+    ensureTableExists(projectionName);
+    Map<String, String> documents;
+    try (var conn = Connections.borrow(dataSource)) {
+      documents = findDocumentsOn(conn, projectionName, distinct);
+    } catch (SQLException e) {
+      throw new EventStoreException(
+          "Failed to find projections by id: " + ReadModelRules.shown(projectionName), e);
+    }
+    return fromDocuments(projectionName, distinct, documents, type);
+  }
+
+  private static Map<String, String> findDocumentsOn(
+      Connection conn, ProjectionName projectionName, Set<String> ids) {
+    String table = ReadModelRules.tableName(projectionName);
+    var documents = new HashMap<String, String>();
+    List<List<String>> chunks = ReadModelChunks.ofIds(ids);
+    List<String> current = chunks.getFirst();
+    try (var ps = conn.prepareStatement(String.format(SELECT_BY_IDS, table))) {
+      for (List<String> chunk : chunks) {
+        current = chunk;
+        Array idArray = textArray(conn, chunk);
+        try {
+          ps.setArray(1, idArray);
+          try (var rs = ps.executeQuery()) {
+            while (rs.next()) {
+              documents.put(rs.getString(1), rs.getString(2));
+            }
+          }
+        } finally {
+          idArray.free();
+        }
+      }
+      return documents;
+    } catch (SQLException e) {
+      throw bulkFailure("Failed to find projections by id: ", projectionName, current, e);
+    }
+  }
+
+  private <T> Map<String, T> fromDocuments(
+      ProjectionName projectionName,
+      Set<String> ids,
+      Map<String, String> documents,
+      Class<T> type) {
+    var found = new HashMap<String, T>();
+    documents.forEach(
+        (id, json) ->
+            found.put(
+                id, rules.fromJson(json, type, "Failed to find projection: ", projectionName, id)));
+    return BulkArguments.inOrderOf(ids, found);
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>One transaction, all rows or none: one upsert per 1,000 rows or 8 MB of JSON, in ascending
+   * id order. Every read model is serialised before a connection is borrowed; an {@code Encrypted}
+   * component costs one call of the crypto engine per value, as in {@link #save(ProjectionName,
+   * String, Object)}: with the PostgreSQL key store, one transaction on the key table.
+   */
+  @Override
+  public <T> void saveAll(ProjectionName projectionName, Map<String, T> readModels) {
+    var rows = BulkArguments.readModelsToSave(projectionName, readModels);
+    ReadModelRules.tableName(projectionName);
+    if (rows.isEmpty()) {
+      return;
+    }
+    ensureTableExists(projectionName);
+    var chunks = ReadModelChunks.of(toDocuments(projectionName, rows));
+    writeChunks(
+        "projection bulk save",
+        "Failed to save projections: ",
+        projectionName,
+        chunks.size(),
+        conn -> saveDocumentsOn(conn, projectionName, chunks));
+  }
+
+  private SortedMap<String, String> toDocuments(
+      ProjectionName projectionName, SortedMap<String, ?> readModels) {
+    var documents = new TreeMap<String, String>(readModels.comparator());
+    readModels.forEach(
+        (id, readModel) ->
+            documents.put(
+                id, toJson(readModel, "Failed to save projection: ", projectionName, id)));
+    return documents;
+  }
+
+  private static void saveDocumentsOn(
+      Connection conn, ProjectionName projectionName, List<ReadModelChunks.Rows> chunks) {
+    String table = ReadModelRules.tableName(projectionName);
+    List<String> current = chunks.getFirst().ids();
+    try (var ps = conn.prepareStatement(String.format(UPSERT_ALL, table))) {
+      for (ReadModelChunks.Rows chunk : chunks) {
+        current = chunk.ids();
+        executeWithArrays(conn, ps, List.of(chunk.ids(), chunk.documents()));
+      }
+    } catch (SQLException e) {
+      throw bulkFailure("Failed to save projections: ", projectionName, current, e);
+    }
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>One transaction, all rows or none: one statement per 1,000 ids, which locks its rows in
+   * ascending id order and then deletes them.
+   */
+  @Override
+  public void deleteAllById(ProjectionName projectionName, Collection<String> ids) {
+    var ascending = BulkArguments.idsToDelete(projectionName, ids);
+    ReadModelRules.tableName(projectionName);
+    if (ascending.isEmpty()) {
+      return;
+    }
+    ensureTableExists(projectionName);
+    var chunks = ReadModelChunks.ofIds(ascending);
+    writeChunks(
+        "projection bulk delete",
+        "Failed to delete projections: ",
+        projectionName,
+        chunks.size(),
+        conn -> deleteIdsOn(conn, projectionName, chunks));
+  }
+
+  private static void deleteIdsOn(
+      Connection conn, ProjectionName projectionName, List<List<String>> chunks) {
+    String table = ReadModelRules.tableName(projectionName);
+    List<String> current = chunks.getFirst();
+    try (var ps = conn.prepareStatement(String.format(DELETE_ALL, table))) {
+      for (List<String> chunk : chunks) {
+        current = chunk;
+        executeWithArrays(conn, ps, List.of(chunk));
+      }
+    } catch (SQLException e) {
+      throw bulkFailure("Failed to delete projections: ", projectionName, current, e);
+    }
+  }
+
+  /** The chunks of one bulk write, on the connection {@link #writeChunks} borrowed. */
+  @FunctionalInterface
+  private interface BulkWrite {
+    void on(Connection conn);
+  }
+
+  /** Runs a bulk write in one transaction: a single statement is one by itself. */
+  private void writeChunks(
+      String transaction,
+      String failure,
+      ProjectionName projectionName,
+      int statements,
+      BulkWrite write) {
+    PostgresTransactions.ConnectionWork<Void> work =
+        conn -> {
+          write.on(conn);
+          return null;
+        };
+    try {
+      if (statements == 1) {
+        PostgresTransactions.onBorrowed(dataSource, log, transaction, work);
+      } else {
+        PostgresTransactions.inOneTransaction(dataSource, log, transaction, work);
+      }
+    } catch (SQLException e) {
+      throw new EventStoreException(failure + ReadModelRules.shown(projectionName), e);
+    }
+  }
+
+  /** Runs the write {@code ps} with {@code parameters} bound as {@code text[]}, in order. */
+  private static void executeWithArrays(
+      Connection conn, PreparedStatement ps, List<List<String>> parameters) throws SQLException {
+    var arrays = new ArrayList<Array>();
+    try {
+      for (List<String> parameter : parameters) {
+        Array array = textArray(conn, parameter);
+        arrays.add(array);
+        ps.setArray(arrays.size(), array);
+      }
+      ps.executeUpdate();
+    } finally {
+      for (Array array : arrays) {
+        array.free();
+      }
+    }
+  }
+
+  /**
+   * The failure of one statement of a bulk call. PostgreSQL names no row, so the message bounds the
+   * search: how many rows the statement had, and its first and last id. It never quotes a document.
+   */
+  private static EventStoreException bulkFailure(
+      String failure, ProjectionName projectionName, List<String> ids, SQLException cause) {
+    return new EventStoreException(
+        failure
+            + ReadModelRules.shown(projectionName)
+            + " (a statement of %d rows, ids %s to %s)"
+                .formatted(
+                    ids.size(),
+                    LogSanitizer.sanitizeForLog(ids.getFirst()),
+                    LogSanitizer.sanitizeForLog(ids.getLast())),
+        cause);
+  }
+
+  private static Array textArray(Connection conn, List<String> values) throws SQLException {
+    return conn.createArrayOf("text", values.toArray(String[]::new));
   }
 
   /**
@@ -1471,6 +1725,59 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
       ReadModelRules.validateInputs(projectionName, id);
       ensureTableOnConnection(projectionName);
       deleteOn(conn, projectionName, id);
+    }
+
+    /**
+     * Fails a bulk call without rows as the statement of one with rows would fail, with the same
+     * SQL state, so that an updater cannot take its success for a sign that the transaction lives.
+     *
+     * @throws EventStoreException if a statement of the transaction has failed, or the batch or
+     *     replay has ended and its connection was returned
+     */
+    private void requireLiveTransaction(String failure, ProjectionName projectionName) {
+      try {
+        PostgresTransactions.requireNotFailed(conn, "projection");
+      } catch (SQLException e) {
+        throw new EventStoreException(failure + ReadModelRules.shown(projectionName), e);
+      }
+    }
+
+    @Override
+    public <T> Map<String, T> findAllById(
+        ProjectionName projectionName, Collection<String> ids, Class<T> type) {
+      Set<String> distinct = BulkArguments.idsToFind(projectionName, ids, type);
+      ReadModelRules.tableName(projectionName); // an illegal name is refused with no ids too
+      if (distinct.isEmpty()) {
+        requireLiveTransaction("Failed to find projections by id: ", projectionName);
+        return Map.of();
+      }
+      ensureTableOnConnection(projectionName);
+      return fromDocuments(
+          projectionName, distinct, findDocumentsOn(conn, projectionName, distinct), type);
+    }
+
+    @Override
+    public <T> void saveAll(ProjectionName projectionName, Map<String, T> readModels) {
+      var rows = BulkArguments.readModelsToSave(projectionName, readModels);
+      ReadModelRules.tableName(projectionName);
+      if (rows.isEmpty()) {
+        requireLiveTransaction("Failed to save projections: ", projectionName);
+        return;
+      }
+      ensureTableOnConnection(projectionName);
+      saveDocumentsOn(conn, projectionName, ReadModelChunks.of(toDocuments(projectionName, rows)));
+    }
+
+    @Override
+    public void deleteAllById(ProjectionName projectionName, Collection<String> ids) {
+      var ascending = BulkArguments.idsToDelete(projectionName, ids);
+      ReadModelRules.tableName(projectionName);
+      if (ascending.isEmpty()) {
+        requireLiveTransaction("Failed to delete projections: ", projectionName);
+        return;
+      }
+      ensureTableOnConnection(projectionName);
+      deleteIdsOn(conn, projectionName, ReadModelChunks.ofIds(ascending));
     }
 
     @Override

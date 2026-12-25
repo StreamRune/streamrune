@@ -701,7 +701,8 @@ one that refuses it before the first statement is not, and no case makes a `dele
 Cover both in a test of the store. `encryptsReadModels()` with `forgetSubject(subjectId)` adds the
 redaction of a forgotten subject.
 `supportsStorageOutage()` works as in [Proving a storage backend](#proving-a-storage-backend).
-`InMemoryProjectionRepository` passes it, and so does a decorator that inherits the three methods.
+`InMemoryProjectionRepository` and `JdbcProjectionRepository` pass it, and so does a decorator that
+inherits the three methods.
 
 ---
 
@@ -1164,16 +1165,17 @@ class MyEventStoreContractTest extends EventStoreContract {
 
 A store whose storage the suite can fail overrides `supportsStorageOutage()` (`false` by default)
 and `storeWithFailingStorage(kind)` in `EventStoreContract`, `CommandInboxContract`,
-`OffsetStoreContract`, `OffsetStoreStartContract`, `OutboxStoreContract`, `SagaStoreContract`,
-`SagaDeadLetterStoreContract`, `DeadLetterQueueContract`, `ProjectionDeadLetterStoreContract`,
-`ProjectionRepositoryQueryContract`, `ProjectionRepositoryBulkContract`, `AuditStoreContract` and
-`EventAuditStoreContract`. The hook returns a store of its own, never one that shares a data source,
-pool or handle with the store under test, whose every request for a connection fails as the `StorageFailure` names: `CHECKED` with an
-`SQLException`, `UNCHECKED` with an unchecked exception, as a closed pool or an application's routing data source throws. The cases
-then check that each read and write throws `EventStoreException` (or a subtype) with an
-`SQLException` in its cause chain, the shape the retry classifiers of the framework read as a
-failure a retry may heal. The PostgreSQL and SQLite suites implement it; the in-memory stores have
-no storage to fail and skip it.
+`OffsetStoreContract`, `OffsetStoreStartContract`,
+`OutboxStoreContract`, `SagaStoreContract`, `SagaDeadLetterStoreContract`,
+`DeadLetterQueueContract`, `ProjectionDeadLetterStoreContract`, `ProjectionRepositoryQueryContract`,
+`ProjectionRepositoryBulkContract`, `AuditStoreContract` and `EventAuditStoreContract`. The hook
+returns a store of its own, never one that shares a data source, pool or handle with the store under
+test, whose every request for a connection fails as the `StorageFailure` names: `CHECKED` with an
+`SQLException`, `UNCHECKED` with an unchecked exception, as a closed pool or an application's routing
+data source throws. The cases then check that each read and write throws `EventStoreException` (or a
+subtype) with an `SQLException` in its cause chain, the shape the retry classifiers of the framework
+read as a failure a retry may heal. The PostgreSQL and SQLite suites implement it; the in-memory
+stores have no storage to fail and skip it.
 
 `InMemoryEventStoreContractTest`, `InMemoryCommandInboxContractTest` and
 `InMemoryOffsetStoreContractTest` in `streamrune-test`, and their `Postgres…ContractTest`

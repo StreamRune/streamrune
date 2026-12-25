@@ -61,7 +61,8 @@ import org.streamrune.test.ProjectionRepositoryQueryContract.SecretRow;
  *
  * <p>The order in which a call locks its rows is not visible through the interface, so a store that
  * overrides the methods proves it in a test of its own. Run by {@code
- * InMemoryProjectionRepositoryBulkContractTest} (streamrune-test).
+ * InMemoryProjectionRepositoryBulkContractTest} (streamrune-test) and {@code
+ * JdbcProjectionRepositoryBulkContractTest} (streamrune-postgres).
  */
 public abstract class ProjectionRepositoryBulkContract {
 

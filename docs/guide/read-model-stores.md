@@ -50,6 +50,13 @@ is both the repository and the processor. It has its own migration series
 (`classpath:db/readmodel-migration`, history table `flyway_schema_history_readmodel`), separate from
 the event store's, because a store can live on a database that has no event tables.
 
+Its bulk methods (`findAllById`, `saveAll`, `deleteAllById`, see
+[Many rows in one call](concepts.md#the-projection-interface)) save statements on the rows, not on
+the encryption keys. With the PostgreSQL key store, every `@Encrypted` value a `saveAll` writes runs
+a transaction of its own on the key table, and every value a `findAllById` returns reads its key,
+unless the decrypt cache (`CachedCryptoEngine`) still holds the value. `save` and `findById` cost
+the same per value.
+
 ```java
 PostgresReadModelStore store = PostgresReadModelStore.create(
     "postgres", dataSource, JdbcProjectionRepository.createObjectMapper(cryptoEngine),

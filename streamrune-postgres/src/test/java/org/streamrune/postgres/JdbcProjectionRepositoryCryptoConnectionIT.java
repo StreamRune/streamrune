@@ -7,6 +7,7 @@ import com.zaxxer.hikari.HikariDataSource;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -266,6 +267,43 @@ class JdbcProjectionRepositoryCryptoConnectionIT {
       var page = (org.streamrune.core.Page<CustomerView>) result;
       assertThat(page.totalElements()).isEqualTo(CONCURRENT_CALLS);
       assertThat(page.content()).containsExactly(view(0), view(1));
+    }
+  }
+
+  @Test
+  void concurrentEncryptedSaveAlls_onAPoolOfN_allSucceed() throws Exception {
+    var repository = repositoryOnThePool();
+
+    runTogether(
+        i ->
+            () -> {
+              repository.saveAll(
+                  PROJECTION,
+                  Map.of(id(i), view(i), id(i + CONCURRENT_CALLS), view(i + CONCURRENT_CALLS)));
+              return null;
+            });
+
+    readBack(repository);
+  }
+
+  @Test
+  void concurrentColdFindAllById_onAPoolOfN_allSucceedAndDecrypt() throws Exception {
+    seedRows();
+    List<JdbcProjectionRepository> repositories = new ArrayList<>();
+    for (int i = 0; i < CONCURRENT_CALLS; i++) {
+      repositories.add(repositoryOnThePool());
+    }
+
+    List<Object> results =
+        runTogether(
+            i ->
+                () ->
+                    repositories
+                        .get(i)
+                        .findAllById(PROJECTION, List.of(id(1), id(0)), CustomerView.class));
+
+    for (Object result : results) {
+      assertThat(result).isEqualTo(Map.of(id(0), view(0), id(1), view(1)));
     }
   }
 

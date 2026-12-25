@@ -74,10 +74,13 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   save and delete the read models of many ids in one call, and `BaseProjection` has a helper for
   each that uses the batch's transaction as `save` does. They are `default` methods that call
   `findById`, `save` and `delete` once per row in ascending id order, so an existing implementation
-  or decorator compiles and stays correct. The PostgreSQL and SQLite repositories inherit them and
-  run the same statements as the single-row calls; `InMemoryProjectionRepository` applies a call as
-  a whole. A `saveAll` adds one to a row's `version`, however many events the saved value takes in:
-  `version` counts saves, not events. In a `BaseProjection` subclass, a method of its own named
+  or decorator compiles and stays correct. `JdbcProjectionRepository` overrides them with
+  one statement per 1,000 rows, or per 8 MB of ids and JSON in a `saveAll`; a write is one
+  transaction that locks its rows in ascending id order. The SQLite repository inherits them and
+  runs the same statements as the single-row calls; `InMemoryProjectionRepository` applies a call as
+  a whole. An `@Encrypted` component costs one call of the crypto engine per value, as in `save`. A
+  `saveAll` adds one to a row's `version`, however many events the saved value takes in: `version`
+  counts saves, not events. In a `BaseProjection` subclass, a method of its own named
   `saveAll(Map)`, `findAllById(Collection, Class)` or `deleteAllById(Collection)`, whatever its type
   arguments, either overrides the new one or does not compile: rename it. The same holds for an
   implementation of `ProjectionRepository`, with the projection name as the first parameter.
@@ -130,8 +133,9 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
     well, where a retry could have healed it: replay the entry, or answer `TRANSIENT` for `23505`
     or `23503` in a `ProjectionErrorClassifier`.
   - A read model the `ObjectMapper` cannot write is `POISON` too. The three repositories report it
-    with the `ReadModelSerializationException` they throw from `save`, an `EventStoreException`. An
-    `@Encrypted` component whose key store does not answer stays `TRANSIENT`.
+    with the `ReadModelSerializationException` they throw from `save` and `saveAll`, an
+    `EventStoreException`. An `@Encrypted` component whose key store does not answer stays
+    `TRANSIENT`.
   - An application's own classifier keeps its answers; one that delegates to
     `ProjectionErrorClassifier.DEFAULT` gets the new ones.
   - A `ProjectionRepository` of your own needs no change: a plain `EventStoreException` stays
