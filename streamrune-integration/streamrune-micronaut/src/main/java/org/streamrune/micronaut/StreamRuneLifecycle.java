@@ -7,6 +7,7 @@ import io.micronaut.core.order.Ordered;
 import jakarta.annotation.Nullable;
 import jakarta.annotation.PreDestroy;
 import jakarta.inject.Singleton;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.runtime.DeadLetterRetentionSweeper;
@@ -48,6 +49,7 @@ public class StreamRuneLifecycle
   private final DeadLetterRetentionSweeper deadLetterRetentionSweeper;
   private final DeadLetterRetryRunner deadLetterRetryRunner;
   private final org.streamrune.core.subscription.SubscriptionLeadership leadership;
+  private final AtomicBoolean closed = new AtomicBoolean();
 
   /**
    * Creates the lifecycle manager. All runners are optional — only the ones present in the context
@@ -153,10 +155,17 @@ public class StreamRuneLifecycle
     }
   }
 
-  /** Closes all managed runners in reverse start order. */
+  /**
+   * Closes all managed runners in reverse start order, once. {@link StreamRuneShutdown} calls it on
+   * {@code ShutdownEvent}; as a {@code @PreDestroy} method it is the fallback, and may run after
+   * the {@code DataSource} closed.
+   */
   @PreDestroy
   @Override
   public void close() {
+    if (!closed.compareAndSet(false, true)) {
+      return;
+    }
     closeQuietly(deadLetterRetryRunner, "DeadLetterRetryRunner");
     closeQuietly(deadLetterRetentionSweeper, "DeadLetterRetentionSweeper");
     closeQuietly(sagaDeadLetterRetentionSweeper, "SagaDeadLetterRetentionSweeper");
@@ -165,8 +174,8 @@ public class StreamRuneLifecycle
     closeQuietly(outboxPoller, "OutboxPoller");
     closeQuietly(scheduledProjectionRunner, "ScheduledProjectionRunner");
     closeQuietly(multiProjectionRunner, "MultiProjectionRunner");
-    // Release advisory locks + the dedicated connection AFTER every runner has stopped (so a runner
-    // never loses leadership mid-batch) and before the DataSource closes.
+    // Resign the held leases after every runner has stopped, so a runner never loses leadership
+    // mid-batch.
     closeQuietly(leadership, "SubscriptionLeadership");
   }
 

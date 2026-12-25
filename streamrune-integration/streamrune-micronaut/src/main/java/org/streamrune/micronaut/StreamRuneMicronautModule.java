@@ -1978,13 +1978,12 @@ public class StreamRuneMicronautModule {
    * 15s) — the failover bound; the renew heartbeat runs at {@code ttl/3}. When absent or disabled
    * the projection runners fall back to {@link
    * org.streamrune.core.subscription.SubscriptionLeadership#NOOP} (always leader — single-instance
-   * behavior unchanged). {@link StreamRuneLifecycle} closes it on shutdown, after the runners; the
-   * {@code @Bean(preDestroy = "close")} is a safety net that stops the renew heartbeat and resigns
-   * held leases on context shutdown even when the runner lifecycle is disabled ({@code
-   * streamrune.runner-lifecycle-enabled=false}) and no {@link StreamRuneLifecycle} bean exists —
-   * Micronaut does not auto-close {@code @Factory}-produced {@link AutoCloseable} beans without it.
-   * The bundle hands out one leadership per TTL and closes it too when it is closed; closing it
-   * more than once is harmless.
+   * behavior unchanged). {@link StreamRuneShutdown} closes it on {@code ShutdownEvent}, after the
+   * runners and while the {@code DataSource} is still open, also with the runner lifecycle disabled
+   * ({@code streamrune.runner-lifecycle-enabled=false}); the {@code @Bean(preDestroy = "close")} is
+   * the fallback that stops the renew heartbeat when that event did not reach it. The bundle hands
+   * out one leadership per TTL and closes it too when it is closed; closing it more than once is
+   * harmless.
    *
    * @param stores the backend's stores
    * @param properties the StreamRune configuration (supplies the lease TTL)

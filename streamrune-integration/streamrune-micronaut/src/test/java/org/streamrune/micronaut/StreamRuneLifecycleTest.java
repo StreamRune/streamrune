@@ -90,6 +90,17 @@ class StreamRuneLifecycleTest {
   }
 
   @Test
+  void closesOnce() {
+    var multi = mock(MultiProjectionRunner.class);
+    var lifecycle = new StreamRuneLifecycle(multi, null, null, null, null, null, null, null, null);
+
+    lifecycle.close();
+    lifecycle.close();
+
+    verify(multi).close();
+  }
+
+  @Test
   void toleratesAbsentRunners() {
     var lifecycle = new StreamRuneLifecycle(null, null, null, null, null, null, null, null, null);
 

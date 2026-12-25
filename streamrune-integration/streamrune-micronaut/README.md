@@ -161,13 +161,13 @@ proxy (see [Push delivery](../../docs/guide/production.md#push-delivery-listenno
 | `CommandValidationStartupCheck` | Startup listener: refuses startup when a command bus validates through Micronaut's validator and registers a command whose Jakarta constraints that validator would not check: no bean introspection, a constraint or cascade on a type argument, or one inherited from an interface, compiled without `micronaut-validation-processor`, or a constrained field the introspection exposes as no property |
 | `StreamRuneContextHelper` | The request context of the request the calling thread serves, where `StreamRuneContext.CURRENT` is not bound: the context the filter stored on the current request, and otherwise a ThreadLocal mirror kept in sync by Micronaut's `PropagatedContext` (see [Context Propagation](#context-propagation)) |
 | `UnboundRequestContextQueryBus` (`streamrune-runtime`) | The `QueryBus` bean's outer layer: a query dispatched where `StreamRuneContext.CURRENT` is not bound runs under the request's context (see [Context Propagation](#context-propagation)) |
-| `StreamRuneLifecycle` | Starts `MultiProjectionRunner`, `ScheduledProjectionRunner`, `OutboxPoller`, the outbox, inbox, saga dead-letter and command dead-letter retention sweepers, and `DeadLetterRetryRunner` on context startup and closes them on shutdown |
+| `StreamRuneLifecycle` | Starts `MultiProjectionRunner`, `ScheduledProjectionRunner`, `OutboxPoller`, the outbox, inbox, saga dead-letter and command dead-letter retention sweepers, and `DeadLetterRetryRunner` on context startup and closes them on `ShutdownEvent`, after the application's listeners |
 | `SseEventFeedLifecycle` | With `streamrune.sse.enabled=true`: starts the `SseEventFeed` that publishes stored events to the SSE endpoint on `StartupEvent` and stops it when the context closes; independent of `streamrune.runner-lifecycle-enabled` |
 
 ## Lifecycle
 
-Background runners auto-start on `StartupEvent` and close on shutdown via `StreamRuneLifecycle`.
-Opt out with:
+Background runners auto-start on `StartupEvent` and close on `ShutdownEvent` via
+`StreamRuneLifecycle`. Opt out with:
 
 ```yaml
 streamrune:
@@ -175,16 +175,22 @@ streamrune:
 ```
 
 The startup line's `Projections: <n> active` then counts no `CONTINUOUS` or `SCHEDULED` projection.
+You start the runners yourself; those the framework made are still closed on `ShutdownEvent`, after
+your listeners, and their leases are given back.
 
 **Stop what you start.** A subscription, a `SagaTimeoutRunner` or a runner your application builds
 is yours: the integration does not stop it. Close it from an
 `ApplicationEventListener<ShutdownEvent>`. The context publishes `ShutdownEvent` before it destroys
-any bean, and the framework stops its runners, its sweepers, the subscription leadership and the
-command bus as their beans are destroyed. So when your listener runs, a saga's subscription, or any
-subscription built with the leadership, still holds its lease and can still dispatch commands until
-its last batch ends. A `SagaTimeoutRunner` follows the lease of its saga's subscription: close it
-first, in the same listener. A timeout runner closed while the subscription still leads logs a `WARN`
-naming the saga type; during a shutdown that line is expected.
+any bean. The framework stops its sweepers, its runners, the subscription leadership and the command
+bus from a listener of the same event at `Ordered.LOWEST_PRECEDENCE`, after yours, also after one
+that states no order. So when your listener runs, a saga's subscription, or any subscription built
+with the leadership, still holds its lease and can still dispatch commands until its last batch
+ends. Every connection pool is still open too, whichever bean closes it, so each lease is given back
+and another replica takes over at its next attempt. Do not give a listener that closes subscriptions
+`Ordered.LOWEST_PRECEDENCE`: its place next to the framework's is then undefined. A
+`SagaTimeoutRunner` follows the lease of its saga's subscription: close it first, in the same
+listener. A timeout runner closed while the subscription still leads logs a `WARN` naming the saga
+type; during a shutdown that line is expected.
 
 Here the application declares the timeout runner and the subscription as beans, and starts both
 itself:
@@ -209,7 +215,7 @@ class OrderSagaShutdown implements ApplicationEventListener<ShutdownEvent> {
     close("order saga subscription", subscription);
   }
 
-  // Nothing may leave the listener: the context would end its stop there and destroy no bean.
+  // Nothing may leave the listener: the framework's own, which comes later, would not be called.
   private static void close(String name, AutoCloseable component) {
     try {
       component.close();
@@ -220,11 +226,12 @@ class OrderSagaShutdown implements ApplicationEventListener<ShutdownEvent> {
 }
 ```
 
-Catch what your closes throw. An exception that leaves a `ShutdownEvent` listener ends the context's
-stop before any bean is destroyed, so the framework's runners are not closed and their leases stay
-until their TTL. Make the listener a `@Context` bean too. Micronaut otherwise creates it only when it
-publishes `ShutdownEvent`, so a constructor argument that no bean provides shows up only then, and
-ends the stop the same way; a `@Context` bean fails the start instead.
+Catch what your closes throw. An exception that leaves a `ShutdownEvent` listener ends the
+notification, so the framework's listener is not called, and leases can stay until their TTL. On
+Micronaut 5.2 it also ends the context's stop before any bean is destroyed. Make the listener a
+`@Context` bean too. Micronaut otherwise creates it only when it publishes `ShutdownEvent`, so a
+constructor argument that no bean provides shows up only then, and fails the same way; a `@Context`
+bean fails the start instead.
 
 The framework's runners are still running while your listener runs: the outbox poller still
 publishes, and the projection runners still read and write. Do not close there what they use, such as
@@ -234,10 +241,14 @@ through a batch when your subscription gives up the lease goes on with that batc
 the framework closes the sweeper, while another replica may already hold the lease. The idempotency
 keys the two share and the saga's terminal compare-and-swap make that safe.
 
-Do not leave your own components to a `@PreDestroy` method, which runs while the context is
-destroying beans, the framework's among them, or to a JVM shutdown hook: `Micronaut.run` stops the
-context from a shutdown hook of its own, and the JVM runs hooks at the same time, in no order. A
-refused start publishes no `ShutdownEvent` (below).
+Do not leave your own components to a `@PreDestroy` method or to
+`@Bean(preDestroy = "close")`. Both run after the leadership and the
+command bus are closed: until then your subscription goes on without its lease, while another
+replica may already hold it, and the commands it dispatches are refused. The connection pool may be
+closed by then too: Micronaut's JDBC module closes its pools in the bean that made them, which no
+other bean requires, so it can be destroyed first. Do not leave them to a JVM shutdown hook either:
+`Micronaut.run` stops the context from a shutdown hook of its own, and the JVM runs hooks at the
+same time, in no order. A refused start publishes no `ShutdownEvent` (below).
 
 **A refused start.** Some startup checks run after the runners started: the saga parallelism check,
 at `Ordered.LOWEST_PRECEDENCE`, and a `StartupEvent` listener of your own ordered after the
