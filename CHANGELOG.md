@@ -52,14 +52,17 @@ here. Read them in this order.
 6. **A subclass of `BaseProjection`, or an implementation of `ProjectionRepository`, with a method
    named `saveAll`, `findAllById`, `deleteAllById`, `loadRows`, `loadMore` or `writeRows`**
    overrides the new method of that name or does not compile. Rename it.
-7. **An `EXTERNAL_EFFECT` projection that has never run**, for example a scheduled one that has not
-   fired, on a database whose oldest event was recorded more than an hour before the process
-   started: with the Spring Boot, Quarkus and Micronaut integrations the application does not start.
-   Set `streamrune.projections.<name>.start-at` to `beginning` or `head`; that needs no new build. A
-   projection that has run is not affected.
-8. **A saga whose subscription has never saved a checkpoint**, on such a database: the subscription
-   delivers nothing and reads `DOWN`. State `startAt(StartPosition.BEGINNING)` or `HEAD` on its
-   builder. A saga that has run is not affected.
+7. **An `EXTERNAL_EFFECT` projection without a row in the checkpoint table**, on a database whose
+   oldest event was recorded more than an hour before the process started: with the Spring Boot,
+   Quarkus and Micronaut integrations the application does not start. That is a new projection, a
+   scheduled one that has not fired, or one that failed at every attempt on `1.0.0` without a lease.
+   Before you upgrade, look for its name in `projection_name` of the table it commits to:
+   `readmodel_checkpoint` for one in a read-model store, otherwise `subscription_checkpoint`. A row
+   at `0` counts as begun. Without a row, set `streamrune.projections.<name>.start-at` to
+   `beginning` or `head`; that needs no new build.
+8. **A saga whose subscription has no row in `subscription_checkpoint`**, on such a database: the
+   subscription delivers nothing and reads `DOWN`. State `startAt(StartPosition.BEGINNING)` or
+   `HEAD` on its builder. A saga with a row is not affected.
 9. **`@ProjectionConfig.batchSize()` and `fetchSize()` take effect.** `1.0.0` ignores them. If your
    annotations set one, check the value: the batch is the unit of a commit and of `SKIP` and `DLQ`.
    A size below 1, or a batch size above a stated fetch size, refuses the start.
@@ -268,13 +271,13 @@ here. Read them in this order.
   application does not start, and the `SubscriptionStartRefusedException` names the projection, the
   annotation and the property. On a runner you build, the projection processes nothing, logs one
   `ERROR`, stops and reads `DOWN` in the health check. In `1.0.0` it repeats its effects for every
-  past event. One that has never run counts as new, such as a scheduled one that has not fired yet.
-  One that ran on `1.0.0` and failed at every attempt has a checkpoint at 0, so it has begun: it
-  goes on with the first event. Add `startAt = Start.HEAD` or `BEGINNING` to its
-  `@ProjectionConfig`, or set the property `streamrune.projections.<name>.start-at` to `head` or
-  `beginning`, which needs no new build. On a runner you build, add
-  `ProjectionOptions.DEFAULT.startAt(StartPosition.HEAD)` to its registration. The other delivery
-  modes begin at the first event, as in `1.0.0`. See
+  past event. After the upgrade, one without a row in the checkpoint table counts as new, such as a
+  scheduled one that has not fired yet, or one that failed at every attempt on `1.0.0` without a
+  lease. One with a row at 0 has begun, because `V002` records its start: it goes on with the first
+  event. Add `startAt = Start.HEAD` or `BEGINNING` to its `@ProjectionConfig`, or set the property
+  `streamrune.projections.<name>.start-at` to `head` or `beginning`, which needs no new build. On a
+  runner you build, add `ProjectionOptions.DEFAULT.startAt(StartPosition.HEAD)` to its registration.
+  The other delivery modes begin at the first event, as in `1.0.0`. See
   [Upgrading from 1.0.0](docs/guide/advanced/start-positions.md#upgrading-from-100).
 - **A new saga states where it begins.** A subscription of a `SagaRunner` that has no recorded
   start, no checkpoint above 0 and no `startAt(...)` is refused on history: when the oldest stored
