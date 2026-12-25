@@ -290,6 +290,21 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   `ApplicationEventListener<ShutdownEvent>` as well, which the
   [Micronaut README](streamrune-integration/streamrune-micronaut/README.md#lifecycle) shows: both
   run after the leadership and the command bus are closed.
+- **A Quarkus native image starts with the Flyway the Quarkus BOM manages.** Quarkus 3.40 manages
+  Flyway 12.0.0, and the native-image metadata of `streamrune-quarkus` `1.0.0` lists the classes of
+  Flyway 13.13.0 only. The image builds, and the binary ends at startup with `Provider
+  org.flywaydb.core.internal.publishing.PublishingConfigurationExtension not found`.
+  - **Affected** is a native image of an application that takes Flyway's version from the BOM: with
+    Gradle's `enforcedPlatform`, or with Maven, whose `dependencyManagement` always does. An
+    application on the JVM, one with a plain Gradle `platform`, which resolves 13.13.0, and one that
+    switches `streamrune.event-store.schema.auto-initialize` off and does not run Flyway itself are
+    not.
+  - **On `1.0.0`,** register the two classes the list lacks in a `reachability-metadata.json` of the
+    application. The Quarkus README has
+    [the file](streamrune-integration/streamrune-quarkus/README.md#native-image-on-100).
+  - The metadata covers both versions. The Micronaut platform manages Flyway 12.11.0, and the
+    metadata of `streamrune-micronaut` covers it as well; a Micronaut native image of `1.0.0` starts
+    with that version.
 - **Two ids that differ only in half of a surrogate pair are not one id in storage.** A Java string
   can hold half of a surrogate pair, from a JSON body with `"\ud83d"` in it or from text cut in the
   middle of an emoji. PostgreSQL, SQLite and the key stores write that half as `?`. In `1.0.0` two

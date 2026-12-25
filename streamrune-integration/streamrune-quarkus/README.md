@@ -699,6 +699,39 @@ the bus when the projection dispatches a command. A `CONTINUOUS` or `SCHEDULED` 
 class shows its `@ProjectionConfig` is not created while the bus is built, so it may inject the
 bus.
 
+## Native image on 1.0.0
+
+With `streamrune-quarkus` `1.0.0` and the Flyway 12.0.0 of the Quarkus 3.40 BOM (`enforcedPlatform`,
+or Maven), a native image builds and ends at startup with `Provider
+org.flywaydb.core.internal.publishing.PublishingConfigurationExtension not found`. Add this file to
+the application as
+`src/main/resources/META-INF/native-image/<groupId>/<artifactId>/reachability-metadata.json`, or its
+two entries to the `reflection` list of the one you have there:
+
+```json
+{
+  "reflection": [
+    {
+      "type": "org.flywaydb.core.internal.publishing.PublishingConfigurationExtension",
+      "allDeclaredFields": true,
+      "methods": [
+        { "name": "<init>", "parameterTypes": [] },
+        { "name": "isPublishResult", "parameterTypes": [] },
+        { "name": "setPublishResult", "parameterTypes": ["boolean"] },
+        { "name": "isCheckDriftOnMigrate", "parameterTypes": [] },
+        { "name": "setCheckDriftOnMigrate", "parameterTypes": ["boolean"] }
+      ]
+    },
+    {
+      "type": "org.flywaydb.core.internal.jdbc.ErrorOverrideInitializerStub",
+      "methods": [{ "name": "<init>", "parameterTypes": [] }]
+    }
+  ]
+}
+```
+
+A later version registers both classes itself; remove the entries when you upgrade.
+
 ## Known Limitations
 
 - **Requires Quarkus REST** for `SseController` and for the `403` answer to a
@@ -750,7 +783,9 @@ bus.
   SLF4J). Its `native-image.properties` initializes Flyway's `InsertRowLock` at run time: Quarkus
   initializes classes at image build time, and that class keeps a `java.util.Random` in a static
   field, which native-image refuses in the image heap. `FlywayNativeImageMetadataTest` checks the
-  list against the Flyway on the class path. An application that adds a Flyway module of its own
+  list against the Flyway the framework is built with and against the one the Quarkus BOM manages.
+  On `1.0.0` the list lacks two classes of the BOM's Flyway: see
+  [Native image on 1.0.0](#native-image-on-100). An application that adds a Flyway module of its own
   (another database type) registers that module's plugins the same way, or sets
   `quarkus.native.auto-service-loader-registration=true`: `ServiceLoader` refuses the lookup when
   a service file names a provider the image cannot load. The module also carries a native-image

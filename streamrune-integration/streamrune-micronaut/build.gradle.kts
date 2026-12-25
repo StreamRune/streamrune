@@ -102,6 +102,35 @@ tasks.withType<Test>().configureEach {
     )
 }
 
+// The native-image metadata for Flyway is checked against the Flyway the Micronaut platform manages as
+// well as against the one on the test classpath: an application that enforces that BOM, or is built
+// with Maven, runs it. The BOM alone decides the version, so an update of the BOM brings its Flyway.
+/** Passes the jars of one BOM's Flyway to the tests as a system property named after the BOM. */
+class ManagedFlyway(@get:Input val bom: String, @get:Classpath val jars: FileCollection) :
+    CommandLineArgumentProvider {
+    override fun asArguments() = listOf("-Dstreamrune.test.managed-flyway.$bom=${jars.asPath}")
+}
+
+val flywayOfMicronautPlatform: Configuration =
+    configurations.create("flywayOfMicronautPlatform") {
+        isCanBeConsumed = false
+        attributes {
+            attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
+        }
+    }
+
+dependencies {
+    flywayOfMicronautPlatform(enforcedPlatform(libs.micronaut.platform))
+    flywayOfMicronautPlatform("org.flywaydb:flyway-core")
+    flywayOfMicronautPlatform("org.flywaydb:flyway-database-postgresql")
+}
+
+tasks.withType<Test>().configureEach {
+    jvmArgumentProviders +=
+        ManagedFlyway(
+            "micronaut-platform-${libs.versions.micronaut.platform.get()}", flywayOfMicronautPlatform)
+}
+
 // streamrune-sqlite's driver loads its native library and its instance guard calls flock(2)
 // through the Foreign Function and Memory API; enabling native access keeps the JVM's
 // restricted-method warnings out of the test output.

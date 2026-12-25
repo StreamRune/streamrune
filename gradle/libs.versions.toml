@@ -10,6 +10,9 @@ agroal = "3.2.1"
 # and so it does for agroal above.
 quarkus-security-api = "2.3.2"
 micronaut = "5.2.27"
+# The platform BOM of the Micronaut 5.2 line. Nothing is compiled against it: streamrune-micronaut
+# checks its native-image metadata against the Flyway this BOM manages.
+micronaut-platform = "5.2.10"
 micronaut-security = "5.4.0"
 micronaut-serde = "3.2.6"
 micronaut-validation = "5.2.1"
@@ -200,6 +203,7 @@ agroal-api = { module = "io.agroal:agroal-api", version.ref = "agroal" }
 agroal-pool = { module = "io.agroal:agroal-pool", version.ref = "agroal" }
 
 # Micronaut
+micronaut-platform = { module = "io.micronaut.platform:micronaut-platform", version.ref = "micronaut-platform" }
 micronaut-inject = { module = "io.micronaut:micronaut-inject", version.ref = "micronaut" }
 micronaut-graal = { module = "io.micronaut:micronaut-graal", version.ref = "micronaut" }
 micronaut-inject-java = { module = "io.micronaut:micronaut-inject-java", version.ref = "micronaut" }
