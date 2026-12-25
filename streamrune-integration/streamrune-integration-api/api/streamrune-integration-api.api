@@ -94,6 +94,7 @@ public final class org.streamrune.integration.MicrometerStreamRuneMetrics implem
   public void recordSagaCompensationUnderForwardStep(java.lang.String)
   public void recordSagaDeadLetterSwept(long)
   public void recordSagaDeliveryRetried(java.lang.String)
+  public void recordSagaEventDropped(java.lang.String)
   public void recordSagaEventHeld(java.lang.String, java.lang.String)
   public void recordSagaFaulted(java.lang.String)
   public void recordSagaFaultedBacklog(long)

@@ -491,6 +491,7 @@ class OrderSagaSubscription implements SmartLifecycle {
             .eventStore(eventStore)
             .offsetStore(offsetStore)
             .sagaRunner(runner)
+            .startAt(StartPosition.BEGINNING) // HEAD for a saga added to a system with history
             .healthContributor(health) // subscription.order-saga in /actuator/health
             .build();
     subscription.start();

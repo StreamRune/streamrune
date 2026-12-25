@@ -480,14 +480,17 @@ UPDATE saga_dead_letters SET saga_type = 'new-name' WHERE saga_type = 'old-name'
 ```
 
 4. Give the saga's subscription its new name, and move its checkpoint to the head of the event
-   stream: a subscription of a new name starts at offset 0 and reads every old start event. With
+   stream: a saga's subscription of a new name that states no start is refused, and one that starts
+   at the first event reads every old start event. With
    every replica stopped, write the subscription's row of the checkpoint table with the event
    store's last global offset:
 
 ```sql
-INSERT INTO subscription_checkpoint (projection_name, last_offset)
-SELECT 'new-subscription', COALESCE(MAX(global_offset), 0) FROM event_stream WHERE true
-ON CONFLICT (projection_name) DO UPDATE SET last_offset = EXCLUDED.last_offset;
+INSERT INTO subscription_checkpoint (projection_name, last_offset, start_offset)
+SELECT 'new-subscription', COALESCE(MAX(global_offset), 0), COALESCE(MAX(global_offset), 0)
+FROM event_stream WHERE true
+ON CONFLICT (projection_name) DO UPDATE
+SET last_offset = EXCLUDED.last_offset, start_offset = EXCLUDED.start_offset;
 ```
 
 5. Start the release that drives the new name.

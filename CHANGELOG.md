@@ -96,9 +96,22 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   PostgreSQL, SQLite and in-memory stores implement them. They are default methods, so a store
   written against `1.0.0` compiles and works as it is: `beginAt` and `discard` throw
   `UnsupportedOperationException` there and `startOffset` is empty. `StartPosition` names the two
-  places a start can stand for, the beginning and the head of the stream. The runners start every
-  projection at the first event, as in `1.0.0`. `OffsetStoreStartContract` in `streamrune-test` is
+  places a start can stand for, the beginning and the head of the stream. The projection
+  runners start every projection at the first event, as in `1.0.0`. `OffsetStoreStartContract` in `streamrune-test` is
   the contract suite of the three methods; `OffsetStoreContract` is unchanged.
+- **`startAt(StartPosition)` for sagas and event subscriptions.** The builders of
+  `PollingEventSubscription`, `HybridEventSubscription`, `PostgresNotificationSubscription` and
+  `StreamEventSubscription` take the position a subscription begins at when it has never run:
+  `HEAD` delivers only events appended from then on, `BEGINNING` every stored event. The start is
+  recorded once, before the first read, and holds across restarts and instances;
+  `awaitBegun(Duration)` waits for it. A subscription that has begun goes on from its checkpoint, and
+  one configured with `HEAD` whose checkpoint has no recorded start logs a `WARN` at each start.
+  `InMemoryEventSubscription` takes the position as a constructor argument. Finish the rollout from
+  `1.0.0` on every instance before you configure `HEAD`, and do not reset a checkpoint from a `1.0.0`
+  instance in between. See
+  [Where a subscription starts](docs/guide/advanced/subscription-lifecycle.md#where-a-subscription-starts).
+- **`streamrune.saga.event_dropped`**, tagged `saga.type`, counts the correlated events a
+  `SagaRunner` drops because their saga has no state (`StreamRuneMetrics.recordSagaEventDropped`).
 - **Upgrading: the migration `V002`.** The event-store and read-model series of PostgreSQL and
   SQLite add the column `start_offset`, `0` on every row the table holds. Schema auto-initialization
   applies it at the first start. With it off, apply `V002` before you start this version, through
@@ -117,6 +130,17 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
 ### Changed
 
+- **A new saga states where it begins.** A subscription of a `SagaRunner` that has no recorded
+  start, no checkpoint above 0 and no `startAt(...)` is refused on history: when the oldest stored
+  event was recorded more than one hour before the process started. It delivers nothing, logs one
+  `ERROR` that names the two positions, stops with `startRefusal()` and reads `DOWN` in the health
+  check. In `1.0.0` it handles the whole history and sends its commands for every past event. Add
+  `startAt(StartPosition.HEAD)` or `startAt(StartPosition.BEGINNING)` to a saga that is new. A saga
+  that has run before starts as it did, and so does one whose events the application appends while it
+  starts, with one `WARN`. Deploy a new saga only when no `1.0.0` instance runs: one that takes the
+  lease handles the whole history. A database restored without its checkpoints is refused as well; the
+  guide says how to go on
+  ([Restarting after a restore](docs/guide/production.md#backup-restore-and-disaster-recovery)).
 - **`DLQ` dead-letters a batch at once when the database refuses one of its rows.** The default
   `ProjectionErrorClassifier` calls an `SQLException` of SQLSTATE class `22` (a value too long, out
   of range or malformed), `23` (a violated constraint) or `44` (a view's `WITH CHECK OPTION`)

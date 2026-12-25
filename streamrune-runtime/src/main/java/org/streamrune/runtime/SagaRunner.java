@@ -77,7 +77,8 @@ import org.streamrune.core.types.SubscriptionName;
  *         <li>ABSENT — held with {@link SagaEventHeldException.HoldReason#BEFORE_START} only when
  *             the saga already owns a dead-letter record of this runner's type (the row-less
  *             residual of a start whose {@code initialState} threw); a never-started saga's event
- *             keeps the silent drop, so the store is not flooded with unrelated events.
+ *             is dropped and counted ({@code streamrune.saga.event_dropped}), so the store is not
+ *             flooded with unrelated events.
  *         <li>any row but {@code COMPENSATING}, event at or below the recorded {@code
  *             last_applied_offset} — dropped as a redelivery BEFORE any hold below: it was
  *             delivered before and was applied, held (its entry exists) or dropped, so recording it
@@ -907,7 +908,18 @@ public final class SagaRunner<S extends SagaState> {
    * it returns with its WARN.
    */
   public EventListener asEventListener() {
-    return this::deliverPage;
+    return new PageListener(this);
+  }
+
+  /**
+   * The listener of a runner, as a type of its own: a subscription built with {@code
+   * listener(runner.asEventListener())} is recognised as a saga's.
+   */
+  record PageListener(SagaRunner<?> runner) implements EventListener {
+    @Override
+    public void onEvents(List<EventEnvelope> events) {
+      runner.deliverPage(events);
+    }
   }
 
   /** One page: routed on this thread, then stepped as {@link #asEventListener()} describes. */
@@ -1394,11 +1406,12 @@ public final class SagaRunner<S extends SagaState> {
     var existing = loadForDelivery(sagaId); // INFRA load → propagates
     if (existing.isEmpty()) {
       // The row-less residual: only a saga whose initialState failed (threw, or
-      // returned null) owns an entry without a row. A never-started saga's out-of-order event
-      // keeps the silent drop.
+      // returned null) owns an entry without a row. An event of a saga that never started is
+      // dropped and counted.
       if (hasOwnDeadLetterRecord(sagaId)) {
         return heldOutcome(hold(sagaId, event, SagaEventHeldException.HoldReason.BEFORE_START));
       }
+      metrics.recordSagaEventDropped(sagaTypeTag());
       return SKIPPED;
     }
     LoadedSaga<S> row = existing.get();
@@ -2140,7 +2153,7 @@ public final class SagaRunner<S extends SagaState> {
    * the entry BEFORE {@code createFaulted}, and skips the create only when {@code initialState}
    * itself fails, so a row-less saga that owns an entry is exactly one whose start could not
    * produce an initial state — its correlated events are held ({@code BEFORE_START}), not dropped.
-   * A saga that genuinely never started owns none and keeps the silent drop. Type-scoped because
+   * A saga that never started owns none, and its event is dropped and counted. Type-scoped because
    * SagaIds are business ids shared across saga types — another type's fault under the same id must
    * not turn this type's legitimate never-started drop into a hold — the same ownership rule the
    * replayer applies.

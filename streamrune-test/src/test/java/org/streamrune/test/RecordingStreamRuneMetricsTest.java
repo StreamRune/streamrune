@@ -90,6 +90,7 @@ class RecordingStreamRuneMetricsTest {
           entry("recordSagaFaulted", MetricNames.SAGA_FAULTED),
           entry("recordSagaSkippedWhileFaulted", MetricNames.SAGA_SKIPPED_WHILE_FAULTED),
           entry("recordSagaEventHeld", MetricNames.SAGA_EVENT_HELD),
+          entry("recordSagaEventDropped", MetricNames.SAGA_EVENT_DROPPED),
           entry("recordSagaReplayDeferred", MetricNames.SAGA_REPLAY_DEFERRED),
           entry("recordSagaCompensation", MetricNames.SAGA_COMPENSATION),
           entry("recordSagaCompensationRetry", MetricNames.SAGA_COMPENSATION_RETRIES),
@@ -201,7 +202,7 @@ class RecordingStreamRuneMetricsTest {
   @Test
   void everyMethodOfTheInterfaceIsOverridden() {
     ForwardingDecoratorChecks.assertEveryMethodOverridden(
-        StreamRuneMetrics.class, RecordingStreamRuneMetrics.class, 102);
+        StreamRuneMetrics.class, RecordingStreamRuneMetrics.class, 103);
   }
 
   @Test

@@ -769,6 +769,10 @@ polling) and `HybridEventSubscription` (PostgreSQL LISTEN/NOTIFY + polling fallb
 `pause()` / `resume()` to temporarily halt event delivery during backpressure or maintenance
 windows without losing position — the next `resume()` continues from the last committed offset.
 
+`startAt(StartPosition)` on the builders says where a subscription that has never run begins, at the
+first event or at the head of the stream; `awaitBegun(Duration)` waits until that start is recorded.
+See [Where a subscription starts](../guide/advanced/subscription-lifecycle.md#where-a-subscription-starts).
+
 `PollingEventSubscription.Builder.appendSignal(AppendSignal)` has an event store's appends wake the
 subscription from its idle wait (`ContinuousProjectionRunner` and `MultiProjectionRunner` take it
 too). `AppendSignal` (`org.streamrune.core.subscription`) is a value that every signalled append

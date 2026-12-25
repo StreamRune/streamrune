@@ -1,6 +1,8 @@
 package org.streamrune.postgres;
 
+import java.time.Duration;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
 import javax.sql.DataSource;
@@ -9,12 +11,14 @@ import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.subscription.EventListener;
 import org.streamrune.core.subscription.LeaseRole;
+import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.subscription.SubscriptionLifecycle;
 import org.streamrune.core.subscription.SubscriptionLifecycleState;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.tracing.TracingArea;
+import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.runtime.GuardedTracing;
 import org.streamrune.runtime.HealthTrackingEventListener;
@@ -28,6 +32,8 @@ import org.streamrune.runtime.SagaRunner;
 import org.streamrune.runtime.SubscriptionHealthContributor;
 import org.streamrune.runtime.SubscriptionLease;
 import org.streamrune.runtime.SubscriptionSources;
+import org.streamrune.runtime.SubscriptionStart;
+import org.streamrune.runtime.SubscriptionStartRefusedException;
 import org.streamrune.runtime.TracingEventListener;
 
 /**
@@ -123,7 +129,7 @@ public final class HybridEventSubscription
     this.subscriptionName = builder.subscriptionName;
     this.healthContributor =
         Objects.requireNonNull(builder.healthContributor, "healthContributor is required");
-    this.pollingSubscription =
+    PollingEventSubscription.Builder polling =
         PollingEventSubscription.builder()
             .subscriptionName(this.subscriptionName)
             .eventStore(eventStore)
@@ -145,7 +151,12 @@ public final class HybridEventSubscription
             // A notification only ends the idle wait of the polling thread, never its failure
             // backoff: the one thread that reads paces a failing page for both paths.
             .appendSignal(notifications)
-            .build();
+            .startMustBeStated(
+                builder.sagaRunner != null || SubscriptionStart.isSagaListener(builder.listener));
+    if (builder.startAt != null) {
+      polling.startAt(builder.startAt);
+    }
+    this.pollingSubscription = polling.build();
 
     // Honor SubscriptionConfig.listenNotifyEnabled(). When LISTEN/NOTIFY is disabled
     // (SubscriptionConfig.pollingOnly(...), the documented PgBouncer/transaction-pooler mitigation)
@@ -276,6 +287,25 @@ public final class HybridEventSubscription
     return pollingSubscription.consecutiveReadFailures();
   }
 
+  /**
+   * Waits until the start of this subscription is recorded, by this instance or another one that
+   * runs it: {@link PollingEventSubscription#awaitBegun} of the polling subscription inside.
+   *
+   * @param timeout how long to wait at most; zero looks once
+   * @return the offset the subscription began after, or empty as described there
+   */
+  public Optional<GlobalOffset> awaitBegun(Duration timeout) {
+    return pollingSubscription.awaitBegun(timeout);
+  }
+
+  /**
+   * Why this subscription ended itself before its first event: it has no start position and needs
+   * one, or {@link StartPosition#HEAD} cannot be recorded. Empty when it did not.
+   */
+  public Optional<SubscriptionStartRefusedException> startRefusal() {
+    return pollingSubscription.startRefusal();
+  }
+
   /** The polling subscription inside; for tests, which drive a poll on their own thread. */
   PollingEventSubscription pollingSubscription() {
     return pollingSubscription;
@@ -373,6 +403,7 @@ public final class HybridEventSubscription
     private SagaRunner<?> sagaRunner;
     private SubscriptionHealthContributor healthContributor = SubscriptionHealthContributor.NOOP;
     private StreamRuneTracing tracing = StreamRuneTracing.NOOP;
+    private StartPosition startAt;
     private UnaryOperator<PgNotificationListener.Builder> listenerTuning = UnaryOperator.identity();
 
     /**
@@ -531,6 +562,31 @@ public final class HybridEventSubscription
      */
     public Builder tracing(StreamRuneTracing tracing) {
       this.tracing = Objects.requireNonNull(tracing, "tracing is required");
+      return this;
+    }
+
+    /**
+     * Where the subscription starts when it has never begun: with {@link StartPosition#HEAD} it
+     * delivers only the events appended after its start is recorded, with {@link
+     * StartPosition#BEGINNING} every stored event. The start is recorded in the {@link OffsetStore}
+     * once, by the first poll of the first instance, with or without the lease; from then on the
+     * checkpoint decides and this setting changes nothing. {@link
+     * HybridEventSubscription#awaitBegun} waits for the record.
+     *
+     * <p>Optional: without it a subscription begins at the first event. Except one built with
+     * {@link #sagaRunner}: when it has no checkpoint and the oldest stored event was recorded more
+     * than an hour before this process started, it delivers nothing and stops ({@link
+     * HybridEventSubscription#startRefusal()}, health {@code DOWN}), because the saga would send
+     * its commands for all of history. State one of the two for a new saga.
+     *
+     * <p>A subscription of a {@code ContinuousProjectionRunner.SubscriptionFactory} states none:
+     * the runner has delivered the stored events before it builds the subscription.
+     *
+     * @param position the position; not {@code null}
+     * @return this builder
+     */
+    public Builder startAt(StartPosition position) {
+      this.startAt = Objects.requireNonNull(position, "position is required");
       return this;
     }
 

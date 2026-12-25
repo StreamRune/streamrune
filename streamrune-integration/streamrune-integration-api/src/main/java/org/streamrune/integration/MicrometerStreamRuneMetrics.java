@@ -1106,6 +1106,15 @@ public final class MicrometerStreamRuneMetrics implements StreamRuneMetrics {
   }
 
   @Override
+  public void recordSagaEventDropped(String sagaType) {
+    Counter.builder(meter(MetricNames.SAGA_EVENT_DROPPED))
+        .tag(MetricNames.TAG_SAGA_TYPE, sagaType)
+        .description("Correlated events dropped because their saga has no state")
+        .register(registry)
+        .increment();
+  }
+
+  @Override
   public void recordSagaReplayDeferred(String sagaType) {
     Counter.builder(meter(MetricNames.SAGA_REPLAY_DEFERRED))
         .tag(MetricNames.TAG_SAGA_TYPE, sagaType)

@@ -4,6 +4,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -14,6 +15,7 @@ import org.streamrune.core.EventStore;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.subscription.EventListener;
+import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.subscription.StreamSubscription;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.tracing.StreamRuneTracing;
@@ -114,6 +116,13 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
   /** Times each delivery for the latency metric: the builder's clock, or System.nanoTime(). */
   private final TimeSource time;
 
+  /** Where this subscription starts, decided at the top of the first polls. */
+  private final SubscriptionStart start;
+
+  /** The refusal that ended this subscription before its first event; {@code null} otherwise. */
+  private final AtomicReference<SubscriptionStartRefusedException> startRefusal =
+      new AtomicReference<>();
+
   private final ResilientPollLoop pollLoop;
   private volatile PollThread pollThread;
 
@@ -156,6 +165,8 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
     this.streamId = builder.streamId;
     this.eventStore = builder.eventStore;
     this.offsetStore = builder.offsetStore;
+    this.start =
+        new SubscriptionStart(subscriptionName, builder.startAt, false, eventStore, offsetStore);
     this.listener = traced;
     this.config = builder.config;
     this.fetchSize = builder.fetchSize;
@@ -216,6 +227,7 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
     // may be started again once the offending event is repaired. The previous poll thread is dead
     // (checked above) and Thread.start() below publishes these writes to the new one.
     readPoison.set(null);
+    startRefusal.set(null);
     readPoisonStreak.reset();
     Thread t =
         Thread.ofVirtual()
@@ -310,6 +322,7 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
    * teardown is not blocked behind an unbounded catch-up.
    */
   int pollOnce() {
+    decideStart();
     ProjectionName name = ProjectionName.of(subscriptionName.value());
     int delivered = 0;
     while (true) {
@@ -343,6 +356,44 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
         return delivered;
       }
     }
+  }
+
+  /** Decides where this subscription starts; a refusal ends it. */
+  private void decideStart() {
+    try {
+      start.decideBeforeLease();
+      start.decideUnderLease();
+    } catch (SubscriptionStartRefusedException refused) {
+      startRefusal.set(refused);
+      running.set(false);
+      logger.error("{} The subscription has stopped", refused.getMessage(), refused);
+      throw refused;
+    }
+  }
+
+  /**
+   * Waits until the start of this subscription is recorded, by this instance or another one that
+   * runs it. {@link #start()} returns before that: an event appended in between may lie at or
+   * before the head a subscription built with {@link StartPosition#HEAD} begins at, and is then not
+   * delivered. Every event of the stream appended after this method returned a value is delivered.
+   *
+   * @param timeout how long to wait at most; zero looks once
+   * @return the global offset the subscription began after. Empty after the timeout, when the
+   *     subscription has stopped without a start, when the waiting thread is interrupted (its
+   *     interrupt status stays set), and for a subscription that runs without a recorded start: its
+   *     checkpoint comes from a {@code saveOffset} before its first start, or its offset store
+   *     records no starts
+   */
+  public Optional<GlobalOffset> awaitBegun(Duration timeout) {
+    return start.awaitBegun(timeout, () -> closed.get() || startRefusal.get() != null);
+  }
+
+  /**
+   * Why this subscription ended itself before its first event: {@link StartPosition#HEAD} cannot be
+   * recorded. Empty when it did not.
+   */
+  public Optional<SubscriptionStartRefusedException> startRefusal() {
+    return Optional.ofNullable(startRefusal.get());
   }
 
   /**
@@ -455,7 +506,14 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
     try {
       // ResilientPollLoop logs failures and retries with capped exponential backoff; it exits
       // only on close() or interrupt — a transient error never silently kills the subscription.
-      pollLoop.run(this::pollOnce);
+      pollLoop.run(
+          () -> {
+            try {
+              pollOnce();
+            } catch (SubscriptionStartRefusedException _) {
+              // logged where it is decided; the loop ends
+            }
+          });
     } finally {
       // Keep isRunning() truthful even if the thread exits for any reason other than close().
       running.set(false);
@@ -487,6 +545,7 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
     private int readPoisonBound = DEFAULT_READ_POISON_BOUND;
     private Clock clock;
     private StreamRuneTracing tracing = StreamRuneTracing.NOOP;
+    private StartPosition startAt;
 
     /**
      * Unique checkpoint name for this subscription. Shares the {@link OffsetStore} namespace with
@@ -589,6 +648,22 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
      */
     public Builder tracing(StreamRuneTracing tracing) {
       this.tracing = Objects.requireNonNull(tracing, "tracing is required");
+      return this;
+    }
+
+    /**
+     * Where the subscription starts when it has never begun: with {@link StartPosition#HEAD} it
+     * delivers only the events of its stream appended after its start is recorded, with {@link
+     * StartPosition#BEGINNING}, the default, every stored one. The start is an offset of the global
+     * stream, recorded in the {@link OffsetStore} once, by the first poll; from then on the
+     * checkpoint decides and this setting changes nothing. {@link
+     * StreamEventSubscription#awaitBegun} waits for the record.
+     *
+     * @param position the position; not {@code null}
+     * @return this builder
+     */
+    public Builder startAt(StartPosition position) {
+      this.startAt = Objects.requireNonNull(position, "position is required");
       return this;
     }
 

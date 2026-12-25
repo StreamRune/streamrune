@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -27,6 +28,7 @@ import org.streamrune.core.EventStore;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.subscription.EventListener;
 import org.streamrune.core.subscription.EventSubscription;
+import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.tracing.StreamRuneTracing;
@@ -41,6 +43,8 @@ import org.streamrune.runtime.ReadPoisonStreak;
 import org.streamrune.runtime.SagaRunner;
 import org.streamrune.runtime.SubscriptionLease;
 import org.streamrune.runtime.SubscriptionSources;
+import org.streamrune.runtime.SubscriptionStart;
+import org.streamrune.runtime.SubscriptionStartRefusedException;
 import org.streamrune.runtime.TracingEventListener;
 
 /**
@@ -210,6 +214,13 @@ public final class PostgresNotificationSubscription implements EventSubscription
    */
   private volatile SubscriptionLease.Anchor anchor;
 
+  /** Where this subscription starts, decided at the top of the first polls. */
+  private final SubscriptionStart start;
+
+  /** The refusal that ended this subscription before its first event; {@code null} otherwise. */
+  private final AtomicReference<SubscriptionStartRefusedException> startRefusal =
+      new AtomicReference<>();
+
   private PostgresNotificationSubscription(Builder builder) {
     if (builder.subscriptionName == null) {
       throw new IllegalArgumentException("subscriptionName is required");
@@ -238,6 +249,13 @@ public final class PostgresNotificationSubscription implements EventSubscription
     this.listenDataSource = builder.listenDataSource;
     this.eventStore = builder.eventStore;
     this.offsetStore = builder.offsetStore;
+    this.start =
+        new SubscriptionStart(
+            subscriptionName,
+            builder.startAt,
+            builder.sagaRunner != null || SubscriptionStart.isSagaListener(builder.listener),
+            eventStore,
+            offsetStore);
     this.listener =
         TracingEventListener.traced(resolvedListener, builder.tracing, subscriptionName);
     this.lease = builder.resolvedLease();
@@ -279,6 +297,7 @@ public final class PostgresNotificationSubscription implements EventSubscription
     private SubscriptionLeadership leadership = SubscriptionLeadership.NOOP;
     private SagaRunner<?> sagaRunner;
     private StreamRuneTracing tracing = StreamRuneTracing.NOOP;
+    private StartPosition startAt;
 
     private Builder(SubscriptionName subscriptionName) {
       this.subscriptionName = subscriptionName;
@@ -412,6 +431,31 @@ public final class PostgresNotificationSubscription implements EventSubscription
      */
     public Builder tracing(StreamRuneTracing tracing) {
       this.tracing = Objects.requireNonNull(tracing, "tracing is required");
+      return this;
+    }
+
+    /**
+     * Where the subscription starts when it has never begun: with {@link StartPosition#HEAD} it
+     * delivers only the events appended after its start is recorded, with {@link
+     * StartPosition#BEGINNING} every stored event. The start is recorded in the {@link OffsetStore}
+     * once, by the first poll of the first instance, with or without the lease; from then on the
+     * checkpoint decides and this setting changes nothing. {@link
+     * PostgresNotificationSubscription#awaitBegun} waits for the record.
+     *
+     * <p>Optional: without it a subscription begins at the first event. Except one built with
+     * {@link #sagaRunner}: when it has no checkpoint and the oldest stored event was recorded more
+     * than an hour before this process started, it delivers nothing and stops ({@link
+     * PostgresNotificationSubscription#startRefusal()}), because the saga would send its commands
+     * for all of history. State one of the two for a new saga.
+     *
+     * <p>A subscription of a {@code ContinuousProjectionRunner.SubscriptionFactory} states none:
+     * the runner has delivered the stored events before it builds the subscription.
+     *
+     * @param position the position; not {@code null}
+     * @return this builder
+     */
+    public Builder startAt(StartPosition position) {
+      this.startAt = Objects.requireNonNull(position, "position is required");
       return this;
     }
 
@@ -775,11 +819,21 @@ public final class PostgresNotificationSubscription implements EventSubscription
    */
   private Exception pollAndDeliver() {
     SubscriptionLease.Anchor current = anchor;
+    try {
+      start.decideBeforeLease();
+    } catch (SubscriptionStartRefusedException refused) {
+      return stopRefused(refused);
+    } catch (RuntimeException failed) {
+      return failed; // nothing is delivered before the start is recorded
+    }
     if (lease.isGated() && (current == null || !current.lead(config.pollingInterval()))) {
       return null; // a standby reads no checkpoint, no event, saves nothing
     }
     ProjectionName name = ProjectionName.of(subscriptionName.value());
     try {
+      if (start.decideUnderLease() && current != null && !current.stillLeads()) {
+        return null; // the lease left during the decision: the next leader reads
+      }
       // DRAIN to the head, not a single page. A single append fires at most one
       // pg_notify regardless of how many events it wrote (and NOTIFYs coalesce), so reading only
       // one fetchSize page per wake-up strands every event beyond the first page until some LATER
@@ -818,11 +872,46 @@ public final class PostgresNotificationSubscription implements EventSubscription
         }
       }
       return null;
+    } catch (SubscriptionStartRefusedException refused) {
+      return stopRefused(refused);
     } catch (Exception e) {
       // Don't let delivery errors stop the listener loop — but never swallow them: the caller
       // logs the failure and retries from the last saved offset after its backoff.
       return e;
     }
+  }
+
+  /** Ends this subscription: where it starts is not known, and nothing was delivered. */
+  private Exception stopRefused(SubscriptionStartRefusedException refused) {
+    startRefusal.set(refused);
+    running.set(false);
+    log.error("{} The subscription has stopped", refused.getMessage(), refused);
+    return null;
+  }
+
+  /**
+   * Waits until the start of this subscription is recorded, by this instance or another one that
+   * runs it. {@link #start()} returns before that: an event appended in between may lie at or
+   * before the head a subscription built with {@link StartPosition#HEAD} begins at, and is then not
+   * delivered. Every event appended after this method returned a value is delivered. The start is
+   * decided once the LISTEN connection stands.
+   *
+   * @param timeout how long to wait at most; zero looks once
+   * @return the offset the subscription began after. Empty after the timeout, when the subscription
+   *     has stopped without a start, when the waiting thread is interrupted (its interrupt status
+   *     stays set), and for a subscription that runs without a recorded start: its checkpoint comes
+   *     from a {@code saveOffset} before its first start, or its offset store records no starts
+   */
+  public Optional<GlobalOffset> awaitBegun(Duration timeout) {
+    return start.awaitBegun(timeout, () -> closed.get() || startRefusal.get() != null);
+  }
+
+  /**
+   * Why this subscription ended itself before its first event: it has no start position and needs
+   * one, or {@link StartPosition#HEAD} cannot be recorded. Empty when it did not.
+   */
+  public Optional<SubscriptionStartRefusedException> startRefusal() {
+    return Optional.ofNullable(startRefusal.get());
   }
 
   /**

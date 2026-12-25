@@ -1,0 +1,26 @@
+package org.streamrune.runtime;
+
+/**
+ * Terminal signal that a subscription ended itself before its first event, because where it starts
+ * is not known. Nothing was delivered and nothing was recorded, so the corrected application starts
+ * cleanly. There are two cases:
+ *
+ * <ul>
+ *   <li>a saga subscription without a checkpoint whose builder states no {@link
+ *       org.streamrune.core.subscription.StartPosition}, on an event store whose oldest event was
+ *       recorded more than an hour before this process started: beginning at the first event would
+ *       run the saga's commands for all of history;
+ *   <li>a subscription that states {@link org.streamrune.core.subscription.StartPosition#HEAD} on
+ *       an event store that cannot report its head, or on an offset store that cannot record a
+ *       start.
+ * </ul>
+ *
+ * <p>The subscription is {@code STOPPED} and its health entry reads {@code DOWN}; the message says
+ * what to change.
+ */
+public final class SubscriptionStartRefusedException extends RuntimeException {
+
+  SubscriptionStartRefusedException(String message, Throwable cause) {
+    super(message, cause);
+  }
+}

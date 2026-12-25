@@ -786,6 +786,7 @@ PollingEventSubscription sagas = PollingEventSubscription.builder()
     .subscriptionName(SubscriptionName.of("welcome-saga"))
     .eventStore(eventStore)
     .offsetStore(stores.offsetStore())
+    .startAt(StartPosition.BEGINNING)   // where a new saga begins
     .sagaRunner(sagaRunner)   // the runner's listener and its lease (ungated: SQLite has no leadership)
     .healthContributor(health)   // its entry in health(), from start() until close()
     .config(polling)

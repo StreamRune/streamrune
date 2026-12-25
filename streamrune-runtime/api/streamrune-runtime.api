@@ -402,6 +402,8 @@ public final class org.streamrune.runtime.PollingEventSubscription implements or
   public boolean isRunning()
   public int consecutiveFailures()
   public int consecutiveReadFailures()
+  public java.util.Optional<org.streamrune.core.types.GlobalOffset> awaitBegun(java.time.Duration)
+  public java.util.Optional<org.streamrune.runtime.SubscriptionStartRefusedException> startRefusal()
   public org.streamrune.core.subscription.LeaseRole leaseRole()
   public org.streamrune.core.subscription.SubscriptionLifecycleState state()
   public org.streamrune.runtime.ProjectionReadPoisonException readPoisonError()
@@ -427,6 +429,7 @@ public static final class org.streamrune.runtime.PollingEventSubscription$Builde
   public org.streamrune.runtime.PollingEventSubscription$Builder offsetStore(org.streamrune.core.projection.OffsetStore)
   public org.streamrune.runtime.PollingEventSubscription$Builder readPoisonBound(int)
   public org.streamrune.runtime.PollingEventSubscription$Builder sagaRunner(org.streamrune.runtime.SagaRunner<?>)
+  public org.streamrune.runtime.PollingEventSubscription$Builder startAt(org.streamrune.core.subscription.StartPosition)
   public org.streamrune.runtime.PollingEventSubscription$Builder subscriptionName(org.streamrune.core.types.SubscriptionName)
   public org.streamrune.runtime.PollingEventSubscription$Builder tracing(org.streamrune.core.tracing.StreamRuneTracing)
 
@@ -796,6 +799,8 @@ public static interface org.streamrune.runtime.SseEventPublisher$SseSubscriber
 public final class org.streamrune.runtime.StreamEventSubscription implements org.streamrune.core.subscription.StreamSubscription, org.streamrune.runtime.ReadPoisonAware
   public boolean isRunning()
   public int consecutiveFailures()
+  public java.util.Optional<org.streamrune.core.types.GlobalOffset> awaitBegun(java.time.Duration)
+  public java.util.Optional<org.streamrune.runtime.SubscriptionStartRefusedException> startRefusal()
   public org.streamrune.core.types.StreamId streamId()
   public org.streamrune.runtime.ProjectionReadPoisonException readPoisonError()
   public static final int DEFAULT_READ_POISON_BOUND = 5
@@ -814,6 +819,7 @@ public static final class org.streamrune.runtime.StreamEventSubscription$Builder
   public org.streamrune.runtime.StreamEventSubscription$Builder metrics(org.streamrune.core.StreamRuneMetrics)
   public org.streamrune.runtime.StreamEventSubscription$Builder offsetStore(org.streamrune.core.projection.OffsetStore)
   public org.streamrune.runtime.StreamEventSubscription$Builder readPoisonBound(int)
+  public org.streamrune.runtime.StreamEventSubscription$Builder startAt(org.streamrune.core.subscription.StartPosition)
   public org.streamrune.runtime.StreamEventSubscription$Builder streamId(org.streamrune.core.types.StreamId)
   public org.streamrune.runtime.StreamEventSubscription$Builder subscriptionName(org.streamrune.core.types.SubscriptionName)
   public org.streamrune.runtime.StreamEventSubscription$Builder tracing(org.streamrune.core.tracing.StreamRuneTracing)
@@ -919,6 +925,8 @@ public final class org.streamrune.runtime.SubscriptionLease$Anchor implements ja
   public boolean lead(java.time.Duration)
   public boolean stillLeads()
   public void close()
+
+public final class org.streamrune.runtime.SubscriptionStartRefusedException extends java.lang.RuntimeException
 
 public final class org.streamrune.runtime.TracingCommandInterceptor implements org.streamrune.core.CommandInterceptor
   public <init>(org.streamrune.core.tracing.StreamRuneTracing)

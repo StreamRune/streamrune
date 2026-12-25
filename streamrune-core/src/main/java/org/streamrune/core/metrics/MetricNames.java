@@ -458,6 +458,15 @@ public final class MetricNames {
   public static final String SAGA_EVENT_HELD = "streamrune.saga.event_held";
 
   /**
+   * Correlated events dropped because their saga has no state, tagged by {@link #TAG_SAGA_TYPE}: no
+   * start event was delivered for it. That is the case of a business process that began before the
+   * saga's subscription did ({@code StartPosition.HEAD}). An event of a saga that owns a
+   * dead-letter record is held instead ({@link #SAGA_EVENT_HELD}). A page delivered again counts
+   * its events again.
+   */
+  public static final String SAGA_EVENT_DROPPED = "streamrune.saga.event_dropped";
+
+  /**
    * Dead-letter entries {@code SagaDeadLetterReplayer} deferred ({@code SAGA_ROW_PENDING}: saga row
    * absent or genesis pending) without feeding them, in a single {@code replay} or a {@code
    * replayAll} drain. Never a {@link #SAGA_REPLAYED} sample. Tagged by {@link #TAG_SAGA_TYPE}.

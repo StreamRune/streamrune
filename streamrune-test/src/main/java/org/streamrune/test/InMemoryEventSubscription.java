@@ -13,6 +13,7 @@ import org.streamrune.core.ScopedValueReads;
 import org.streamrune.core.StreamRuneContext;
 import org.streamrune.core.subscription.EventListener;
 import org.streamrune.core.subscription.EventSubscription;
+import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.types.GlobalOffset;
 
 /**
@@ -100,6 +101,7 @@ public final class InMemoryEventSubscription implements EventSubscription {
   private final InMemoryEventStore eventStore;
   private final EventListener listener;
   private final int batchSize;
+  private final StartPosition startPosition;
   private final InMemoryEventStore.AppendListener appendListener = this::onNotification;
 
   private final AtomicBoolean startInvoked = new AtomicBoolean(false);
@@ -110,6 +112,7 @@ public final class InMemoryEventSubscription implements EventSubscription {
 
   private final ReentrantLock deliveryLock = new ReentrantLock();
   private final AtomicBoolean deliveryRequested = new AtomicBoolean();
+  private boolean begun; // under deliveryLock
   private volatile long lastDeliveredOffset; // written under deliveryLock
   private volatile Thread deliveringThread; // written under deliveryLock
 
@@ -127,6 +130,27 @@ public final class InMemoryEventSubscription implements EventSubscription {
    */
   public InMemoryEventSubscription(
       InMemoryEventStore eventStore, EventListener listener, int batchSize) {
+    this(eventStore, listener, batchSize, StartPosition.BEGINNING);
+  }
+
+  /**
+   * Creates a subscription that starts at {@code startPosition}, delivering batches of at most
+   * {@code batchSize} events. With {@link StartPosition#HEAD} the events stored when {@link
+   * #start()} runs are not delivered; the position is decided by the time {@code start()} returns.
+   * It is held in this instance alone: every new instance decides anew, where a production
+   * subscription goes on from its checkpoint.
+   *
+   * @param eventStore the store to subscribe to (required)
+   * @param listener receives event batches per the {@link EventListener} contract (required)
+   * @param batchSize maximum events per {@link EventListener#onEvents(List)} call (must be > 0)
+   * @param startPosition where the subscription starts (required)
+   */
+  public InMemoryEventSubscription(
+      InMemoryEventStore eventStore,
+      EventListener listener,
+      int batchSize,
+      StartPosition startPosition) {
+    this.startPosition = Objects.requireNonNull(startPosition, "startPosition is required");
     this.eventStore = Objects.requireNonNull(eventStore, "eventStore is required");
     this.listener = Objects.requireNonNull(listener, "listener is required");
     if (batchSize <= 0) {
@@ -183,7 +207,10 @@ public final class InMemoryEventSubscription implements EventSubscription {
     deliverPending(true);
   }
 
-  /** Returns the highest global offset acknowledged by the listener so far. */
+  /**
+   * Returns the highest global offset acknowledged by the listener so far; before the first one,
+   * the offset the subscription started after.
+   */
   public long lastDeliveredOffset() {
     return lastDeliveredOffset;
   }
@@ -244,6 +271,12 @@ public final class InMemoryEventSubscription implements EventSubscription {
   private boolean drainPending() {
     deliveringThread = Thread.currentThread();
     try {
+      if (!begun) {
+        if (startPosition == StartPosition.HEAD) {
+          lastDeliveredOffset = eventStore.lastGlobalOffset().value();
+        }
+        begun = true;
+      }
       while (true) {
         List<EventEnvelope> batch =
             eventStore.readGlobalStream(GlobalOffset.of(lastDeliveredOffset), batchSize);

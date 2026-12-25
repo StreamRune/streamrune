@@ -93,6 +93,23 @@ class MicrometerStreamRuneMetricsSagaTest {
   }
 
   @Test
+  void recordSagaEventDroppedIncrementsTaggedCounter() {
+    var registry = new SimpleMeterRegistry();
+    var metrics = MicrometerStreamRuneMetrics.builder().registry(registry).build();
+
+    metrics.recordSagaEventDropped("OrderFulfillmentSaga");
+    metrics.recordSagaEventDropped("OrderFulfillmentSaga");
+
+    assertEquals(
+        2.0,
+        registry
+            .find("streamrune.saga.event_dropped")
+            .tag("saga.type", "OrderFulfillmentSaga")
+            .counter()
+            .count());
+  }
+
+  @Test
   void recordSagaReplayDeferredIncrementsTaggedCounter() {
     var registry = new SimpleMeterRegistry();
     var metrics = MicrometerStreamRuneMetrics.builder().registry(registry).build();
