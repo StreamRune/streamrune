@@ -37,6 +37,7 @@ import org.streamrune.core.outbox.OutboxStatus;
 import org.streamrune.core.projection.CheckpointTarget;
 import org.streamrune.core.projection.FieldEquals;
 import org.streamrune.core.projection.LateDataPolicy;
+import org.streamrune.core.projection.ProjectionBatching;
 import org.streamrune.core.projection.ProjectionDeadLetterEntry;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ProjectionErrorClass;
@@ -185,9 +186,10 @@ public class StreamRuneRuntimeHints implements RuntimeHintsRegistrar {
           // Core enums — org.streamrune.core.outbox (2)
           OutboxStatus.class,
           OutboxOrderingMode.class,
-          // Core records — org.streamrune.core.projection (6)
+          // Core records — org.streamrune.core.projection (7)
           CheckpointTarget.class,
           FieldEquals.class,
+          ProjectionBatching.class,
           ProjectionDeadLetterEntry.class,
           ProjectionIndex.class,
           Window.class,
