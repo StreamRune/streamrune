@@ -112,13 +112,21 @@ class JdbcProjectionRepositoryBulkTest {
   private static final String NO_INDEX_SCAN =
       " -c enable_indexscan=off -c enable_indexonlyscan=off";
 
-  /** Session settings that leave the planner one way to scan the table and one to join. */
+  /**
+   * Session settings that leave the planner one way to scan the rows it locks and one to join.
+   *
+   * <p>A hash and a merge join read the whole table for the delete, and a bitmap scan cannot: it
+   * needs a condition on the index. With every other scan off, PostgreSQL 17 falls back to a nested
+   * loop and 18 to a sequential scan. The two joins therefore leave the index scan on beside the
+   * bitmap scan. The rows to lock are still read by the bitmap scan, which is the cheaper one
+   * there.
+   */
   static Stream<Arguments> plans() {
     var scans =
         Map.of(
             "Seq Scan", NO_INDEX_SCAN + " -c enable_bitmapscan=off",
-            "Bitmap Heap Scan", NO_INDEX_SCAN + " -c enable_seqscan=off",
-            "Index", " -c enable_seqscan=off -c enable_bitmapscan=off");
+            "Bitmap Heap Scan", " -c enable_seqscan=off",
+            "Index Scan using", " -c enable_seqscan=off -c enable_bitmapscan=off");
     var joins =
         Map.of(
             "Hash Join", " -c enable_mergejoin=off -c enable_nestloop=off",
@@ -131,7 +139,14 @@ class JdbcProjectionRepositoryBulkTest {
                     .map(
                         join ->
                             Arguments.of(
-                                scan.getKey(), join.getKey(), scan.getValue() + join.getValue())));
+                                scan.getKey(),
+                                join.getKey(),
+                                scan.getValue()
+                                    + join.getValue()
+                                    + (scan.getKey().startsWith("Bitmap")
+                                            && join.getKey().equals("Nested Loop")
+                                        ? NO_INDEX_SCAN
+                                        : ""))));
   }
 
   @ParameterizedTest(name = "{0}, {1}")
@@ -141,7 +156,8 @@ class JdbcProjectionRepositoryBulkTest {
     var planned = dataSource(options);
     var name = tableInDescendingHeapOrder();
     assertThat(plan(planned, JdbcProjectionRepository.DELETE_ALL, name, ids(10)))
-        .contains(scan, join, "LockRows");
+        .as("the scan that feeds the locks, then the join of the delete")
+        .containsPattern("(?s)LockRows.*" + scan + ".*" + join);
 
     assertLocksAscending(
         name, () -> new JdbcProjectionRepository(planned).deleteAllById(name, descending(10)));
