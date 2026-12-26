@@ -101,7 +101,7 @@ import org.streamrune.core.types.SagaType;
  * resumes and a faulted genesis-pending row re-evolves. The single fault write is {@link
  * SagaStore#markFaulted} (no state write; it records {@code pre_fault_status}).
  *
- * <p><b>Every compensation episode is stamped .</b> A forward step whose {@code evolve()} yields a
+ * <p><b>Every compensation episode is stamped.</b> A forward step whose {@code evolve()} yields a
  * state with {@code status() == COMPENSATING} enters the compensation episode through the event
  * write that follows its forward loop — {@link SagaStore#applyEvent}, on a start event and on a
  * correlated event alike — and the store stamps that write with claim semantics ({@code
@@ -578,12 +578,16 @@ final class SagaStepExecutor<S extends SagaState> {
   /**
    * A live correlated event at or below the recorded {@code last_applied_offset} is a redelivery; a
    * replay feed is a rerun only when it carries EXACTLY the recorded {@code last_replayed_offset}
-   * (a drain that later feeds an OLDER deferred entry must still apply it).
+   * or EXACTLY the recorded {@code last_applied_offset} (a drain that later feeds an OLDER deferred
+   * entry must still apply it). The second is an event the live path applied: a null-saga entry
+   * recorded for it before its page was acknowledged, and a redelivery the routing then named the
+   * saga for.
    */
   private static boolean isRedelivery(LoadedSaga<?> row, SagaTrigger.ForwardStep fs) {
     long offset = fs.event().globalOffset().value();
     if (fs.replayRedrive()) {
-      return row.lastReplayedOffset() != null && row.lastReplayedOffset() == offset;
+      return (row.lastReplayedOffset() != null && row.lastReplayedOffset() == offset)
+          || (row.lastAppliedOffset() != null && row.lastAppliedOffset() == offset);
     }
     return row.lastAppliedOffset() != null && offset <= row.lastAppliedOffset();
   }
@@ -1448,19 +1452,18 @@ final class SagaStepExecutor<S extends SagaState> {
    * STALE_COMPENSATION_BLOCKED} guard on the same anchor: a plain replay is refused until the
    * operator reconciles and forces.
    *
-   * <p><b>A forced replay passes .</b> {@code force} on {@code
-   * SagaDeadLetterReplayer.replay}/{@code replayAll} is the operator's explicit, per-saga
-   * acknowledgement of at-least-once, and it reaches this guard as {@code
-   * ForwardStep.operatorForced}: a stale episode is then resumed rather than refused — every
-   * compensation command re-dispatches under its ORIGINAL episode key, so one whose key was pruned
-   * executes again, which is exactly what the operator acknowledged. It is loud: a WARNING naming
-   * the saga and {@link StreamRuneMetrics#recordSagaForcedStaleResume}. Before, the replayer let
-   * the forced entry past its own refusal and this guard refused the same episode, so the
-   * documented remedy re-recorded the fault ({@code STILL_POISON}) and the saga could never be
-   * resumed. A live delivery and a non-forced replay cannot set the flag, so for them the guard is
-   * unchanged.
+   * <p><b>A forced replay passes.</b> {@code force} on {@code SagaDeadLetterReplayer.replay}/{@code
+   * replayAll} is the operator's explicit, per-saga acknowledgement of at-least-once, and it
+   * reaches this guard as {@code ForwardStep.operatorForced}: a stale episode is then resumed
+   * rather than refused — every compensation command re-dispatches under its ORIGINAL episode key,
+   * so one whose key was pruned executes again, which is exactly what the operator acknowledged. It
+   * is loud: a WARNING naming the saga and {@link StreamRuneMetrics#recordSagaForcedStaleResume}.
+   * Before, the replayer let the forced entry past its own refusal and this guard refused the same
+   * episode, so the documented remedy re-recorded the fault ({@code STILL_POISON}) and the saga
+   * could never be resumed. A live delivery and a non-forced replay cannot set the flag, so for
+   * them the guard is unchanged.
    *
-   * <p><b>No triggering event .</b> The operator's {@code SagaDeadLetterReplayer.resumeFaulted}
+   * <p><b>No triggering event.</b> The operator's {@code SagaDeadLetterReplayer.resumeFaulted}
    * resumes a give-up FAULTED episode through {@link SagaTrigger.ResumeFaultedEpisode} with {@code
    * hasTriggeringEvent = false}: the same anchor, the same window and the same forced pass, but a
    * refusal has nothing to quarantine and the row is already FAULTED, so it throws the bare {@link
@@ -1541,7 +1544,7 @@ final class SagaStepExecutor<S extends SagaState> {
    * fault->replay cycle (which bumps the row version but not {@code episode_version}) does not
    * shift the key and re-execute an already-executed compensation.
    *
-   * <p><b>No fallback .</b> Every write that lands a row at {@code COMPENSATING} stamps the episode
+   * <p><b>No fallback.</b> Every write that lands a row at {@code COMPENSATING} stamps the episode
    * in the same statement — the claim writes and, for an evolved {@code SagaState.status()} of
    * {@code COMPENSATING}, the {@code applyEvent} after the step's forward loop (the episode stamp
    * rule, {@link SagaStore#claimCompensating}) — so a row in a compensation episode without BOTH

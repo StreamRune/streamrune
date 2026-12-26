@@ -64,6 +64,13 @@ import org.streamrune.core.types.SagaType;
  * entry left, serialized against the runner's hold); this replayer never observes-then-writes, and
  * a store that cannot answer never has its shield cleared.
  *
+ * <p>A drain that fed every entry reads the backlog again after its clear and drains what arrived
+ * meanwhile: a fed event's command can be answered before the drain deletes the entry, and the
+ * answer is then held behind the shield. It ends when it finds nothing, at most {@value
+ * #MAX_DRAIN_PASSES} passes in all; entries left after the last one are named in a WARN. A second
+ * process can still hold an event right after the last look, so an operator who sees the {@code
+ * streamrune.saga.faulted_backlog} gauge above zero runs the drain again.
+ *
  * <p><b>Single replay ({@link #replay}).</b> The same drain step for one entry, refused with {@link
  * ReplayOutcome#OLDER_ENTRY_PENDING} when an older entry (named or resolved) of the saga is
  * pending. A null-saga entry resolves its target through the runner's routers: the resolution is
@@ -131,6 +138,13 @@ public final class SagaDeadLetterReplayer {
   private static final Logger LOG = LoggerFactory.getLogger(SagaDeadLetterReplayer.class);
 
   private static final String SAGA_ID_REQUIRED = "sagaId is required";
+
+  /**
+   * How many times one {@link #replayAll} reads the backlog and drains it. A pass after the first
+   * finds only entries written while the pass before it ran, so a saga needs more than two of them
+   * only while its events arrive as fast as they are fed.
+   */
+  static final int MAX_DRAIN_PASSES = 10;
 
   /** Outcome of a single replay / drain step. */
   public enum ReplayOutcome {
@@ -404,7 +418,8 @@ public final class SagaDeadLetterReplayer {
 
   /**
    * Drains every entry of {@code sagaId} in offset order, optionally bypassing the two key-age
-   * refusals — see the class javadoc.
+   * refusals — see the class javadoc. An entry written while the drain runs is drained by the same
+   * call, so the result can hold more outcomes than the saga had entries when it was called.
    *
    * @param sagaId the saga to drain (required)
    * @param force see {@link #replay(SagaId, GlobalOffset, boolean)}
@@ -418,6 +433,60 @@ public final class SagaDeadLetterReplayer {
     Objects.requireNonNull(sagaId, SAGA_ID_REQUIRED);
     List<DrainItem> items = planDrain(sagaId);
     List<ReplayOutcome> outcomes = new ArrayList<>(items.size());
+    for (int pass = 1; ; pass++) {
+      boolean drained = drainPass(sagaId, items, force, outcomes);
+      clearShieldBehindTheStepInFlight(sagaId);
+      if (!drained) {
+        break;
+      }
+      items = planDrain(sagaId);
+      if (items.isEmpty()) {
+        break;
+      }
+      if (pass == MAX_DRAIN_PASSES) {
+        LOG.warn(
+            "Saga dead-letter drain for saga {} ends after {} passes with {} entr{} left: events"
+                + " of the saga kept arriving while it ran and were held. They stay quarantined"
+                + " and the saga's shield keeps holding its later events; run replayAll again.",
+            LogSanitizer.sanitizeForLog(sagaId.value()),
+            MAX_DRAIN_PASSES,
+            items.size(),
+            items.size() == 1 ? "y" : "ies");
+        break;
+      }
+    }
+    return List.copyOf(outcomes);
+  }
+
+  /**
+   * Clears the shield after a pass, once no step of the saga is in flight in this process. A live
+   * event reads the shield, writes its hold entry and returns inside one step, so after this clear
+   * the entry is either written, and the next read of the backlog finds it, or the event is
+   * delivered over the cleared shield. A step that does not end within the step bound does not keep
+   * the shield: the store's own conditional clear is made without the lock.
+   */
+  private void clearShieldBehindTheStepInFlight(SagaId sagaId) {
+    SagaStepLock.Hold hold;
+    try {
+      hold = sagaRunner.stepLock().enterStep(sagaType(), sagaId);
+    } catch (SagaStepLockException stepInFlight) {
+      LOG.debug("Clearing the shield while a step of the saga is in flight", stepInFlight);
+      clearShieldIfDrained(sagaId);
+      return;
+    }
+    try (hold) {
+      clearShieldIfDrained(sagaId);
+    }
+  }
+
+  /**
+   * One pass over the backlog as it was read.
+   *
+   * @return whether every item was drained; {@code false} when the pass stopped at a blocker or
+   *     left deferred entries, which another pass would only meet again
+   */
+  private boolean drainPass(
+      SagaId sagaId, List<DrainItem> items, boolean force, List<ReplayOutcome> outcomes) {
     List<DrainItem> deferred = new ArrayList<>();
     boolean genesisLanded = false;
     boolean stopped = false;
@@ -461,6 +530,7 @@ public final class SagaDeadLetterReplayer {
         }
         deferred.addAll(retry.subList(j + 1, retry.size()));
         logDrainStopped(sagaId, item, drained.outcome(), deferred.size());
+        stopped = true;
         break;
       }
     }
@@ -477,8 +547,7 @@ public final class SagaDeadLetterReplayer {
           deferred.size(),
           deferred.size() == 1 ? "y" : "ies");
     }
-    clearShieldIfDrained(sagaId);
-    return List.copyOf(outcomes);
+    return !stopped && deferred.isEmpty();
   }
 
   /**
@@ -1320,7 +1389,7 @@ public final class SagaDeadLetterReplayer {
    * nothing else. The ONE helper both replayer paths use (the drain's stale-compensation refusal
    * and {@link #resumeFaulted}), so they cannot anchor an episode differently.
    *
-   * <p><b>No fallback .</b> Every write that enters {@code COMPENSATING} stamps the episode — the
+   * <p><b>No fallback.</b> Every write that enters {@code COMPENSATING} stamps the episode — the
    * claim writes and, for an evolved {@code SagaState.status()} of {@code COMPENSATING}, the
    * forward path's own {@code applyEvent} after the step's forward loop (the episode stamp rule,
    * {@link SagaStore#claimCompensating}) — and a fault keeps the stamp, so a faulted compensation
@@ -1561,11 +1630,19 @@ public final class SagaDeadLetterReplayer {
       return this;
     }
 
+    /**
+     * Builds the replayer.
+     *
+     * @throws NullPointerException if a required dependency is missing
+     * @throws IllegalArgumentException if {@link #sagaStore} does not keep the rows of the runner's
+     *     saga store: the entries would be fed to one store and read back from the other
+     */
     public SagaDeadLetterReplayer build() {
       Objects.requireNonNull(sagaDeadLetterStore, "sagaDeadLetterStore is required");
       Objects.requireNonNull(sagaStore, "sagaStore is required");
       Objects.requireNonNull(eventStore, "eventStore is required");
       Objects.requireNonNull(sagaRunner, "sagaRunner is required");
+      SagaTypeOwnership.requireRowsOfTheRunner("SagaDeadLetterReplayer", sagaRunner, sagaStore);
       return new SagaDeadLetterReplayer(this);
     }
   }

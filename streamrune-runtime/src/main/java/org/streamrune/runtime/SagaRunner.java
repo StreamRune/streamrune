@@ -392,6 +392,9 @@ public final class SagaRunner<S extends SagaState> {
   /** Set once the WARN of a gated listener delivering without its anchor has been written. */
   private final AtomicBoolean unanchoredDeliveryWarned = new AtomicBoolean();
 
+  /** The pages delivered again while they held events no routing method could name a saga for. */
+  private final FailureLogLimiter unroutablePages = new FailureLogLimiter();
+
   private final StreamRuneTracing tracing;
 
   /** Whether {@link #tracing} records the saga area, read once. */
@@ -845,17 +848,14 @@ public final class SagaRunner<S extends SagaState> {
   }
 
   /**
-   * Returns an {@link EventListener} backed by this runner. A page is delivered in two phases.
+   * Returns an {@link EventListener} backed by this runner. A page is delivered in three phases.
    *
    * <ol>
    *   <li><b>Routing</b>, on the delivering thread, in page order, before any step starts: each
    *       event is routed by {@link #resolveTarget}. An event that belongs to no saga of this type
-   *       is done at once; a routing method that throws or returns {@code null} quarantines the
-   *       event as a null-saga entry ({@link #recordPoison}); every other event becomes a work item
-   *       of its saga. This holds at every parallelism, 1 included: the whole page is routed before
-   *       its first step, so a routing poison later in a page is quarantined even when an earlier
-   *       step fails, and again on each redelivery of that page (a null-saga entry is published
-   *       anew each time); a quarantine write that fails fails the page before any step ran.
+   *       is done at once; an event whose routing method throws or returns {@code null} is set
+   *       aside; every other event becomes a work item of its saga. This holds at every
+   *       parallelism, 1 included.
    *   <li><b>Steps</b>, at most {@link #parallelism()} at once, read once per page. The items of
    *       one saga run in offset order on one thread, one after the other; the sagas of a page run
    *       at the same time on virtual threads named {@code saga-<saga type>-step-<n>}, which carry
@@ -869,6 +869,13 @@ public final class SagaRunner<S extends SagaState> {
    *       is quarantined by {@link #recordPoison} on the thread of its step and its saga's part of
    *       the page goes on. A step that loses the compare-and-swap of its saga row is run again in
    *       place, up to three attempts in all.
+   *   <li><b>The events set aside</b> are quarantined as null-saga entries ({@link #recordPoison}),
+   *       on the delivering thread, once every step of the page has ended without a failure. A page
+   *       that is delivered again records none of them and says so in a WARN: an entry can be
+   *       replayed as soon as it exists, and it must not go ahead of its saga's earlier events of
+   *       the page. A redelivery that finds the entry of the same failure keeps it. A quarantine
+   *       write that fails fails the page; the redelivery answers its steps from the saga rows and
+   *       records what is missing.
    * </ol>
    *
    * <p>A step that fails otherwise — a retry-later failure of a command, a store failure, a
@@ -886,19 +893,19 @@ public final class SagaRunner<S extends SagaState> {
    * an {@link IllegalStateException}. With a parallelism of 1 the first failure ends the page at
    * once, as a plain loop does, and is thrown as the step threw it.
    *
-   * <p>At a parallelism above 1 a page that is not acknowledged — also one whose routing phase
-   * failed — counts one {@link MetricNames#SAGA_PAGE_FAILED} and is reported by the page WARN, the
-   * first such page and then at most once per 5 minutes with the number of pages since; neither for
-   * an {@link Error}, nor when the delivering thread was interrupted while it waited for the steps.
-   * The gauges of the steps in flight and of the items not started are set to 0 after every page,
-   * also when the page could not start its workers. A metrics backend or classifier that throws an
-   * exception never replaces the page's failure: the exception is logged and dropped. The metrics
-   * are guarded ({@link GuardedMetrics}), so a non-VM {@link Error} of the backend is dropped too,
-   * logged at most once per 5 minutes. A {@link VirtualMachineError} of the backend, and an {@link
-   * Error} of the classifier, always leave the listener: the page's own failure is attached to it
-   * as suppressed, except a page that failed with an Error, whose Error stays the one thrown and
-   * carries the later one. The page is then not acknowledged and its redelivery is answered from
-   * the rows.
+   * <p>At a parallelism above 1 a page that is not acknowledged — also one whose events without a
+   * saga could not be recorded — counts one {@link MetricNames#SAGA_PAGE_FAILED} and is reported by
+   * the page WARN, the first such page and then at most once per 5 minutes with the number of pages
+   * since; neither for an {@link Error}, nor when the delivering thread was interrupted while it
+   * waited for the steps. The gauges of the steps in flight and of the items not started are set to
+   * 0 after every page, also when the page could not start its workers. A metrics backend or
+   * classifier that throws an exception never replaces the page's failure: the exception is logged
+   * and dropped. The metrics are guarded ({@link GuardedMetrics}), so a non-VM {@link Error} of the
+   * backend is dropped too, logged at most once per 5 minutes. A {@link VirtualMachineError} of the
+   * backend, and an {@link Error} of the classifier, always leave the listener: the page's own
+   * failure is attached to it as suppressed, except a page that failed with an Error, whose Error
+   * stays the one thrown and carries the later one. The page is then not acknowledged and its
+   * redelivery is answered from the rows.
    *
    * <p><b>{@code close()} from inside a step.</b> At a parallelism above 1 a step runs on a worker
    * thread, not on the subscription's poll thread: a subscription's {@code close()} called from
@@ -929,28 +936,19 @@ public final class SagaRunner<S extends SagaState> {
     // is delivered on the appending thread, a delivery nested in a step — runs on that thread
     // under that slot: workers would queue for slots while this thread holds one and waits.
     int p = slots.heldByCurrentThread() ? 1 : snapshot.value();
+    List<RoutingPoison> unroutable = new ArrayList<>();
+    List<SagaWorkItem> items = route(events, unroutable);
     if (p == 1) {
-      List<SagaWorkItem> items = route(events);
       // SagaStore (load/create/CAS) failures are NOT SagaPoisonException: they leave onEvents, the
       // subscription does not advance the offset, and the page is delivered again.
-      failClosed(
+      PageResult result =
+          failClosed(
               pageExecutor.run(
-                  items, SagaWorkItem::sagaId, 1, this::deliverItem, stopRule, PageObserver.NONE))
-          .rethrow();
+                  items, SagaWorkItem::sagaId, 1, this::deliverItem, stopRule, PageObserver.NONE));
+      warnUnroutableNotRecorded(result, unroutable);
+      result.rethrow();
+      unroutable.forEach(this::quarantineUnroutable);
       return;
-    }
-    List<SagaWorkItem> items;
-    try {
-      items = route(events);
-    } catch (RuntimeException routingFailed) {
-      // a quarantine write that failed: a failed page like any other, before any step started
-      try {
-        pageAccounting.afterRoutingFailure(routingFailed, events.size());
-      } catch (Error metricsOrClassifierError) {
-        metricsOrClassifierError.addSuppressed(routingFailed);
-        throw metricsOrClassifierError;
-      }
-      throw routingFailed;
     }
     SagaPageAccounting.Page pageGauges = pageAccounting.startPage();
     PageResult ran;
@@ -978,6 +976,7 @@ public final class SagaRunner<S extends SagaState> {
       throw runFailed;
     }
     PageResult result = failClosed(ran);
+    warnUnroutableNotRecorded(result, unroutable);
     try {
       pageAccounting.endPage(pageGauges);
       pageAccounting.afterPage(result, items);
@@ -995,6 +994,18 @@ public final class SagaRunner<S extends SagaState> {
       throw metricsOrClassifierError;
     }
     result.rethrow();
+    try {
+      unroutable.forEach(this::quarantineUnroutable);
+    } catch (RuntimeException quarantineFailed) {
+      // a quarantine write that failed: a page that is not acknowledged, like any other
+      try {
+        pageAccounting.afterQuarantineFailure(quarantineFailed, events.size());
+      } catch (Error metricsOrClassifierError) {
+        metricsOrClassifierError.addSuppressed(quarantineFailed);
+        throw metricsOrClassifierError;
+      }
+      throw quarantineFailed;
+    }
   }
 
   /**
@@ -1022,11 +1033,18 @@ public final class SagaRunner<S extends SagaState> {
         result.wallNanos());
   }
 
+  /** An event no routing method could name a saga for, and what the routing threw. */
+  private record RoutingPoison(EventEnvelope event, SagaPoisonException poison) {}
+
   /**
    * The routing phase of a page: the work items of the events that route to a saga, in page order.
-   * A routing poison is quarantined here, before any step of the page starts.
+   * It writes nothing. A routing poison is added to {@code unroutable} and recorded once every step
+   * of the page has ended without a failure ({@link #quarantineUnroutable}): an operator can replay
+   * a recorded entry at any time, and one replayed while the page is still being delivered again
+   * would move its saga's {@code last_applied_offset} past the saga's earlier events of the page,
+   * which their redelivery would then drop.
    */
-  private List<SagaWorkItem> route(List<EventEnvelope> events) {
+  private List<SagaWorkItem> route(List<EventEnvelope> events, List<RoutingPoison> unroutable) {
     List<SagaWorkItem> items = new ArrayList<>(events.size());
     for (EventEnvelope event : events) {
       try {
@@ -1034,10 +1052,60 @@ public final class SagaRunner<S extends SagaState> {
             .ifPresent(
                 target -> items.add(new SagaWorkItem(target.sagaId(), target.startPath(), event)));
       } catch (SagaPoisonException poison) {
-        quarantinePoisonAndWarn(poison, event);
+        unroutable.add(new RoutingPoison(event, poison));
       }
     }
     return items;
+  }
+
+  /**
+   * Records an event no routing method could name a saga for, after the steps of its page. An entry
+   * of the same failure at the offset is kept and nothing is written: the page was delivered again
+   * after the entry was recorded and before the checkpoint was saved, and a PostgreSQL or SQLite
+   * null-saga entry is a new row on every publish.
+   */
+  private void quarantineUnroutable(RoutingPoison unroutable) {
+    EventEnvelope event = unroutable.event();
+    String errorType = errorTypeOf(unroutable.poison().getCause());
+    boolean recorded =
+        sagaDeadLetterStore
+            .findNullSagaEntry(sagaType, event.globalOffset())
+            .filter(entry -> entry.errorType().equals(errorType))
+            .isPresent();
+    if (recorded) {
+      LOG.debug(
+          "The event at offset {} cannot be routed to a saga and is already recorded in the saga"
+              + " dead-letter store; the redelivery keeps that entry",
+          event.globalOffset().value());
+      return;
+    }
+    quarantinePoisonAndWarn(unroutable.poison(), event);
+  }
+
+  /**
+   * The WARN of a page that is delivered again while it holds events no routing method could name a
+   * saga for: until its steps succeed those events have no dead-letter entry, and this line is
+   * where they show. The first such page is reported, then at most one per 5 minutes.
+   */
+  private void warnUnroutableNotRecorded(PageResult result, List<RoutingPoison> unroutable) {
+    if (result.failure() == null || unroutable.isEmpty()) {
+      return;
+    }
+    unroutablePages.count();
+    if (unroutablePages.claim() == 0) {
+      return;
+    }
+    RoutingPoison first = unroutable.getFirst();
+    LOG.warn(
+        "Saga type {}: {} event(s) of a page cannot be routed to a saga, the first at offset {}."
+            + " Another step of the page failed, so the page is delivered again; these events are"
+            + " recorded in the saga dead-letter store once every step of the page has succeeded."
+            + " This line is written at most once per {} minutes.",
+        sagaType.value(),
+        unroutable.size(),
+        first.event().globalOffset().value(),
+        FailureLogLimiter.INTERVAL_MINUTES,
+        first.poison().getCause());
   }
 
   /**

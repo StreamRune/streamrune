@@ -142,7 +142,7 @@ class SagaPageAccountingTest {
     accounting.afterPage(failed, items);
     now.addAndGet(Duration.ofMinutes(1).toNanos());
     accounting.afterPage(failed, items);
-    accounting.afterRoutingFailure(new IllegalStateException("dead letters down"), 3);
+    accounting.afterQuarantineFailure(new IllegalStateException("dead letters down"), 3);
     assertThat(warns()).as("the first page only, within the interval").hasSize(1);
     now.addAndGet(Duration.ofMinutes(FailureLogLimiter.INTERVAL_MINUTES).toNanos());
     accounting.afterPage(failed, items);
@@ -161,15 +161,16 @@ class SagaPageAccountingTest {
   void aRoutingFailureIsTaggedByTheClassifier_andItsMessageIsSanitized() {
     var accounting = accounting(ConnectionFailureClassifier.GENERIC);
 
-    accounting.afterRoutingFailure(new IllegalStateException("forged\nline"), 3);
-    accounting.afterRoutingFailure(new RuntimeException(new SQLException("down", "08006")), 2);
+    accounting.afterQuarantineFailure(new IllegalStateException("forged\nline"), 3);
+    accounting.afterQuarantineFailure(new RuntimeException(new SQLException("down", "08006")), 2);
 
     assertThat(metrics.sagaPageFailed(MetricNames.STOP_NONE)).isEqualTo(1);
     assertThat(metrics.sagaPageFailed(MetricNames.STOP_CONNECTION)).isEqualTo(1);
     assertThat(warns())
         .singleElement()
         .asString()
-        .contains("a page of 3 event(s) was not acknowledged: routing it failed before any step")
+        .contains(
+            "a page of 3 event(s) was not acknowledged: its steps succeeded and recording an event that cannot be routed")
         .doesNotContain("\n");
   }
 

@@ -437,6 +437,18 @@ class PostgresNullSagaDeadLetterReplayTest {
   // Tests
   // =========================================================================
 
+  /** The process ended after the entry was written and before the page was acknowledged. */
+  @Test
+  void aPageDeliveredAgainKeepsTheOneNullSagaEntry() {
+    var event = triggerEnvelope("order-nullsaga-redelivered");
+    runner.asEventListener().onEvents(List.of(event));
+    var entry = dlq.findAll(10).getFirst();
+
+    runner.asEventListener().onEvents(List.of(event));
+
+    assertThat(dlq.findAll(10)).containsExactly(entry);
+  }
+
   @Test
   void replay_nullSagaDuplicateRows_pastWindow_refusesInsteadOfLaunderingPrunedKeyRedrive() {
     // Repro — the exact audited three-attempt sequence, against the real Postgres store.
@@ -684,15 +696,15 @@ class PostgresNullSagaDeadLetterReplayTest {
 
   @Test
   void replay_nullSagaDuplicateRows_neverAttempted_firstReplayIsNotRefused() {
-    // Two LIVE poison deliveries (at-least-once redelivery while the router is broken) accumulate
-    // two rows with NO replay attempt ever started. The first-ever replay must not be refused —
+    // Two processes that record the same live delivery at the same time leave two rows with NO
+    // replay attempt ever started. The first-ever replay must not be refused —
     // there is no prior-attempt evidence to carry, however old the entry is — and must execute
     // the forward command exactly once.
     var event = triggerEnvelope("order-nullsaga-fresh");
     var sagaId = SagaId.of("fulfill-order-nullsaga-fresh");
     var workStream = TestStreams.stream("order-nullsaga-fresh");
     runner.asEventListener().onEvents(List.of(event));
-    runner.asEventListener().onEvents(List.of(event)); // redelivery -> second row
+    dlq.publish(dlq.findAll(10).getFirst()); // the other process -> second row
     var rows = dlq.findAll(10);
     assertThat(rows).hasSize(2);
     assertThat(rows).allSatisfy(e -> assertThat(e.firstReplayStartedAt()).isNull());

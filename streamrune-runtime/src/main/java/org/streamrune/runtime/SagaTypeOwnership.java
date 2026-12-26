@@ -364,6 +364,29 @@ public final class SagaTypeOwnership {
     return first == second || storageOf(first).equals(storageOf(second));
   }
 
+  /**
+   * Refuses a component that acts through {@code runner} on rows it reads from another store: it
+   * would read a saga in one place and step or fault it in the other.
+   *
+   * @throws IllegalArgumentException when the stores do not keep the same rows
+   */
+  static void requireRowsOfTheRunner(
+      String component, SagaRunner<?> runner, SagaStore componentStore) {
+    if (keepTheSameRows(runner.sagaStore(), componentStore)) {
+      return;
+    }
+    throw new IllegalArgumentException(
+        component
+            + ": sagaStore does not keep the rows of the SagaRunner of saga type '"
+            + runner.sagaType().value()
+            + "': the runner has a "
+            + runner.sagaStore().getClass().getName()
+            + " and this builder was given a "
+            + componentStore.getClass().getName()
+            + " with another storageIdentity(). Pass the store the runner was built with; a store"
+            + " that wraps it must return the wrapped store's storageIdentity().");
+  }
+
   /** A store's storage identity; the store itself for one that answers {@code null}. */
   private static Object storageOf(SagaStore store) {
     Object identity = store.storageIdentity();

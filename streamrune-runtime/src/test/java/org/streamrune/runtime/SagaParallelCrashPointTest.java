@@ -495,7 +495,7 @@ class SagaParallelCrashPointTest {
                 .ending(SAGA_B, SagaStatus.FAULTED)
                 .deadLetters(SAGA_B)
                 .build();
-        case AFTER_NULL_SAGA_ENTRY ->
+        case BEFORE_NULL_SAGA_ENTRY, AFTER_NULL_SAGA_ENTRY ->
             builder()
                 .page(
                     new Started(SAGA_A),
@@ -503,6 +503,7 @@ class SagaParallelCrashPointTest {
                     new Replied(UNROUTABLE),
                     new Started(SAGA_C))
                 .crashOn(null)
+                .releasingAWhenBEnded()
                 .deadLetters(NULL_SAGA)
                 .build();
         case AFTER_FAILED_PAGE_THREW ->
@@ -783,9 +784,13 @@ class SagaParallelCrashPointTest {
           assertThat(run.deadLetterOffsets(SAGA_B)).containsExactly(3L, 4L);
           assertMidStepAndNotStarted(run);
         }
+        case BEFORE_NULL_SAGA_ENTRY -> {
+          assertThat(run.world.deadLetters.all()).isEmpty();
+          assertThat(run.world.rows.all()).hasSize(3).allSatisfy(id -> assertApplied(run, id));
+        }
         case AFTER_NULL_SAGA_ENTRY -> {
           assertThat(run.world.deadLetters.all()).hasSize(1);
-          assertThat(run.world.rows.all()).as("no step started").isEmpty();
+          assertThat(run.world.rows.all()).hasSize(3).allSatisfy(id -> assertApplied(run, id));
         }
         case AFTER_FAILED_PAGE_THREW -> {
           assertThat(run.row(SAGA_B).orElseThrow().state().applied())
