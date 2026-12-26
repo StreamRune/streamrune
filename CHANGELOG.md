@@ -38,8 +38,8 @@ here. Read them in this order.
    start that does not get a table in that time fails with SQLSTATE `55P03` and leaves that table as
    it was. The other table may be migrated already, because each has its own script. Start again:
    the next start applies what is missing. The health output of a running `1.0.0` instance waits
-   with the projections (`/actuator/health` on Spring Boot), so a probe on it with a shorter timeout
-   fails for that time; commands are not held up. A run that stops after the script and before
+   with the projections (`/actuator/health`, `/q/health`, `/health`), so a probe on it with a shorter
+   timeout fails for that time; commands are not held up. A run that stops after the script and before
    Flyway records it is repeated the same way.
 3. **One more connection per instance on PostgreSQL.** Each instance opens a `LISTEN` connection
    (`streamrune-events-listen`): count it in `max_connections`. Behind a pooler in transaction or
@@ -561,14 +561,14 @@ its configuration.
   database or the key store serves nobody counts towards no bound, and the batch is retried for as
   long as it lasts: a lost, refused or reset connection to it, PgBouncer without a server, a pool
   without a connection to give (HikariCP and Agroal; the other pools' timeouts count), a server that
-  shuts down, has no disk space or became a read-only replica. In `1.0.0` `SKIP` skips at the first
-  such failure and `DLQ` dead-letters after 50. These keep the bound of 50, because a projection can
-  cause them itself: deadlocks, lock and statement timeouts, `53200`, and a connection of the
-  projection's own to another service. A classifier that answers `POISON` is obeyed. An
-  `EXTERNAL_EFFECT` projection whose batch fails after its effect outside the database repeats the
-  effect with every attempt, at most a minute apart, for as long as the outage lasts. See
-  [Delivery modes](docs/guide/concepts.md#delivery-modes--what-a-projection-promises), which also
-  says how to recognise a batch that causes such a failure itself.
+  shuts down, refuses the login, has no connection or disk space left or became a read-only replica.
+  In `1.0.0` `SKIP` skips at the first such failure and `DLQ` dead-letters after 50. These keep the
+  bound of 50, because a projection can cause them itself: deadlocks, lock and statement timeouts,
+  `53200`, and a connection of the projection's own to another service. A classifier that answers
+  `POISON` is obeyed. An `EXTERNAL_EFFECT` projection whose batch fails after its effect outside the
+  database repeats the effect with every attempt, at most a minute apart, for as long as the outage
+  lasts. See [Delivery modes](docs/guide/concepts.md#delivery-modes--what-a-projection-promises),
+  which also says how to recognise a batch that causes such a failure itself.
 - **`SKIP` and `DLQ` give a batch up at once for JSON that does not bind.** The default
   `ProjectionErrorClassifier` calls a Jackson exception `POISON`: an event a projection cannot parse,
   a stored read model that does not fit its class. In `1.0.0` each such batch holds a `DLQ`
@@ -715,10 +715,10 @@ with `-Xlint:deprecation -Werror` stops at each use.
   of the saga types and reads `DEGRADED` without an answer, where in `1.0.0` a lock on `saga_state`
   holds the call until it is released. Give the readiness probe a timeout of 10 seconds.
   See [Health checks](docs/guide/production.md#health-checks).
-- **A stop does not cut a subscription's resign short.** A `pause()` or `close()` could interrupt
-  the poll thread of a subscription with a lease while its resign was running. On PostgreSQL the
-  resign then failed with the WARN `resign('...') failed; lease will expire naturally at TTL`, and
-  the next instance waited for the lease to expire. The interrupt waits for the resign. The same
+- **A stop does not cut a subscription's resign short.** In `1.0.0` a `pause()` or `close()` can
+  interrupt the poll thread of a subscription with a lease while its resign runs. On PostgreSQL the
+  resign then fails with the WARN `resign('...') failed; lease will expire naturally at TTL`, and
+  the next instance waits for the lease to expire. The interrupt waits for the resign. The same
   holds for a `DeadLetterRetryRunner` or `SagaCompensationRetrySweeper` that is closed on its own
   thread, for example by a command it replays.
 - **A projection that is being stopped gives nothing up and reports no failure.** A live batch that
@@ -1265,9 +1265,6 @@ projection's checkpoint row ends after 10 s at most.
   its page is still delivered again. A replay can then apply the event a second time: check the
   saga first, as the
   [runbook](docs/guide/production.md#operations-runbook-faulted-sagas) says.
-- **The health component `saga-types` reads `saga_state` without a timeout of its own.** A lock on
-  that table holds one health call until the lock is released or the role's `statement_timeout` ends
-  the read.
 - **The default role resolvers of Quarkus and Micronaut return no permissions**, so
   `@RequirePermission` needs a `UserRoleResolver` of your own there.
 

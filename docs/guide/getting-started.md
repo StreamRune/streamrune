@@ -340,9 +340,9 @@ PostgreSQL, on SQLite and in memory:
 - a string or a property name holding U+0000 (`"\u0000"` in a request body is valid JSON, and
   Jackson binds it to a NUL character; PostgreSQL's `jsonb` cannot store it);
 - half of a surrogate pair written as an escape (`"\ud83d"` without its other half in the JSON the
-  event is stored as). Only a serializer of your own that writes raw JSON (`@JsonRawValue`,
-  `writeRaw`) puts one there; the framework's mapper writes the character, which is stored as `?`
-  (below);
+  event is stored as), in a string or a property name. Only a serializer of your own that writes raw
+  JSON (`@JsonRawValue`, `writeRaw`) puts one there; the framework's mapper writes the character,
+  which is stored as `?` (below);
 - a number PostgreSQL's `numeric` cannot hold: a written exponent beyond ±1073741823 (even on a
   zero), more than 131072 digits before the decimal point or 16383 after it (`{"amount": 1e200000}`
   binds to a `BigDecimal`);
