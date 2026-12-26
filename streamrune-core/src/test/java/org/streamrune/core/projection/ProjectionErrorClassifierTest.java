@@ -266,17 +266,23 @@ class ProjectionErrorClassifierTest {
     }
   }
 
-  /** A field or a type a newer release wrote: that release reads it. */
+  /** A field, a type or an enum constant a newer release wrote: that release reads it. */
   @Test
   void jsonOfANewerRelease_isTransient() {
     JsonProcessingException unknownField = jsonFailure("{\"id\":1,\"tax\":2}", Row.class);
     JsonProcessingException unknownType = jsonFailure("{\"type\":\"new\"}", Shape.class);
+    JsonProcessingException unknownConstant = jsonFailure("{\"state\":\"REFUNDED\"}", Order.class);
+    JsonProcessingException unknownKey = jsonFailure("{\"totals\":{\"REFUNDED\":1}}", Order.class);
     assertThat(unknownField).isInstanceOf(UnrecognizedPropertyException.class);
     assertThat(unknownType).isInstanceOf(InvalidTypeIdException.class);
 
     assertThat(classifier.classify(new EventStoreException("Failed to find: 1", unknownField)))
         .isEqualTo(ProjectionErrorClass.TRANSIENT);
     assertThat(classifier.classify(new EventStoreException("Failed to find: 1", unknownType)))
+        .isEqualTo(ProjectionErrorClass.TRANSIENT);
+    assertThat(classifier.classify(new EventStoreException("Failed to find: 1", unknownConstant)))
+        .isEqualTo(ProjectionErrorClass.TRANSIENT);
+    assertThat(classifier.classify(new EventStoreException("Failed to find: 1", unknownKey)))
         .isEqualTo(ProjectionErrorClass.TRANSIENT);
   }
 
@@ -296,6 +302,13 @@ class ProjectionErrorClassifierTest {
   }
 
   record Row(int id) {}
+
+  enum State {
+    OPEN,
+    PAID
+  }
+
+  record Order(State state, java.util.Map<State, Integer> totals) {}
 
   @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "type")
   interface Shape {}
@@ -362,7 +375,7 @@ class ProjectionErrorClassifierTest {
   @ValueSource(
       strings = {
         "22000", "22001", "22003", "22023", "22P02", "22P04", "22P05", "23502", "23503", "23505",
-        "23514", "44000", "54000", "54001", "54023"
+        "23514", "44000", "54001", "54011", "54023"
       })
   void anSqlStateAboutTheData_isPoison(String sqlState) {
     assertThat(classifier.classify(new SQLException("refused", sqlState)))
@@ -374,9 +387,9 @@ class ProjectionErrorClassifierTest {
   @EmptySource
   @ValueSource(
       strings = {
-        "2", "2200H", "22P07", "40001", "40002", "40P01", "55P03", "57014", "57P01", "08006",
-        "53100", "58030", "25P02", "28P01", "XX000", "42P01", "42501", "0A000", "21000", "2F000",
-        "P0001"
+        "54000", "2", "2200H", "22P07", "40001", "40002", "40P01", "55P03", "57014", "57P01",
+        "08006", "53100", "58030", "25P02", "28P01", "XX000", "42P01", "42501", "0A000", "21000",
+        "2F000", "P0001"
       })
   void anyOtherSqlState_isTransient(String sqlState) {
     assertThat(classifier.classify(new SQLException("failed", sqlState)))

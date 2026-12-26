@@ -24,9 +24,22 @@ final class ProjectionFailureNames {
 
   /**
    * The SQLSTATE classes about the data of the statement: data exception, integrity constraint
-   * violation, with check option violation, program limit exceeded.
+   * violation, with check option violation.
    */
-  static final Set<String> DATA_SQLSTATE_CLASSES = Set.of("22", "23", "44", "54");
+  static final Set<String> DATA_SQLSTATE_CLASSES = Set.of("22", "23", "44");
+
+  /**
+   * The limits a statement exceeds by its own shape: too complex, too many columns, too many
+   * arguments. Their general code {@code 54000} is not among them: PostgreSQL also answers it to
+   * every writing statement while it refuses new transaction ids, until an operator has vacuumed.
+   */
+  static final Set<String> STATEMENT_LIMITS = Set.of("54001", "54011", "54023");
+
+  /**
+   * What Jackson 2 and 3 say of an enum constant the class does not have. The type of the exception
+   * is that of any value that does not fit.
+   */
+  static final String UNKNOWN_ENUM_CONSTANT = "not one of the values accepted for Enum class";
 
   private ProjectionFailureNames() {}
 }

@@ -2,7 +2,10 @@ package org.streamrune.runtime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.ConnectException;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.net.http.HttpConnectTimeoutException;
@@ -10,10 +13,13 @@ import java.net.http.HttpTimeoutException;
 import java.sql.SQLException;
 import java.sql.SQLTimeoutException;
 import java.sql.SQLTransientConnectionException;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.crypto.CryptoMappingException;
 import org.streamrune.core.crypto.CryptoOperationException;
 import org.streamrune.core.projection.ProjectionErrorClass;
 
@@ -25,8 +31,8 @@ class BatchFailuresTest {
   @ParameterizedTest
   @ValueSource(
       strings = {
-        "08000", "08001", "08006", "28P01", "28000", "53100", "53200", "53300", "57P01", "57P02",
-        "57P03", "58000", "58030", "25006"
+        "08000", "08001", "08006", "28P01", "28000", "53100", "53300", "57P01", "57P02", "57P03",
+        "57P04", "58000", "58030", "25006"
       })
   void aDatabaseThatServesNobodyIsAnOutage(String sqlState) {
     assertThat(BatchFailures.isOutage(wrapped(new SQLException("failed", sqlState)))).isTrue();
@@ -36,8 +42,8 @@ class BatchFailuresTest {
   @ParameterizedTest
   @ValueSource(
       strings = {
-        "40001", "40P01", "55P03", "57014", "53400", "42P01", "42501", "25P02", "P0001", "XX000",
-        "54000", "23505"
+        "40001", "40P01", "55P03", "57014", "53400", "53200", "08P01", "42P01", "42501", "25P02",
+        "P0001", "XX000", "54000", "23505"
       })
   void anythingElseTheDatabaseAnswersIsNot(String sqlState) {
     assertThat(BatchFailures.isOutage(wrapped(new SQLException("failed", sqlState)))).isFalse();
@@ -70,30 +76,45 @@ class BatchFailuresTest {
         .isFalse();
   }
 
-  @Test
-  void aNetworkThatCarriesNothingIsAnOutage_andASlowAnswerIsNot() {
-    assertThat(BatchFailures.isOutage(new RuntimeException(new ConnectException("refused"))))
-        .isTrue();
-    assertThat(BatchFailures.isOutage(new RuntimeException(new UnknownHostException("search"))))
-        .isTrue();
+  /** It speaks for one destination of the projection, and the next batch may need another. */
+  @ParameterizedTest
+  @MethodSource("unreachable")
+  void aConnectionOfTheProjectionsOwnIsNoOutage(IOException failure) {
+    assertThat(BatchFailures.isOutage(new UncheckedIOException(failure))).isFalse();
+    assertThat(BatchFailures.isOutage(new EventStoreException("lookup failed", failure))).isFalse();
+  }
+
+  @ParameterizedTest
+  @MethodSource("unreachable")
+  void aKeyStoreThatCannotBeReachedIsAnOutage(IOException failure) {
     assertThat(
             BatchFailures.isOutage(
-                new RuntimeException(new HttpConnectTimeoutException("connect timed out"))))
+                new EventStoreException(
+                    "no read", new CryptoOperationException("no key", failure))))
         .isTrue();
-    assertThat(BatchFailures.isOutage(new RuntimeException(new SocketTimeoutException("read"))))
-        .isFalse();
-    assertThat(BatchFailures.isOutage(new RuntimeException(new HttpTimeoutException("request"))))
-        .isFalse();
+    assertThat(BatchFailures.isOutage(new CryptoMappingException("no value", failure))).isFalse();
+  }
+
+  static Stream<IOException> unreachable() {
+    return Stream.of(
+        new ConnectException("refused"),
+        new SocketException("Connection reset"),
+        new UnknownHostException("search"),
+        new HttpConnectTimeoutException("connect timed out"));
   }
 
   /** A key that is missing for good is reported the same way as a key store that is away. */
   @Test
-  void aKeyStoreFailureIsAnOutageOnlyWhenItsCauseIs() {
+  void aKeyStoreFailureWithoutSuchACauseIsNone() {
     assertThat(BatchFailures.isOutage(new CryptoOperationException("no key"))).isFalse();
     assertThat(
             BatchFailures.isOutage(
-                new CryptoOperationException("no key", new ConnectException("refused"))))
-        .isTrue();
+                new CryptoOperationException("no key", new SocketTimeoutException("read"))))
+        .isFalse();
+    assertThat(
+            BatchFailures.isOutage(
+                new CryptoOperationException("no key", new HttpTimeoutException("request"))))
+        .isFalse();
   }
 
   /** A failure that counts used the bound up, and then the database went away. */
