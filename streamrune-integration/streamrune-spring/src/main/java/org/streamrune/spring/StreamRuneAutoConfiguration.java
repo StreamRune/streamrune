@@ -2039,11 +2039,11 @@ public class StreamRuneAutoConfiguration {
    * present and {@code streamrune.subscription.single-active-consumer.enabled} reads as on (default
    * on) — through {@link SingleActiveConsumerEnabledCondition}, the same reading the saga forward
    * fence's {@code auto} follows. The lease TTL is {@code
-   * streamrune.subscription.single-active-consumer.lease-ttl} (default 15s) — the failover bound;
-   * the renew heartbeat runs at {@code ttl/3}. When absent or disabled the projection runners fall
-   * back to {@link org.streamrune.core.subscription.SubscriptionLeadership#NOOP} (always leader —
-   * single-instance behavior unchanged); see {@link ProjectionAutoConfig}, which resolves this bean
-   * via {@code ObjectProvider} and threads it into the runner builders.
+   * streamrune.subscription.single-active-consumer.lease-ttl} (default 15s), how soon a standby can
+   * take it over; the renew heartbeat runs at {@code ttl/3}. When absent or disabled the projection
+   * runners fall back to {@link org.streamrune.core.subscription.SubscriptionLeadership#NOOP}
+   * (always leader — single-instance behavior unchanged); see {@link ProjectionAutoConfig}, which
+   * resolves this bean via {@code ObjectProvider} and threads it into the runner builders.
    */
   @Bean
   @ConditionalOnBean(DataSource.class)

@@ -2090,8 +2090,8 @@ public class StreamRuneProducers {
    * session state, no dedicated connection held across calls), so it is correct under any
    * connection pooling; the leader's monotonic epoch fences a superseded leader out at the
    * projection commit. The lease TTL is {@code
-   * streamrune.subscription.single-active-consumer.lease-ttl} (default 15s) — the failover bound;
-   * the renew heartbeat runs at {@code ttl/3}.
+   * streamrune.subscription.single-active-consumer.lease-ttl} (default 15s), how soon a standby can
+   * take it over; the renew heartbeat runs at {@code ttl/3}.
    *
    * <p><strong>{@code @Singleton}, not {@code @Dependent}.</strong> Every injection point ({@link
    * ProjectionProducer#multiProjectionRunner}, {@link

@@ -234,9 +234,9 @@ class SagaCommandDispatchTest {
   }
 
   @Test
-  void aPermanentFailureDominatesATransientOne_returnsFailed() {
-    // Mixed: one transient and one permanent failure. The permanent one dominates (FAILED) —
-    // retrying a deterministic failure forever is worse than terminalizing.
+  void aTransientFailureBesideAPermanentOne_returnsRetry() {
+    // Mixed: one transient and one permanent failure. The transient one can still succeed, so the
+    // episode is retried; it ends FAILED once the permanent one is all that is left.
     CommandBus bus =
         new CommandBus() {
           @Override
@@ -258,7 +258,7 @@ class SagaCommandDispatchTest {
     var result =
         SagaCommandDispatch.compensateAndClassify(
             List.of(sc("a"), sc("b")), bus, origin("saga-1"), null, episodeKey("saga-1"), LOG);
-    assertThat(result).isEqualTo(SagaCommandDispatch.CompensationOutcome.FAILED);
+    assertThat(result).isEqualTo(SagaCommandDispatch.CompensationOutcome.RETRY);
   }
 
   @Test

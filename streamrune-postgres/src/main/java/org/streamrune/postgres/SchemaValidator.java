@@ -811,6 +811,15 @@ public final class SchemaValidator {
         return;
       }
       String type = rs.getString("TYPE_NAME");
+      boolean generated = "YES".equals(rs.getString("IS_GENERATEDCOLUMN"));
+      // A serial column has a default, an identity column none.
+      boolean identity = defaultValue == null && "YES".equals(rs.getString("IS_AUTOINCREMENT"));
+      String source = "DEFAULT";
+      if (generated) {
+        source = "EXPRESSION";
+      } else if (identity) {
+        source = "IDENTITY";
+      }
       issues.add(
           new SchemaIssue(
               SchemaIssue.Severity.ERROR,
@@ -826,7 +835,9 @@ public final class SchemaValidator {
                   + "; it must be a nullable BIGINT without a default, as V002 creates it, because"
                   + " NULL means that no start is recorded. Stop every instance and run: ALTER TABLE "
                   + name
-                  + " ALTER COLUMN start_offset DROP DEFAULT, ALTER COLUMN start_offset DROP NOT"
+                  + " ALTER COLUMN start_offset DROP "
+                  + source
+                  + ", ALTER COLUMN start_offset DROP NOT"
                   + " NULL"
                   + (bigint
                       ? ""

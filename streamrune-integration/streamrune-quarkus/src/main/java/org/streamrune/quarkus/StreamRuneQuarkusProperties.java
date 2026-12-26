@@ -608,9 +608,10 @@ public interface StreamRuneQuarkusProperties {
       java.util.Optional<String> enabled();
 
       /**
-       * How long a granted lease stays live before another replica may take it over — the upper
-       * bound on failover latency (a standby wins the name at most {@code leaseTtl} after a leader
-       * stops renewing). The renew heartbeat runs at {@code leaseTtl/3}. Default 15s.
+       * How long a granted lease stays live before another replica may take it over. It bounds when
+       * a standby becomes the leader: at most {@code leaseTtl} after a leader stops renewing. A
+       * leader that vanished inside a batch can hold the projection's checkpoint row longer. The
+       * renew heartbeat runs at {@code leaseTtl/3}. Default 15s.
        */
       @WithDefault("PT15S")
       @WithConverter(StrictDurationConverter.class)

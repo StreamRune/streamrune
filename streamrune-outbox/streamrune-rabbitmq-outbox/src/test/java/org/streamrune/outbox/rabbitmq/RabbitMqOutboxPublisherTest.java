@@ -1286,15 +1286,14 @@ class RabbitMqOutboxPublisherTest {
   }
 
   @Test
-  void classifyFailure_unroutableIsEntry_nackIsTransport() throws Exception {
-    // Unroutable (no queue bound) stays a per-entry rejection that counts toward the ladder — the
-    // UnroutableException subtype must classify ENTRY despite extending IOException. A broker nack
-    // is the opposite: a broker-side failure to enqueue (queue-process
-    // error, reject-publish overflow), typed NackedPublishException and non-counting TRANSPORT —
-    // both directly and through a cause chain.
+  void classifyFailure_unroutableAndNackAreTransport() throws Exception {
+    // An unroutable message (no queue bound) meets the publisher's own exchange and routing key, so
+    // it is the same for every entry: the entries wait. A broker nack is a broker-side failure to
+    // enqueue (queue-process error, reject-publish overflow). Both non-counting TRANSPORT, directly
+    // and through a cause chain.
     var publisher = RabbitMqOutboxPublisher.builder().channel(channel).exchange("ex").build();
     assertEquals(
-        FailureKind.ENTRY,
+        FailureKind.TRANSPORT,
         publisher.classifyFailure(
             new RabbitMqOutboxPublisher.UnroutableException("no queue bound: e1")));
     assertEquals(

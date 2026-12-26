@@ -154,7 +154,11 @@ class JdbcProjectionRepositoryCharacterizationTest {
 
   /** What a batch locks the row with: seed, lock, and the session's own bound back. */
   private static final String SEED_AND_LOCK =
-      SEED + "; " + LOCK + "; SELECT set_config('lock_timeout', ?, true)";
+      SEED
+          + "; WITH locked AS MATERIALIZED ("
+          + LOCK
+          + ") SELECT locked.last_offset, locked.epoch, set_config('lock_timeout', ?, true) FROM"
+          + " (SELECT 1) AS one LEFT JOIN locked ON true";
 
   private static final String SAVE_LOCKED =
       "INSERT INTO readmodel_checkpoint (projection_name, last_offset, epoch, updated_at) VALUES"
@@ -662,6 +666,35 @@ class JdbcProjectionRepositoryCharacterizationTest {
     assertThat(checkpoint(P)).isEqualTo(3L);
   }
 
+  /**
+   * An at-least-once projection is handed no repository and writes through this one while the batch
+   * holds its checkpoint row only: each write is one statement on a connection of its own.
+   */
+  @Test
+  void transcript_batchWhoseUpdaterWritesThroughTheRepositoryItself() throws SQLException {
+    repo.prepareReadModel(P);
+    recorder.clear();
+
+    batch(
+        1,
+        _ -> {
+          repo.save(P, "a", new Item("x", 1));
+          repo.save(P, "a", new Item("y", 2), 0L);
+          repo.saveAll(P, Map.of("b", new Item("x", 1)));
+          repo.delete(P, "a");
+          assertThat(repo.findById(P, "a", Item.class, LockMode.PESSIMISTIC)).isEmpty();
+        });
+
+    List<String> transcript = recorder.transcript();
+    assertThat(transcript).startsWith("open #1", "#1 autoCommit=false");
+    assertThat(transcript).noneMatch(line -> line.matches("#[2-6] autoCommit=.*"));
+    for (int write = 2; write <= 6; write++) {
+      String connection = "#" + write + " prepare ";
+      assertThat(transcript).filteredOn(line -> line.startsWith(connection)).hasSize(1);
+    }
+    assertThat(transcript).filteredOn(line -> line.endsWith("prepare " + BOUND)).hasSize(1);
+  }
+
   @Test
   void transcript_replay() throws SQLException {
     repo.prepareReadModel(P);
@@ -939,12 +972,8 @@ class JdbcProjectionRepositoryCharacterizationTest {
             "#1 prepare " + BOUND,
             "#1 prepare " + SEED_AND_LOCK,
             "open #2",
-            "#2 autoCommit=false",
-            "#2 prepare " + BOUND,
             "#2 prepare " + TABLE_PROBE,
             "#2 execute " + createTable("q_view"),
-            "#2 commit",
-            "#2 autoCommit=true",
             "#2 close",
             "#1 prepare " + upsert("q_view"),
             "#1 prepare " + SAVE_LOCKED,
@@ -1088,12 +1117,8 @@ class JdbcProjectionRepositoryCharacterizationTest {
             "#1 prepare " + BOUND,
             "#1 prepare " + SEED_AND_LOCK,
             "open #2",
-            "#2 autoCommit=false",
-            "#2 prepare " + BOUND,
             "#2 prepare " + INDEX_PROBE,
             "#2 execute " + NAME_INDEX_DDL,
-            "#2 commit",
-            "#2 autoCommit=true",
             "#2 close",
             "#1 prepare " + upsert("p_view"),
             "#1 prepare " + SAVE_LOCKED,

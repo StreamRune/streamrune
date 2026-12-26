@@ -26,6 +26,7 @@ import org.streamrune.core.EventStoreException;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.LockMode;
 import org.streamrune.core.SimpleEventTypeRegistry;
+import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.subscription.SubscriptionConfig;
@@ -38,6 +39,7 @@ import org.streamrune.postgres.CrashItSupport.CountingProjection;
 import org.streamrune.postgres.CrashItSupport.Ping;
 import org.streamrune.runtime.ContinuousProjectionRunner;
 import org.streamrune.runtime.ProjectionState;
+import org.streamrune.runtime.jdbc.CheckpointRowHeldException;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryProjectionDeadLetterStore;
 import org.streamrune.test.ScriptedSubscriptionLeadership;
@@ -80,6 +82,7 @@ class HeldCheckpointRowIT {
     // Ends a wait that has no bound, so a regression fails instead of hanging.
     ds.setOptions("-c statement_timeout=20s");
     oldLeaderDs = CrashItSupport.dataSource(PG, OLD_LEADER);
+    new PostgresEventStoreFactory(ds, TYPES).initializeSchema();
     ReadModelTestSchema.apply(ds);
   }
 
@@ -88,7 +91,7 @@ class HeldCheckpointRowIT {
     try (var c = ds.getConnection();
         var st = c.createStatement()) {
       st.execute("DELETE FROM readmodel_checkpoint");
-      st.execute("DROP TABLE IF EXISTS held_view");
+      st.execute("DROP TABLE IF EXISTS held_view, held_created_view");
     }
     repository(ds, Duration.ofSeconds(10)).save(NAME, "row", new CountView("row", 0));
   }
@@ -103,7 +106,7 @@ class HeldCheckpointRowIT {
 
   @ParameterizedTest
   @EnumSource(OldLeader.class)
-  void aFrozenLeaderHoldsTheRow_theNewOneStandsByAndTakesOverOnceItIsFree(OldLeader fate)
+  void aFrozenLeaderHoldsTheRow_theNewOneWaitsAndTakesOverOnceItIsFree(OldLeader fate)
       throws Exception {
     CrashItSupport.appendPings(events, 5);
     var oldFailure = new AtomicReference<Throwable>();
@@ -145,10 +148,12 @@ class HeldCheckpointRowIT {
                       NAME,
                       new CountingProjection(newRepository, NAME.value()),
                       TRANSACTIONAL_LOCAL));
-      // Three rounds: it fails, stands by and tries again, and never reads past the row.
-      Awaitility.await()
-          .atMost(Duration.ofSeconds(30))
-          .until(() -> leadership.attempts() >= 4 && runner.state() == ProjectionState.STANDBY);
+      // Two rounds: its stamp fails and is tried again, and it never reads past the row.
+      Awaitility.await().atMost(Duration.ofSeconds(30)).until(() -> waitingForALock() > 0);
+      Awaitility.await().atMost(Duration.ofSeconds(30)).until(() -> waitingForALock() == 0);
+      Awaitility.await().atMost(Duration.ofSeconds(30)).until(() -> waitingForALock() > 0);
+      assertThat(runner.state()).isEqualTo(ProjectionState.CATCHING_UP);
+      assertThat(leadership.attempts()).as("it keeps its lease").isEqualTo(2);
       assertThat(new PostgresReadModelCheckpoints(ds).getLastOffset(NAME))
           .isEqualTo(GlobalOffset.initial());
 
@@ -265,6 +270,123 @@ class HeldCheckpointRowIT {
     assertThat(applied()).as("the batch rolled back").isZero();
     assertThat(new PostgresReadModelCheckpoints(ds).getLastOffset(NAME))
         .isEqualTo(GlobalOffset.initial());
+  }
+
+  /** What the batch did first through the repository it was handed, a lock each. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"save", "versioned save", "saveAll", "delete", "deleteAllById", "lock", "create"})
+  void everyLockOfTheBatchBoundsAWriteOutsideIt(String first) {
+    var repository = repository(ds, SHORT);
+    var created = ProjectionName.of("held_created");
+    Consumer<ProjectionRepository> work =
+        switch (first) {
+          case "save" -> tx -> tx.save(NAME, "row", new CountView("row", 1));
+          case "versioned save" -> tx -> tx.save(NAME, "row", new CountView("row", 1), 0L);
+          case "saveAll" -> tx -> tx.saveAll(NAME, Map.of("row", new CountView("row", 1)));
+          case "delete" -> tx -> tx.delete(NAME, "row");
+          case "deleteAllById" -> tx -> tx.deleteAllById(NAME, List.of("row"));
+          case "lock" -> tx -> tx.findById(NAME, "row", CountView.class, LockMode.PESSIMISTIC);
+          default -> tx -> tx.findById(created, "row", CountView.class);
+        };
+    ProjectionName written = first.equals("create") ? created : NAME;
+
+    assertThatThrownBy(
+            () ->
+                batch(
+                    repository,
+                    NAME,
+                    tx -> {
+                      work.accept(tx);
+                      repository.save(written, "row", new CountView("row", 9));
+                    }))
+        .isInstanceOf(EventStoreException.class)
+        .hasStackTraceContaining("waited 200ms for a lock on a connection of its own");
+  }
+
+  /** The lock belongs to the batch around the one whose updater writes. */
+  @Test
+  void aWriteFromANestedBatchIsBoundedByTheLocksOfTheOuterOne() {
+    var repository = repository(ds, SHORT);
+
+    assertThatThrownBy(
+            () ->
+                batch(
+                    repository,
+                    NAME,
+                    tx -> {
+                      tx.save(NAME, "row", new CountView("row", 1));
+                      batch(
+                          repository,
+                          ProjectionName.of("held_inner"),
+                          _ -> repository.save(NAME, "row", new CountView("row", 9)));
+                    }))
+        .isInstanceOf(EventStoreException.class)
+        .hasStackTraceContaining("waited 200ms for a lock on a connection of its own");
+  }
+
+  /**
+   * An at-least-once projection writes through the store's own repository. Its batch holds no lock
+   * of the read model, so a write waits for somebody else's as long as its session lets it.
+   */
+  @Test
+  void aWriteOfAnAtLeastOnceBatchWaitsPastTheBound() throws Exception {
+    var repository = repository(ds, SHORT);
+    try (var holder = ds.getConnection()) {
+      holder.setAutoCommit(false);
+      try (var st = holder.createStatement()) {
+        st.execute("SELECT 1 FROM held_view WHERE id = 'row' FOR UPDATE");
+      }
+      var failure = new AtomicReference<Throwable>();
+      Thread batch =
+          Thread.ofPlatform()
+              .start(
+                  () -> {
+                    try {
+                      batch(
+                          repository,
+                          NAME,
+                          _ -> repository.save(NAME, "row", new CountView("row", 7)));
+                    } catch (Throwable t) {
+                      failure.set(t);
+                    }
+                  });
+      Awaitility.await().atMost(Duration.ofSeconds(30)).until(() -> waitingForALock() > 0);
+      Thread.sleep(SHORT.multipliedBy(4));
+      assertThat(batch.isAlive()).isTrue();
+      holder.rollback();
+      batch.join(30_000);
+      assertThat(failure.get()).isNull();
+    }
+    assertThat(applied()).isEqualTo(7);
+  }
+
+  /**
+   * An updater that starts a batch of its own projection waits for the row its own batch holds.
+   * That is the updater's failure, so it must not look like a batch that never ran.
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aHeldRowTheUpdaterRunsIntoIsTheUpdatersFailure(boolean readModel) {
+    var impatient = CrashItSupport.dataSource(PG, "held-row-impatient");
+    impatient.setOptions("-c lock_timeout=200ms");
+    AtomicBatchProcessor processor =
+        readModel
+            ? new JdbcProjectionRepository(impatient, new ObjectMapper())
+            : new PostgresSubscriptionCheckpointProcessor(impatient);
+
+    assertThatThrownBy(() -> batch(processor, NAME, _ -> batch(processor, NAME, _ -> {})))
+        .isExactlyInstanceOf(EventStoreException.class)
+        .hasMessageContaining("started a batch of its own")
+        .hasCauseInstanceOf(CheckpointRowHeldException.class);
+  }
+
+  private static void batch(
+      AtomicBatchProcessor processor,
+      ProjectionName name,
+      AtomicBatchProcessor.ProjectionUpdater updater) {
+    processor.executeAtomically(
+        name, List.of(), GlobalOffset.of(1), 0L, updater, new PostgresReadModelCheckpoints(ds));
   }
 
   /** Outside a batch a write waits for a lock as its session says, here without a bound. */

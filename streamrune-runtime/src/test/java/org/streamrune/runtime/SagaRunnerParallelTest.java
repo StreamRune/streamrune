@@ -643,7 +643,7 @@ class SagaRunnerParallelTest {
   private final Thread testThread = Thread.currentThread();
 
   @Test
-  void aRoutingPoisonIsQuarantinedBeforeAnyStepStarts() {
+  void aRoutingPoisonIsQuarantinedBetweenTheStepsBeforeAndBehindIt() {
     var saga =
         sagaWith(
             d ->
@@ -692,7 +692,11 @@ class SagaRunnerParallelTest {
 
     runner.asEventListener().onEvents(page(1, started("a", "nul", "c")));
 
-    assertThat(whenQuarantined).containsExactly("0 commands, 0 step calls, delivering thread");
+    assertThat(whenQuarantined)
+        .singleElement()
+        .asString()
+        .startsWith("1 commands, ")
+        .endsWith("delivering thread");
     assertThat(row("a").orElseThrow().genesisApplied()).isTrue();
     assertThat(row("c").orElseThrow().genesisApplied()).isTrue();
   }
@@ -734,7 +738,7 @@ class SagaRunnerParallelTest {
   }
 
   @Test
-  void aPageWhoseRoutingFailsIsCountedAndLoggedAsAFailedPage() {
+  void aPageWhoseQuarantineWriteFailsIsCountedAndLoggedAsAFailedPage() {
     var deadLettersDown = new IllegalStateException("dead letters down");
     var runner =
         builder()
@@ -746,17 +750,18 @@ class SagaRunnerParallelTest {
     assertThatThrownBy(() -> runner.asEventListener().onEvents(page(1, started("a", "nul", "c"))))
         .isSameAs(deadLettersDown);
 
-    assertThat(bus.entered()).as("no step started").isZero();
+    assertThat(row("a").orElseThrow().genesisApplied()).as("the step before it ran").isTrue();
+    assertThat(row("c")).as("nothing behind the event is stepped before its record").isEmpty();
     assertThat(metrics.sagaPageFailed(MetricNames.STOP_NONE)).isEqualTo(1);
     assertThat(pageWarns())
         .singleElement()
         .asString()
-        .contains("a page of 3 event(s) was not acknowledged: routing it failed before any step")
+        .contains("a page of 3 event(s) was not acknowledged: the steps before an event")
         .contains("dead letters down");
   }
 
   @Test
-  void aPageWhoseRoutingFailsOnAConnectionIsTaggedConnection() {
+  void aPageWhoseQuarantineWriteFailsOnAConnectionIsTaggedConnection() {
     var connectionDown = new EventStoreException("down", new SQLException("down", "08006"));
     var runner =
         builder()
@@ -773,7 +778,7 @@ class SagaRunnerParallelTest {
   }
 
   @Test
-  void aVirtualMachineErrorOfTheMetricsBackendAfterARoutingFailureLeavesWithTheRoutingFailure() {
+  void aVirtualMachineErrorOfTheMetricsBackendAfterAQuarantineFailureLeavesWithThatFailure() {
     var deadLettersDown = new IllegalStateException("dead letters down");
     var metricsError = new OutOfMemoryError("metrics down");
     var runner =
@@ -796,7 +801,7 @@ class SagaRunnerParallelTest {
   }
 
   @Test
-  void aPageWhoseRoutingFailsAtParallelismOneRecordsAndLogsNothing() {
+  void aPageWhoseQuarantineWriteFailsAtParallelismOneRecordsAndLogsNothing() {
     var deadLettersDown = new IllegalStateException("dead letters down");
     var runner =
         builder()

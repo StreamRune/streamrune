@@ -24,6 +24,7 @@ final class LockWait {
   static final Duration DEFAULT = Duration.ofSeconds(10);
 
   private static final String LOCK_NOT_AVAILABLE = "55P03";
+  private static final String QUERY_CANCELED = "57014";
 
   // The CTE is materialized, so own_bound is read before set_config replaces it.
   private static final String SET_BOUND =
@@ -32,8 +33,8 @@ final class LockWait {
           + " CASE WHEN own_bound::interval = interval '0' OR own_bound::interval > ?::interval"
           + " THEN ? ELSE own_bound END, true) FROM own";
 
-  /** Sets {@code lock_timeout} back to what {@link Bound#own()} says, for the transaction. */
-  static final String RESTORE = "SELECT set_config('lock_timeout', ?, true)";
+  /** The expression that sets {@code lock_timeout} back to {@link Bound#own()}. */
+  static final String RESTORE = "set_config('lock_timeout', ?, true)";
 
   private final String limit;
 
@@ -75,5 +76,14 @@ final class LockWait {
   static boolean ranOut(Throwable failure) {
     SQLException sql = Causes.find(failure, SQLException.class);
     return sql != null && LOCK_NOT_AVAILABLE.equals(sql.getSQLState());
+  }
+
+  /**
+   * Whether the server ended {@code failure}'s statement by the bound or by canceling it, as a
+   * {@code statement_timeout} below the bound does. For a statement that does nothing but wait: one
+   * that works can be canceled for its work.
+   */
+  static boolean endedByServer(SQLException failure) {
+    return ranOut(failure) || QUERY_CANCELED.equals(failure.getSQLState());
   }
 }

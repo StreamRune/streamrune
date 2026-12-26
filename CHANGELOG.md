@@ -80,60 +80,86 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     after.
 11. **`MultiProjectionRunner` and `ScheduledProjectionRunner` refuse a batch or fetch size below 1
     in `build()`.** So does `PostgresEventStore.Builder` an outbox store, a command inbox or an event
-    audit store over another database or schema than its own.
+    audit store over another database or schema than its own; and `SagaDeadLetterReplayer` another
+    `SagaStore` than its runner's: two stores built over two `DataSource` objects of one database
+    count as two. Pass it the store object its `SagaRunner` was built with.
 12. **An id with half of a surrogate pair is refused** by the id types and by the read-model
     repositories. Data `1.0.0` stored under such an id is found under the id with `?` in its place.
 13. **An `EventUpcaster` for an event type the registry does not know, or with a `currentVersion()`
     below 1**, refuses the start.
+14. **The outbox relay asks for a claim lease at least 1 second above the publisher's in-flight
+    horizon**, and `HttpOutboxPublisher`'s horizon is 12 seconds, not 10. With a shorter lease
+    `build()` refuses the start. The Kafka horizon grows for a producer without
+    `delivery.timeout.ms` whose `linger.ms + request.timeout.ms` is above 120 seconds. The default
+    lease of 4 minutes fits every shipped publisher at its defaults.
 
 **What behaves differently once it runs**
 
-14. **Projections follow within milliseconds** on PostgreSQL, woken by `NOTIFY`; the polling
+15. **Projections follow within milliseconds** on PostgreSQL, woken by `NOTIFY`; the polling
     interval is the fallback.
-15. **`DLQ` dead-letters a batch at once when the database refuses a row** (a violated constraint, a
+16. **`DLQ` dead-letters a batch at once when the database refuses a row** (a violated constraint, a
     value too long), where `1.0.0` retries 50 times. A unique or foreign-key violation caused by a
     race is dead-lettered too: replay it, or answer `TRANSIENT` for `23505` and `23503` in a
     `ProjectionErrorClassifier`.
-16. **`SKIP` retries a transient failure**, up to 50 times and about 45 minutes, before it skips.
+17. **`SKIP` retries a transient failure**, up to 50 times and about 45 minutes, before it skips.
     Alert on the new counter `streamrune.projections.skipped`; `streamrune.projections.failed`
     counts attempts.
-17. **Alerts on log text.** The retry WARN of `DLQ` reads "not advancing, retrying from checkpoint"
+18. **Alerts on log text.** The retry WARN of `DLQ` reads "not advancing, retrying from checkpoint"
     or "not advancing, retrying the tick" where `1.0.0` logs "not dead-lettering".
-18. **A denied request is answered with `403`**, not the web framework's `500`, unless a handler of
+19. **A denied request is answered with `403`**, not the web framework's `500`, unless a handler of
     the application matches. `streamrune.web.authorization-exception-mapping.enabled=false` keeps
     the old answer.
-19. **The health output has more in it:** the block `relay.event-notify-listen`, and `begun` and
+20. **The health output has more in it:** the block `relay.event-notify-listen`, and `begun` and
     `startOffset` in each subscription's and projection's details. Adapt a check or a dashboard that
     compares the whole output.
-20. **Micronaut stops on `ShutdownEvent`.** An application that closes its own subscriptions in a
+21. **Micronaut stops on `ShutdownEvent`.** An application that closes its own subscriptions in a
     `@PreDestroy` method or with `@Bean(preDestroy = "close")` moves that to an
     `ApplicationEventListener<ShutdownEvent>`: both now run after the command bus and the leadership
     are closed.
-21. **A saga subscription that was stuck on state no store can hold goes on** after the upgrade and
+22. **A saga subscription that was stuck on state no store can hold goes on** after the upgrade and
     quarantines the event. Read *Saga state no store can hold* under Fixed before you replay it: the
     command inbox's retention decides whether its commands can run twice.
-22. **Tests on the in-memory stores are stricter.** `InMemoryEventStore`,
+23. **Tests on the in-memory stores are stricter.** `InMemoryEventStore`,
     `InMemoryDeadLetterQueue` and `InMemoryProjectionRepository` refuse or change what PostgreSQL
     refuses or changes, so a test that passed on a value production does not store fails now.
-23. **An `EventUpcaster` receives a decimal number as a `BigDecimal`**, where `1.0.0` hands it a
+24. **An `EventUpcaster` receives a decimal number as a `BigDecimal`**, where `1.0.0` hands it a
     `Double`. Before you deploy, search every upcaster for `(Double)`, `(double)`,
     `instanceof Double`, `case Double` and `equals` with a `double`. A cast fails when an old event is
     read; the others turn false **without an error**. The entry *An event read through an upcaster
     keeps its values* under Fixed shows what to write instead.
+25. **RabbitMQ outbox entries wait for a missing binding.** `1.0.0` marks an unroutable message
+    `FAILED` after 10 attempts. An alert on `FAILED` entries does not see it, and it cannot be
+    skipped; the health component `outbox-relay` reads `DEGRADED`. If you publish to a headers
+    exchange and some event types have no queue, give the exchange an alternate exchange before you
+    upgrade, or the entries of these types wait and block their streams.
+26. **A RabbitMQ outbox payload above 16 MiB counts toward `FAILED`.** If your broker accepts more
+    (RabbitMQ 3.13 and earlier do by default), set `maxMessageSize(...)`. To have the publisher open
+    a new channel after the broker closed one, build it with `connection(...)` in place of
+    `channel(...)`.
+27. **An HTTP receiver has 12 seconds for its whole response.** `1.0.0` waits 10 seconds for the
+    headers and any time for the body. An entry whose response takes longer is not marked delivered:
+    it is sent again after every claim lease. Let the receiver answer first and work afterwards.
+28. **An outage behind a gateway shows elsewhere.** An entry answered with `502` or `504` keeps its
+    claim until the lease ends, 4 minutes by default, where `1.0.0` retries within a minute. It
+    counts in `streamrune.outbox.in_flight`, not in `streamrune.outbox.pending`: alert on both.
 
 **If you implement an interface of the framework**
 
-24. An `OffsetStore` that wraps another one forwards `beginAt`, `startOffset` and `discard`. A
+29. An `OffsetStore` that wraps another one forwards `beginAt`, `startOffset` and `discard`. A
     `StreamRuneMetrics` of your own overrides `recordProjectionSkipped` to keep that count. The
     contract suites of `1.0.0` ask nothing new of a store of your own; the new cases are in suites
     of their own (*Contract suites for values and failures* under Added). A
     decorator around the `AppendSignal` bean forwards `minWakeInterval`: with the default of 10 ms
     in its place every `NOTIFY` wakes every loop at that pace. The bean methods that
-    produce the `AppendSignal` take more parameters.
+    produce the `AppendSignal` take more parameters. A `SagaStore` that wraps another one returns
+    the `storageIdentity()` of the wrapped one, or `SagaDeadLetterReplayer` refuses to be built
+    with it beside a runner over the wrapped store. A `SagaDeadLetterStore` overrides
+    `findNullSagaEntry` with an indexed look-up: the saga runner calls it while it delivers a page
+    with an event it cannot route, and the default reads the whole table.
 
 **After every instance runs `1.1.0`**
 
-25. Only then deploy a new saga, a new `EXTERNAL_EFFECT` projection or a stated `HEAD`, and do not
+30. Only then deploy a new saga, a new `EXTERNAL_EFFECT` projection or a stated `HEAD`, and do not
     reset a checkpoint from a `1.0.0` instance in between: `1.0.0` knows no start, and an instance
     of it that takes the lease handles the whole history. See
     [Upgrading from 1.0.0](docs/guide/advanced/start-positions.md#upgrading-from-100).
@@ -300,6 +326,15 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   somebody added by hand with another type, a default or `NOT NULL`, and names the statement that
   repairs it. See
   [Flyway in production](docs/guide/production.md#flyway-in-production).
+- **`RabbitMqOutboxPublisher.builder().connection(...)`** takes a connection in place of a channel. The
+  publisher opens its own channel and opens a new one when the broker closed it, over an exchange
+  that does not exist or a message it refuses. `channel(...)` stays and recovers from a lost
+  connection only. `maxMessageSize(...)` (default 16 MiB) fails a larger entry alone, before it costs
+  a channel. See [Message-broker publishers](docs/guide/advanced/outbox.md#message-broker-publishers).
+- **The health component `outbox-relay` shows a relay that delivers nothing.** It reads `DEGRADED`
+  while its last batch failed on the transport alone, while a publish runs for longer than the
+  claim lease, and while the transport keeps refusing one entry and takes others; the detail
+  `deliveries` says which. The relay's `WARN` names the entry with the most failures in a row.
 
 ### Changed
 
@@ -420,6 +455,25 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   or replay throws an `EventStoreException` and commits nothing. A processor that commits it passes
   `AtomicBatchProcessorContract`, and fails `aCaughtWriteFailureCommitsNothing` of
   `AtomicBatchProcessorFailureContract`.
+- **`SagaDeadLetterReplayer` refuses a saga store that is not the runner's.** `build()` throws
+  `IllegalArgumentException` when the `sagaStore` and the store of the `SagaRunner` answer different
+  `storageIdentity()` values, as `SagaTimeoutRunner` does. A store that wraps another must return
+  the wrapped store's identity. In `1.0.0` such a pair is built, and when the two stores do not keep
+  the same rows it reads the sagas in one and steps them in the other.
+  `SagaCompensationRetrySweeper`, which the integrations build over the `SagaStore` bean, logs a
+  WARN for such a pair.
+- **Stopping a `SagaTimeoutRunner` on the leading replica logs an INFO,** as closing the
+  compensation-retry sweeper does. In `1.0.0` it is a WARN on every normal shutdown.
+- **An unroutable RabbitMQ message is a transport failure.** The entry waits until a queue is bound
+  and keeps its order. In `1.0.0` it became `FAILED` after 10 attempts, and one missing binding took
+  the whole backlog there.
+- **`HttpOutboxPublisher` holds an entry answered with `502` or `504` until the claim lease ends.** The
+  gateway may have forwarded the request, so a retry within a second could deliver it twice at the
+  same time. `503` and the other `5xx` are retried with backoff.
+- **`OutboxPoller.build()` refuses a claim lease less than 1 second above the publisher's in-flight
+  horizon.** Such a relay claimed and released its entries without publishing any.
+- **`KafkaOutboxPublisher` logs a `WARN` for `acks=0` and `acks=1`** in the config given to
+  `producerConfig(...)`: an entry counts as delivered before the record is replicated.
 
 ### Deprecated
 
@@ -587,8 +641,9 @@ with `-Xlint:deprecation -Werror` stops at each use.
     SQLite guide has
     [the statement that finds such rows, and the repair](docs/guide/sqlite.md#saga-state-no-store-holds).
 - **The dead-letter queues refuse a payload PostgreSQL's `jsonb` refuses alike** (U+0000, a number
-  `numeric` cannot hold, half of a surrogate pair written as an escape, text that is not JSON):
-  `publish` throws `UnstorableValueException` and stores nothing. In `1.0.0` `PostgresDeadLetterQueue`
+  `numeric` cannot hold, half of a surrogate pair written as an escape): `publish` throws
+  `UnstorableValueException` and stores nothing. The PostgreSQL and the SQLite queue refuse text that
+  is not JSON the same way; `InMemoryDeadLetterQueue` stores it. In `1.0.0` `PostgresDeadLetterQueue`
   throws a plain `EventStoreException`, which reads as a failure of the database, and
   `SqliteDeadLetterQueue` stores the value, or throws `EventStoreException` for text that is not JSON.
   The command bus checks the payload first and records an entry without it, so this reaches only
@@ -599,6 +654,31 @@ with `-Xlint:deprecation -Werror` stops at each use.
   WARN names the cause and the call of `SagaDeadLetterReplayer` that goes on after the repair:
   `compensateFaulted` after a timeout, `resumeFaulted` after a compensation. In `1.0.0` they try the
   same saga again in every cycle, and a batch full of such sagas holds up the others.
+- **A saga whose stored state the running release cannot read holds up no other saga.** The timeout
+  runner and the compensation-retry sweeper leave the row as it is, because another replica of a
+  rolling deployment may read it, and read past it. The deadlines and compensation retries of the
+  other sagas of the type go on, and each unreadable saga is acted on once a release reads it. While
+  there are any, a WARN names their number at most once per 5 minutes and the health component reads
+  `DEGRADED` with the detail `unreadableSagas`. In `1.0.0` a batch full of such sagas stops every
+  deadline and every compensation retry of the type.
+- **A compensation goes on while one of its commands can still succeed.** A saga whose compensation
+  has one command rejected for good and another that fails transiently stays `COMPENSATING` and is
+  retried; it ends `FAILED` when only rejections are left. In `1.0.0` the rejection ends it `FAILED`
+  at once, and the other command, a refund for example, is never sent again.
+- **`SagaDeadLetterReplayer` drains events that arrive while it runs.** The answer to a replayed
+  command can arrive before the drain ends, and is then held. `replayAll` reads the backlog again
+  and feeds it, so it can return more outcomes than the saga had entries. `replay` does so when it
+  replayed the only entry of the saga, and returns the outcome of that entry. In `1.0.0` the entry
+  stays behind, the saga holds every later event, and its deadline compensates it although all its
+  events arrived.
+- **An event no router can name a saga for is recorded in its place in the page:** after the steps
+  before it succeeded and before the steps behind it start. While a step before it fails, a WARN
+  names such events and no dead-letter entry exists. In `1.0.0` the entry is written before the
+  steps and once more on each redelivery, and replaying it before the page is acknowledged makes the
+  saga skip its earlier events of the page.
+- **A null-saga entry whose event is the last one the saga applied is moot.**
+  `SagaDeadLetterReplayer` discards it. In `1.0.0` a replay applies the event a second time when it
+  is the last one the saga applied.
 - **`InMemoryDeadLetterQueue` refuses JSON the PostgreSQL and SQLite queues cannot store,** with
   `UnstorableValueException`: U+0000, a number `numeric` cannot hold, half of a surrogate pair
   written as an escape. In `1.0.0` it keeps them, so a test can pass on a payload the PostgreSQL
@@ -645,18 +725,22 @@ with `-Xlint:deprecation -Werror` stops at each use.
   that freezes or loses its network inside a batch leaves a transaction on the server that holds the
   projection's checkpoint row. In `1.0.0` the instance that takes the lease over waits for that row
   without a limit and without a word, for more than two hours on default TCP settings. The takeover
-  stamp and the start of a batch wait for at most 10 s, or for the session's shorter `lock_timeout`;
+  stamp and the start of a batch wait for at most 10 s, or for the session's shorter `lock_timeout`
+  or `statement_timeout`;
   then the runner logs a `WARN` that names the projection, the table and what may hold the row, and
-  tries again until the row is free. No error strategy skips, dead-letters or halts because of it. A
-  batch that has the row runs for as long as it needs. **Set the server's TCP keepalives:** they, not
+  tries again until the row is free. No error strategy skips, dead-letters or halts because of it.
+  **A driver `socketTimeout` has to be above those 10 s:** a shorter one cuts the connection first,
+  and that failure goes to the error strategy, as an outage of the database does. A batch that has the row runs for as long as it needs. **Set the server's TCP keepalives:** they, not
   the lease TTL, bound the takeover from an instance that vanished inside a batch. The guide has the
-  values and a query that finds the holder:
+  values, a query that finds the holder and what to do about each kind:
   [When a projection waits for its checkpoint row](docs/guide/production.md#when-a-projection-waits-for-its-checkpoint-row).
 - **A write past the batch fails instead of hanging (PostgreSQL).** An updater that writes through the
   application's `JdbcProjectionRepository` instead of the repository it is handed, to a row the batch
   has already changed, waits for a lock of its own batch. In `1.0.0` it waits forever and holds the
   projection. It fails after the same 10 s with an `EventStoreException` that names the cause, and the
-  batch rolls back.
+  batch rolls back. That holds for a write on the updater's own thread and through the same
+  `DataSource` object. An `AT_LEAST_ONCE_IDEMPOTENT` projection, which is handed no repository, writes
+  as in `1.0.0`.
 - **`PostgresEventStore.Builder.build()` refuses a companion store over another database.** An append
   writes the outbox entries, the command inbox and the event audit log on the event store's own
   connection. With an outbox store built over another database or schema the relay finds no entry and
@@ -754,6 +838,20 @@ with `-Xlint:deprecation -Werror` stops at each use.
     the sizes of one registration, as `ProjectionOptions.DEFAULT.batching(...)`. A projection runner
     logs one `WARN` when it is built with a batch size above the fetch size.
   - See [Batch size and fetch size](docs/guide/concepts.md#batch-size-and-fetch-size).
+- **An HTTP receiver that sends its response headers and then stalls does not stop the outbox
+  relay.** A delivery ends after 12 seconds, the response body included, and the relay goes on. The
+  body is discarded and not kept in memory.
+- **A RabbitMQ channel closed by the broker is reported at once** and not after the confirm timeout,
+  with the broker's reason. Confirms of a channel that was recovered or replaced cannot settle an
+  entry published before.
+- **`OutboxPoller.close()` during a `start()` leaves no relay running.**
+- **The outbox retention sweep deletes the `SKIPPED` rows when the sweep of the `DELIVERED` ones
+  fails.**
+- **`KafkaOutboxPublisher` holds a record that a producer closed with a timeout gave up**, since the
+  broker may have it, and retries one refused by a producer that was closing. Both counted toward
+  `FAILED`. Its in-flight horizon follows the producer when `linger.ms + request.timeout.ms` exceeds
+  the default `delivery.timeout.ms`.
+- **The outbox relay strips control characters from the transport's error texts in its log lines.**
 
 ## [1.0.0] — 2026-12-15
 

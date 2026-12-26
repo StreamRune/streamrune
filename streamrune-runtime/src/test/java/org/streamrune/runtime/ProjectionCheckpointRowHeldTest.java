@@ -4,6 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.streamrune.core.projection.ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
@@ -12,10 +16,12 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventMetadata;
@@ -84,10 +90,28 @@ class ProjectionCheckpointRowHeldTest {
   private final AtomicInteger stampsHeld = new AtomicInteger();
   private final Projection projection =
       events -> events.forEach(e -> applied.add(((TestEvent) e.event()).n()));
+  private final ListAppender<ILoggingEvent> log = new ListAppender<>();
   private AutoCloseable runner;
+
+  @BeforeEach
+  void captureTheRunnersLogs() {
+    log.start();
+    for (Logger logger : runnerLoggers()) {
+      logger.addAppender(log);
+    }
+  }
+
+  private static List<Logger> runnerLoggers() {
+    return List.of(
+        (Logger) LoggerFactory.getLogger(ContinuousProjectionRunner.class),
+        (Logger) LoggerFactory.getLogger(ScheduledProjectionRunner.class));
+  }
 
   @AfterEach
   void tearDown() throws Exception {
+    for (Logger logger : runnerLoggers()) {
+      logger.detachAppender(log);
+    }
     if (runner != null) {
       runner.close();
     }
@@ -126,22 +150,64 @@ class ProjectionCheckpointRowHeldTest {
     assertThat(applied).containsExactly(1, 2);
   }
 
-  /** The stamp is tried again within the tick, not at the next fire of the cron. */
-  @Test
-  void aScheduledTickOutlastsAHeldRow() {
+  /** The stamp is tried again under the same lease, and not at the next fire of a cron. */
+  @ParameterizedTest
+  @EnumSource(
+      value = Path.class,
+      names = {"CATCH_UP", "SCHEDULED"})
+  void theLeaseOutlastsAHeldRow(Path path) {
     stampsHeld.set(5);
 
-    start(Path.SCHEDULED, ProjectionErrorStrategy.HALT);
+    start(path, ProjectionErrorStrategy.HALT);
 
     await().atMost(Duration.ofSeconds(5)).until(() -> stamps.get() >= 6);
     assertThat(leadership.attempts()).isEqualTo(1);
   }
 
-  /** Superseded while it waited: it leaves the tick to the next leader. */
-  @Test
-  void aScheduledTickEndsWhenTheLeaseIsLostWhileItWaits() {
+  /** One WARN a try, without a stack trace, and nothing that speaks of a lost lease. */
+  @ParameterizedTest
+  @EnumSource(
+      value = Path.class,
+      names = {"CATCH_UP", "SCHEDULED"})
+  void aWaitIsLoggedAsAWait(Path path) {
+    stampsHeld.set(3);
+    batchesHeld.set(3);
+
+    start(path, ProjectionErrorStrategy.HALT);
+    awaitCheckpoint(2);
+
+    var events = List.copyOf(log.list);
+    assertThat(events)
+        .filteredOn(e -> e.getFormattedMessage().contains("waits for its checkpoint row"))
+        .hasSize(6)
+        .allSatisfy(e -> assertThat(e.getLevel()).isEqualTo(Level.WARN));
+    assertThat(events)
+        .allSatisfy(e -> assertThat(e.getThrowableProxy()).isNull())
+        .noneMatch(e -> e.getFormattedMessage().contains("lost leadership"));
+  }
+
+  /** A wait leaves no hole in the read model, so it ends with the lease. */
+  @ParameterizedTest
+  @EnumSource(Path.class)
+  void aStandbyDoesNotKeepTheWaits(Path path) {
+    batchesHeld.set(Integer.MAX_VALUE);
+    start(path, ProjectionErrorStrategy.HALT);
+    await().atMost(Duration.ofSeconds(5)).until(() -> batches.get() >= 2 && errorCount() > 0);
+
+    leadership.revoke();
+
+    await().atMost(Duration.ofSeconds(10)).until(() -> errorCount() == 0);
+    assertThat(applied).isEmpty();
+  }
+
+  /** Superseded while it waited: it leaves the projection to the next leader. */
+  @ParameterizedTest
+  @EnumSource(
+      value = Path.class,
+      names = {"CATCH_UP", "SCHEDULED"})
+  void theWaitEndsWhenTheLeaseIsLost(Path path) {
     stampsHeld.set(Integer.MAX_VALUE);
-    start(Path.SCHEDULED, ProjectionErrorStrategy.HALT);
+    start(path, ProjectionErrorStrategy.HALT);
     await().atMost(Duration.ofSeconds(5)).until(() -> stamps.get() >= 3);
 
     leadership.revoke();

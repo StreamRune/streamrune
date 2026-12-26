@@ -277,6 +277,19 @@ class LeaseLeadershipPgBouncerTxModeIT {
       holder.rollback();
     }
 
+    // Not -1: it names every statement, COMMIT too, and this pooler keeps no prepared statements.
+    for (int prepareThreshold : new int[] {0, 5}) {
+      var client = pooledDataSource();
+      client.setPrepareThreshold(prepareThreshold);
+      try (var batch = client.getConnection()) {
+        batch.setAutoCommit(false);
+        long offset = fence.lockForBatch(batch, name, 1L, null);
+        fence.saveLocked(batch, name, GlobalOffset.of(offset + 1), 1L);
+        batch.commit();
+      }
+    }
+    assertEquals(GlobalOffset.of(2), fence.lastOffset(pooled, name));
+
     fence.stampEpoch(pooled, name, 2L);
     assertEquals(2L, storedEpoch(pooled, name.value()));
     try (var next = pooled.getConnection();

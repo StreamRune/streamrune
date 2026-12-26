@@ -1975,8 +1975,8 @@ public class StreamRuneMicronautModule {
    * streamrune.subscription.single-active-consumer.enabled} reading as on (default on) — through
    * {@code SingleActiveConsumerEnabled}, the reading the saga forward fence's {@code auto} follows
    * too. The lease TTL is {@code streamrune.subscription.single-active-consumer.lease-ttl} (default
-   * 15s) — the failover bound; the renew heartbeat runs at {@code ttl/3}. When absent or disabled
-   * the projection runners fall back to {@link
+   * 15s), how soon a standby can take it over; the renew heartbeat runs at {@code ttl/3}. When
+   * absent or disabled the projection runners fall back to {@link
    * org.streamrune.core.subscription.SubscriptionLeadership#NOOP} (always leader — single-instance
    * behavior unchanged). {@link StreamRuneShutdown} closes it on {@code ShutdownEvent}, after the
    * runners and while the {@code DataSource} is still open, also with the runner lifecycle disabled

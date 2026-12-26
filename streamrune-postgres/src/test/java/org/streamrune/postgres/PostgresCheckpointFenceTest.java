@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.projection.ProjectionCommitFencedException;
@@ -549,6 +550,13 @@ class PostgresCheckpointFenceTest {
         "SELECT last_offset, epoch FROM subscription_checkpoint WHERE projection_name = ? FOR UPDATE",
         fence.lockSql);
     assertEquals(
+        fence.seedSql
+            + "; WITH locked AS MATERIALIZED ("
+            + fence.lockSql
+            + ") SELECT locked.last_offset, locked.epoch, set_config('lock_timeout', ?, true)"
+            + " FROM (SELECT 1) AS one LEFT JOIN locked ON true",
+        fence.lockWithinBoundSql);
+    assertEquals(
         "INSERT INTO subscription_checkpoint (projection_name, last_offset, epoch, updated_at) "
             + "VALUES (?, ?, ?, NOW()) "
             + "ON CONFLICT (projection_name) DO UPDATE SET last_offset = EXCLUDED.last_offset, "
@@ -603,6 +611,9 @@ class PostgresCheckpointFenceTest {
     assertEquals(
         fence.lockSql.replace("subscription_checkpoint", "readmodel_checkpoint"),
         readModel.lockSql);
+    assertEquals(
+        fence.lockWithinBoundSql.replace("subscription_checkpoint", "readmodel_checkpoint"),
+        readModel.lockWithinBoundSql);
     assertEquals(
         fence.saveLockedSql.replace("subscription_checkpoint", "readmodel_checkpoint"),
         readModel.saveLockedSql);
@@ -719,6 +730,67 @@ class PostgresCheckpointFenceTest {
     }
   }
 
+  /**
+   * A {@code statement_timeout} below the bound ends the wait first; the row is held all the same.
+   */
+  @Test
+  void aStatementTimeoutBelowTheBoundIsAHeldRowToo() throws Exception {
+    for (CheckpointTable table : CheckpointTable.values()) {
+      var fence = new PostgresCheckpointFence(table);
+      var name = freshName();
+      var sessions = withOption("statement_timeout", "300ms");
+      try (Connection holder = begin()) {
+        fence.lockForReplay(holder, name);
+
+        assertThat(
+                assertThrows(
+                    CheckpointRowHeldException.class, () -> fence.stampEpoch(sessions, name, 2L)))
+            .hasMessageContaining("statement_timeout");
+        try (Connection waiter = sessions.getConnection()) {
+          waiter.setAutoCommit(false);
+          assertThrows(
+              CheckpointRowHeldException.class, () -> fence.lockForBatch(waiter, name, 2L, null));
+          waiter.rollback();
+        }
+        holder.rollback();
+      }
+    }
+  }
+
+  /** The driver's ways to run a statement; {@code -1} asks for every result in binary. */
+  @ParameterizedTest
+  @ValueSource(ints = {-1, 0, 1, 5})
+  void theLockedRowIsReadUnderEveryPrepareThreshold(int prepareThreshold) throws Exception {
+    var sessions = withLockTimeout("1min");
+    sessions.setPrepareThreshold(prepareThreshold);
+    for (CheckpointTable table : CheckpointTable.values()) {
+      var fence = new PostgresCheckpointFence(table, SHORT);
+      var name = freshName();
+      try (Connection conn = sessions.getConnection()) {
+        conn.setAutoCommit(false);
+        for (long offset = 1; offset <= 7; offset++) { // past the default threshold of 5
+          assertEquals(offset - 1, fence.lockForBatch(conn, name, 3L, GlobalOffset.of(offset)));
+          assertEquals("1min", lockTimeout(conn));
+          fence.saveLocked(conn, name, GlobalOffset.of(offset), 3L);
+          conn.commit();
+        }
+        var stale =
+            assertThrows(
+                ProjectionCommitFencedException.class,
+                () -> fence.lockForBatch(conn, name, 2L, null));
+        assertSame(ProjectionCommitFencedException.Guard.EPOCH_FENCE, stale.guard());
+        conn.rollback();
+        try (Connection holder = begin()) {
+          fence.lockForReplay(holder, name);
+          assertThrows(
+              CheckpointRowHeldException.class, () -> fence.lockForBatch(conn, name, 3L, null));
+          conn.rollback();
+          holder.rollback();
+        }
+      }
+    }
+  }
+
   /** The bound covers the wait for the row; the updater's own statements wait as they did. */
   @ParameterizedTest
   @CsvSource({"0", "150ms", "1min"})
@@ -799,12 +871,16 @@ class PostgresCheckpointFenceTest {
   }
 
   private static PGSimpleDataSource withLockTimeout(String value) {
+    return withOption("lock_timeout", value);
+  }
+
+  private static PGSimpleDataSource withOption(String setting, String value) {
     var ds = new PGSimpleDataSource();
     ds.setUrl(PG.getJdbcUrl());
     ds.setUser(PG.getUsername());
     ds.setPassword(PG.getPassword());
     // The statement timeout ends a wait that has no bound, so a regression fails, not hangs.
-    ds.setOptions("-c statement_timeout=20s -c lock_timeout=" + value);
+    ds.setOptions("-c statement_timeout=20s -c " + setting + "=" + value);
     return ds;
   }
 

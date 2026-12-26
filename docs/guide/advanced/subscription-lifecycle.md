@@ -254,7 +254,7 @@ Leadership is acquired and re-checked at multiple points, not just once at start
 
 If any of these re-checks finds leadership lost, the runner abandons the in-flight batch **without committing** and drops to `STANDBY` — the next leader re-reads from the last committed checkpoint, safe under the framework's at-least-once contract. With the default `SubscriptionLeadership.NOOP` (single-instance deployments, or `streamrune.subscription.single-active-consumer.enabled=false`), every leadership check trivially succeeds, so this adds no behavior change for a single instance.
 
-See [Multi-replica deployment](../production.md#multi-replica-deployment) in the production guide for the DB-clocked lease and epoch-fencing mechanics, the `lease-ttl` failover bound, and how to disable it.
+See [Multi-replica deployment](../production.md#multi-replica-deployment) in the production guide for the DB-clocked lease and epoch-fencing mechanics, what `lease-ttl` bounds, and how to disable it.
 
 ### Leased event subscriptions
 

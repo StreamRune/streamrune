@@ -58,9 +58,10 @@ final class SagaStaleCompensationEpisodeException extends RuntimeException {
             + ") — past the command-inbox retention window ("
             + inboxRetentionMaxAge
             + ") — so its episode's succeeded-compensation dedup keys may already be pruned and a"
-            + " resume could RE-EXECUTE an already-succeeded compensation (double refund). The"
-            + " triggering event was quarantined and the saga marked FAULTED WITHOUT dispatching"
-            + " anything. Reconcile the partial compensation manually, then replay the quarantined"
-            + " event with force=true if it is safe to resume.");
+            + " resume could RE-EXECUTE an already-succeeded compensation (double refund)."
+            + " Nothing was dispatched and the saga is FAULTED. Reconcile the partial compensation"
+            + " manually, then resume it with force=true if that is safe: replayAll(sagaId, true)"
+            + " when the saga has a dead-letter entry, resumeFaulted(sagaId, true) when it has"
+            + " none.");
   }
 }

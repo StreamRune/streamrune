@@ -295,21 +295,35 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
   }
 
   /**
-   * The DataSource whose batch or replay this thread's updater runs in; unbound outside one. A
-   * write through a repository on it, other than the one the updater was handed, runs on a second
-   * connection.
+   * The batch or replay whose updater this thread runs; unbound outside one. A write through a
+   * repository other than the one the updater was handed runs on a second connection.
+   *
+   * @param dataSource the pool the transaction's connection is from
+   * @param handed the repository the updater was handed, which knows what the transaction locked
+   * @param enclosing the batch this one was started from, {@code null} for none
    */
-  private static final ScopedValue<DataSource> OPEN_TRANSACTION_ON = ScopedValue.newInstance();
+  private record OpenTransaction(
+      DataSource dataSource, TransactionScopedRepository handed, OpenTransaction enclosing) {
+
+    /** Whether this transaction or one around it holds a lock of a read model on {@code pool}. */
+    boolean holdsLocksOn(DataSource pool) {
+      return (dataSource == pool && handed.holdsLocks)
+          || (enclosing != null && enclosing.holdsLocksOn(pool));
+    }
+  }
+
+  private static final ScopedValue<OpenTransaction> OPEN_TRANSACTION = ScopedValue.newInstance();
 
   /**
-   * Runs a write on a pooled connection of its own. Called from inside a batch or a replay on this
-   * pool, its wait for a lock is bounded: the lock can be one the batch's transaction holds, which
-   * waits for this very call, and the server sees no deadlock in that. Everywhere else a write
-   * waits as its session says.
+   * Runs a write on a pooled connection of its own. Called from inside a batch or a replay that has
+   * written on this pool, its wait for a lock is bounded: the lock can be one the batch's
+   * transaction holds, which waits for this very call, and the server sees no deadlock in that.
+   * Everywhere else a write is one statement and waits as its session says. That includes the
+   * updater of an at-least-once projection, whose transaction holds the checkpoint row only.
    */
   private <T> T write(String transaction, PostgresTransactions.ConnectionWork<T> work)
       throws SQLException {
-    return calledFromOpenTransaction()
+    return calledFromLockingTransaction()
         ? writeBounded(transaction, work)
         : PostgresTransactions.onBorrowed(dataSource, log, transaction, work);
   }
@@ -317,13 +331,14 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
   /** {@link #write} for a work of several statements that commit together. */
   private <T> T writeInOneTransaction(
       String transaction, PostgresTransactions.ConnectionWork<T> work) throws SQLException {
-    return calledFromOpenTransaction()
+    return calledFromLockingTransaction()
         ? writeBounded(transaction, work)
         : PostgresTransactions.inOneTransaction(dataSource, log, transaction, work);
   }
 
-  private boolean calledFromOpenTransaction() {
-    return ScopedValueReads.valueOrNull(OPEN_TRANSACTION_ON) == dataSource;
+  private boolean calledFromLockingTransaction() {
+    OpenTransaction open = ScopedValueReads.valueOrNull(OPEN_TRANSACTION);
+    return open != null && open.holdsLocksOn(dataSource);
   }
 
   private <T> T writeBounded(String transaction, PostgresTransactions.ConnectionWork<T> work)
@@ -1105,7 +1120,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
   /** The row, read on a connection of its own; a locking read waits as {@link #write} does. */
   private Optional<Versioned<String>> findVersionedJsonById(
       ProjectionName projectionName, String id, LockMode lockMode) throws SQLException {
-    if (lockMode == LockMode.PESSIMISTIC && calledFromOpenTransaction()) {
+    if (lockMode == LockMode.PESSIMISTIC && calledFromLockingTransaction()) {
       return writeBounded(
           "projection locking read",
           conn -> findVersionedJsonByIdOn(conn, projectionName, id, lockMode));
@@ -1440,11 +1455,14 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
    * run on the transaction's single JDBC connection. The projection must write through that
    * repository so the projection update and the offset save commit — or roll back — together.
    * Writes made through any other repository instance (including this one directly) use separate
-   * pooled auto-commit connections and are NOT part of the transaction. Such a write on this pool,
-   * made on the updater's thread, that needs a lock the transaction holds fails after 10 s (or the
-   * session's shorter {@code lock_timeout}) with an {@link EventStoreException}: neither could end
-   * first. The supplied repository never requests a second pooled connection, so a
-   * single-connection pool cannot self-deadlock.
+   * pooled connections and are NOT part of the transaction. Once the updater has written, locked or
+   * created something through the supplied repository, a write through a repository on this pool,
+   * made on the updater's thread, waits for a lock for at most 10 s (or the session's shorter
+   * {@code lock_timeout}) and then fails with an {@link EventStoreException}: the transaction can
+   * hold that lock, and then neither could end first. A write from a thread the updater started, or
+   * over another {@code DataSource} object of the same database, waits without that bound. The
+   * supplied repository never requests a second pooled connection, so a single-connection pool
+   * cannot self-deadlock.
    *
    * <p><b>Split-brain double-apply protection.</b> The transaction first {@code SELECT ... FOR
    * UPDATE}-locks this projection's checkpoint row (seeding a 0 checkpoint if none exists) through
@@ -1503,7 +1521,8 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
    *     batch; nothing is written
    * @throws EventStoreException if the storage fails; the offset is not saved and the updater's
    *     writes are rolled back. An exception from {@code projectionUpdater} propagates unchanged,
-   *     the same instance, after the rollback
+   *     the same instance, after the rollback; only that of a batch it started itself, which found
+   *     its checkpoint row held, is wrapped
    */
   @Override
   public void executeAtomically(
@@ -1529,7 +1548,8 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
               batch.isEmpty() ? null : batch.getFirst().globalOffset());
 
           // Execute projection update(s) on the transaction's connection
-          projectionUpdater.update(transactionScopedRepository);
+          checkpointFence.runUpdater(
+              projectionName, () -> projectionUpdater.update(transactionScopedRepository));
 
           // Save offset — both in same transaction, stamping the caller's epoch on the checkpoint.
           checkpointFence.saveLocked(conn, projectionName, newOffset, fencingEpoch);
@@ -1660,7 +1680,12 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
               new TransactionScopedRepository(conn, afterCommitActions);
           // The body locks the checkpoint row first, so every batch and every replay of this
           // projection serializes there.
-          ScopedValue.where(OPEN_TRANSACTION_ON, dataSource)
+          ScopedValue.where(
+                  OPEN_TRANSACTION,
+                  new OpenTransaction(
+                      dataSource,
+                      transactionScopedRepository,
+                      ScopedValueReads.valueOrNull(OPEN_TRANSACTION)))
               .call(
                   () -> {
                     body.run(conn, transactionScopedRepository);
@@ -1698,6 +1723,13 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
 
     private final AfterCommitActions afterCommitActions;
 
+    /**
+     * Whether this transaction has written, locked or created anything, set before the statement
+     * runs. Until then it holds its checkpoint row only, which no write of a repository touches.
+     * Volatile: a thread the updater forks in a structured scope inherits the binding.
+     */
+    private volatile boolean holdsLocks;
+
     private TransactionScopedRepository(Connection conn, AfterCommitActions afterCommitActions) {
       this.conn = conn;
       this.afterCommitActions = afterCommitActions;
@@ -1726,6 +1758,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
           || tablesEnsuredInTransaction.contains(projectionName)) {
         return;
       }
+      holdsLocks = true;
       try {
         createTableInTransaction(projectionName);
       } catch (SQLException e) {
@@ -1774,6 +1807,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
         throw new IllegalArgumentException("readModel cannot be null");
       }
       ensureTableOnConnection(projectionName);
+      holdsLocks = true;
       saveJsonOn(
           conn,
           projectionName,
@@ -1810,6 +1844,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
     public void delete(ProjectionName projectionName, String id) {
       ReadModelRules.validateInputs(projectionName, id);
       ensureTableOnConnection(projectionName);
+      holdsLocks = true;
       deleteOn(conn, projectionName, id);
     }
 
@@ -1851,6 +1886,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
         return;
       }
       ensureTableOnConnection(projectionName);
+      holdsLocks = true;
       saveDocumentsOn(conn, projectionName, ReadModelChunks.of(toDocuments(projectionName, rows)));
     }
 
@@ -1863,6 +1899,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
         return;
       }
       ensureTableOnConnection(projectionName);
+      holdsLocks = true;
       deleteIdsOn(conn, projectionName, ReadModelChunks.ofIds(ascending));
     }
 
@@ -1913,6 +1950,9 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
         throw new IllegalArgumentException("lockMode cannot be null");
       }
       ensureTableOnConnection(projectionName);
+      if (lockMode == LockMode.PESSIMISTIC) {
+        holdsLocks = true;
+      }
       return rules.fromJson(
           findVersionedJsonByIdOn(conn, projectionName, id, lockMode), type, projectionName, id);
     }
@@ -1928,6 +1968,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
         throw new IllegalArgumentException("expectedVersion must be >= 0");
       }
       ensureTableOnConnection(projectionName);
+      holdsLocks = true;
       saveJsonOn(
           conn,
           projectionName,

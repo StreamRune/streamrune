@@ -107,7 +107,8 @@ public final class PostgresSubscriptionCheckpointProcessor implements AtomicBatc
    * @throws ProjectionCheckpointSaveException if the save or the commit failed after the updater
    *     returned, for any reason but the monotonic guard's rejection
    * @throws EventStoreException if the transaction failed before the updater ran. An exception from
-   *     {@code projectionUpdater} propagates unchanged, the same instance
+   *     {@code projectionUpdater} propagates unchanged, the same instance; only that of a batch it
+   *     started itself, which found its checkpoint row held, is wrapped
    * @throws IllegalArgumentException if {@code projectionName} is {@code null}
    */
   @Override
@@ -131,7 +132,7 @@ public final class PostgresSubscriptionCheckpointProcessor implements AtomicBatc
                 projectionName,
                 fencingEpoch,
                 batch.isEmpty() ? null : batch.getFirst().globalOffset());
-            projectionUpdater.update(null);
+            checkpointFence.runUpdater(projectionName, () -> projectionUpdater.update(null));
             updaterReturned[0] = true;
             checkpointFence.saveLocked(conn, projectionName, newOffset, fencingEpoch);
             return null;
