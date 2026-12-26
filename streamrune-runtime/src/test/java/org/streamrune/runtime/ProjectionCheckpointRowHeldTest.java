@@ -91,6 +91,7 @@ class ProjectionCheckpointRowHeldTest {
   private final Projection projection =
       events -> events.forEach(e -> applied.add(((TestEvent) e.event()).n()));
   private final ListAppender<ILoggingEvent> log = new ListAppender<>();
+  private Duration backoff = FAST;
   private AutoCloseable runner;
 
   @BeforeEach
@@ -104,7 +105,9 @@ class ProjectionCheckpointRowHeldTest {
   private static List<Logger> runnerLoggers() {
     return List.of(
         (Logger) LoggerFactory.getLogger(ContinuousProjectionRunner.class),
-        (Logger) LoggerFactory.getLogger(ScheduledProjectionRunner.class));
+        (Logger) LoggerFactory.getLogger(ScheduledProjectionRunner.class),
+        (Logger) LoggerFactory.getLogger(PollingEventSubscription.class),
+        (Logger) LoggerFactory.getLogger(ResilientPollLoop.class));
   }
 
   @AfterEach
@@ -184,6 +187,39 @@ class ProjectionCheckpointRowHeldTest {
     assertThat(events)
         .allSatisfy(e -> assertThat(e.getThrowableProxy()).isNull())
         .noneMatch(e -> e.getFormattedMessage().contains("lost leadership"));
+  }
+
+  /** The live path: the runner's WARN alone, no ERROR of the loop that delivers the batch. */
+  @Test
+  void aLiveWaitIsNoError() {
+    batchesHeld.set(3);
+
+    start(Path.LIVE, ProjectionErrorStrategy.HALT);
+    awaitCheckpoint(2);
+
+    assertThat(List.copyOf(log.list))
+        .noneMatch(e -> e.getLevel() == Level.ERROR)
+        .allSatisfy(e -> assertThat(e.getThrowableProxy()).isNull())
+        .filteredOn(e -> e.getFormattedMessage().contains("waits for its checkpoint row"))
+        .hasSize(3);
+  }
+
+  /** The wait ends with the lease, however long the backoff is. */
+  @ParameterizedTest
+  @EnumSource(
+      value = Path.class,
+      names = {"CATCH_UP", "SCHEDULED"})
+  void aLeaseLostDuringALongWaitIsNoticed(Path path) {
+    backoff = Duration.ofMinutes(5);
+    stampsHeld.set(Integer.MAX_VALUE);
+    start(path, ProjectionErrorStrategy.HALT);
+    await().atMost(Duration.ofSeconds(5)).until(() -> stamps.get() == 1);
+
+    leadership.revoke();
+
+    int attempts = leadership.attempts();
+    await().atMost(Duration.ofSeconds(10)).until(() -> leadership.attempts() > attempts);
+    assertThat(stamps).hasValue(1);
   }
 
   /** A wait leaves no hole in the read model, so it ends with the lease. */
@@ -286,7 +322,7 @@ class ProjectionCheckpointRowHeldTest {
               .leadership(leadership)
               .healthContributor(health)
               .deadLetterStore(deadLetters)
-              .drainRetryBackoff(FAST, FAST)
+              .drainRetryBackoff(backoff, backoff)
               .maxTransientRetries(FAILURE_BOUND)
               .register(NAME, projection, "* * * * * *", strategy, AT_LEAST_ONCE_IDEMPOTENT)
               .build();
@@ -307,7 +343,7 @@ class ProjectionCheckpointRowHeldTest {
             .leadership(leadership)
             .healthContributor(health)
             .errorRetry(FAILURE_BOUND, FAST)
-            .readRetryBackoff(FAST, FAST)
+            .readRetryBackoff(backoff, backoff)
             .build();
     runner = continuous;
     Thread.ofVirtual().start(() -> continuous.run(NAME, projection, AT_LEAST_ONCE_IDEMPOTENT));

@@ -25,6 +25,7 @@ final class LockWait {
 
   private static final String LOCK_NOT_AVAILABLE = "55P03";
   private static final String QUERY_CANCELED = "57014";
+  private static final String TRANSACTION_TIMEOUT = "25P04";
 
   // The CTE is materialized, so own_bound is read before set_config replaces it.
   private static final String SET_BOUND =
@@ -79,11 +80,14 @@ final class LockWait {
   }
 
   /**
-   * Whether the server ended {@code failure}'s statement by the bound or by canceling it, as a
-   * {@code statement_timeout} below the bound does. For a statement that does nothing but wait: one
+   * Whether the server ended {@code failure}'s statement by the bound, by canceling it, as a {@code
+   * statement_timeout} below the bound does, or with its session, as a {@code transaction_timeout}
+   * below the bound does (PostgreSQL 17 and later). For a statement that does nothing but wait: one
    * that works can be canceled for its work.
    */
   static boolean endedByServer(SQLException failure) {
-    return ranOut(failure) || QUERY_CANCELED.equals(failure.getSQLState());
+    return ranOut(failure)
+        || QUERY_CANCELED.equals(failure.getSQLState())
+        || TRANSACTION_TIMEOUT.equals(failure.getSQLState());
   }
 }

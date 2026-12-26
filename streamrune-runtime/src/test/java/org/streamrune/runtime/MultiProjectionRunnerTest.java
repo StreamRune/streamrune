@@ -39,6 +39,7 @@ import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.CheckpointTarget;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.Projection;
+import org.streamrune.core.projection.ProjectionDeadLetterStore;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.subscription.SubscriptionConfig;
@@ -514,6 +515,39 @@ class MultiProjectionRunnerTest {
         ProjectionState.ERROR, runner.status().get(ProjectionName.of("FailProj")).state());
 
     runner.stop();
+  }
+
+  /** The gauge covers the whole store, so one count serves every projection of the runner. */
+  @Test
+  void the_projections_share_one_count_of_the_dead_letters() {
+    var store = org.mockito.Mockito.mock(ProjectionDeadLetterStore.class);
+    var first = ProjectionName.of("FirstOfTwo");
+    var second = ProjectionName.of("SecondOfTwo");
+    var runner =
+        MultiProjectionRunner.builder()
+            .atomicProcessor(AtomicBatchProcessor.nonAtomicAtLeastOnce())
+            .eventStore(eventStore)
+            .offsetStore(offsetStore)
+            .subscriptionConfig(fastConfig())
+            .deadLetterStore(store)
+            .metrics(new RecordingStreamRuneMetrics())
+            .register(first, events -> {}, AT_LEAST_ONCE_IDEMPOTENT)
+            .register(second, events -> {}, AT_LEAST_ONCE_IDEMPOTENT)
+            .build();
+
+    runner.start();
+    try {
+      org.awaitility.Awaitility.await()
+          .atMost(Duration.ofSeconds(5))
+          .until(
+              () ->
+                  runner.status().get(first).state() == ProjectionState.LIVE
+                      && runner.status().get(second).state() == ProjectionState.LIVE);
+
+      org.mockito.Mockito.verify(store, org.mockito.Mockito.times(1)).countPending();
+    } finally {
+      runner.stop();
+    }
   }
 
   @Test

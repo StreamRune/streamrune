@@ -121,14 +121,17 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 16. **Projections follow within milliseconds** on PostgreSQL, woken by `NOTIFY`; the polling
     interval is the fallback.
 17. **`DLQ` dead-letters a batch at once when the database refuses a row** (a violated constraint, a
-    value too long), where `1.0.0` retries 50 times. A unique or foreign-key violation caused by a
-    race is dead-lettered too: replay it, or answer `TRANSIENT` for `23505` and `23503` in a
-    `ProjectionErrorClassifier`.
+    value too long) **or JSON does not bind,** where `1.0.0` retries 50 times. A unique or
+    foreign-key violation caused by a race is dead-lettered too: replay it, or answer `TRANSIENT`
+    for `23505` and `23503` in a `ProjectionErrorClassifier`.
 18. **`SKIP` retries a transient failure**, up to 50 times and about 45 minutes, before it skips.
-    Alert on the new counter `streamrune.projections.skipped`; `streamrune.projections.failed`
-    counts attempts.
+    During an outage of the database or the key store `SKIP` and `DLQ` retry without a limit, so an
+    outage shows as lag and a `DEGRADED` entry, not as skipped or dead-lettered batches. Alert on
+    the new counter `streamrune.projections.skipped`, and on a rate of
+    `streamrune.projections.failed`, which counts attempts, that stays above zero.
 19. **Alerts on log text.** The retry WARN of `DLQ` reads "not advancing, retrying from checkpoint"
-    or "not advancing, retrying the tick" where `1.0.0` logs "not dead-lettering".
+    or "not advancing, retrying the tick" where `1.0.0` logs "not dead-lettering". During an outage
+    it says how many of the attempts are not counted.
     **Alerts on `streamrune.dlq.exhausted`.** An outage, a veto and an open circuit exhaust no
     dead-lettered command: alert on a rate of the new counter `streamrune.dlq.not_counted` that
     stays above zero too, and read *A dead-letter replay counts when the command itself failed*
@@ -136,9 +139,10 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 20. **A denied request is answered with `403`**, not the web framework's `500`, unless a handler of
     the application matches. `streamrune.web.authorization-exception-mapping.enabled=false` keeps
     the old answer.
-21. **The health output has more in it:** the block `relay.event-notify-listen`, and `begun` and
-    `startOffset` in each subscription's and projection's details. Adapt a check or a dashboard that
-    compares the whole output.
+21. **The health check answers during an outage,** where `1.0.0` can throw and answer `500`: a
+    subscription whose store does not answer reads `DEGRADED`. The output also has more in it: the
+    block `relay.event-notify-listen`, and `begun` and `startOffset` in each subscription's and
+    projection's details. Adapt a check or a dashboard that compares the whole output.
 22. **Micronaut stops on `ShutdownEvent`.** An application that closes its own subscriptions in a
     `@PreDestroy` method or with `@Bean(preDestroy = "close")` moves that to an
     `ApplicationEventListener<ShutdownEvent>`: both now run after the command bus and the leadership
@@ -357,8 +361,8 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   [Where a saga, a subscription or a projection starts](docs/guide/advanced/start-positions.md).
 - **`begun` and `startOffset` in the health details** of each subscription and projection, and
   `SubscriptionHealth.startOffset()`. The constructors of `1.0.0` stay; a record pattern over
-  `SubscriptionHealth` needs the new component. An entry's `lag` counts from its checkpoint, so one
-  that began at the head reports no lag for the events before it.
+  `SubscriptionHealth` needs the new components, `startOffset` and `reason`. An entry's `lag` counts
+  from its checkpoint, so one that began at the head reports no lag for the events before it.
 - **Contract suites for values and failures.** `streamrune-test` has six new suites beside those of
   `1.0.0`, which ask what they asked: `EventStoreValueContract` (what a stored text and id read back
   as, and which are refused), `OutboxStoreValueContract` (a saved entry starts as a new
@@ -493,13 +497,14 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 - **`DLQ` dead-letters a batch at once when the database refuses one of its rows.** The default
   `ProjectionErrorClassifier` calls an `SQLException` of SQLSTATE class `22` (a value too long, out
   of range or malformed), `23` (a violated constraint) or `44` (a view's `WITH CHECK OPTION`)
-  `POISON`; in `1.0.0` it is `TRANSIENT`, and the batch is dead-lettered after 50 attempts and about
-  45 minutes. Every other `SQLException` stays `TRANSIENT`, as do `2200H` (a sequence at its limit)
-  and `22P07` (a stored composite value whose row type was altered). `25P02`, which PostgreSQL
-  answers once a statement of the transaction has failed, is judged by that first failure: a refusal
-  the projection caught is `POISON` too, a deadlock it caught stays `TRANSIENT`. The SQLite and
-  in-memory read-model repositories report what they refuse so that the default calls it `POISON`
-  too. What an application with a `DLQ` projection notices:
+  `POISON`; in `1.0.0` it is `TRANSIENT`, and the batch is
+  dead-lettered after 50 attempts and about 45 minutes. Every other `SQLException` stays
+  `TRANSIENT`, as do `2200H` (a sequence at its limit) and `22P07` (a stored composite value whose
+  row type was altered). `25P02`, which PostgreSQL answers once a statement of the transaction has
+  failed, is judged by that first failure: a refusal the projection caught is `POISON` too, a
+  deadlock it caught stays `TRANSIENT`. The SQLite and in-memory read-model repositories report what
+  they refuse so that the default calls it `POISON` too. What an application with a `DLQ` projection
+  notices:
   - The dead-letter entry and `streamrune.projections.dead_lettered` appear at once, and the
     projection goes on with the next batch.
   - A unique or foreign key violation that a race with another writer caused is dead-lettered as
@@ -520,18 +525,45 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     `aCaughtRefusalIsClassifiedAsIfItHadPropagated`.
 
   See [Delivery modes](docs/guide/concepts.md#delivery-modes--what-a-projection-promises).
+- **An outage never makes `SKIP` or `DLQ` give a batch up.** A transient failure that says that the
+  database or the key store serves nobody counts towards no bound, and the batch is retried for as
+  long as it lasts: a lost, refused or reset connection to it, a pool without a connection to give
+  (HikariCP and Agroal; the other pools' timeouts count), a server that shuts down, has no disk space
+  or became a read-only replica. In `1.0.0` `SKIP` skips at the first such failure and `DLQ`
+  dead-letters after 50. These keep the bound of 50, because a projection can cause them itself:
+  deadlocks, lock and statement timeouts, `08P01`, `53200`, and a connection of the projection's own
+  to another service. A classifier that answers `POISON` is obeyed. An `EXTERNAL_EFFECT` projection
+  whose batch fails after its effect outside the database repeats the effect with every attempt, at
+  most a minute apart, for as long as the outage lasts. See
+  [Delivery modes](docs/guide/concepts.md#delivery-modes--what-a-projection-promises), which also
+  says how to recognise a batch that causes such a failure itself.
+- **`SKIP` and `DLQ` give a batch up at once for JSON that does not bind.** The default
+  `ProjectionErrorClassifier` calls a Jackson exception `POISON`: an event a projection cannot parse,
+  a stored read model that does not fit its class. In `1.0.0` each such batch holds a `DLQ`
+  projection for about 45 minutes. A property, a type id or an enum constant the class does not have
+  stays `TRANSIENT`, since a newer release may have written it, and so does a Jackson exception
+  caused by a failed read. SQLSTATE `54001`, `54011` and `54023`, a statement too complex or with too
+  many columns or arguments, are `POISON` too.
+- **`streamrune.projections.dead_lettered` counts a batch once,** when the checkpoint has moved past
+  it. In `1.0.0` it counts every write of the entry, so a checkpoint store that fails raises it again
+  and again for one batch. `streamrune.projections.failed` does not count a commit that the fence of
+  a newer leader refused, on a continuous runner as on a scheduled one.
+- **`streamrune.projections.dead_letter_backlog` is sampled every 10 seconds,** and within a second
+  or so after a dead-letter write. In `1.0.0` every live projection counts the whole table once a
+  second.
 - **`ProjectionErrorStrategy.SKIP` retries a transient failure before it skips.** A batch that fails
-  with a deadlock, a serialization failure, a lock timeout, a lost connection or an optimistic-lock
-  conflict is retried from the checkpoint with capped exponential backoff, as under `DLQ`, and
-  skipped only when it has failed 50 times in a row; in `1.0.0` the first failure of any kind skips
-  it. `ProjectionErrorClassifier` decides what is transient, so an application's own classifier
-  applies to `SKIP` too. A failure that is not transient still skips at once, and `HALT` is
-  unchanged. What an application with a `SKIP` projection notices:
+  with a deadlock, a serialization failure, a lock timeout or an optimistic-lock conflict is retried
+  from the checkpoint with capped exponential backoff, as under `DLQ`, and skipped only when it has
+  failed 50 times in a row; in `1.0.0` the first failure of any kind skips it.
+  `ProjectionErrorClassifier` decides what is transient, so an application's own classifier applies
+  to `SKIP` too. A failure that is not transient still skips at once, and `HALT` is unchanged. What
+  an application with a `SKIP` projection notices:
   - A failure that clears leaves no hole in the read model.
   - A transient failure that stays holds the projection at that batch for up to about 45 minutes
-    before the skip: the lag grows, the health entry reads `DEGRADED`, and each attempt logs a WARN
-    (in live mode and under a scheduled runner the retry loop's ERROR as well), counts in
-    `streamrune.projections.failed` and calls a continuous runner's error handler.
+    before the skip, and without a limit during an outage (see above): the lag grows, the health
+    entry reads `DEGRADED`, and each attempt logs a WARN (in live mode and under a scheduled runner
+    the retry loop's ERROR as well), counts in `streamrune.projections.failed` and calls a
+    continuous runner's error handler.
   - A row the database refuses (a violated constraint, a value too long), a read model the
     `ObjectMapper` cannot write and an exception of the projection's own logic are skipped at the
     first failure, as in `1.0.0`.
@@ -637,6 +669,20 @@ with `-Xlint:deprecation -Werror` stops at each use.
 
 ### Fixed
 
+- **The health check answers when a store does not.** In `1.0.0` one checkpoint or stream head that
+  cannot be read throws out of `SubscriptionHealthContributor.health()`, and the health endpoint
+  answers `500` or shows nothing of the other subscriptions. Such a subscription reads `DEGRADED`
+  with its last known lag, and a `WARN` names the cause, at once and every 5 minutes. A subscription
+  that cannot report its state and a relay component that throws read `DEGRADED` too. A call reads
+  the head once for all subscriptions, where `1.0.0` reads it once for each, waits at most 2 seconds
+  for the checkpoints and 2 for the head, and sends a store one statement at a time. The new
+  `SubscriptionHealth.reason()` says why an entry is `DEGRADED`. Give the readiness probe a timeout
+  of 10 seconds. See [Health checks](docs/guide/production.md#health-checks).
+- **A projection that is being stopped gives nothing up and reports no failure.** A live batch that
+  the stop cuts short is neither skipped nor dead-lettered, a scheduled runner logs no `ERROR` for
+  its own interrupt, and a health call made while a live subscription closes does not read `DOWN`.
+- **A projection runner notices a lost lease while it waits for its next try,** within a second and
+  not at the end of a backoff of up to a minute.
 - **A lost key is not an erased one.** In `1.0.0` an engine answers `KeyNotFoundException` for every
   key it cannot find, so an unmounted key volume, a wrong database or Vault mount, or a restore
   without its keys reads as an erasure of every subject, and projections store `[REDACTED]` for
@@ -977,13 +1023,14 @@ with `-Xlint:deprecation -Werror` stops at each use.
   projection's checkpoint row. In `1.0.0` the instance that takes the lease over waits for that row
   without a limit and without a word, for more than two hours on default TCP settings. The takeover
   stamp and the start of a batch wait for at most 10 s, or for the session's shorter `lock_timeout`
-  or `statement_timeout`;
-  then the runner logs a `WARN` that names the projection, the table and what may hold the row, and
-  tries again until the row is free. No error strategy skips, dead-letters or halts because of it.
+  or `statement_timeout`, or on PostgreSQL 17 and later its `transaction_timeout`. Then the runner
+  logs a `WARN` that names the projection, the table and what may hold the row, and tries again until
+  the row is free. No error strategy skips, dead-letters or halts because of it.
   **A driver `socketTimeout` has to be above those 10 s:** a shorter one cuts the connection first,
-  and that failure goes to the error strategy, as an outage of the database does. A batch that has the row runs for as long as it needs. **Set the server's TCP keepalives:** they, not
-  the lease TTL, bound the takeover from an instance that vanished inside a batch. The guide has the
-  values, a query that finds the holder and what to do about each kind:
+  and that failure goes to the error strategy as an outage of the database: `HALT` counts it, `SKIP`
+  and `DLQ` retry. A batch that has the row runs for as long as it needs. **Set the server's TCP
+  keepalives:** they, not the lease TTL, bound the takeover from an instance that vanished inside a
+  batch. The guide has the values, a query that finds the holder and what to do about each kind:
   [When a projection waits for its checkpoint row](docs/guide/production.md#when-a-projection-waits-for-its-checkpoint-row).
 - **A write past the batch fails instead of hanging (PostgreSQL).** An updater that writes through the
   application's `JdbcProjectionRepository` instead of the repository it is handed, to a row the batch
