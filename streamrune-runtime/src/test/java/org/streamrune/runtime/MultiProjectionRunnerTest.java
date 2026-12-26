@@ -646,6 +646,24 @@ class MultiProjectionRunnerTest {
   }
 
   @Test
+  void a_stop_timeout_above_a_long_of_milliseconds_waits_for_the_projections() {
+    var runner =
+        MultiProjectionRunner.builder()
+            .atomicProcessor(AtomicBatchProcessor.nonAtomicAtLeastOnce())
+            .eventStore(eventStore)
+            .offsetStore(offsetStore)
+            .subscriptionConfig(fastConfig())
+            .stopTimeout(Duration.ofSeconds(Long.MAX_VALUE))
+            .register(ProjectionName.of("T"), events -> {}, AT_LEAST_ONCE_IDEMPOTENT)
+            .build();
+    runner.start();
+    runner.stop();
+    // a stop that left a projection behind refuses the next start
+    runner.start();
+    runner.stop();
+  }
+
+  @Test
   void builder_rejects_sub_millisecond_stop_timeout() {
     // A positive sub-ms value passed the null/negative/zero validation, then
     // truncated to stopTimeoutMs == 0 — and Thread.join(0) waits FOREVER, so the tightest

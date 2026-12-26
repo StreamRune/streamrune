@@ -15,7 +15,7 @@ import org.streamrune.core.AggregateLocker;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.EventStoreFactory;
 import org.streamrune.core.crypto.CryptoEngine;
-import org.streamrune.runtime.DeciderRegistration;
+import org.streamrune.runtime.LocalStripedLocker;
 
 class StreamRuneStartupLoggerTest {
 
@@ -118,11 +118,26 @@ class StreamRuneStartupLoggerTest {
     }
   }
 
+  @Test
+  void reportsNoLockerOnlyWithoutALockerBean() {
+    try (var ctx = new org.springframework.context.support.GenericApplicationContext()) {
+      ctx.refresh();
+      assertThat(startupLinesFor(ctx)).singleElement().asString().contains("Locker: none |");
+    }
+    try (var ctx = new org.springframework.context.support.GenericApplicationContext()) {
+      ctx.registerBean(AggregateLocker.class, () -> new LocalStripedLocker(1));
+      ctx.refresh();
+      assertThat(startupLinesFor(ctx))
+          .singleElement()
+          .asString()
+          .contains("Locker: LocalStripedLocker |");
+    }
+  }
+
   /** Only an application with a command bus of its own runs so, and only that bus knows. */
   @Test
   void reportsSeveralLockersOfWhichNoneIsPrimary() {
     try (var ctx = new org.springframework.context.support.GenericApplicationContext()) {
-      ctx.registerBean(DeciderRegistration.class, () -> mock(DeciderRegistration.class));
       ctx.registerBean("lockerA", AggregateLocker.class, () -> mock(AggregateLocker.class));
       ctx.registerBean("lockerB", AggregateLocker.class, () -> mock(AggregateLocker.class));
       ctx.refresh();

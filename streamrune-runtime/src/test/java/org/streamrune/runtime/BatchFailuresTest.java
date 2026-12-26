@@ -11,6 +11,7 @@ import java.net.UnknownHostException;
 import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpTimeoutException;
 import java.sql.SQLException;
+import java.sql.SQLNonTransientConnectionException;
 import java.sql.SQLTimeoutException;
 import java.sql.SQLTransientConnectionException;
 import java.util.stream.Stream;
@@ -71,6 +72,8 @@ class BatchFailuresTest {
                 wrapped(new SQLTransientConnectionException("request timed out after 30000ms"))))
         .isTrue();
     assertThat(BatchFailures.isOutage(wrapped(new SQLException("Sorry, acquisition timeout!"))))
+        .isTrue();
+    assertThat(BatchFailures.isOutage(wrapped(new SQLNonTransientConnectionException("closed"))))
         .isTrue();
     assertThat(BatchFailures.isOutage(wrapped(new SQLTimeoutException("acquisition timeout"))))
         .isFalse();

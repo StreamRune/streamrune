@@ -419,6 +419,34 @@ class SagaRunnerParallelTest {
         .contains("the page stopped on a connection-class failure; 4 not started.");
   }
 
+  /**
+   * The pool of Quarkus while the database is down: the page stops at the first timeout, so the
+   * steps behind it do not wait for a connection one after the other. No saga compensates, and the
+   * redelivery finishes the page.
+   */
+  @Test
+  void anAcquisitionTimeoutOfAgroalStopsThePage_andTheRedeliveryFinishesIt() throws Exception {
+    var runner = runner(2);
+    bus.failing(
+        "s1", () -> new EventStoreException("x", new SQLException("Sorry, acquisition timeout!")));
+
+    Throwable failure = sixSagasWhereS1FailsWhileS2IsHeld(runner);
+
+    assertThat(failure).isInstanceOf(EventStoreException.class);
+    assertThat(bus.sagas()).containsExactlyInAnyOrder("s1", "s2");
+    assertThat(metrics.sagaPageFailed(MetricNames.STOP_CONNECTION)).isEqualTo(1);
+    assertThat(row("s1").orElseThrow().status()).isEqualTo(SagaStatus.RUNNING);
+
+    bus.clearFailure("s1");
+    runner.asEventListener().onEvents(page(1, started(sagas("s", 6))));
+
+    for (String id : sagas("s", 6)) {
+      assertThat(row(id).orElseThrow().genesisApplied()).as(id).isTrue();
+      assertThat(row(id).orElseThrow().status()).as(id).isEqualTo(SagaStatus.RUNNING);
+    }
+    assertThat(deadLetters.findAll(10)).isEmpty();
+  }
+
   @Test
   void aStatementTimeoutOfOneSagaLetsTheOthersFinish() throws Exception {
     var runner = runner(2);
@@ -758,6 +786,40 @@ class SagaRunnerParallelTest {
         .asString()
         .contains("a page of 3 event(s) was not acknowledged: the steps before an event")
         .contains("dead letters down");
+  }
+
+  /** The page is stepped in parts around the unroutable event; the WARN is about all of them. */
+  @Test
+  void theWarnOfAPageWithAnUnroutableEventCountsTheStepsBehindIt() {
+    var runner = builder().orchestrator(sagaWithARoutingPoison()).parallelism(4).build();
+    bus.failing("a", () -> new CircuitBreakerOpenException("open"));
+
+    assertThatThrownBy(
+            () -> runner.asEventListener().onEvents(page(1, started("a", "b", "nul", "c", "d"))))
+        .isInstanceOf(CircuitBreakerOpenException.class);
+
+    assertThat(bus.sagas()).containsExactlyInAnyOrder("a", "b");
+    assertThat(pageWarns())
+        .singleElement()
+        .asString()
+        .contains("a page of 4 step(s) was not acknowledged: 1 failed, first for saga a")
+        .contains("the page ended before an event that cannot be routed to a saga; 2 not started.");
+  }
+
+  @Test
+  void theWarnOfAFailureBehindAnUnroutableEventCountsTheStepsBeforeIt() {
+    var runner = builder().orchestrator(sagaWithARoutingPoison()).parallelism(4).build();
+    bus.failing("c", () -> new CircuitBreakerOpenException("open"));
+
+    assertThatThrownBy(
+            () -> runner.asEventListener().onEvents(page(1, started("a", "b", "nul", "c", "d"))))
+        .isInstanceOf(CircuitBreakerOpenException.class);
+
+    assertThat(pageWarns())
+        .singleElement()
+        .asString()
+        .contains("a page of 4 step(s) was not acknowledged: 1 failed, first for saga c")
+        .contains("the other sagas of the page ran to their end; 0 not started.");
   }
 
   @Test

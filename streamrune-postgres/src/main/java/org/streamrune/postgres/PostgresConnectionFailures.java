@@ -3,17 +3,20 @@ package org.streamrune.postgres;
 import java.sql.SQLException;
 import org.postgresql.util.PSQLException;
 import org.streamrune.core.ConnectionFailureClassifier;
+import org.streamrune.core.DatabaseOutage;
 
 /** What PostgreSQL reports, beyond the generic JDBC rules, when the server is unreachable. */
 public final class PostgresConnectionFailures {
   private PostgresConnectionFailures() {}
 
   /**
-   * 57P01 admin shutdown, 57P02 crash shutdown, 57P03 cannot connect now, 53300 too many
-   * connections.
+   * The generic rules, and the SQLSTATEs with which PostgreSQL says that it serves nobody: a
+   * refused login (class {@code 28}), no connection or disk space left ({@code 53}), a server that
+   * shuts down, recovers or ends the session ({@code 57}), a system error ({@code 58}) and a
+   * primary that became a replica ({@code 25006}). Not among them is what one statement can cause:
+   * {@code 53200}, {@code 53400} and {@code 57014}.
    */
-  public static final ConnectionFailureClassifier CLASSIFIER =
-      ConnectionFailureClassifier.genericAndSqlStates("57P01", "57P02", "57P03", "53300");
+  public static final ConnectionFailureClassifier CLASSIFIER = DatabaseOutage::isOutageAnywhere;
 
   /** {@code out_of_memory}: raised by the server, or by the driver while it reads a result. */
   private static final String OUT_OF_MEMORY = "53200";

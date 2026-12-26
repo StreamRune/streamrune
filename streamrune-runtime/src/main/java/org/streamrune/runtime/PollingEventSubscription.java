@@ -5,7 +5,6 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -918,10 +917,7 @@ public final class PollingEventSubscription
   }
 
   private Duration intervalWithJitter() {
-    long baseMs = config.pollingInterval().toMillis();
-    long jitterMs = config.pollingJitter().toMillis();
-    long jitter = jitterMs > 0 ? ThreadLocalRandom.current().nextLong(jitterMs) : 0;
-    return Duration.ofMillis(baseMs + jitter);
+    return AppendWait.withJitter(config);
   }
 
   // Builder

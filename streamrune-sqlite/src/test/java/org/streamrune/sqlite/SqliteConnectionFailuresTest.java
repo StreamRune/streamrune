@@ -35,6 +35,7 @@ class SqliteConnectionFailuresTest {
         "SQLITE_IOERR_READ",
         "SQLITE_IOERR_FSYNC",
         "SQLITE_FULL",
+        "SQLITE_NOMEM",
         "SQLITE_READONLY",
         "SQLITE_READONLY_DBMOVED"
       })

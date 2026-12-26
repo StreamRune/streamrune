@@ -384,6 +384,39 @@ class SagaDeadLetterReplayerTest {
                         String.valueOf(h.offset(later))));
   }
 
+  /**
+   * The page of an unroutable event was delivered again after the routing was repaired: the event
+   * is applied and its entry stays. Once a later event is applied too, a replay applies the event a
+   * second time, and the WARN says so.
+   */
+  @Test
+  void nullSagaEntry_ofAnEventARedeliveryApplied_isAppliedASecondTime_andTheWarningSaysSo() {
+    var h = new Harness();
+    var start = h.start();
+    var event = h.advance();
+    var later = h.advance();
+    h.deliver(start);
+    h.orchestrator.routerPoison.add(h.offset(event));
+    h.deliver(event);
+    h.orchestrator.routerPoison.clear();
+    h.deliver(event, later);
+
+    List<String> warnings =
+        warningsDuring(
+            SagaDeadLetterReplayer.class,
+            () ->
+                assertThat(h.replayer.replay(null, event.globalOffset()))
+                    .isEqualTo(ReplayOutcome.REPLAYED));
+
+    assertThat(h.orchestrator.consumed)
+        .containsExactly(h.offset(start), h.offset(event), h.offset(later), h.offset(event));
+    assertThat(warnings)
+        .filteredOn(w -> w.contains("out of order"))
+        .singleElement()
+        .asString()
+        .contains("or a second time when a redelivery applied it");
+  }
+
   /** The in-order feed of the same entry says nothing about ordering. */
   @Test
   void nullSagaEntry_fedBeforeAnyLaterEvent_hasNoOutOfOrderWarning() {

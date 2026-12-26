@@ -40,7 +40,8 @@ public interface ConnectionFailureClassifier {
 
   /**
    * An SQLState of class {@code 08}, an {@link SQLTransientConnectionException} or an {@link
-   * SQLNonTransientConnectionException}, anywhere in the cause chain.
+   * SQLNonTransientConnectionException}, or a pool that had no connection to give in time (also
+   * Agroal's, which has no exception type of its own), anywhere in the cause chain.
    */
   ConnectionFailureClassifier GENERIC = genericAndSqlStates();
 
@@ -62,7 +63,8 @@ public interface ConnectionFailureClassifier {
         }
         if (c instanceof SQLException sql) {
           String state = sql.getSQLState();
-          if (state != null && (state.startsWith("08") || extra.contains(state))) {
+          if (DatabaseOutage.isAcquisitionTimeout(sql)
+              || (state != null && (state.startsWith("08") || extra.contains(state)))) {
             return true;
           }
         }

@@ -537,10 +537,13 @@ public final class PostgresNotificationSubscription implements EventSubscription
       throw anotherAnchor;
     }
     anchor = opened;
-    listenerThread =
+    // Stored before it runs: a close() called on the thread itself must find the thread it stops.
+    Thread t =
         Thread.ofVirtual()
             .name("streamrune-listen-" + subscriptionName.value())
-            .start(() -> listenLoop(opened));
+            .unstarted(() -> listenLoop(opened));
+    listenerThread = t;
+    t.start();
   }
 
   @Override
@@ -788,7 +791,7 @@ public final class PostgresNotificationSubscription implements EventSubscription
     }
     failedPolls++;
     Duration backoff = failureBackoff(config.pollingInterval(), failedPolls);
-    retryAtNanos = now + backoff.toNanos();
+    retryAtNanos = now + TimeUnit.NANOSECONDS.convert(backoff);
     log.error(
         "Subscription '{}' failed to poll/deliver events ({} failed poll(s) in a row); retrying"
             + " from its checkpoint in {} ms",
@@ -806,7 +809,7 @@ public final class PostgresNotificationSubscription implements EventSubscription
    * replicas do not retry in step.
    */
   static Duration failureBackoff(Duration interval, int failures) {
-    long initial = Math.max(MIN_INITIAL_BACKOFF_MS, interval.toMillis());
+    long initial = Math.max(MIN_INITIAL_BACKOFF_MS, TimeUnit.MILLISECONDS.convert(interval));
     long max = Math.max(initial, MAX_FAILURE_BACKOFF.toMillis());
     long exponential = initial << Math.min(failures - 1, 32);
     long capped = exponential <= 0 ? max : Math.min(exponential, max);
@@ -1028,7 +1031,7 @@ public final class PostgresNotificationSubscription implements EventSubscription
    * NOTIFY still delivers immediately, so this only bounds the worst-case catch-up latency.
    */
   private long pollFallbackNanos() {
-    return config.pollingInterval().toNanos();
+    return TimeUnit.NANOSECONDS.convert(config.pollingInterval());
   }
 
   private void sleep(long ms) {

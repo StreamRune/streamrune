@@ -252,6 +252,16 @@ class PgAdvisoryLockerTest {
     }
   }
 
+  @Test
+  void aTimeoutAboveALongOfMillisecondsIsAccepted() throws Exception {
+    var locker = new PgAdvisoryLocker(dataSource);
+    try (var lock =
+        locker.acquireLock(
+            TestStreams.stream("huge-timeout"), Duration.ofSeconds(Long.MAX_VALUE))) {
+      assertNotNull(lock);
+    }
+  }
+
   /**
    * The floor itself stays a working value: 1 ms is the smallest bound PostgreSQL's {@code
    * lock_timeout} can express, and it must still bound a contended acquire rather than being read

@@ -4,6 +4,7 @@ import java.io.InterruptedIOException;
 import java.nio.channels.ClosedByInterruptException;
 import java.time.Duration;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
@@ -403,10 +404,13 @@ final class ResilientPollLoop {
     if (failures < 1) {
       throw new IllegalArgumentException("failures must be >= 1");
     }
-    long initialMs = Math.max(initialBackoff.toMillis(), MIN_INITIAL_BACKOFF.toMillis());
-    // Cap the exponent so the shift cannot overflow; the result is capped at maxBackoff anyway.
-    long exponential = initialMs << Math.min(failures - 1, 32);
-    long capped = Math.min(exponential, maxBackoff.toMillis());
+    long initialMs =
+        Math.max(TimeUnit.MILLISECONDS.convert(initialBackoff), MIN_INITIAL_BACKOFF.toMillis());
+    long maxMs = TimeUnit.MILLISECONDS.convert(maxBackoff);
+    // A shift that would overflow is above any maxBackoff.
+    int doublings = Math.min(failures - 1, 32);
+    long capped =
+        initialMs > Long.MAX_VALUE >> doublings ? maxMs : Math.min(initialMs << doublings, maxMs);
     // Jitter: uniform in [capped/2, capped].
     long half = capped / 2;
     long jittered = half + ThreadLocalRandom.current().nextLong(capped - half + 1);
