@@ -987,6 +987,11 @@ with `-Xlint:deprecation -Werror` stops at each use.
   not stop the page before its third failed step, and each step waits for a connection first. The
   outages are the ones a projection waits out. As in `1.0.0`, an outage starts no compensation: the
   page is delivered again.
+- **The WARN of a saga page that was not acknowledged counts the whole page,** also when the page
+  holds an event no router can name a saga for. In `1.0.0` it leaves out the steps behind that event.
+- **The out-of-order WARN of `SagaDeadLetterReplayer` says that the event can be applied a second
+  time.** That is so for a null-saga entry whose event a redelivery applied after the routing was
+  repaired, once the saga has applied a later event.
 - **A very long `Duration` means a very long wait.** In `1.0.0` a lock timeout or a
   `MultiProjectionRunner` stop timeout above 292 million years, such as
   `Duration.ofSeconds(Long.MAX_VALUE)`, throws `ArithmeticException`, and so does a cooldown or probe

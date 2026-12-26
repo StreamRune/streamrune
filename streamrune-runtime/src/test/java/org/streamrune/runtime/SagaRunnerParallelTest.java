@@ -788,6 +788,40 @@ class SagaRunnerParallelTest {
         .contains("dead letters down");
   }
 
+  /** The page is stepped in parts around the unroutable event; the WARN is about all of them. */
+  @Test
+  void theWarnOfAPageWithAnUnroutableEventCountsTheStepsBehindIt() {
+    var runner = builder().orchestrator(sagaWithARoutingPoison()).parallelism(4).build();
+    bus.failing("a", () -> new CircuitBreakerOpenException("open"));
+
+    assertThatThrownBy(
+            () -> runner.asEventListener().onEvents(page(1, started("a", "b", "nul", "c", "d"))))
+        .isInstanceOf(CircuitBreakerOpenException.class);
+
+    assertThat(bus.sagas()).containsExactlyInAnyOrder("a", "b");
+    assertThat(pageWarns())
+        .singleElement()
+        .asString()
+        .contains("a page of 4 step(s) was not acknowledged: 1 failed, first for saga a")
+        .contains("the page ended before an event that cannot be routed to a saga; 2 not started.");
+  }
+
+  @Test
+  void theWarnOfAFailureBehindAnUnroutableEventCountsTheStepsBeforeIt() {
+    var runner = builder().orchestrator(sagaWithARoutingPoison()).parallelism(4).build();
+    bus.failing("c", () -> new CircuitBreakerOpenException("open"));
+
+    assertThatThrownBy(
+            () -> runner.asEventListener().onEvents(page(1, started("a", "b", "nul", "c", "d"))))
+        .isInstanceOf(CircuitBreakerOpenException.class);
+
+    assertThat(pageWarns())
+        .singleElement()
+        .asString()
+        .contains("a page of 4 step(s) was not acknowledged: 1 failed, first for saga c")
+        .contains("the other sagas of the page ran to their end; 0 not started.");
+  }
+
   @Test
   void aPageWhoseQuarantineWriteFailsOnAConnectionIsTaggedConnection() {
     var connectionDown = new EventStoreException("down", new SQLException("down", "08006"));
