@@ -123,7 +123,7 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     keeps its values* under Fixed shows what to write instead.
 24. **An encryption key that is missing without a record of its erasure stops the reader**, where
     `1.0.0` reads the value as `[REDACTED]`. Every subject erased through `deleteKey` or
-    `ForgetSubjectService` has that record and reads as before. If you ever deleted key rows, key
+    `ForgetSubjectService` has that record and reads `[REDACTED]`. If you ever deleted key rows, key
     files or Vault keys by hand, or restored a key store without them, run
     `ForgetSubjectService.forget` for those subjects before you deploy: otherwise the projections
     and sagas that read their events wait. See *A lost key is not an erased one* under Fixed.
@@ -507,8 +507,13 @@ with `-Xlint:deprecation -Werror` stops at each use.
   takes the driver properties of the application's pool, TLS settings among them.
 - **An encrypt cannot create a key for a subject being erased** on a PostgreSQL pool or role whose
   default isolation is `REPEATABLE READ` or higher. `PostgresCryptoEngine` runs its writing
-  transactions at `READ COMMITTED`, which costs one more round trip each.
-- **`VaultCryptoEngine` waits no longer than its time limit.** The request timeout ends with the
+  transactions at `READ COMMITTED`, which costs one more round trip each. The PostgreSQL and SQLite
+  engines also refuse to encrypt, and read as erased, for a tombstoned subject whose key a partial
+  restore brought back, as the filesystem engine does.
+- **A forget that cannot read the key file fails instead of using up the subject's key
+  generations.** On an I/O error or a missing permission the filesystem engine records the
+  tombstone, throws `CryptoOperationException` and leaves the rest to the re-run.
+- **`VaultCryptoEngine` keeps to its time limit.** The request timeout ends with the
   response headers in `1.0.0`, so a body that stalls holds the caller for good; the same time is
   allowed for the body. A forget with Vault down records its tombstone after 2 s, not after every
   retry. An address with a trailing slash works.
