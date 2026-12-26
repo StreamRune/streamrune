@@ -3,9 +3,14 @@ package org.streamrune.postgres;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.agroal.api.AgroalDataSource;
+import io.agroal.api.configuration.supplier.AgroalDataSourceConfigurationSupplier;
+import io.agroal.api.security.NamePrincipal;
+import io.agroal.api.security.SimplePassword;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -32,7 +37,10 @@ class PostgresConnectionFailuresTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"57P01", "57P02", "57P03", "53300"})
+  @ValueSource(
+      strings = {
+        "57P01", "57P02", "57P03", "57P05", "53300", "53100", "58030", "28P01", "28000", "25006"
+      })
   void thePostgresCodesAreConnectionFailures_andOnlyThroughThePostgresClassifier(String state) {
     SQLException failure = new SQLException("x", state);
 
@@ -40,11 +48,50 @@ class PostgresConnectionFailuresTest {
     assertThat(ConnectionFailureClassifier.GENERIC.isConnectionFailure(failure)).isFalse();
   }
 
+  /** One saga's own statement can cause each of these; the other sagas of the page go on. */
+  @ParameterizedTest
+  @ValueSource(strings = {"53200", "53400", "57014", "55P03", "40001", "40P01", "23505"})
+  void whatOneStatementCausesIsNoConnectionFailure(String state) {
+    assertThat(
+            PostgresConnectionFailures.CLASSIFIER.isConnectionFailure(new SQLException("x", state)))
+        .isFalse();
+  }
+
   @Test
   void thePostgresSagaStoreContributesThem() {
     var store = new PostgresSagaStore(dataSource(), new ObjectMapper());
 
     assertThat(store.connectionFailureClassifier()).isSameAs(PostgresConnectionFailures.CLASSIFIER);
+  }
+
+  /** The pool of Quarkus, whose connections all wait for a database that does not answer. */
+  @Test
+  void theAcquisitionTimeoutOfAgroalIsAConnectionFailure() throws Exception {
+    try (var pool =
+            AgroalDataSource.from(
+                new AgroalDataSourceConfigurationSupplier()
+                    .connectionPoolConfiguration(
+                        p ->
+                            p.maxSize(1)
+                                .acquisitionTimeout(Duration.ofSeconds(3))
+                                .connectionFactoryConfiguration(
+                                    f ->
+                                        f.jdbcUrl(PG.getJdbcUrl())
+                                            .principal(new NamePrincipal(PG.getUsername()))
+                                            .credential(new SimplePassword(PG.getPassword())))));
+        var _ = pool.getConnection()) {
+      SQLException timeout = null;
+      try (var _ = pool.getConnection()) {
+        // not reached: the only connection is taken
+      } catch (SQLException e) {
+        timeout = e;
+      }
+
+      assertThat((Throwable) timeout).isNotNull();
+      assertThat(timeout.getSQLState()).as("nothing but its text says what it is").isNull();
+      assertThat(PostgresConnectionFailures.CLASSIFIER.isConnectionFailure(timeout)).isTrue();
+      assertThat(ConnectionFailureClassifier.GENERIC.isConnectionFailure(timeout)).isTrue();
+    }
   }
 
   @Test

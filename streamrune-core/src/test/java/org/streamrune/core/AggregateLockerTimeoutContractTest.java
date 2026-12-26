@@ -28,6 +28,12 @@ class AggregateLockerTimeoutContractTest {
     assertDoesNotThrow(() -> AggregateLocker.requireValidTimeout(Duration.ofMillis(1), "t"));
   }
 
+  @Test
+  void aTimeoutAboveALongOfMillisecondsIsValid() {
+    assertDoesNotThrow(
+        () -> AggregateLocker.requireValidTimeout(Duration.ofSeconds(Long.MAX_VALUE), "t"));
+  }
+
   /** ZERO is the documented "do not wait at all" value, not a degenerate timeout. */
   @Test
   void zeroIsValid() {

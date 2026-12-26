@@ -517,6 +517,18 @@ class SubscriptionStartTest {
   }
 
   @Test
+  void awaitBegun_takesATimeoutLongerThanAnyClock() throws Exception {
+    var subscription = polling(events, offsets, b -> b.startAt(StartPosition.HEAD));
+    var answer =
+        java.util.concurrent.CompletableFuture.supplyAsync(
+            () -> subscription.awaitBegun(Duration.ofSeconds(Long.MAX_VALUE)));
+    subscription.pollOnce();
+
+    assertThat(answer.get(30, java.util.concurrent.TimeUnit.SECONDS).status())
+        .isEqualTo(AwaitedStart.Status.BEGUN);
+  }
+
+  @Test
   void awaitBegun_onAnInstanceThatDoesNotLead_answersForACheckpointWithoutARecordedStart() {
     offsets.saveOffset(KEY, GlobalOffset.of(1));
     var undecided = polling(events, offsets, b -> b);

@@ -122,6 +122,16 @@ class LocalStripedLockerTest {
     }
   }
 
+  @Test
+  void aTimeoutAboveALongOfMillisecondsIsAccepted() throws Exception {
+    var locker = new LocalStripedLocker(16);
+    try (var lock =
+        locker.acquireLock(
+            StreamId.of(TYPE, AggregateId.of("agg-huge")), Duration.ofSeconds(Long.MAX_VALUE))) {
+      assertNotNull(lock);
+    }
+  }
+
   /** The other half of the frozen contract: {@link Duration#ZERO} is valid and means "try once". */
   @Test
   void zeroTimeoutAcquiresWhenUncontended() throws Exception {

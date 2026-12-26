@@ -1390,7 +1390,8 @@ public final class SagaDeadLetterReplayer {
       LOG.warn(
           "Saga dead-letter entry at offset {} for saga {} is fed out of order: the saga already"
               + " applied a later event (last_applied_offset {}), so evolve receives this one after"
-              + " it. Keep evolve tolerant of a late event (saga guide, Out-of-order feeds).",
+              + " it, or a second time when a redelivery applied it after its routing was repaired."
+              + " Keep evolve tolerant of both (saga guide, Out-of-order feeds).",
           offset.value(),
           LogSanitizer.sanitizeForLog(sagaId.value()),
           row.get().lastAppliedOffset());

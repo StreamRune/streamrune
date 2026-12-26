@@ -42,6 +42,7 @@ import org.streamrune.integration.tck.ContractBeans.ContractScheduledProjection;
 import org.streamrune.integration.tck.ContractBeans.CryptoEngineBean;
 import org.streamrune.integration.tck.ContractBeans.DeadLetterQueueBean;
 import org.streamrune.integration.tck.ContractBeans.NoOffsetStore;
+import org.streamrune.integration.tck.ParityBeans.ApplicationLocker;
 import org.streamrune.integration.tck.ParityBeans.DottedProjection;
 import org.streamrune.integration.tck.ParityBeans.FirstSnapshotPolicy;
 import org.streamrune.integration.tck.ParityBeans.FirstSweptSaga;
@@ -539,18 +540,19 @@ public abstract class IntegrationParityContract {
   }
 
   /**
-   * The startup line names the locker of the command bus: the default one locks inside one
-   * instance, which an operator of several wants to see.
+   * The startup line names the locker bean: the default one locks inside one instance, which an
+   * operator of several wants to see. It names the application's own also where the integration
+   * builds no command bus, because the application builds one with that locker.
    */
   @Test
-  public void theStartupLineNamesTheLockerOfTheCommandBus() {
+  public void theStartupLineNamesTheLockerBean() {
     try (Application application = start(Map.of(), ContractCommandRegistration.class)) {
       assertStarted(application);
       assertEquals(List.of("LocalStripedLocker"), lockers(application));
     }
-    try (Application application = start(Map.of())) {
+    try (Application application = start(Map.of(), ApplicationLocker.class)) {
       assertStarted(application);
-      assertEquals(List.of("none"), lockers(application));
+      assertEquals(List.of("OwnLocker"), lockers(application));
     }
   }
 

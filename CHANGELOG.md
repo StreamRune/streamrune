@@ -698,7 +698,9 @@ with `-Xlint:deprecation -Werror` stops at each use.
   for the checkpoints and 2 for the head, and sends a store one statement at a time. The detail
   `reason` in the health output says why an entry is `DEGRADED`. The detail
   `eventStore.lastGlobalOffset` comes from the same read; where the head does not answer in time,
-  `eventStore.error` says so. Give the readiness probe a timeout of 10 seconds.
+  `eventStore.error` says so. The relay component `saga-types` waits at most 2 seconds for its read
+  of the saga types and reads `DEGRADED` without an answer, where in `1.0.0` a lock on `saga_state`
+  holds the call until it is released. Give the readiness probe a timeout of 10 seconds.
   See [Health checks](docs/guide/production.md#health-checks).
 - **A stop does not cut a subscription's resign short.** A `pause()` or `close()` could interrupt
   the poll thread of a subscription with a lease while its resign was running. On PostgreSQL the
@@ -988,6 +990,24 @@ with `-Xlint:deprecation -Werror` stops at each use.
   there are any, a WARN names their number at most once per 5 minutes and the health component reads
   `DEGRADED` with the detail `unreadableSagas`. In `1.0.0` a batch full of such sagas stops every
   deadline and every compensation retry of the type.
+- **A page of saga steps stops at the first sign of an outage, on Quarkus too.** In `1.0.0` the
+  acquisition timeout of Agroal, a refused login, a full disk and a primary that became a replica do
+  not stop the page before its third failed step, and with Agroal each of these steps waits for a
+  connection first. On PostgreSQL the outages are the ones a projection waits out; on SQLite a page
+  also stops at a file that is damaged or cannot be written. `streamrune.saga.page.failed` counts such
+  a page under `stop=connection`, where `1.0.0` counts it under `third_failure` or `none`. As in
+  `1.0.0`, an outage starts no compensation: the page is delivered again.
+- **The WARN of a saga page that was not acknowledged counts the whole page,** also when the page
+  holds an event no router can name a saga for. In `1.0.0` it leaves out the steps behind that event.
+- **The out-of-order WARN of `SagaDeadLetterReplayer` says that the event can be applied a second
+  time.** That is so for a null-saga entry whose event a redelivery applied after the routing was
+  repaired, once the saga has applied a later event.
+- **A very long `Duration` means a very long wait.** In `1.0.0` a lock timeout or a
+  `MultiProjectionRunner` stop timeout above 292 million years, such as
+  `Duration.ofSeconds(Long.MAX_VALUE)`, throws `ArithmeticException`, and a polling interval that long
+  fails the poll loop of a subscription. A cooldown or probe timeout of
+  `CircuitBreakerCommandInterceptor` and the polling interval of a `LISTEN/NOTIFY` subscription fail
+  the same way above 292 years.
 - **A compensation goes on while one of its commands can still succeed.** A saga whose compensation
   has one command rejected for good and another that fails transiently stays `COMPENSATING` and is
   retried; it ends `FAILED` when only rejections are left. In `1.0.0` the rejection ends it `FAILED`

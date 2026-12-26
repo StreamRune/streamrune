@@ -4,6 +4,7 @@ import java.util.Set;
 import org.sqlite.SQLiteErrorCode;
 import org.sqlite.SQLiteException;
 import org.streamrune.core.ConnectionFailureClassifier;
+import org.streamrune.core.DatabaseOutage;
 
 /**
  * What SQLite reports, beyond the generic JDBC rules, when the database file is unusable.
@@ -18,25 +19,30 @@ import org.streamrune.core.ConnectionFailureClassifier;
 public final class SqliteConnectionFailures {
   private SqliteConnectionFailures() {}
 
-  /** The primary result codes of an unusable file; an extended code counts as its primary code. */
+  /**
+   * The primary result codes of an unusable file that {@link DatabaseOutage} leaves out, because a
+   * projection may meet them in one place of the file only; an extended code counts as its primary
+   * code.
+   */
   private static final Set<Integer> UNUSABLE_FILE =
       Set.of(
           SQLiteErrorCode.SQLITE_READONLY.code,
-          SQLiteErrorCode.SQLITE_IOERR.code,
           SQLiteErrorCode.SQLITE_CORRUPT.code,
-          SQLiteErrorCode.SQLITE_FULL.code,
-          SQLiteErrorCode.SQLITE_CANTOPEN.code,
           SQLiteErrorCode.SQLITE_NOTADB.code);
 
   /**
    * The generic rules, or an {@link SQLiteException} in the cause chain whose result code is {@code
    * SQLITE_CANTOPEN} (the file cannot be opened), {@code SQLITE_NOTADB} or {@code SQLITE_CORRUPT}
    * (it is not a database, or is damaged), {@code SQLITE_IOERR} (a read or a write of it failed),
-   * {@code SQLITE_FULL} (the disk is full) or {@code SQLITE_READONLY} (it cannot be written), in
-   * their primary or extended forms.
+   * {@code SQLITE_FULL} (the disk is full), {@code SQLITE_NOMEM} (no memory is left) or {@code
+   * SQLITE_READONLY} (it cannot be written), in their primary or extended forms.
    */
   public static final ConnectionFailureClassifier CLASSIFIER =
-      ConnectionFailureClassifier.GENERIC.or(SqliteConnectionFailures::unusableFile);
+      SqliteConnectionFailures::databaseIsGone;
+
+  private static boolean databaseIsGone(Throwable failure) {
+    return DatabaseOutage.isOutageAnywhere(failure) || unusableFile(failure);
+  }
 
   private static boolean unusableFile(Throwable failure) {
     Throwable c = failure;

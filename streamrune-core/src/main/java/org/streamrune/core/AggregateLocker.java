@@ -99,7 +99,7 @@ public interface AggregateLocker {
       throw new IllegalArgumentException(
           name + " must not be negative (use 0s for \"do not wait\"), got: " + timeout);
     }
-    if (!timeout.isZero() && timeout.toMillis() < MIN_TIMEOUT_MILLIS) {
+    if (!timeout.isZero() && timeout.compareTo(Duration.ofMillis(MIN_TIMEOUT_MILLIS)) < 0) {
       throw new IllegalArgumentException(
           name
               + " must be either exactly 0s (\"do not wait\") or at least "

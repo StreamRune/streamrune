@@ -73,7 +73,7 @@ class SagaPageAccountingTest {
   @Test
   void aPageThatRanRecordsItsEffectiveParallelism_andNoFailure() {
     accounting(ConnectionFailureClassifier.GENERIC)
-        .afterPage(result(2, 0, 0, null, -1, null), items);
+        .afterPage(result(2, 0, 0, null, -1, null), items, 2, 0);
 
     assertThat(metrics.sagaPageEffectiveParallelism()).containsExactly(2.0);
     assertThat(metrics.samples(MetricNames.SAGA_PAGE_FAILED)).isEmpty();
@@ -83,7 +83,7 @@ class SagaPageAccountingTest {
   @Test
   void aPageOfOneSagaRecordsNoEffectiveParallelism() {
     accounting(ConnectionFailureClassifier.GENERIC)
-        .afterPage(result(1, 0, 0, null, -1, null), items);
+        .afterPage(result(1, 0, 0, null, -1, null), items, 2, 0);
 
     assertThat(metrics.sagaPageEffectiveParallelism()).isEmpty();
   }
@@ -91,7 +91,7 @@ class SagaPageAccountingTest {
   @Test
   void aFailedItemIsNamedInTheWarn() {
     accounting(ConnectionFailureClassifier.GENERIC)
-        .afterPage(result(2, 1, 0, new IllegalStateException("x"), 1, null), items);
+        .afterPage(result(2, 1, 0, new IllegalStateException("x"), 1, null), items, 2, 0);
 
     assertThat(warns())
         .singleElement()
@@ -104,7 +104,7 @@ class SagaPageAccountingTest {
   void aPageStoppedByItsRuleOrObserverSaysSo() {
     var ruleDown = new IllegalStateException("rule down");
     accounting(ConnectionFailureClassifier.GENERIC)
-        .afterPage(result(2, 1, 0, new IllegalStateException("x"), 0, ruleDown), items);
+        .afterPage(result(2, 1, 0, new IllegalStateException("x"), 0, ruleDown), items, 2, 0);
 
     assertThat(warns())
         .singleElement()
@@ -116,7 +116,7 @@ class SagaPageAccountingTest {
   void aPageOnWhichNoItemFailedSaysWhatHappened() {
     var shortfall = new IllegalStateException("2 of 2 worker(s) of the page ended without running");
     accounting(ConnectionFailureClassifier.GENERIC)
-        .afterPage(result(2, 0, 2, shortfall, -1, null), items);
+        .afterPage(result(2, 0, 2, shortfall, -1, null), items, 2, 0);
 
     assertThat(warns())
         .singleElement()
@@ -139,13 +139,13 @@ class SagaPageAccountingTest {
             now::get);
     var failed = result(2, 1, 0, new IllegalStateException("x"), 1, null);
 
-    accounting.afterPage(failed, items);
+    accounting.afterPage(failed, items, 2, 0);
     now.addAndGet(Duration.ofMinutes(1).toNanos());
-    accounting.afterPage(failed, items);
+    accounting.afterPage(failed, items, 2, 0);
     accounting.afterQuarantineFailure(new IllegalStateException("dead letters down"), 3);
     assertThat(warns()).as("the first page only, within the interval").hasSize(1);
     now.addAndGet(Duration.ofMinutes(FailureLogLimiter.INTERVAL_MINUTES).toNanos());
-    accounting.afterPage(failed, items);
+    accounting.afterPage(failed, items, 2, 0);
 
     assertThat(warns()).hasSize(2);
     assertThat(warns().get(0))
@@ -180,7 +180,10 @@ class SagaPageAccountingTest {
     var down = new SQLException("down", "08006");
     accounting(ConnectionFailureClassifier.GENERIC)
         .afterPage(
-            result(2, 1, 1, new RuntimeException(down), 0, new RuntimeException(down)), items);
+            result(2, 1, 1, new RuntimeException(down), 0, new RuntimeException(down)),
+            items,
+            2,
+            0);
 
     assertThat(warns()).singleElement().asString().contains("connection-class failure");
     assertThat(metrics.sagaPageFailed(MetricNames.STOP_CONNECTION)).isEqualTo(1);
@@ -192,7 +195,7 @@ class SagaPageAccountingTest {
             f -> {
               throw new IllegalStateException("classifier down");
             })
-        .afterPage(result(2, 1, 0, new IllegalStateException("x"), 0, null), items);
+        .afterPage(result(2, 1, 0, new IllegalStateException("x"), 0, null), items, 2, 0);
 
     assertThat(warns()).singleElement().asString().contains("classifier failed");
     assertThat(metrics.samples(MetricNames.SAGA_PAGE_FAILED)).isEmpty();
@@ -217,9 +220,9 @@ class SagaPageAccountingTest {
             SAGA_TYPE, throwing, new SagaPageStopRule(ConnectionFailureClassifier.GENERIC));
 
     try (GuardedMetricsLog guard = GuardedMetricsLog.attach()) {
-      accounting.afterPage(result(2, 0, 0, null, -1, null), items);
+      accounting.afterPage(result(2, 0, 0, null, -1, null), items, 2, 0);
       // A non-VM Error of the backend is dropped like an exception.
-      accounting.afterPage(result(2, 1, 0, new IllegalStateException("x"), 0, null), items);
+      accounting.afterPage(result(2, 1, 0, new IllegalStateException("x"), 0, null), items, 2, 0);
       assertThat(guard.warns())
           .singleElement()
           .satisfies(
@@ -241,7 +244,8 @@ class SagaPageAccountingTest {
             SAGA_TYPE, fatal, new SagaPageStopRule(ConnectionFailureClassifier.GENERIC));
     assertThatThrownBy(
             () ->
-                failing.afterPage(result(2, 1, 0, new IllegalStateException("x"), 0, null), items))
+                failing.afterPage(
+                    result(2, 1, 0, new IllegalStateException("x"), 0, null), items, 2, 0))
         .isInstanceOf(OutOfMemoryError.class);
   }
 

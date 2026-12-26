@@ -20,7 +20,6 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.AggregateLocker;
-import org.streamrune.runtime.DeciderRegistration;
 
 class StreamRuneStartupLoggerTest {
 
@@ -50,7 +49,6 @@ class StreamRuneStartupLoggerTest {
   @Test
   void twoLockersWithNonePrimaryAreSaidToBeSeveral() {
     try (var ctx = ApplicationContext.run()) {
-      ctx.registerSingleton(DeciderRegistration.class, mock(DeciderRegistration.class));
       ctx.registerSingleton(AggregateLocker.class, mock(AggregateLocker.class));
       ctx.registerSingleton(
           AggregateLocker.class, mock(AggregateLocker.class), Qualifiers.byName("second"));
