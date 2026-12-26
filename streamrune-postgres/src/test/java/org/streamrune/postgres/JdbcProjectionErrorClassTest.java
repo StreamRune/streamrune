@@ -95,6 +95,8 @@ class JdbcProjectionErrorClassTest {
     assertClassified(tx -> tx.save(P, "half", half), POISON, "22P02");
     assertClassified(tx -> tx.save(P, "row", half, 0), POISON, "22P02");
     assertClassified(tx -> tx.saveAll(P, Map.of("a", ROW, "half", half)), POISON, "22P02");
+    var name = new RawValue("{\"\\ude00\":1}");
+    assertClassified(tx -> tx.save(P, "half", name), POISON, "22P02");
   }
 
   @Test

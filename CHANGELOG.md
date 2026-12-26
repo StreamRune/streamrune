@@ -936,8 +936,14 @@ with `-Xlint:deprecation -Werror` stops at each use.
   quarantines the event. A dead-lettered command is recorded without its payload, and a WARN names
   the reason; in `1.0.0` the entry is lost on PostgreSQL. The same half written as a character is
   stored as `?`, as in `1.0.0`.
+  - **The refusal is the same on every Jackson version,** in a property name too. Jackson 2.21.8,
+    which the BOMs of Spring Boot 4.2.0 and Quarkus 3.40.2.1 bring, refuses such an escape in a name
+    itself; 2.19.2 returns the name. The event store, the outbox, the saga state, the dead-letter
+    queues and the read models name the half and its place with both, on PostgreSQL, on SQLite and in
+    memory (a read model on PostgreSQL gets the message of `jsonb`).
   - **Rows `1.0.0` stored on SQLite** read back as in `1.0.0`, except where the half is inside an
-    id: such an event, saga state or command does not deserialize. The SQLite guide has
+    id: such an event, saga state or command does not deserialize. With the half in a property name
+    it depends on the Jackson version, in `1.0.0` too. The SQLite guide has
     [the statement that finds such rows, and the repair](docs/guide/sqlite.md#half-of-a-surrogate-pair-in-stored-json).
 - **Saga state no store can hold quarantines the event at once,** on PostgreSQL and on SQLite: state
   with U+0000 in a string or a property name, a number PostgreSQL's `numeric` refuses, or a value
