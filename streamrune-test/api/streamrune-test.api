@@ -236,6 +236,7 @@ public abstract class org.streamrune.test.CryptoKeyStoreMissingKeyContract
   protected abstract org.streamrune.core.crypto.CryptoEngine newEngine()
   protected boolean reinstatesAfterAnErasure()
   public void aForgetTurnsAMissingKeyIntoAnErasure()
+  public void aForgottenLostKeyStaysErasedAfterTheReinstate()
   public void aKeyThatWasNeverThereIsNotAnErasure()
   public void aLaterKeyThatIsMissingIsNotCoveredByAnEarlierErasure()
   public void anErasedValueStaysErasedAfterTheReinstate()

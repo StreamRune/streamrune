@@ -388,17 +388,15 @@ class PostgresCryptoEngineTest {
   }
 
   @Test
-  void forgetOfANeverEncryptedSubject_reinstateThenEncrypt_mintsGenerationOne() {
-    // deleteKey records a destroyed generation only when it destroys a key row, and reinstate
-    // records none. A subject forgotten before it ever encrypted has no ciphertext under any
-    // generation, so its first key after reinstate is generation 1 — no erase/re-register cycle
-    // is burned.
+  void forgetOfANeverEncryptedSubject_reinstateThenEncrypt_skipsTheGenerationOfALostKey() {
+    // A forget that finds no key cannot tell a subject that never had one from a lost key, so it
+    // records the generation a lost key had. The next key is one above it.
     var subject = SubjectId.of("erased-before-any-key");
-    engine.deleteKey(subject); // tombstone, no key ever minted -> no recorded generation
+    engine.deleteKey(subject);
     engine.reinstate(subject);
     byte[] postReinstate = engine.encrypt(subject, "new-pii".getBytes());
 
-    assertEquals(1, postReinstate[1], "no key was destroyed, so the first mint is generation 1");
+    assertEquals(2, postReinstate[1], "one above the recorded generation");
     assertArrayEquals("new-pii".getBytes(), engine.decrypt(subject, postReinstate));
   }
 

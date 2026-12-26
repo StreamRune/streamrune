@@ -1,6 +1,7 @@
 package org.streamrune.test;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -39,8 +40,8 @@ public abstract class CryptoKeyStoreMissingKeyContract {
 
   /**
    * Whether a subject can be registered again after an erasure and its values say which of its keys
-   * they were written under (filesystem, PostgreSQL, SQLite, in memory: yes; Vault: no). The
-   * reinstate cases are skipped for an engine that says no.
+   * they were written under (filesystem, PostgreSQL, SQLite, in memory: yes; Vault: no). An engine
+   * that says no refuses the reinstate.
    *
    * @return whether the reinstate cases run
    */
@@ -105,6 +106,37 @@ public abstract class CryptoKeyStoreMissingKeyContract {
     byte[] writtenUnderASecondKey = engine.encrypt(other, bytes("pii"));
 
     assertLost(engine, subject, writtenUnderASecondKey);
+  }
+
+  /**
+   * A subject whose lost key was forgotten can come back, and its old values stay erased: they are
+   * never a key to wait for again, and never a value that cannot be read.
+   */
+  @Test
+  public void aForgottenLostKeyStaysErasedAfterTheReinstate() {
+    CryptoEngine engine = newEngine();
+    SubjectId subject = subject();
+    byte[] lost = engine.encrypt(subject(), bytes("pii"));
+    assertLost(engine, subject, lost);
+    engine.deleteKey(subject);
+    engine.deleteKey(subject); // a repeated forget changes nothing
+
+    if (!reinstatesAfterAnErasure()) {
+      assertThrows(CryptoOperationException.class, () -> engine.reinstate(subject));
+      assertThrows(KeyNotFoundException.class, () -> engine.decrypt(subject, lost));
+      return;
+    }
+    engine.reinstate(subject);
+    assertThrows(KeyNotFoundException.class, () -> engine.decrypt(subject, lost));
+
+    byte[] written = engine.encrypt(subject, bytes("new"));
+    assertThrows(KeyNotFoundException.class, () -> engine.decrypt(subject, lost));
+    assertArrayEquals(bytes("new"), engine.decrypt(subject, written));
+
+    engine.deleteKey(subject);
+    engine.reinstate(subject);
+    assertThrows(KeyNotFoundException.class, () -> engine.decrypt(subject, written));
+    assertThrows(KeyNotFoundException.class, () -> engine.decrypt(subject, lost));
   }
 
   private static void assertLost(CryptoEngine engine, SubjectId subject, byte[] value) {

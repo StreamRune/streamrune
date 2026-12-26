@@ -112,6 +112,39 @@ class UnavailableKeyDirectoryTest {
     assertThrows(KeyNotFoundException.class, () -> engine.decrypt(ALICE, ciphertext));
   }
 
+  /** With the option on, a volume that is away at the start stops the application there. */
+  @Test
+  void aStoreThatMustExistIsRefusedAtBuildWhenItDoesNot() throws Exception {
+    var empty = Files.createDirectory(dir.resolve("mount-point"));
+    for (Path directory : List.of(empty, dir.resolve("not-there"))) {
+      var failure =
+          assertThrows(IllegalStateException.class, () -> engineOverAnExistingStore(directory));
+      assertTrue(failure.getMessage().contains(directory.toString()), failure.getMessage());
+      assertTrue(failure.getMessage().contains("subdirectory 00"), failure.getMessage());
+    }
+    assertHoldsNothing(empty);
+
+    Files.createDirectory(empty.resolve("00"));
+    var engine = engineOverAnExistingStore(empty);
+    assertArrayEquals(PLAINTEXT, engine.decrypt(BOB, engine.encrypt(BOB, PLAINTEXT)));
+  }
+
+  /** The files 1.0.0 writes are enough: a key, or the tombstone of a subject without one. */
+  @Test
+  void theStoreOfAnyVersionCountsAsExisting() throws Exception {
+    assertArrayEquals(PLAINTEXT, engineOverAnExistingStore(volume).decrypt(ALICE, ciphertext));
+    try (var files = Files.walk(volume)) {
+      assertEquals(1, files.filter(Files::isRegularFile).count(), "a key file and no marker");
+    }
+  }
+
+  private static FileSystemCryptoEngine engineOverAnExistingStore(Path directory) {
+    return FileSystemCryptoEngine.builder()
+        .keyDirectory(directory)
+        .requireExistingKeyStore(true)
+        .build();
+  }
+
   /** A first start looks like an unmounted volume, so it is allowed and logged. */
   @Test
   void aNewStoreIsLoggedOnce() throws Exception {

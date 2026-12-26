@@ -223,12 +223,17 @@ public final class InMemoryCryptoEngine implements CryptoEngine {
     }
     // Record the tombstone first, then drop the key: the reverse order would briefly leave a
     // forgotten subject with no key and no tombstone, allowing a racing encrypt to resurrect it.
-    forgotten.put(subjectId.value(), Boolean.TRUE);
+    boolean first = forgotten.put(subjectId.value(), Boolean.TRUE) == null;
     VersionedKey removed = keys.remove(subjectId.value());
     if (removed != null) {
       // Remember the destroyed generation (max-merge) so a post-reinstate mint uses a higher one
       // and this generation's ciphertext reads as [REDACTED] instead of failing the tag check.
       erasedGenerations.merge(subjectId.value(), removed.version(), Math::max);
+    } else if (first) {
+      // A lost key had the generation above the highest destroyed one: its values read as erased
+      // also after a reinstate. A subject that never had a key skips that number, too.
+      erasedGenerations.merge(
+          subjectId.value(), 1, (highest, _) -> Math.min(highest + 1, MAX_KEY_VERSION));
     }
   }
 
@@ -240,8 +245,7 @@ public final class InMemoryCryptoEngine implements CryptoEngine {
     // Lifting the tombstone lets the next encrypt mint a fresh key. The old key is gone; only
     // future writes are re-enabled. Idempotent: reinstating a never-forgotten subject is a no-op.
     // The erased-generations record deleteKey wrote deliberately survives, keeping generations
-    // monotonic. A forget of a never-encrypted subject recorded none, so its next mint is
-    // generation 1 — the same numbering as the filesystem and postgres engines.
+    // monotonic, with the numbering of the filesystem and postgres engines.
     forgotten.remove(subjectId.value());
   }
 

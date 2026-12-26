@@ -475,4 +475,39 @@ class SqliteCryptoEngineTest {
     engine.deleteKey(subject);
     assertThat(engine.isKeyAvailable(subject)).isFalse();
   }
+
+  @Test
+  void theGenerationOfALostKeyIsRecordedAboveTheOnesDestroyedBefore() throws Exception {
+    var subject = SubjectId.of("lost-second-key");
+    engine.encrypt(subject, PLAINTEXT);
+    engine.deleteKey(subject);
+    engine.reinstate(subject);
+    byte[] lost = engine.encrypt(subject, PLAINTEXT);
+    SqliteFiles.execute(dataSource, "DELETE FROM encryption_keys");
+
+    engine.deleteKey(subject);
+    engine.deleteKey(subject);
+    engine.reinstate(subject);
+
+    assertThatThrownBy(() -> engine.decrypt(subject, lost))
+        .isExactlyInstanceOf(KeyNotFoundException.class);
+    assertThat(engine.encrypt(subject, PLAINTEXT)[1]).isEqualTo((byte) 3);
+    assertThatThrownBy(() -> engine.decrypt(subject, lost))
+        .isExactlyInstanceOf(KeyNotFoundException.class);
+  }
+
+  /** What an erasure by 1.0.0 leaves for a key row that was deleted by hand. */
+  @Test
+  void aTombstoneWithoutAGenerationGetsOneAtTheReinstate() throws Exception {
+    var subject = SubjectId.of("tombstone-alone");
+    byte[] lost = engine.encrypt(subject, PLAINTEXT);
+    engine.deleteKey(subject);
+    SqliteFiles.execute(dataSource, "DELETE FROM erased_key_generations");
+
+    engine.reinstate(subject);
+    engine.encrypt(subject, PLAINTEXT);
+
+    assertThatThrownBy(() -> engine.decrypt(subject, lost))
+        .isExactlyInstanceOf(KeyNotFoundException.class);
+  }
 }

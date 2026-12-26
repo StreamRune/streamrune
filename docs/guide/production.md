@@ -2715,8 +2715,15 @@ that an erased subject's `@Encrypted` fields read back `[REDACTED]`.
 **A restore without its keys stops the readers.** When the key store is missing or older than the
 events, reading a value whose key is not there fails with `CryptoOperationException`, and
 projections and sagas wait instead of storing `[REDACTED]`
-([A lost key is not an erased one](advanced/gdpr-erasure.md#a-lost-key-is-not-an-erased-one)). Bring
-the keys back. For a subject whose key is lost for good, run `ForgetSubjectService.forget`.
+([A lost key is not an erased one](advanced/gdpr-erasure.md#a-lost-key-is-not-an-erased-one)). Stop
+the application and bring the keys back first: a write for a subject whose key is missing creates a
+new key, and one of the subject's two sets of events then stays unreadable. For a subject whose key is lost for good, run `ForgetSubjectService.forget`.
+
+**A key volume that is not mounted.** From the second deployment on, build the filesystem engine
+with `FileSystemCryptoEngine.builder().requireExistingKeyStore(true)`. It then refuses to start on a
+missing or empty key directory. Without it, an application that starts while the volume is away
+writes new keys and erasures into the mount point, and a subject forgotten there is readable again
+once the volume is back.
 
 **A backup taken after an erasure can hold the erased key too.** On the postgres backend
 `deleteKey` deletes the key's row, and PostgreSQL leaves its bytes in the table's page until the

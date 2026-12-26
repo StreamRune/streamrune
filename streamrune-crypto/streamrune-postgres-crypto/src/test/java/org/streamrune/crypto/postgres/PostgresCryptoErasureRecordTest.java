@@ -99,6 +99,51 @@ class PostgresCryptoErasureRecordTest {
     assertThrows(KeyNotFoundException.class, () -> engine.decrypt(subject, value));
   }
 
+  @Test
+  void theGenerationOfALostKeyIsRecordedAboveTheOnesDestroyedBefore() throws Exception {
+    SubjectId subject = SubjectId.of("lost-second-key");
+    engine.encrypt(subject, bytes("first"));
+    engine.deleteKey(subject);
+    engine.reinstate(subject);
+    byte[] lost = engine.encrypt(subject, bytes("second"));
+    deleteRow("encryption_keys", subject);
+
+    // Two instances at once: the subject's lock lets one after the other in.
+    var other = PostgresCryptoEngine.builder().dataSource(repeatableRead).build();
+    var one = CompletableFuture.runAsync(() -> engine.deleteKey(subject));
+    var two = CompletableFuture.runAsync(() -> other.deleteKey(subject));
+    one.get(30, TimeUnit.SECONDS);
+    two.get(30, TimeUnit.SECONDS);
+
+    engine.reinstate(subject);
+    assertThrows(KeyNotFoundException.class, () -> engine.decrypt(subject, lost));
+    assertEquals(3, engine.encrypt(subject, bytes("new"))[1], "one number for the lost key");
+    assertThrows(KeyNotFoundException.class, () -> engine.decrypt(subject, lost));
+  }
+
+  /** What an erasure by 1.0.0 leaves for a key row that was deleted by hand. */
+  @Test
+  void aTombstoneWithoutAGenerationGetsOneAtTheReinstate() throws Exception {
+    SubjectId subject = SubjectId.of("tombstone-alone");
+    byte[] lost = engine.encrypt(subject, bytes("pii"));
+    engine.deleteKey(subject);
+    deleteRow("erased_key_generations", subject);
+
+    engine.reinstate(subject);
+
+    assertThrows(KeyNotFoundException.class, () -> engine.decrypt(subject, lost));
+    engine.encrypt(subject, bytes("new"));
+    assertThrows(KeyNotFoundException.class, () -> engine.decrypt(subject, lost));
+  }
+
+  private static void deleteRow(String table, SubjectId subject) throws Exception {
+    try (var conn = repeatableRead.getConnection();
+        var delete = conn.prepareStatement("DELETE FROM " + table + " WHERE subject_id = ?")) {
+      delete.setString(1, JdbcSubjectKeyStore.storedSubjectId(subject));
+      assertEquals(1, delete.executeUpdate());
+    }
+  }
+
   private static void awaitAWaitingLock() throws Exception {
     long end = System.nanoTime() + Duration.ofSeconds(20).toNanos();
     boolean waiting = false;

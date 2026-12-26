@@ -373,18 +373,27 @@ class PostgresCryptoCharacterizationTest {
   void goldenSql_deleteKeyOfASubjectWithoutAKey() {
     plainEngine.deleteKey(S);
 
-    assertEquals(
-        List.of(PIN, LOCK, SELECT_KEY_VERSION, DELETE_KEY, INSERT_TOMBSTONE), dataSource.sqlSeen());
-    assertOneTransaction(
-        List.of(PIN, LOCK, SELECT_KEY_VERSION, DELETE_KEY, INSERT_TOMBSTONE), "commit");
+    var expected =
+        List.of(
+            PIN,
+            LOCK,
+            SELECT_KEY_VERSION,
+            SELECT_TOMBSTONE,
+            SELECT_MAX_ERASED,
+            UPSERT_ERASED_GENERATION,
+            DELETE_KEY,
+            INSERT_TOMBSTONE);
+    assertEquals(expected, dataSource.sqlSeen());
+    assertOneTransaction(expected, "commit");
   }
 
   @Test
   void goldenSql_reinstate() {
     plainEngine.reinstate(S);
 
-    assertEquals(List.of(PIN, LOCK, DELETE_TOMBSTONE), dataSource.sqlSeen());
-    assertOneTransaction(List.of(PIN, LOCK, DELETE_TOMBSTONE), "commit");
+    var expected = List.of(PIN, LOCK, SELECT_TOMBSTONE, DELETE_TOMBSTONE);
+    assertEquals(expected, dataSource.sqlSeen());
+    assertOneTransaction(expected, "commit");
   }
 
   /**

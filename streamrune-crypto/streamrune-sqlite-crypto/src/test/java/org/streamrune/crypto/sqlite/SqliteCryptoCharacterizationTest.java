@@ -512,9 +512,25 @@ class SqliteCryptoCharacterizationTest {
   void goldenSql_deleteKeyOfASubjectWithoutAKey() {
     plainEngine.deleteKey(S);
 
-    assertEquals(List.of(SELECT_KEY_VERSION, DELETE_KEY, INSERT_TOMBSTONE), dataSource.sqlSeen());
     assertEquals(
-        writeTransactionOn(1, "COMMIT", SELECT_KEY_VERSION, DELETE_KEY, INSERT_TOMBSTONE),
+        List.of(
+            SELECT_KEY_VERSION,
+            SELECT_TOMBSTONE,
+            SELECT_MAX_ERASED,
+            UPSERT_ERASED_GENERATION,
+            DELETE_KEY,
+            INSERT_TOMBSTONE),
+        dataSource.sqlSeen());
+    assertEquals(
+        writeTransactionOn(
+            1,
+            "COMMIT",
+            SELECT_KEY_VERSION,
+            SELECT_TOMBSTONE,
+            SELECT_MAX_ERASED,
+            UPSERT_ERASED_GENERATION,
+            DELETE_KEY,
+            INSERT_TOMBSTONE),
         dataSource.transcript());
   }
 
@@ -541,8 +557,10 @@ class SqliteCryptoCharacterizationTest {
   void goldenSql_reinstate() {
     plainEngine.reinstate(S);
 
-    assertEquals(List.of(DELETE_TOMBSTONE), dataSource.sqlSeen());
-    assertEquals(writeTransactionOn(1, "COMMIT", DELETE_TOMBSTONE), dataSource.transcript());
+    assertEquals(List.of(SELECT_TOMBSTONE, DELETE_TOMBSTONE), dataSource.sqlSeen());
+    assertEquals(
+        writeTransactionOn(1, "COMMIT", SELECT_TOMBSTONE, DELETE_TOMBSTONE),
+        dataSource.transcript());
   }
 
   // ── golden SQL: the store ───────────────────────────────────────────────────────────────────

@@ -111,24 +111,44 @@ Readers then wait, and nothing is stored in place of the value:
   checkpoint and its read model stay as they are, each attempt logs an `ERROR`, its health entry
   counts the failures and its lag grows. A projection that reads `@Encrypted` components back from
   its own read model can fail inside a batch instead. Its error strategy applies there, with the
-  usual limit of 50 attempts in about 45 minutes, so `DLQ` can dead-letter the batch and `SKIP` can
-  skip it. Neither stores `[REDACTED]`.
+  usual limit of 50 attempts in about 45 minutes. After that `HALT` stops the projection, `DLQ`
+  dead-letters the batch and `SKIP` skips it, with the events of other subjects in it. An inline
+  projection drops the update. None of them stores `[REDACTED]`.
 - **A saga** retries its event. Its state stays as it is, no command is sent and nothing is
   quarantined.
 - **A read of a stream** or the load of an aggregate throws `EventStoreException`, with the
-  `CryptoOperationException` as a cause.
+  `CryptoOperationException` as a cause. A command on that aggregate is dead-lettered, a replay
+  counts as a failed attempt, and five such failures in a row open the circuit breaker of the
+  command bus.
 
-All of them go on by themselves once the keys are back. When a key is lost for good, its values
-cannot be read again: forget the subject (`ForgetSubjectService.forget`). That records the erasure,
-and the readers go on with `[REDACTED]`. Do the same for subjects that were erased by deleting key
-rows or files outside the engine.
+**Stop the application until the keys are back.** `encrypt` for a subject whose key is missing
+creates a new key (on PostgreSQL, SQLite, Vault and in memory; on the filesystem when only some of
+the files are gone). The subject then has two keys for one id: the values under the one that does
+not end up in the key store fail with `CryptoMappingException` for good, and projections quarantine
+those events or stop at them.
+
+With the keys back, the reads of events, the sagas and the streams go on by themselves. A projection
+that failed inside a batch does not: restart one that `HALT` stopped, replay what `DLQ`
+dead-lettered, and rebuild the read model after `SKIP` or an inline projection.
+
+When a key is lost for good, its values cannot be read again: forget the subject
+(`ForgetSubjectService.forget`). That records the erasure, and the readers go on with `[REDACTED]`.
+Do the same for subjects that were erased by deleting key rows or files outside the engine. The
+forget also records the generation the lost key had, so the values stay `[REDACTED]` after a
+`reinstate`. Vault has no such record and refuses the reinstate: register the person under a new
+subject id there.
 
 **What the engine cannot know.** A restore of the key store to a point before an erasure brings back
 the key and removes the record, so the subject is readable again until you re-apply the erasure. A
 filesystem engine that starts on an empty directory cannot tell a first start from a volume that is
 not mounted. It starts a new store there and logs a `WARN`, unless a read has already asked it for
-a key that is not there: after that it refuses to write. Watch for that `WARN` on an application
-that has run before. If the keys of a directory are lost for good, start a new store by creating the
+a key that is not there: after that it refuses to write. What it writes until then goes into the
+mount point. A forget is audited as `SUCCESS`, and the subject is readable again once the volume is
+back. An `encrypt` for a subject that has a key on the volume creates a second one, and with the
+volume back the values under it fail with `CryptoMappingException`. Build the engine with
+`requireExistingKeyStore(true)` from the second deployment on: it then refuses to start on a missing
+or empty directory. Without it, watch for that `WARN` on an application that has run before. If the
+keys of a directory are lost for good, start a new store by creating the
 subdirectory `00` in it.
 
 ### `reinstate(SubjectId)` — undoing an erasure
@@ -247,10 +267,12 @@ Operational notes for the postgres/sqlite/filesystem generation scheme:
 - **Back up and restore the generation records with the tombstones** (postgres and sqlite:
   `erased_key_generations` with `forgotten_subjects`; filesystem: the `<hash>.generation` files with
   the `<hash>.forgotten` files), and erase only through `deleteKey`. The generation record is
-  written by `deleteKey` when it destroys a key; `reinstate` never reconstructs it. Without it — a
-  record lost in a partial restore, or a key row/file deleted outside the engine before the forget
-  — the next key reuses a destroyed generation, and that subject's pre-erasure ciphertext fails
-  loudly (`CryptoMappingException`) instead of reading as `[REDACTED]`.
+  written by `deleteKey`. When it finds no key it records the generation a lost key had, one above
+  the highest recorded one, so the first key of a subject that never had one is then generation 2.
+  `reinstate` records generation 1 for a tombstone that has no record at all, as `1.0.0` leaves it
+  for a key that was already gone. It cannot rebuild a higher one: with a record lost in a partial
+  restore the next key can reuse a destroyed generation, and that subject's pre-erasure ciphertext
+  fails loudly (`CryptoMappingException`) instead of reading as `[REDACTED]`.
 - **Accepted residual:** the generation byte is routing metadata outside the GCM tag. An attacker
   with write access to stored ciphertext can roll a *reinstated* subject's current-generation
   blob down to a destroyed generation, turning it into `[REDACTED]` (surfaced via the
@@ -1421,7 +1443,8 @@ start rather than leak.
   `deleteKey` forces the tombstone (file, shard directory, key directory and any directory it
   created above it) to stable storage before it records the generation, forces the
   `<hash>.generation` record (before its rename, then the renamed entry) before it deletes the key
-  file, and forces the delete before it returns. Without that, nothing orders those steps on disk: a
+  file, and forces the delete before it returns. When there is no key file it records and forces the
+  generation before the tombstone. Without that, nothing orders those steps on disk: a
   power loss after `ForgetSubjectService` had audited the erasure as complete could keep the
   key-file delete but lose the generation record (the next `reinstate` + `encrypt` re-mints the
   destroyed generation, and the subject's pre-erasure events fail with `CryptoMappingException`

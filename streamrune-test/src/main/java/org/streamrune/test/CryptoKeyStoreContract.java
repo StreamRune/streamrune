@@ -154,7 +154,8 @@ public abstract class CryptoKeyStoreContract {
     RuntimeException thrown =
         assertThrows(RuntimeException.class, () -> engine.decrypt(neverKeyed, foreign));
     assertTrue(
-        thrown instanceof KeyNotFoundException || thrown instanceof CryptoOperationException,
+        thrown instanceof KeyNotFoundException
+            || thrown.getClass() == CryptoOperationException.class,
         thrown.toString());
     assertFalse(engine.isKeyAvailable(neverKeyed), "decrypt must not mint a key");
   }

@@ -208,8 +208,11 @@ public final class JdbcSubjectKeyStore {
   /**
    * Erases the subject's key. Under the subject lock it records the generation of the key it
    * destroys, deletes the key and tombstones the subject without erased-key evidence, all in the
-   * caller's transaction, so the three commit together or not at all. A subject without a key is
-   * only tombstoned; a rerun changes nothing.
+   * caller's transaction, so the three commit together or not at all. A rerun changes nothing.
+   *
+   * <p>For a subject without a key it records the generation a lost key had, the one above the
+   * highest destroyed generation, so that the values written under it read as erased also after a
+   * reinstate. A subject that never had a key skips that number, too.
    *
    * @param c the caller's connection, inside its transaction (autoCommit off on PostgreSQL)
    * @param s the subject
@@ -221,6 +224,11 @@ public final class JdbcSubjectKeyStore {
     Integer erasedVersion = selectKeyVersion(c, subject);
     if (erasedVersion != null) {
       dialect.recordErasedGeneration(c, subject, erasedVersion);
+    } else if (forgotten.isForgotten(c, subject)) {
+      recordFirstGenerationIfNone(c, subject);
+    } else {
+      dialect.recordErasedGeneration(
+          c, subject, Math.min(maxErasedVersion(c, subject) + 1, AesGcmV1Format.MAX_KEY_VERSION));
     }
     try (PreparedStatement ps =
         c.prepareStatement("DELETE FROM " + keyTable + " WHERE subject_id = ?")) {
@@ -232,7 +240,9 @@ public final class JdbcSubjectKeyStore {
 
   /**
    * Deletes the subject's tombstone under the subject lock, so the next mint may run. The erased
-   * generations stay: the next key uses the generation above them.
+   * generations stay: the next key uses the generation above them. A tombstone with neither a key
+   * nor a generation (an erasure by 1.0.0 that found no key) first gets the generation 1, so values
+   * of a lost key keep reading as erased.
    *
    * @param c the caller's connection, inside its transaction (autoCommit off on PostgreSQL)
    * @param s the subject
@@ -241,7 +251,16 @@ public final class JdbcSubjectKeyStore {
   public void liftTombstone(Connection c, SubjectId s) throws SQLException {
     String subject = storedSubjectId(s);
     dialect.lockSubject(c, subject);
+    if (forgotten.isForgotten(c, subject) && selectKeyVersion(c, subject) == null) {
+      recordFirstGenerationIfNone(c, subject);
+    }
     forgotten.reinstate(c, subject);
+  }
+
+  private void recordFirstGenerationIfNone(Connection c, String subject) throws SQLException {
+    if (maxErasedVersion(c, subject) == 0) {
+      dialect.recordErasedGeneration(c, subject, 1);
+    }
   }
 
   /**

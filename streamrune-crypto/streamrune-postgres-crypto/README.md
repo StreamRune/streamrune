@@ -186,9 +186,9 @@ CREATE TABLE IF NOT EXISTS erased_key_generations (
 ```
 
 This is exactly the DDL of `V001__crypto_baseline.sql` (a test keeps the two identical).
-Back up and restore `erased_key_generations` together with `forgotten_subjects`. `reinstate` never
-reconstructs a missing generation row, so a tombstone restored without it lets the next key reuse a
-destroyed generation, and the subject's pre-erasure ciphertext then fails loudly
+Back up and restore `erased_key_generations` together with `forgotten_subjects`. `reinstate`
+records generation 1 for a tombstone without a generation row and cannot rebuild a higher one, so a
+tombstone restored without its row can let the next key reuse a destroyed generation, and the subject's pre-erasure ciphertext then fails loudly
 (`CryptoMappingException`) instead of reading as `"[REDACTED]"`.
 
 **Custom key-table name.** If you set `streamrune.crypto.postgres.table-name`, the DDL above is
@@ -233,7 +233,7 @@ engine.encrypt(subject, ...);           // mints a brand-new key, one generation
 
 ## Terminal Erasure (crypto-shredding)
 
-`deleteKey(subjectId)` is the GDPR Article 17 operation and is **terminal**. In one transaction it deletes the `encryption_keys` row, inserts a tombstone into `forgotten_subjects` and, when a key existed, records its generation in `erased_key_generations`. Subject ids are stored as SHA-256 hashes in all three tables, never verbatim. A subsequent `encrypt(subjectId, …)` for a forgotten subject throws `SubjectForgottenException` (in `org.streamrune.core.crypto`) instead of silently minting a fresh key — so a retried command or a re-imported event cannot un-do an erasure by collecting new recoverable PII under a new key.
+`deleteKey(subjectId)` is the GDPR Article 17 operation and is **terminal**. In one transaction it deletes the `encryption_keys` row, inserts a tombstone into `forgotten_subjects` and records the key's generation in `erased_key_generations` (when it finds no key, the generation a lost key had). Subject ids are stored as SHA-256 hashes in all three tables, never verbatim. A subsequent `encrypt(subjectId, …)` for a forgotten subject throws `SubjectForgottenException` (in `org.streamrune.core.crypto`) instead of silently minting a fresh key — so a retried command or a re-imported event cannot un-do an erasure by collecting new recoverable PII under a new key.
 
 `decrypt` of the subject's **old** ciphertext after a forget throws `KeyNotFoundException` (which `CryptoShreddingModule` maps to `"[REDACTED]"`). A key row that is missing without a row in `forgotten_subjects`, or one in `erased_key_generations` that covers the value, is not an erasure: `decrypt` throws `CryptoOperationException` and readers wait. See [A lost key is not an erased one](../../docs/guide/advanced/gdpr-erasure.md#a-lost-key-is-not-an-erased-one).
 
