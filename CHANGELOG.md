@@ -637,6 +637,22 @@ with `-Xlint:deprecation -Werror` stops at each use.
   network timeout of a returned connection; HikariCP pools and plain data sources do not hang.
   There, give the builder a `DataSource` of its own, such as a `PGSimpleDataSource`, or let the
   `HybridEventSubscription` only poll (`SubscriptionConfig.pollingOnly`).
+- **A projection whose checkpoint row is held says so and keeps trying (PostgreSQL).** An instance
+  that freezes or loses its network inside a batch leaves a transaction on the server that holds the
+  projection's checkpoint row. In `1.0.0` the instance that takes the lease over waits for that row
+  without a limit and without a word, for more than two hours on default TCP settings. The takeover
+  stamp and the start of a batch wait for at most 10 s, or for the session's shorter `lock_timeout`;
+  then the runner logs a `WARN` that names the projection, the table and what may hold the row, and
+  tries again until the row is free. No error strategy skips, dead-letters or halts because of it. A
+  batch that has the row runs for as long as it needs. **Set the server's TCP keepalives:** they, not
+  the lease TTL, bound the takeover from an instance that vanished inside a batch. The guide has the
+  values and a query that finds the holder:
+  [When a projection waits for its checkpoint row](docs/guide/production.md#when-a-projection-waits-for-its-checkpoint-row).
+- **A write past the batch fails instead of hanging (PostgreSQL).** An updater that writes through the
+  application's `JdbcProjectionRepository` instead of the repository it is handed, to a row the batch
+  has already changed, waits for a lock of its own batch. In `1.0.0` it waits forever and holds the
+  projection. It fails after the same 10 s with an `EventStoreException` that names the cause, and the
+  batch rolls back.
 - **A pool gets a borrowed `LISTEN` connection back without its registration.** The listener runs
   `UNLISTEN` before it returns the connection, and closes a connection that cannot run it.
 - **A `LISTEN/NOTIFY` listener that waits to reconnect holds no connection and says so.**

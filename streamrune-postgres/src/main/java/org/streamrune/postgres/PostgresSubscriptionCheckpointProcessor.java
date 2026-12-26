@@ -40,7 +40,9 @@ import org.streamrune.core.types.ProjectionName;
  * <ul>
  *   <li>Before the lock, or the lock fails (no connection, a failed statement, a killed process):
  *       the updater never ran and the checkpoint row is as it was (a seed the lock wrote rolls
- *       back). An {@link EventStoreException}.
+ *       back). An {@link EventStoreException}. The lock fails too when another transaction holds
+ *       the row for longer than 10 s, or the session's shorter {@code lock_timeout}; the runner
+ *       tries again.
  *   <li>The epoch fence or the overlap guard rejects the batch: the updater never ran, the
  *       transaction rolls back, the checkpoint is as it was. A {@link
  *       ProjectionCommitFencedException}.
@@ -212,12 +214,13 @@ public final class PostgresSubscriptionCheckpointProcessor implements AtomicBatc
   /**
    * Stamps {@code fencingEpoch} on the projection's checkpoint row without moving the offset — the
    * takeover stamp (see {@link AtomicBatchProcessor#stampFencingEpoch}). Seeds the row at offset
-   * {@code 0} if absent; epoch {@code 0} is a no-op; a same-epoch re-stamp changes nothing.
+   * {@code 0} if absent; epoch {@code 0} is a no-op; a same-epoch re-stamp changes nothing. Waits
+   * for an open batch for at most 10 s, or the session's shorter {@code lock_timeout}.
    *
    * @param projectionName the projection whose checkpoint row is stamped
    * @param fencingEpoch the newly acquired leadership epoch; {@code 0} is a no-op
    * @throws ProjectionEpochRegressionException if the row already stores a greater epoch
-   * @throws EventStoreException if the connection or a statement fails
+   * @throws EventStoreException if the connection or a statement fails, or the wait ran out
    * @throws IllegalArgumentException if {@code projectionName} is {@code null}
    */
   @Override

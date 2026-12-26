@@ -1,5 +1,6 @@
 package org.streamrune.postgres;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -8,15 +9,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.EventStoreException;
@@ -24,6 +30,7 @@ import org.streamrune.core.projection.ProjectionCommitFencedException;
 import org.streamrune.core.projection.ProjectionEpochRegressionException;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
+import org.streamrune.runtime.jdbc.CheckpointRowHeldException;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -667,5 +674,145 @@ class PostgresCheckpointFenceTest {
     assertEquals(message, failure.getMessage());
     assertTrue(
         failure.getCause() instanceof SQLException, () -> String.valueOf(failure.getCause()));
+  }
+
+  /** One millisecond is enough for a free row; a held one is refused after 300 ms. */
+  private static final Duration SHORT = Duration.ofMillis(300);
+
+  /** The settings of a session: none of its own, a stricter bound, a looser one. */
+  @ParameterizedTest
+  @CsvSource({"0, 300ms", "150ms, 150ms", "1min, 300ms"})
+  void aHeldRowFailsAStampAndABatchWithinTheBound(String own, String inForce) throws Exception {
+    for (CheckpointTable table : CheckpointTable.values()) {
+      var fence = new PostgresCheckpointFence(table, SHORT);
+      var name = freshName();
+      var sessions = withLockTimeout(own);
+      fence.stampEpoch(dataSource, name, 1L);
+
+      try (Connection holder = begin()) {
+        fence.lockForReplay(holder, name);
+
+        var stamp =
+            assertThrows(
+                CheckpointRowHeldException.class, () -> fence.stampEpoch(sessions, name, 2L));
+        assertThat(stamp)
+            .hasMessageContaining("takeover stamp of epoch 2")
+            .hasMessageContaining(name.value())
+            .hasMessageContaining(table.tableName())
+            .hasMessageContaining("within " + inForce)
+            .hasMessageContaining("stopped answering");
+        try (Connection waiter = sessions.getConnection()) {
+          waiter.setAutoCommit(false);
+          var batch =
+              assertThrows(
+                  CheckpointRowHeldException.class,
+                  () -> fence.lockForBatch(waiter, name, 2L, null));
+          assertThat(batch).hasMessageContaining("A batch").hasMessageContaining(inForce);
+          waiter.rollback();
+        }
+        holder.rollback();
+      }
+
+      assertEquals(1L, fence.readEpoch(dataSource, name), "nothing was stamped");
+      fence.stampEpoch(sessions, name, 2L);
+      assertEquals(2L, fence.readEpoch(dataSource, name));
+    }
+  }
+
+  /** The bound covers the wait for the row; the updater's own statements wait as they did. */
+  @ParameterizedTest
+  @CsvSource({"0", "150ms", "1min"})
+  void theBatchThatHoldsTheRowRunsUnderTheLockTimeoutOfItsSession(String own) throws Exception {
+    for (CheckpointTable table : CheckpointTable.values()) {
+      var fence = new PostgresCheckpointFence(table, SHORT);
+      try (Connection conn = withLockTimeout(own).getConnection()) {
+        conn.setAutoCommit(false);
+        fence.lockForBatch(conn, freshName(), 1L, null);
+        assertEquals(own, lockTimeout(conn), "inside the batch");
+        conn.commit();
+        assertEquals(own, lockTimeout(conn), "after it");
+        conn.rollback();
+      }
+    }
+  }
+
+  /** Two leaders in a row wait for a batch: whichever stamp lands first, the higher epoch stays. */
+  @Test
+  void stampsThatWaitTogetherLeaveTheHigherEpoch() throws Exception {
+    var fence = new PostgresCheckpointFence(CheckpointTable.READ_MODEL);
+    var name = freshName();
+    var older = new AtomicReference<Throwable>();
+    var newer = new AtomicReference<Throwable>();
+    var threads = new ArrayList<Thread>();
+    try (Connection holder = begin()) {
+      fence.lockForBatch(holder, name, 1L, null);
+      threads.add(stampInBackground(fence, name, 2L, older));
+      threads.add(stampInBackground(fence, name, 3L, newer));
+      Awaitility.await().atMost(Duration.ofSeconds(9)).until(() -> waitingForALock() == 2);
+      holder.commit();
+    }
+    for (Thread thread : threads) {
+      thread.join(30_000);
+    }
+
+    assertThat(newer.get()).isNull();
+    if (older.get() != null) {
+      assertThat(older.get()).isInstanceOf(ProjectionEpochRegressionException.class);
+    }
+    assertEquals(3L, fence.readEpoch(dataSource, name));
+    try (Connection stale = begin()) {
+      var fenced =
+          assertThrows(
+              ProjectionCommitFencedException.class,
+              () -> fence.lockForBatch(stale, name, 2L, null));
+      assertSame(ProjectionCommitFencedException.Guard.EPOCH_FENCE, fenced.guard());
+      stale.rollback();
+    }
+  }
+
+  private static Thread stampInBackground(
+      PostgresCheckpointFence fence,
+      ProjectionName name,
+      long epoch,
+      AtomicReference<Throwable> failure) {
+    return Thread.ofPlatform()
+        .start(
+            () -> {
+              try {
+                fence.stampEpoch(dataSource, name, epoch);
+              } catch (Throwable t) {
+                failure.set(t);
+              }
+            });
+  }
+
+  private static int waitingForALock() throws SQLException {
+    try (Connection conn = dataSource.getConnection();
+        var st = conn.createStatement();
+        var rs =
+            st.executeQuery(
+                "SELECT count(*) FROM pg_stat_activity"
+                    + " WHERE datname = current_database() AND wait_event_type = 'Lock'")) {
+      rs.next();
+      return rs.getInt(1);
+    }
+  }
+
+  private static PGSimpleDataSource withLockTimeout(String value) {
+    var ds = new PGSimpleDataSource();
+    ds.setUrl(PG.getJdbcUrl());
+    ds.setUser(PG.getUsername());
+    ds.setPassword(PG.getPassword());
+    // The statement timeout ends a wait that has no bound, so a regression fails, not hangs.
+    ds.setOptions("-c statement_timeout=20s -c lock_timeout=" + value);
+    return ds;
+  }
+
+  private static String lockTimeout(Connection conn) throws SQLException {
+    try (var st = conn.createStatement();
+        var rs = st.executeQuery("SHOW lock_timeout")) {
+      rs.next();
+      return rs.getString(1);
+    }
   }
 }

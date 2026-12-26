@@ -49,6 +49,7 @@ import org.streamrune.core.tracing.TracingArea;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
+import org.streamrune.runtime.jdbc.CheckpointRowHeldException;
 
 /**
  * A projection runner that first catches up from the last stored offset, then seamlessly
@@ -1085,6 +1086,27 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
               fenced.guard(),
               fenced.getMessage());
           return;
+        } catch (CheckpointRowHeldException held) {
+          // Another transaction holds the checkpoint row: a batch whose instance froze or lost its
+          // connection (this one's own among them), or a dead-letter replay. The batch never
+          // started and its events are not at fault, so this never reaches the error strategy:
+          // SKIP and DLQ would give a healthy batch up and HALT would stop the projection, all
+          // because of a transaction that ends by itself or by an operator's hand.
+          consecutiveSaveFailures++;
+          recordHealthError(projectionName);
+          var backoff =
+              ResilientPollLoop.backoffDelay(
+                  readRetryInitialBackoff, readRetryMaxBackoff, consecutiveSaveFailures);
+          logger.warn(
+              "Projection '{}' waits for its checkpoint row; reading again from the checkpoint"
+                  + " after {}ms: {}",
+              LogSanitizer.sanitizeForLog(projectionName.value()),
+              backoff.toMillis(),
+              held.getMessage());
+          if (!sleepQuietly(backoff.toMillis())) {
+            return;
+          }
+          break; // re-read the page from the checkpoint, which the holder may have moved
         } catch (ProjectionCheckpointSaveException saveFailed) {
           // The batch IS applied and the checkpoint did NOT move — the offset store is unavailable,
           // the range is not poison. This never reaches the error strategy: SKIP would advance past
@@ -2103,6 +2125,16 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
           fenced.guard(),
           fenced.getMessage());
       throw rejectedLiveCommitSignal(projectionName, fenced);
+    } catch (CheckpointRowHeldException held) {
+      // Live path: rethrown like a failed checkpoint save, without the error strategy and without
+      // the HALT bound (see catchUp). The subscription backs off and delivers the batch again.
+      recordHealthError(projectionName);
+      logger.warn(
+          "Projection '{}' waits for its checkpoint row; not advancing the subscription, it"
+              + " re-delivers from the checkpoint: {}",
+          LogSanitizer.sanitizeForLog(projectionName.value()),
+          held.getMessage());
+      throw held;
     } catch (ProjectionCheckpointSaveException saveFailed) {
       // Live path: rethrow WITHOUT touching consecutiveErrors — the subscription does not save its
       // offset when the listener throws, and its resilient loop backs off and redelivers from the

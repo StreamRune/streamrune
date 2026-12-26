@@ -47,6 +47,7 @@ import org.streamrune.core.tracing.TracingArea;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
+import org.streamrune.runtime.jdbc.CheckpointRowHeldException;
 
 /**
  * Cron-triggered projection runner. At each cron fire, drains the projection (loops batch
@@ -629,13 +630,9 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
       return StampOutcome.STAMPED;
     }
     try {
-      runHeldFromStop(
-          projectionName,
-          () -> {
-            checkpointsOf(projectionName).processor().stampFencingEpoch(projectionName, epoch);
-            return null;
-          });
-      return StampOutcome.STAMPED;
+      return stampOnceTheRowIsFree(projectionName, epoch)
+          ? StampOutcome.STAMPED
+          : StampOutcome.RETRY;
     } catch (ProjectionEpochRegressionException regression) {
       if (!stillLeader(projectionName)) {
         logger.info(
@@ -671,6 +668,51 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
           epoch,
           e);
       return StampOutcome.RETRY;
+    }
+  }
+
+  /**
+   * Stamps the epoch, and tries again with the backoff of a failed drain while another transaction
+   * holds the checkpoint row: waiting for the next fire would put a projection with a daily cron
+   * off by a day for a transaction that ends in a minute.
+   *
+   * @return {@code false} when the runner is stopping or no longer holds the lease
+   */
+  private boolean stampOnceTheRowIsFree(ProjectionName projectionName, long epoch) {
+    int waits = 0;
+    while (true) {
+      try {
+        runHeldFromStop(
+            projectionName,
+            () -> {
+              checkpointsOf(projectionName).processor().stampFencingEpoch(projectionName, epoch);
+              return null;
+            });
+        if (waits > 0) {
+          clearTransientError(projectionName);
+        }
+        return true;
+      } catch (CheckpointRowHeldException held) {
+        waits++;
+        recordTransientError(projectionName, held);
+        Duration backoff =
+            ResilientPollLoop.backoffDelay(drainRetryInitialBackoff, drainRetryMaxBackoff, waits);
+        logger.warn(
+            "Projection '{}' waits for its checkpoint row before it processes anything; trying"
+                + " again in {} ms: {}",
+            LogSanitizer.sanitizeForLog(projectionName.value()),
+            backoff.toMillis(),
+            held.getMessage());
+        try {
+          Thread.sleep(backoff.toMillis());
+        } catch (InterruptedException _) {
+          Thread.currentThread().interrupt();
+          return false;
+        }
+        if (stopping.get() || !stillLeader(projectionName)) {
+          return false;
+        }
+      }
     }
   }
 
@@ -923,6 +965,13 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
                 fenced.getMessage());
           }
           return batches;
+        } catch (CheckpointRowHeldException held) {
+          // Another transaction holds the checkpoint row (see ContinuousProjectionRunner.catchUp):
+          // the chunk never started and its events are not at fault. It never reaches the error
+          // strategy; drainWithRetry logs it, backs off and drains again from the checkpoint.
+          runnerMetrics.recordFailed(reg.name());
+          recordHealthError(reg.name());
+          throw held;
         } catch (ProjectionCheckpointSaveException saveFailed) {
           // Applied, not checkpointed, store unavailable. End this drain without advancing and
           // without the error strategy; the next tick re-reads from the checkpoint.
