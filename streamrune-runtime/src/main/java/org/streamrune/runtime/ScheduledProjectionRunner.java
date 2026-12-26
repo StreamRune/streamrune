@@ -451,6 +451,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
         long batchesProcessed;
         try {
           batchesProcessed = drainWithRetry(reg);
+          runnerMetrics.sampleUncountedDeadLetters();
         } catch (Throwable t) {
           // drainWithRetry retries RuntimeExceptions internally, so only an unrecoverable
           // Error (AssertionError under -ea, NoClassDefFoundError, StackOverflowError, OOME) from
@@ -735,15 +736,26 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
    * skipped tick.
    */
   private boolean stillLeader(ProjectionName projectionName) {
+    return stillLeader(projectionName, new AtomicBoolean());
+  }
+
+  /**
+   * As above, for a wait that asks every second.
+   *
+   * @param probeFailureLogged set once a failed probe was logged, which logs the next ones no more
+   */
+  private boolean stillLeader(ProjectionName projectionName, AtomicBoolean probeFailureLogged) {
     try {
       return leadership.current(consumerName(projectionName)).isPresent();
     } catch (RuntimeException probeFailed) {
-      logger.warn(
-          "Projection '{}' could not re-check leadership; assuming this replica still leads. An"
-              + " epoch regression then counts as the lease/checkpoint divergence, and a wait"
-              + " before another try goes on",
-          projectionName.value(),
-          probeFailed);
+      if (probeFailureLogged.compareAndSet(false, true)) {
+        logger.warn(
+            "Projection '{}' could not re-check leadership; assuming this replica still leads. An"
+                + " epoch regression then counts as the lease/checkpoint divergence, and a wait"
+                + " before another try goes on",
+            projectionName.value(),
+            probeFailed);
+      }
       return true;
     }
   }
@@ -786,7 +798,8 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
     while (!stopping.get()) {
       try {
         long batches = drain(reg);
-        if (consecutiveFailures > 0) {
+        // A drain that ends because the lease is gone has recovered nothing.
+        if (consecutiveFailures > 0 && stillLeader(reg.name())) {
           logger.info(
               "Projection '{}' drain recovered after {} failed attempt(s)",
               reg.name().value(),
@@ -852,12 +865,13 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
    */
   private boolean sleptWhileLeading(ProjectionName projectionName, Duration backoff) {
     long end = System.nanoTime() + backoff.toNanos();
+    var probeFailureLogged = new AtomicBoolean();
     do {
       Duration left = Duration.ofNanos(Math.max(0, end - System.nanoTime()));
       if (!sleptThrough(left.compareTo(LEASE_CHECK) < 0 ? left : LEASE_CHECK) || stopping.get()) {
         return false;
       }
-      if (!stillLeader(projectionName)) {
+      if (!stillLeader(projectionName, probeFailureLogged)) {
         return false;
       }
     } while (end - System.nanoTime() > 0);
@@ -1282,7 +1296,6 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
               reg.name().value());
           throw dlqError;
         }
-        runnerMetrics.sampleDeadLetterBacklogNow();
         // Fence the checkpoint-only advance (empty-batch executeAtomically) so a stale
         // leader cannot forward-jump the checkpoint past events a newer leader has not applied. If
         // fenced out, the dead-letter stays (idempotent upsert on (projection_name, from_offset),
@@ -1292,6 +1305,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
         if (advanced) {
           runnerMetrics.recordDeadLettered(reg.name());
         }
+        runnerMetrics.sampleDeadLetterBacklogAfterWrite();
         return advanced;
       }
       default -> {

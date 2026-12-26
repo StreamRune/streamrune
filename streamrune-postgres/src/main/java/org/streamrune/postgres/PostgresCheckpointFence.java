@@ -618,7 +618,7 @@ final class PostgresCheckpointFence {
 
   /** The server's reason, without the lines on the place in the query that follow it. */
   private static String firstLine(SQLException cause) {
-    return cause.getMessage().lines().findFirst().orElse("");
+    return String.valueOf(cause.getMessage()).lines().findFirst().orElse("");
   }
 
   /** The epoch stored on the row, or {@code 0} when there is none, on {@code conn}. */

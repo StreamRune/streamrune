@@ -88,9 +88,9 @@ final class ProjectionRunnerMetrics {
    * streamrune.projections.dead_letter_backlog}) — the projection analog of {@code
    * DeadLetterRetryRunner.sampleObservability} — unless a runner over the same store has done so
    * within {@link DeadLetterBacklog#INTERVAL}. The scheduled runner calls it once per tick; the
-   * continuous runner in every LIVE wait cycle, in every STANDBY poll and on entering catch-up.
-   * Skipped when no metrics or no dead-letter store is wired, and the sample is disabled after the
-   * first {@link UnsupportedOperationException} from a store that does not support {@code
+   * continuous runner in every LIVE wait cycle, in every STANDBY poll and before every catch-up
+   * batch. Skipped when no metrics or no dead-letter store is wired, and the sample is disabled
+   * after the first {@link UnsupportedOperationException} from a store that does not support {@code
    * countPending()}. A transient count failure is logged and swallowed so it never disturbs the
    * caller's loop; the gauge simply holds its last value.
    */
@@ -100,9 +100,16 @@ final class ProjectionRunnerMetrics {
     }
   }
 
-  /** The sample after a dead-letter write, which the gauge shows at once. */
-  void sampleDeadLetterBacklogNow() {
-    if (metrics != StreamRuneMetrics.NOOP) {
+  /** The sample after a dead-letter write: at once, but once a second at most. */
+  void sampleDeadLetterBacklogAfterWrite() {
+    if (metrics != StreamRuneMetrics.NOOP && backlog.isDueAfterWrite()) {
+      backlog.sample(metrics, logger);
+    }
+  }
+
+  /** The sample at the end of a scheduled drain, when its last entries were not counted yet. */
+  void sampleUncountedDeadLetters() {
+    if (metrics != StreamRuneMetrics.NOOP && backlog.hasUncounted()) {
       backlog.sample(metrics, logger);
     }
   }

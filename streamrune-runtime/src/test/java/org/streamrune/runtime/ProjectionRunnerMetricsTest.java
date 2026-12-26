@@ -300,7 +300,7 @@ class ProjectionRunnerMetricsTest {
 
   /** The count covers every projection, so runners over one store share it. */
   @Test
-  void runnersOverOneStoreShareTheSample_andADeadLetterIsShownAtOnce() {
+  void runnersOverOneStoreShareTheSample() {
     var store = mock(ProjectionDeadLetterStore.class);
     var backlog = new DeadLetterBacklog(store);
     var first = new ProjectionRunnerMetrics(new RecordingMetrics(false), backlog, logger);
@@ -311,8 +311,45 @@ class ProjectionRunnerMetricsTest {
       second.sampleDeadLetterBacklog();
     }
     verify(store, times(1)).countPending();
+  }
 
-    second.sampleDeadLetterBacklogNow();
+  @Test
+  void aDeadLetterIsCountedAtOnce_whenNoSampleIsRecent() {
+    var store = mock(ProjectionDeadLetterStore.class);
+    var metrics =
+        new ProjectionRunnerMetrics(
+            new RecordingMetrics(false), new DeadLetterBacklog(store), logger);
+
+    metrics.sampleDeadLetterBacklogAfterWrite();
+
+    verify(store, times(1)).countPending();
+  }
+
+  /** A run of dead letters counts the growing table once a second, and none is left uncounted. */
+  @Test
+  void aRunOfDeadLettersIsCountedOnceASecond_andAtItsEnd() {
+    var store = mock(ProjectionDeadLetterStore.class);
+    var metrics =
+        new ProjectionRunnerMetrics(
+            new RecordingMetrics(false), new DeadLetterBacklog(store), logger);
+    metrics.sampleUncountedDeadLetters();
+    verify(store, times(0)).countPending();
+    for (int i = 0; i < 100; i++) {
+      metrics.sampleDeadLetterBacklogAfterWrite();
+    }
+    verify(store, times(1)).countPending();
+
+    metrics.sampleUncountedDeadLetters();
+    metrics.sampleUncountedDeadLetters();
     verify(store, times(2)).countPending();
+
+    metrics.sampleDeadLetterBacklogAfterWrite();
+    org.awaitility.Awaitility.await()
+        .atMost(Duration.ofSeconds(5))
+        .untilAsserted(
+            () -> {
+              metrics.sampleDeadLetterBacklog();
+              verify(store, times(3)).countPending();
+            });
   }
 }

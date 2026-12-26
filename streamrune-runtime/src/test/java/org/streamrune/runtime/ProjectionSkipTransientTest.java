@@ -2,19 +2,27 @@ package org.streamrune.runtime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 import static org.streamrune.core.projection.ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import java.io.UncheckedIOException;
+import java.net.ConnectException;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntFunction;
 import java.util.stream.Stream;
@@ -43,6 +51,7 @@ import org.streamrune.core.projection.ProjectionErrorClassifier;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionHealth;
+import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CorrelationId;
@@ -103,6 +112,9 @@ class ProjectionSkipTransientTest {
   private final ScriptedSubscriptionLeadership leadership =
       ScriptedSubscriptionLeadership.granting();
 
+  /** What the runner asks; a test may put another one before {@link #leadership}. */
+  private SubscriptionLeadership lease = leadership;
+
   /** The payloads {@code process} was handed, one entry per attempt. */
   private final List<String> attempts = new CopyOnWriteArrayList<>();
 
@@ -116,6 +128,9 @@ class ProjectionSkipTransientTest {
 
   /** How many commits that move the checkpoint without a batch fail before one succeeds. */
   private final AtomicInteger failingSkips = new AtomicInteger();
+
+  /** How often the backlog had been sampled when the checkpoint moved without a batch. */
+  private final AtomicLong samplesAtTheMove = new AtomicLong(-1);
 
   private RuntimeException skipFailure = new EventStoreException("the checkpoint store is down");
 
@@ -557,6 +572,122 @@ class ProjectionSkipTransientTest {
     assertThat(checkpoint()).isZero();
   }
 
+  /** One destination that is gone does not hold back the events of all others for good. */
+  @ParameterizedTest
+  @EnumSource(Path.class)
+  void aRefusedConnectionOfTheProjectionsOwnIsGivenUpAfterTheBound(Path path) throws Exception {
+    strategy = ProjectionErrorStrategy.DLQ;
+    failure.set(attempt -> new UncheckedIOException(new ConnectException("refused")));
+
+    start(path, RETRY_BOUND, FAST);
+
+    awaitCheckpoint(2);
+    assertThat(attempts).containsExactly("bad", "bad", "bad", "good");
+    assertThat(deadLetters.all()).hasSize(1);
+  }
+
+  /** The wait asks every second; a lease store that is away needs one line for it. */
+  @ParameterizedTest
+  @EnumSource(
+      value = Path.class,
+      names = {"CATCH_UP", "SCHEDULED"})
+  void aLeaseProbeThatFailsIsLoggedOnceForEachWait(Path path) throws Exception {
+    var away = new AtomicBoolean();
+    lease = mock(SubscriptionLeadership.class, delegatesTo(leadership));
+    var asked = new AtomicInteger();
+    doAnswer(
+            call -> {
+              if (away.get()) {
+                asked.incrementAndGet();
+                throw new IllegalStateException("the lease store is away");
+              }
+              return leadership.current(call.getArgument(0));
+            })
+        .when(lease)
+        .current(any());
+    failure.set(
+        attempt -> {
+          away.set(true);
+          return connectionLost();
+        });
+
+    start(path, RETRY_BOUND, LONG);
+
+    await().atMost(Duration.ofSeconds(10)).until(() -> asked.get() >= 3);
+    assertThat(logged(Level.WARN))
+        .filteredOn(event -> event.getFormattedMessage().contains("could not re-check"))
+        .hasSize(1);
+  }
+
+  /** The rest of a wait below a millisecond is one sleep, not a loop of looks at the lease. */
+  @Test
+  void aShortWaitLooksAtTheLeaseAFewTimes() throws Exception {
+    int outage = 40;
+    var asked = new AtomicInteger();
+    lease = mock(SubscriptionLeadership.class, delegatesTo(leadership));
+    doAnswer(
+            call -> {
+              asked.incrementAndGet();
+              return leadership.current(call.getArgument(0));
+            })
+        .when(lease)
+        .current(any());
+    failure.set(attempt -> attempt <= outage ? connectionLost() : null);
+
+    start(Path.CATCH_UP, RETRY_BOUND, Duration.ofMillis(1));
+
+    awaitCheckpoint(2);
+    assertThat(asked.get()).isLessThan(outage * 6);
+  }
+
+  @Test
+  void aDrainThatEndsWithItsLeaseHasNotRecovered() throws Exception {
+    Logger scheduledLog = (Logger) LoggerFactory.getLogger(ScheduledProjectionRunner.class);
+    Level configured = scheduledLog.getLevel();
+    scheduledLog.setLevel(Level.INFO);
+    try {
+      loseTheLeaseDuringADrain();
+    } finally {
+      scheduledLog.setLevel(configured);
+    }
+    assertThat(logged(Level.INFO))
+        .extracting(ILoggingEvent::getFormattedMessage)
+        .isNotEmpty()
+        .noneMatch(line -> line.contains("drain recovered"));
+  }
+
+  private void loseTheLeaseDuringADrain() throws Exception {
+    failure.set(attempt -> connectionLost());
+    start(Path.SCHEDULED, RETRY_BOUND, LONG);
+    await().atMost(Duration.ofSeconds(5)).until(() -> badAttempts.get() == 1);
+
+    leadership.revoke();
+
+    int polls = leadership.attempts();
+    await().atMost(Duration.ofSeconds(10)).until(() -> leadership.attempts() > polls);
+  }
+
+  /** The count of a large table does not stand between the entry and the move. */
+  @Test
+  void theBacklogIsCountedAfterTheCheckpointHasMoved() throws Exception {
+    strategy = ProjectionErrorStrategy.DLQ;
+    failure.set(attempt -> new IllegalStateException("a bug"));
+    startRunner(Path.LIVE, RETRY_BOUND, FAST);
+    var continuous = (ContinuousProjectionRunner) runner;
+    await().atMost(Duration.ofSeconds(5)).until(() -> continuous.state() == ProjectionState.LIVE);
+    long before = metrics.samples(MetricNames.PROJECTIONS_DEAD_LETTER_BACKLOG).size();
+    Thread.sleep(1_100); // a write asks for a sample once a second at most
+
+    append("bad", "good");
+
+    awaitCheckpoint(2);
+    assertThat(samplesAtTheMove).hasValue(before);
+    await()
+        .atMost(Duration.ofSeconds(5))
+        .until(() -> metrics.samples(MetricNames.PROJECTIONS_DEAD_LETTER_BACKLOG).size() > before);
+    assertThat(metrics.lastGauge(MetricNames.PROJECTIONS_DEAD_LETTER_BACKLOG)).hasValue(1);
+  }
+
   private List<ILoggingEvent> logged(Level level) {
     return log.list.stream().filter(event -> event.getLevel() == level).toList();
   }
@@ -611,7 +742,7 @@ class ProjectionSkipTransientTest {
               .fetchSize(batchSize)
               .batchSize(batchSize)
               .metrics(metrics)
-              .leadership(leadership)
+              .leadership(lease)
               .healthContributor(health)
               .classifier(classifier)
               .deadLetterStore(deadLetters)
@@ -634,7 +765,7 @@ class ProjectionSkipTransientTest {
             .deadLetterStore(deadLetters)
             .subscriptionConfig(new SubscriptionConfig(false, Duration.ofMillis(50), FAST))
             .metrics(metrics)
-            .leadership(leadership)
+            .leadership(lease)
             .healthContributor(health)
             .classifier(classifier)
             .errorRetry(retryBound, backoff)
@@ -653,6 +784,9 @@ class ProjectionSkipTransientTest {
       OffsetStore offsetStore) {
     if (batch.isEmpty() && failingSkips.getAndUpdate(left -> Math.max(0, left - 1)) > 0) {
       throw skipFailure;
+    }
+    if (batch.isEmpty()) {
+      samplesAtTheMove.set(metrics.samples(MetricNames.PROJECTIONS_DEAD_LETTER_BACKLOG).size());
     }
     updater.update(null);
     offsetStore.saveOffset(name, newOffset);

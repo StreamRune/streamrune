@@ -10,6 +10,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -858,15 +859,26 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    * INFO-level standby loop.
    */
   private boolean stillLeader(ProjectionName projectionName) {
+    return stillLeader(projectionName, new AtomicBoolean());
+  }
+
+  /**
+   * As above, for a wait that asks every second.
+   *
+   * @param probeFailureLogged set once a failed probe was logged, which logs the next ones no more
+   */
+  private boolean stillLeader(ProjectionName projectionName, AtomicBoolean probeFailureLogged) {
     try {
       return leadership.current(consumerName(projectionName)).isPresent();
     } catch (RuntimeException probeFailed) {
-      logger.warn(
-          "Projection '{}' could not re-check leadership; assuming this replica still leads. An"
-              + " epoch regression then counts as the lease/checkpoint divergence, and a wait"
-              + " before another try goes on",
-          projectionName.value(),
-          probeFailed);
+      if (probeFailureLogged.compareAndSet(false, true)) {
+        logger.warn(
+            "Projection '{}' could not re-check leadership; assuming this replica still leads. An"
+                + " epoch regression then counts as the lease/checkpoint divergence, and a wait"
+                + " before another try goes on",
+            projectionName.value(),
+            probeFailed);
+      }
       return true;
     }
   }
@@ -1035,6 +1047,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       if (leadership.current(consumerName(projectionName)).isEmpty()) {
         return;
       }
+      runnerMetrics.sampleDeadLetterBacklog();
       List<EventEnvelope> events;
       try {
         GlobalOffset checkpoint = pair.checkpoints().getLastOffset(projectionName);
@@ -1337,13 +1350,12 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
           }
           return ErrorAction.RETRY_FROM_CHECKPOINT;
         }
-        // Sampled only from the LIVE wait loop, the gauge would be blind
-        // through exactly the phase in which a mass dead-lettering happens. Sample right after the
-        // write.
-        runnerMetrics.sampleDeadLetterBacklogNow();
         ErrorAction action =
             advanceCheckpointPastError(
                 projectionName, chunk, dlqLease.get().epoch(), consecutiveErrors);
+        // Sampled only from the LIVE wait loop, the gauge would be blind through exactly the phase
+        // in which a mass dead-lettering happens.
+        runnerMetrics.sampleDeadLetterBacklogAfterWrite();
         if (action == ErrorAction.CONTINUE_NEXT_BATCH) {
           runnerMetrics.recordDeadLettered(projectionName);
         }
@@ -1619,12 +1631,14 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    */
   private boolean sleepWhileLeading(ProjectionName projectionName, long millis) {
     long end = System.nanoTime() + Duration.ofMillis(millis).toNanos();
+    var probeFailureLogged = new AtomicBoolean();
     do {
-      long left = Duration.ofNanos(end - System.nanoTime()).toMillis();
+      // Rounded up: a rest below a millisecond is one sleep and one look at the lease.
+      long left = Math.ceilDiv(end - System.nanoTime(), 1_000_000L);
       if (!sleepQuietly(Math.clamp(left, 0, LEASE_CHECK_MILLIS)) || !isRunning()) {
         return false;
       }
-      if (!stillLeader(projectionName)) {
+      if (!stillLeader(projectionName, probeFailureLogged)) {
         return false;
       }
     } while (end - System.nanoTime() > 0);
@@ -2354,14 +2368,12 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
                 maxConsecutiveErrors);
             throw e;
           }
-          // Make the backlog gauge reflect this write immediately rather than at the
-          // live loop's next sample.
-          runnerMetrics.sampleDeadLetterBacklogNow();
           // Advance the checkpoint past the dead-lettered batch through the EPOCH-FENCED
           // empty-batch commit: a fence rejection stands by without advancing; on
           // success the subscription's own saveOffset to the same offset is a monotonic no-op.
           advanceLiveCheckpointFenced(projectionName, events, dlqLease.get().epoch());
           runnerMetrics.recordDeadLettered(projectionName);
+          runnerMetrics.sampleDeadLetterBacklogAfterWrite();
           liveFailures.set(BatchFailures.NONE);
         }
         case HALT -> {

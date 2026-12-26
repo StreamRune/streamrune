@@ -8,6 +8,10 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -823,6 +827,20 @@ class PostgresCheckpointFenceTest {
       waiter.rollback();
       holder.rollback();
     }
+  }
+
+  /** A driver or a pool may leave the message out; the row is held all the same. */
+  @Test
+  void aServerThatGivesNoReasonLeavesTheRowHeld() throws Exception {
+    var silent = mock(Connection.class, RETURNS_DEEP_STUBS);
+    when(silent.prepareStatement(anyString()).execute())
+        .thenThrow(new SQLException((String) null, "57014"));
+
+    assertThrows(
+        CheckpointRowHeldException.class,
+        () ->
+            new PostgresCheckpointFence(CheckpointTable.values()[0])
+                .lockForBatch(silent, freshName(), 2L, null));
   }
 
   /** The driver's ways to run a statement; {@code -1} asks for every result in binary. */

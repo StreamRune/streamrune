@@ -1,7 +1,6 @@
 package org.streamrune.runtime;
 
 import java.time.Duration;
-import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.projection.ProjectionDeadLetterStore;
@@ -16,11 +15,20 @@ final class DeadLetterBacklog {
   /** The shortest time between two samples that no dead-letter write asks for. */
   static final Duration INTERVAL = Duration.ofSeconds(10);
 
+  /** The shortest time between two samples that dead-letter writes ask for. */
+  private static final Duration AFTER_WRITE = Duration.ofSeconds(1);
+
   private final ProjectionDeadLetterStore store;
   private final long intervalNanos;
 
-  /** When the next sample is due, in {@link System#nanoTime()}. */
-  private final AtomicLong due = new AtomicLong(System.nanoTime());
+  /** When the next sample is due, in {@link System#nanoTime()}; guarded by {@code this}. */
+  private long due = System.nanoTime();
+
+  /** When a dead-letter write may ask for the next one; guarded by {@code this}. */
+  private long dueAfterWrite = due;
+
+  /** Whether an entry was written that no sample has counted; guarded by {@code this}. */
+  private boolean uncounted;
 
   // Set false the first time countPending() throws UnsupportedOperationException (a store that does
   // not support counting), so the gauge degrades without retrying every cycle.
@@ -39,10 +47,35 @@ final class DeadLetterBacklog {
   }
 
   /** Whether the interval has passed; the caller that is told so takes the sample. */
-  boolean isDue() {
+  synchronized boolean isDue() {
+    return System.nanoTime() - due >= 0 && claim();
+  }
+
+  /**
+   * Whether a caller that wrote an entry takes a sample: not within a second of the last one, since
+   * a run of failing batches would count a growing table once for each. The entry is then left for
+   * {@link #isDue} a second later, or for {@link #hasUncounted}.
+   */
+  synchronized boolean isDueAfterWrite() {
+    if (System.nanoTime() - dueAfterWrite >= 0) {
+      return claim();
+    }
+    uncounted = true;
+    due = dueAfterWrite;
+    return false;
+  }
+
+  /** Whether an entry is not counted yet; the caller that is told so takes the sample. */
+  synchronized boolean hasUncounted() {
+    return uncounted && claim();
+  }
+
+  private boolean claim() {
     long now = System.nanoTime();
-    long at = due.get();
-    return at - now <= 0 && due.compareAndSet(at, now + intervalNanos);
+    due = now + intervalNanos;
+    dueAfterWrite = now + Math.min(intervalNanos, AFTER_WRITE.toNanos());
+    uncounted = false;
+    return true;
   }
 
   /** Counts the store's entries into {@code metrics}; a failure is logged to {@code logger}. */
