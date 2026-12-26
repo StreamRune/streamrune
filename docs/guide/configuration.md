@@ -41,10 +41,8 @@ names the property and the value:
   `TRUE` as a YAML boolean before StreamRune sees it, so it arrives as `true` or `false` and is
   accepted; quoted (`'yes'`), it stays text and is refused. Spring and Micronaut refuse an empty switch
   too; Quarkus reads it as not set. The per-projection switches
-  (`streamrune.projections.<name>.enabled`, `streamrune.projections.auto-discovery.enabled`),
-  `streamrune.subscription.single-active-consumer.enabled`,
-  `streamrune.subscription.listen-notify.enabled` and
-  `streamrune.web.authorization-exception-mapping.enabled` are read by one parser on all three, for the
+  (`streamrune.projections.<name>.enabled`, `streamrune.projections.auto-discovery.enabled`) and
+  `streamrune.subscription.single-active-consumer.enabled` are read by one parser on all three, for the
   setting and the bean condition alike, which takes `true`/`false`, `on`/`off`, `yes`/`no`,
   `y`/`n`, `t`/`f` and `1`/`0` in any case.
 - **A name that reads like a property but is none.** Quarkus refuses every `streamrune.` name its

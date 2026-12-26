@@ -3,23 +3,9 @@
 public interface org.streamrune.integration.AuthenticatedUserResolver
   public abstract java.util.Optional<org.streamrune.core.types.UserId> currentUser()
 
-public final class org.streamrune.integration.AuthorizationExceptionMapping
-  public static boolean enabled(java.lang.String)
-  public static final int STATUS = 403
-  public static final java.lang.String BODY = "Forbidden"
-  public static final java.lang.String CONTENT_TYPE = "text/plain;charset=UTF-8"
-  public static final java.lang.String PROPERTY = "streamrune.web.authorization-exception-mapping.enabled"
-  public static org.streamrune.core.AuthorizationException denialOf(java.lang.Throwable)
-
 public final class org.streamrune.integration.DeadLetterUnkeyedReplaySetting
   public static final java.lang.String PROPERTY = "streamrune.dead-letter.unkeyed-replay"
   public static org.streamrune.core.DeadLetterRetryPolicy$UnkeyedReplay parse(java.lang.String)
-
-public final class org.streamrune.integration.ListenNotifySetting
-  public static boolean appliesTo(java.lang.String)
-  public static boolean enabled(java.lang.String)
-  public static final java.lang.String MIN_INTERVAL_PROPERTY = "streamrune.subscription.listen-notify.min-interval"
-  public static final java.lang.String PROPERTY = "streamrune.subscription.listen-notify.enabled"
 
 public final class org.streamrune.integration.MicrometerStreamRuneMetrics implements org.streamrune.core.StreamRuneMetrics
   public static final java.lang.String DEFAULT_PREFIX = "streamrune"

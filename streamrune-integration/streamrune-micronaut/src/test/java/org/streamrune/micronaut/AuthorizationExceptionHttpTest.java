@@ -1,6 +1,7 @@
 package org.streamrune.micronaut;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import ch.qos.logback.classic.Level;
 import io.micronaut.context.ApplicationContext;
@@ -237,10 +238,16 @@ class AuthorizationExceptionHttpTest {
 
   @Test
   void switchedOffMicronautAnswers() {
-    start(Map.of(AuthorizationExceptionMapping.PROPERTY, "off"));
+    start(Map.of(AuthorizationExceptionMapping.PROPERTY, "false"));
 
     var response = get("/denied");
     assertThat(response.status()).isEqualTo(500);
     assertThat(response.toString()).doesNotContain(MARKER);
+  }
+
+  @Test
+  void anEmptySwitchIsRefused() {
+    assertThatThrownBy(() -> start(Map.of(AuthorizationExceptionMapping.PROPERTY, "")))
+        .hasStackTraceContaining("a switch is true or false, in lower case");
   }
 }
