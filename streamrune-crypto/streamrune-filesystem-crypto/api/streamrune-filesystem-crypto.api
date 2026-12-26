@@ -14,3 +14,4 @@ public static final class org.streamrune.crypto.filesystem.FileSystemCryptoEngin
   public org.streamrune.crypto.filesystem.FileSystemCryptoEngine build()
   public org.streamrune.crypto.filesystem.FileSystemCryptoEngine$Builder keyDirectory(java.nio.file.Path)
   public org.streamrune.crypto.filesystem.FileSystemCryptoEngine$Builder metrics(org.streamrune.core.StreamRuneMetrics)
+  public org.streamrune.crypto.filesystem.FileSystemCryptoEngine$Builder requireExistingKeyStore(boolean)

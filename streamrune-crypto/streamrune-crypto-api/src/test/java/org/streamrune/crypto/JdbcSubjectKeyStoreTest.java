@@ -38,6 +38,10 @@ import org.streamrune.core.types.SubjectId;
  */
 class JdbcSubjectKeyStoreTest {
 
+  private static final String SELECT_KEY =
+      "SELECT key_bytes, key_version, (SELECT COUNT(*) FROM forgotten_subjects WHERE subject_id"
+          + " = ?) AS tombstones FROM encryption_keys WHERE subject_id = ?";
+
   private static final String TABLE = "encryption_keys";
   private static final Instant NOW = Instant.parse("2026-01-02T03:04:05.123456Z");
   private static final SubjectId SUBJECT = SubjectId.of("alice@example.com");
@@ -135,7 +139,7 @@ class JdbcSubjectKeyStoreTest {
     assertEquals(
         List.of(
             "lockSubject",
-            "SELECT key_bytes, key_version FROM encryption_keys WHERE subject_id = ?",
+            SELECT_KEY,
             "SELECT 1 FROM forgotten_subjects WHERE subject_id = ?",
             "raceHook",
             "SELECT max_erased_version FROM erased_key_generations WHERE subject_id = ?",
@@ -212,10 +216,7 @@ class JdbcSubjectKeyStoreTest {
             + " — call reinstate(subjectId) to re-register",
         e.getMessage());
     assertEquals(
-        List.of(
-            "SELECT key_bytes, key_version FROM encryption_keys WHERE subject_id = ?",
-            "SELECT 1 FROM forgotten_subjects WHERE subject_id = ?",
-            "raceHook"),
+        List.of(SELECT_KEY, "SELECT 1 FROM forgotten_subjects WHERE subject_id = ?", "raceHook"),
         order);
     assertEquals(0, db.count("SELECT count(*) FROM " + TABLE));
   }
@@ -319,14 +320,14 @@ class JdbcSubjectKeyStoreTest {
   }
 
   @Test
-  void eraseOfASubjectWithoutAKey_tombstonesOnly() throws Exception {
+  void eraseOfASubjectWithoutAKey_recordsTheGenerationOfALostKey() throws Exception {
     db.inWrite(
         c -> {
           store.eraseKey(c, SUBJECT);
           return null;
         });
-    assertEquals(List.of("lockSubject", "insertTombstone"), calls);
-    assertEquals(0, db.count("SELECT count(*) FROM erased_key_generations"));
+    assertEquals(List.of("lockSubject", "recordErasedGeneration", "insertTombstone"), calls);
+    assertEquals(1L, db.selectLong("SELECT max_erased_version FROM erased_key_generations"));
     assertEquals(1, db.count("SELECT count(*) FROM forgotten_subjects"));
   }
 
@@ -345,7 +346,12 @@ class JdbcSubjectKeyStoreTest {
           return null;
         });
     assertEquals(
-        List.of("lockSubject", "DELETE FROM forgotten_subjects WHERE subject_id = ?"),
+        List.of(
+            "lockSubject",
+            "SELECT 1 FROM forgotten_subjects WHERE subject_id = ?",
+            "SELECT key_version FROM encryption_keys WHERE subject_id = ?",
+            "SELECT max_erased_version FROM erased_key_generations WHERE subject_id = ?",
+            "DELETE FROM forgotten_subjects WHERE subject_id = ?"),
         sharedTrace());
     assertEquals(0, db.count("SELECT count(*) FROM forgotten_subjects"));
     // The erased generation stays, so the next mint uses the generation above it.

@@ -23,7 +23,9 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.crypto.CryptoOperationException;
 import org.streamrune.core.crypto.KeyNotFoundException;
 import org.streamrune.core.crypto.SubjectForgottenException;
@@ -33,6 +35,7 @@ import org.streamrune.crypto.ForgottenSubjectStore;
 import org.streamrune.crypto.InMemoryForgottenSubjectStore;
 import org.streamrune.runtime.gdpr.ForgetResult;
 import org.streamrune.runtime.gdpr.ForgetSubjectService;
+import org.streamrune.test.CryptoKeyStoreMissingKeyContract;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.vault.VaultContainer;
@@ -413,12 +416,12 @@ class VaultCryptoEngineIntegrationTest {
     // Missing-key decrypt against REAL Vault: send well-formed transit ciphertext to a subject
     // whose key name never existed (no tombstone, no key), so the request genuinely reaches
     // Vault. This is the assertion that pins Vault transit's actual missing-key error wording to
-    // VaultCryptoEngine.KEY_NOT_FOUND_MARKER — if real Vault's text ever drifts, a genuine
-    // forget would surface as CryptoOperationException and halt replay instead of yielding
-    // [REDACTED]; this fails loudly if that happens.
-    assertThrows(
-        org.streamrune.core.crypto.KeyNotFoundException.class,
-        () -> engine.decrypt(SubjectId.of("never-keyed-subject"), ciphertext));
+    // VaultCryptoEngine.KEY_NOT_FOUND_MARKER. Without a tombstone the key is lost, not erased.
+    var lost =
+        assertThrows(
+            org.streamrune.core.crypto.CryptoOperationException.class,
+            () -> engine.decrypt(SubjectId.of("never-keyed-subject"), ciphertext));
+    assertTrue(lost.getMessage().contains("no record of its erasure"), lost.getMessage());
   }
 
   /**
@@ -595,5 +598,22 @@ class VaultCryptoEngineIntegrationTest {
     byte[] decrypted = engine.decrypt(SubjectId.of("large-user"), ciphertext);
 
     assertArrayEquals(largePayload, decrypted);
+  }
+
+  /**
+   * {@link CryptoKeyStoreMissingKeyContract} on a real Vault. The reinstate cases do not apply: a
+   * completed erasure on Vault is final.
+   */
+  @Nested
+  class MissingKeys extends CryptoKeyStoreMissingKeyContract {
+    @Override
+    protected CryptoEngine newEngine() {
+      return engine;
+    }
+
+    @Override
+    protected boolean reinstatesAfterAnErasure() {
+      return false;
+    }
   }
 }

@@ -9,6 +9,7 @@ import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.crypto.CachedCryptoEngine;
 import org.streamrune.sqlite.SqliteDatabase;
 import org.streamrune.test.CryptoKeyStoreContract;
+import org.streamrune.test.CryptoKeyStoreMissingKeyContract;
 import org.streamrune.test.CryptoKeyStoreSubjectContract;
 
 /**
@@ -47,6 +48,15 @@ class CachedSqliteCryptoEngineContractTest extends CryptoKeyStoreContract {
   /** {@link CryptoKeyStoreSubjectContract} on the same engine. */
   @Nested
   class Subjects extends CryptoKeyStoreSubjectContract {
+    @Override
+    protected CryptoEngine newEngine() {
+      return CachedSqliteCryptoEngineContractTest.this.newEngine();
+    }
+  }
+
+  /** {@link CryptoKeyStoreMissingKeyContract} on the same engine. */
+  @Nested
+  class MissingKeys extends CryptoKeyStoreMissingKeyContract {
     @Override
     protected CryptoEngine newEngine() {
       return CachedSqliteCryptoEngineContractTest.this.newEngine();

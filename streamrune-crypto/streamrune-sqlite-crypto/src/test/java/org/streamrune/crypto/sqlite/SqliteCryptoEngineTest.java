@@ -28,6 +28,7 @@ import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.crypto.CryptoMappingException;
 import org.streamrune.core.crypto.CryptoOperationException;
 import org.streamrune.core.crypto.KeyNotFoundException;
+import org.streamrune.core.crypto.SubjectForgottenException;
 import org.streamrune.core.types.SubjectId;
 import org.streamrune.crypto.VerifiedCipher;
 import org.streamrune.sqlite.SqliteDatabase;
@@ -457,5 +458,56 @@ class SqliteCryptoEngineTest {
       cipher.init(usedMode, used, params);
       return cipher;
     }
+  }
+
+  /** A key row that a partial restore brought back does not bring the subject back. */
+  @Test
+  void aKeyBesideATombstoneIsNeitherReadNorWrittenWith() throws Exception {
+    SubjectId subject = SubjectId.of("key-beside-tombstone");
+    byte[] value = engine.encrypt(subject, new byte[] {1, 2, 3});
+    new SqliteForgottenSubjectStore(database).forget(subject);
+
+    assertThatThrownBy(() -> engine.decrypt(subject, value))
+        .isInstanceOf(KeyNotFoundException.class);
+    assertThatThrownBy(() -> engine.encrypt(subject, new byte[] {4}))
+        .isInstanceOf(SubjectForgottenException.class);
+
+    engine.deleteKey(subject);
+    assertThat(engine.isKeyAvailable(subject)).isFalse();
+  }
+
+  @Test
+  void theGenerationOfALostKeyIsRecordedAboveTheOnesDestroyedBefore() throws Exception {
+    var subject = SubjectId.of("lost-second-key");
+    engine.encrypt(subject, PLAINTEXT);
+    engine.deleteKey(subject);
+    engine.reinstate(subject);
+    byte[] lost = engine.encrypt(subject, PLAINTEXT);
+    SqliteFiles.execute(dataSource, "DELETE FROM encryption_keys");
+
+    engine.deleteKey(subject);
+    engine.deleteKey(subject);
+    engine.reinstate(subject);
+
+    assertThatThrownBy(() -> engine.decrypt(subject, lost))
+        .isExactlyInstanceOf(KeyNotFoundException.class);
+    assertThat(engine.encrypt(subject, PLAINTEXT)[1]).isEqualTo((byte) 3);
+    assertThatThrownBy(() -> engine.decrypt(subject, lost))
+        .isExactlyInstanceOf(KeyNotFoundException.class);
+  }
+
+  /** What an erasure by 1.0.0 leaves for a key row that was deleted by hand. */
+  @Test
+  void aTombstoneWithoutAGenerationGetsOneAtTheReinstate() throws Exception {
+    var subject = SubjectId.of("tombstone-alone");
+    byte[] lost = engine.encrypt(subject, PLAINTEXT);
+    engine.deleteKey(subject);
+    SqliteFiles.execute(dataSource, "DELETE FROM erased_key_generations");
+
+    engine.reinstate(subject);
+    engine.encrypt(subject, PLAINTEXT);
+
+    assertThatThrownBy(() -> engine.decrypt(subject, lost))
+        .isExactlyInstanceOf(KeyNotFoundException.class);
   }
 }

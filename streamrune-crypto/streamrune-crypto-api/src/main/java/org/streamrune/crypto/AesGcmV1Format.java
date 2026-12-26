@@ -8,6 +8,7 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 import org.streamrune.core.Internal;
 import org.streamrune.core.crypto.CryptoMappingException;
+import org.streamrune.core.crypto.CryptoOperationException;
 import org.streamrune.core.crypto.KeyNotFoundException;
 
 /**
@@ -79,6 +80,48 @@ public final class AesGcmV1Format {
             new GCMParameterSpec(GCM_TAG_LENGTH, blob, HEADER_LENGTH, GCM_IV_LENGTH));
     return cipher.doFinal(
         blob, HEADER_LENGTH + GCM_IV_LENGTH, blob.length - HEADER_LENGTH - GCM_IV_LENGTH);
+  }
+
+  /**
+   * What a read answers for a subject that has no key: an erasure only where the key store holds
+   * the record of one.
+   *
+   * <p>An erasure always leaves a record: the tombstone, and the generation of the key it
+   * destroyed, which survives a reinstate. So a key that is missing without a record covering the
+   * value was not erased. The key store has lost it, is empty, or is not the one that wrote the
+   * value; the answer is the bare {@link CryptoOperationException}, which readers retry, never the
+   * {@link KeyNotFoundException} they store as {@code [REDACTED]}.
+   *
+   * @param subjectDigest the hashed subject id, for the message
+   * @param blob the value being read
+   * @param forgotten whether the subject has a tombstone
+   * @param maxErasedVersion the highest generation an erasure destroyed, {@code 0} for none
+   * @return the exception to throw
+   */
+  public static RuntimeException missingKey(
+      String subjectDigest, byte[] blob, boolean forgotten, int maxErasedVersion) {
+    if (forgotten) {
+      return new KeyNotFoundException("Key erased for subject: " + subjectDigest);
+    }
+    if (maxErasedVersion > 0
+        && blob.length >= HEADER_LENGTH
+        && blob[0] == FORMAT_VERSION
+        && blob[1] >= 1
+        && blob[1] <= maxErasedVersion) {
+      return new KeyNotFoundException(
+          "Ciphertext was written under key generation "
+              + blob[1]
+              + ", which a GDPR erasure destroyed, for subject: "
+              + subjectDigest);
+    }
+    return new CryptoOperationException(
+        "No key for subject: "
+            + subjectDigest
+            + ", and the key store holds no record of its erasure: the key is lost, or this is not"
+            + " the key store that wrote the value (an empty or restored store, a wrong data"
+            + " source or directory, a volume that is not mounted). The value is not treated as"
+            + " erased. Restore the key store; if the key is gone for good, run the forget for the"
+            + " subject, which records the erasure");
   }
 
   /**

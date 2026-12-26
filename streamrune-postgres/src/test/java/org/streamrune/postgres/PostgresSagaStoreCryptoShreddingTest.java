@@ -1,6 +1,9 @@
 package org.streamrune.postgres;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -10,18 +13,33 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.streamrune.core.CommandBus;
+import org.streamrune.core.DomainEvent;
+import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.EventTypeRegistry;
+import org.streamrune.core.crypto.CryptoOperationException;
 import org.streamrune.core.crypto.Encrypted;
+import org.streamrune.core.saga.SagaCommand;
 import org.streamrune.core.saga.SagaId;
+import org.streamrune.core.saga.SagaOrchestrator;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStateSerializationException;
 import org.streamrune.core.saga.SagaStatus;
+import org.streamrune.core.saga.SagaStore;
+import org.streamrune.core.subscription.EventListener;
+import org.streamrune.core.types.AggregateId;
+import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.EventType;
+import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.SagaType;
+import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubjectId;
+import org.streamrune.core.types.Version;
 import org.streamrune.crypto.CryptoShreddingModule;
+import org.streamrune.runtime.SagaRunner;
 import org.streamrune.test.InMemoryCryptoEngine;
+import org.streamrune.test.SagaEnvelopes;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -305,6 +323,31 @@ class PostgresSagaStoreCryptoShreddingTest {
   }
 
   @Test
+  void aStoredValueThatIsNotBase64IsQuarantined() throws Exception {
+    var sagaStore =
+        new PostgresSagaStore(dataSource, cryptoAwareMapper(new InMemoryCryptoEngine()));
+    var sagaId = SagaId.of("saga-not-base64");
+    var sagaType = SagaType.of("customer-saga");
+    sagaStore.create(
+        sagaId,
+        sagaType,
+        new CustomerSagaState(SagaStatus.RUNNING, "customer-b64", "alice@example.com"),
+        SagaStatus.RUNNING);
+    try (var conn = dataSource.getConnection();
+        var ps =
+            conn.prepareStatement(
+                "UPDATE saga_state SET state_json = jsonb_set(state_json, '{email}', '\"#\"')"
+                    + " WHERE saga_id = ?")) {
+      ps.setString(1, sagaId.value());
+      ps.executeUpdate();
+    }
+
+    assertThatThrownBy(() -> sagaStore.load(sagaId, sagaType, CustomerSagaState.class))
+        .isInstanceOf(SagaStateSerializationException.class)
+        .hasCauseInstanceOf(java.io.IOException.class); // what the saga runner quarantines
+  }
+
+  @Test
   void jdbcFailuresStayEventStoreExceptions() {
     // The other half of the split: a genuine STORAGE failure must keep its infrastructure
     // classification, so SagaRunner's retry-the-batch behaviour is unchanged for the case it was
@@ -340,5 +383,110 @@ class PostgresSagaStoreCryptoShreddingTest {
   void createObjectMapper_withNullCryptoEngine_isCryptoBlind() {
     var mapper = PostgresSagaStore.createObjectMapper(null);
     assertThat(mapper.getRegisteredModuleIds()).doesNotContain("CryptoShreddingModule");
+  }
+
+  /**
+   * A key that is missing without a record of an erasure: the saga neither goes on with {@code
+   * [REDACTED]} nor is given up. The event is delivered again and handled once the key is back.
+   */
+  @Test
+  void aSagaWhoseKeyIsLostWaitsForIt() {
+    var keys = new InMemoryCryptoEngine();
+    var sagaId = SagaId.of("saga-lost-key");
+    var sagaType = SagaType.of("customer-saga");
+    var store = new PostgresSagaStore(dataSource, cryptoAwareMapper(keys));
+    store.create(
+        sagaId,
+        sagaType,
+        new CustomerSagaState(SagaStatus.RUNNING, "customer-1", "alice@example.com"),
+        SagaStatus.RUNNING);
+    var seen = new java.util.ArrayList<String>();
+    var stream = StreamId.of(AggregateType.of("payment"), AggregateId.of("p-1"));
+    var event =
+        new EventEnvelope(
+            GlobalOffset.of(7),
+            stream,
+            new Version(1),
+            EventType.of("Paid"),
+            new Paid("customer-1"),
+            SagaEnvelopes.metadataCausedBy(sagaType, sagaId));
+
+    var withoutTheKey =
+        listener(
+            new PostgresSagaStore(dataSource, cryptoAwareMapper(new InMemoryCryptoEngine())), seen);
+    for (int delivery = 0; delivery < 2; delivery++) {
+      assertThatThrownBy(() -> withoutTheKey.onEvents(java.util.List.of(event)))
+          .isInstanceOf(SagaStateSerializationException.class)
+          .hasRootCauseExactlyInstanceOf(CryptoOperationException.class);
+    }
+    assertThat(seen).isEmpty();
+    assertThat(new PostgresSagaDeadLetterStore(dataSource).findBySaga(sagaId)).isEmpty();
+    var waiting = store.load(sagaId, sagaType, CustomerSagaState.class).orElseThrow();
+    assertThat(waiting.status()).isEqualTo(SagaStatus.RUNNING);
+    assertThat(waiting.version()).isEqualTo(1L);
+
+    listener(store, seen).onEvents(java.util.List.of(event));
+    assertThat(seen).containsExactly("alice@example.com");
+  }
+
+  private record Paid(String customerId) implements DomainEvent {}
+
+  private static EventListener listener(SagaStore store, java.util.List<String> seen) {
+    var bus = mock(CommandBus.class);
+    when(bus.supportsIdempotentExecution()).thenReturn(true);
+    when(bus.sagaFenceStorageIdentity()).thenReturn(store.storageIdentity());
+    return SagaRunner.<CustomerSagaState>builder()
+        .orchestrator(new CustomerSaga(seen))
+        .sagaStore(store)
+        .commandBus(bus)
+        .sagaDeadLetterStore(new PostgresSagaDeadLetterStore(dataSource))
+        .build()
+        .asEventListener();
+  }
+
+  /** Records the email of the state each event is handled with. */
+  private record CustomerSaga(java.util.List<String> seen)
+      implements SagaOrchestrator<CustomerSagaState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("customer-saga");
+    }
+
+    @Override
+    public Class<CustomerSagaState> stateType() {
+      return CustomerSagaState.class;
+    }
+
+    @Override
+    public CustomerSagaState initialState(SagaId sagaId) {
+      return new CustomerSagaState(SagaStatus.STARTED, null, null);
+    }
+
+    @Override
+    public boolean isStartEvent(EventEnvelope event) {
+      return false;
+    }
+
+    @Override
+    public SagaId extractSagaId(EventEnvelope event) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public CustomerSagaState evolve(CustomerSagaState state, EventEnvelope event) {
+      return state;
+    }
+
+    @Override
+    public java.util.List<SagaCommand> handle(CustomerSagaState state, EventEnvelope event) {
+      seen.add(state.email());
+      return java.util.List.of();
+    }
+
+    @Override
+    public java.util.List<SagaCommand> compensate(
+        CustomerSagaState state, Throwable failure, SagaCommand failedCommand) {
+      return java.util.List.of();
+    }
   }
 }

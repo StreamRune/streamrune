@@ -600,16 +600,7 @@ public final class CachedCryptoEngine implements CryptoEngine, AutoCloseable {
     if (subjectId == null) {
       throw new IllegalArgumentException("subjectId must not be null");
     }
-    if (cacheDisabled.get()) {
-      // A closed cache may hold a forgotten subject's entry: it proves nothing.
-      return delegate.isKeyAvailable(subjectId);
-    }
-    // A cached decrypt result proves the key existed; the scan is bounded by maximumSize.
-    for (CacheKey key : cache.asMap().keySet()) {
-      if (key.subjectId().equals(subjectId)) {
-        return true;
-      }
-    }
+    // Never from the cache: it may hold a value of a subject that another replica has erased.
     return delegate.isKeyAvailable(subjectId);
   }
 

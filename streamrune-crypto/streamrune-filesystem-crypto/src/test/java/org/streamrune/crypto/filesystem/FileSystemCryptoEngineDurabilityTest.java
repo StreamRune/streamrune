@@ -132,11 +132,55 @@ class FileSystemCryptoEngineDurabilityTest {
 
     assertEquals(
         List.of(
-            "file tombstone [key=absent generation=absent]",
-            "dir shard [key=absent generation=absent]",
-            "dir keyDirectory [key=absent generation=absent]",
-            "dir shard [key=absent generation=absent]"),
+            // the generation a lost key had, durable before the tombstone
+            "file generation-tmp [key=absent generation=absent]",
+            "file generation [key=absent generation=present]",
+            "dir shard [key=absent generation=present]",
+            "dir keyDirectory [key=absent generation=present]",
+            "file tombstone [key=absent generation=present]",
+            "dir shard [key=absent generation=present]",
+            "dir keyDirectory [key=absent generation=present]",
+            "file generation [key=absent generation=present]",
+            "dir shard [key=absent generation=present]",
+            "dir shard [key=absent generation=present]"),
         recorder.events());
+  }
+
+  /**
+   * A forget of a lost key that dies at any of its forced steps, run again by another instance: the
+   * old values read as erased before and after the reinstate, whatever the first run left.
+   */
+  @Test
+  void aForgetOfALostKeyThatDiesAtAnyStepConvergesWhenItIsRunAgain() throws Exception {
+    boolean died = true;
+    int steps = 0;
+    for (int step = 1; died; step++) {
+      var subject = SubjectId.of("lost-key-dies-at-step-" + step);
+      byte[] first = engine.encrypt(subject, PII);
+      engine.deleteKey(subject);
+      engine.reinstate(subject);
+      byte[] lost = engine.encrypt(subject, PII); // generation 2
+      Files.delete(keyPath(subject));
+      var countdown = new java.util.concurrent.atomic.AtomicInteger(step);
+      var dying = engineWith(new FailingDurability(_ -> countdown.decrementAndGet() == 0));
+
+      try {
+        dying.deleteKey(subject);
+        died = false;
+      } catch (CryptoOperationException _) {
+        steps++;
+      }
+      engine.deleteKey(subject);
+
+      assertThrows(KeyNotFoundException.class, () -> engine.decrypt(subject, lost));
+      engine.reinstate(subject);
+      assertThrows(KeyNotFoundException.class, () -> engine.decrypt(subject, lost));
+      byte[] written = engine.encrypt(subject, PII);
+      assertThrows(KeyNotFoundException.class, () -> engine.decrypt(subject, lost));
+      assertThrows(KeyNotFoundException.class, () -> engine.decrypt(subject, first));
+      org.junit.jupiter.api.Assertions.assertArrayEquals(PII, engine.decrypt(subject, written));
+    }
+    assertTrue(steps >= 8, "each forced step was a crash point: " + steps);
   }
 
   @Test
@@ -497,11 +541,17 @@ class FileSystemCryptoEngineDurabilityTest {
     String shard = "a/keys/" + hash(subject).substring(0, 2);
     assertEquals(
         List.of(
-            "file " + shard + "/" + hash(subject) + ".forgotten",
+            "file " + shard + "/generation-tmp",
+            "file " + shard + "/" + hash(subject) + ".generation",
             "dir " + shard,
             "dir a/keys",
             "dir a",
             "dir <tempDir>",
+            "file " + shard + "/" + hash(subject) + ".forgotten",
+            "dir " + shard,
+            "dir a/keys",
+            "file " + shard + "/" + hash(subject) + ".generation",
+            "dir " + shard,
             "dir " + shard),
         recorder.events);
   }
@@ -978,6 +1028,9 @@ class FileSystemCryptoEngineDurabilityTest {
       }
       if (path.getFileName().toString().endsWith(".tmp")) {
         return tempDir.relativize(path.getParent()) + "/key-tmp";
+      }
+      if (path.getFileName().toString().endsWith(".gen")) {
+        return tempDir.relativize(path.getParent()) + "/generation-tmp";
       }
       return tempDir.relativize(path).toString();
     }

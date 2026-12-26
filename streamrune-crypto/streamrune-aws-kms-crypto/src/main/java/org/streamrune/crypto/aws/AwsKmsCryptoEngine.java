@@ -119,8 +119,8 @@ import software.amazon.awssdk.services.kms.model.NotFoundException;
  * KeyNotFoundException} would false-redact every subject at once and permanently corrupt any read
  * model rebuilt in that window, since fixing the configuration or re-enabling the key does not heal
  * already-written {@code [REDACTED]} rows. {@link #isKeyAvailable(SubjectId)} applies the same
- * taxonomy: it answers {@code false} only for a tombstoned subject or a Disabled/PendingDeletion
- * CMK state, and throws when the CMK cannot be described at all.
+ * taxonomy: it answers {@code false} only for a tombstoned subject, and throws when the CMK is in
+ * any state but {@code Enabled} or cannot be described at all.
  *
  * <p><b>Verdicts on the value are deterministic.</b> A blob without this engine's envelope, with an
  * envelope version it does not write, or too short for its own header is refused before any KMS
@@ -419,12 +419,12 @@ public final class AwsKmsCryptoEngine implements CryptoEngine {
     if (isForgotten(subjectId)) {
       return false;
     }
+    String state;
     try {
       DescribeKeyRequest request = DescribeKeyRequest.builder().keyId(kmsKeyId).build();
       DescribeKeyResponse response = kmsClient.describeKey(request);
       KeyMetadata metadata = response.keyMetadata();
-      String state = metadata.keyStateAsString();
-      return !"Disabled".equals(state) && !"PendingDeletion".equals(state);
+      state = metadata.keyStateAsString();
     } catch (NotFoundException e) {
       // Advisory path, same taxonomy as decrypt. A NotFoundException from DescribeKey is about the
       // CONFIGURED SHARED CMK, not about this subject — a lawfully erased subject already returned
@@ -445,6 +445,16 @@ public final class AwsKmsCryptoEngine implements CryptoEngine {
       throw new CryptoOperationException(
           "AWS KMS isKeyAvailable failed for subject: " + subjectId.redacted(), e);
     }
+    if (!"Enabled".equals(state)) {
+      // The state of the shared CMK says nothing about this subject, and "no key" would.
+      throw new CryptoOperationException(
+          "AWS KMS key "
+              + kmsKeyId
+              + " is in state "
+              + state
+              + ", not Enabled (NOT a crypto-shred): no subject's data can be read until it is");
+    }
+    return true;
   }
 
   /**

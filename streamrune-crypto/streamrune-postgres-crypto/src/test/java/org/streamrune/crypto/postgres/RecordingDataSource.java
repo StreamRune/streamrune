@@ -563,6 +563,16 @@ final class RecordingDataSource implements DataSource {
       // rs.next() the engine performs succeeds, mirroring what Postgres itself would return.
       return fakeRowResultSet(true, null, null);
     }
+    if (sql.contains("key_bytes")) {
+      // SELECT key_bytes, key_version, (the tombstone count) AS tombstones FROM encryption_keys
+      byte[] key = ds.keys.get(subjectId);
+      return fakeRowResultSet(
+          key != null,
+          key,
+          ds.keyVersions.get(subjectId),
+          ds.forgotten.contains(subjectId) ? 1 : 0,
+          ds.keyBytesHandedOut);
+    }
     if (sql.contains("forgotten_subjects")) {
       // SELECT 1 FROM forgotten_subjects WHERE subject_id = ?
       return fakeRowResultSet(ds.forgotten.contains(subjectId), null, null);
@@ -571,12 +581,6 @@ final class RecordingDataSource implements DataSource {
       // SELECT max_erased_version FROM erased_key_generations WHERE subject_id = ?
       Integer erased = ds.erasedGenerations.get(subjectId);
       return fakeRowResultSet(erased != null, null, erased);
-    }
-    if (sql.contains("key_bytes")) {
-      // SELECT key_bytes, key_version FROM encryption_keys WHERE subject_id = ?
-      byte[] key = ds.keys.get(subjectId);
-      return fakeRowResultSet(
-          key != null, key, ds.keyVersions.get(subjectId), ds.keyBytesHandedOut);
     }
     if (sql.contains("key_version")) {
       // SELECT key_version FROM encryption_keys WHERE subject_id = ?  (deleteKey)
@@ -593,12 +597,19 @@ final class RecordingDataSource implements DataSource {
    * row; {@code intValue} (when non-null) is what {@code getInt(...)} returns for any column.
    */
   private static ResultSet fakeRowResultSet(boolean present, byte[] keyBytes, Integer intValue) {
-    return fakeRowResultSet(present, keyBytes, intValue, new java.util.ArrayList<>());
+    return fakeRowResultSet(present, keyBytes, intValue, 0, new java.util.ArrayList<>());
   }
 
-  /** As above, recording each {@code key_bytes} array handed out into {@code handedOut}. */
+  /**
+   * As above with the {@code tombstones} column, recording each {@code key_bytes} array handed out
+   * into {@code handedOut}.
+   */
   private static ResultSet fakeRowResultSet(
-      boolean present, byte[] keyBytes, Integer intValue, java.util.List<byte[]> handedOut) {
+      boolean present,
+      byte[] keyBytes,
+      Integer intValue,
+      int tombstones,
+      java.util.List<byte[]> handedOut) {
     int[] remaining = {present ? 1 : 0};
 
     InvocationHandler h =
@@ -620,6 +631,8 @@ final class RecordingDataSource implements DataSource {
               return copy;
             }
             return null;
+          } else if ("getInt".equals(name) && "tombstones".equals(args[0])) {
+            return tombstones;
           } else if ("getInt".equals(name)) {
             return intValue == null ? 0 : intValue;
           } else if ("close".equals(name)) {

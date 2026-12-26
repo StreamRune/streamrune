@@ -921,10 +921,11 @@ domain events — as long as that path serializes with the `CryptoEngine`:
   `expireAfterAccess` explicitly to override. A per-subject striped lock also closes a race where a
   decrypt in flight for a subject could re-populate the cache just after a concurrent `deleteKey`
   invalidated it.
-- **Vault error mapping is precise.** Only Vault's actual "encryption key not found" 400 response
-  maps to `KeyNotFoundException` (treated as forgotten); any other 400 (malformed request,
-  misconfigured transit engine, etc.) maps to `CryptoOperationException` instead, so backend
-  corruption cannot masquerade as a forgotten subject.
+- **A missing key is not a forgotten subject.** An engine answers `KeyNotFoundException` (read as
+  `[REDACTED]`) only when it holds a record of the erasure. A key that is missing without one (an
+  unmounted volume, a wrong database, a restore without its keys) is a `CryptoOperationException`,
+  and readers wait until the key is back. See
+  [A lost key is not an erased one](guide/advanced/gdpr-erasure.md#a-lost-key-is-not-an-erased-one).
 
 #### Auto-Configuration
 
@@ -965,6 +966,9 @@ build and startup fails, rather than keeping tombstones in memory where a restar
 The file-system engine creates the key directory and its subdirectories (owner-only) when it writes
 the first key, so the directory need not exist; the process must be allowed to create it. A
 relative directory (`./keys`) is resolved against the working directory, which suits a local try.
+The engine logs a `WARN` when it starts a new key store in an empty directory. That is expected once;
+on an application that has run before, it means that the volume is not mounted or the path is wrong.
+`FileSystemCryptoEngine.builder().requireExistingKeyStore(true)` refuses such a start.
 In production keep the keys in a directory of their own; `key-directory` defaults to
 `/var/lib/streamrune/keys`.
 

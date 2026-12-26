@@ -231,6 +231,16 @@ public abstract class org.streamrune.test.CryptoKeyStoreContract
   protected boolean durable()
   public <init>()
 
+public abstract class org.streamrune.test.CryptoKeyStoreMissingKeyContract
+  protected <init>()
+  protected abstract org.streamrune.core.crypto.CryptoEngine newEngine()
+  protected boolean reinstatesAfterAnErasure()
+  public void aForgetTurnsAMissingKeyIntoAnErasure()
+  public void aForgottenLostKeyStaysErasedAfterTheReinstate()
+  public void aKeyThatWasNeverThereIsNotAnErasure()
+  public void aLaterKeyThatIsMissingIsNotCoveredByAnEarlierErasure()
+  public void anErasedValueStaysErasedAfterTheReinstate()
+
 public abstract class org.streamrune.test.CryptoKeyStoreSubjectContract
   protected <init>()
   protected abstract org.streamrune.core.crypto.CryptoEngine newEngine()

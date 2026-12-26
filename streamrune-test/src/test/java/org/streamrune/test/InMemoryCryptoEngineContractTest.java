@@ -29,4 +29,13 @@ class InMemoryCryptoEngineContractTest extends CryptoKeyStoreContract {
       return InMemoryCryptoEngineContractTest.this.newEngine();
     }
   }
+
+  /** {@link CryptoKeyStoreMissingKeyContract} on the same engine. */
+  @Nested
+  class MissingKeys extends CryptoKeyStoreMissingKeyContract {
+    @Override
+    protected CryptoEngine newEngine() {
+      return InMemoryCryptoEngineContractTest.this.newEngine();
+    }
+  }
 }

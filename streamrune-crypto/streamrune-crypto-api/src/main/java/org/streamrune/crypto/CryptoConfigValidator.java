@@ -1,10 +1,13 @@
 package org.streamrune.crypto;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.GenericArrayType;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.RecordComponent;
 import java.lang.reflect.Type;
+import java.lang.reflect.TypeVariable;
+import java.lang.reflect.WildcardType;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
@@ -68,7 +71,7 @@ public final class CryptoConfigValidator {
     }
 
     List<String> offenders = new ArrayList<>();
-    Set<Class<?>> visited = new HashSet<>();
+    Set<Type> visited = new HashSet<>();
     for (Class<?> type : types) {
       scan(type, visited, offenders);
     }
@@ -93,17 +96,19 @@ public final class CryptoConfigValidator {
   /**
    * Recursively scans {@code type} — and every type reachable from it — for {@link Encrypted}
    * record components. A record is inspected for {@code @Encrypted} components and its component
-   * types are followed (including the generic arguments of collections/optionals/maps). Because
-   * {@code @Encrypted} lives on a record component but the path from a registered type to that
-   * record may cross a NON-record container or an interface-typed component, the scan also descends
-   * through a non-record class's declared fields and through a sealed interface/class's permitted
-   * subclasses. This mirrors {@link CryptoShreddingModule}'s Jackson serializer modifier, which
-   * fires for every bean type Jackson builds regardless of the container's shape, so the startup
-   * guard's coverage matches the encryption scope. JDK/platform, primitive and enum types are not
-   * descended into; the {@code visited} set bounds the walk (prevents infinite recursion on cyclic
-   * graphs and re-reporting a shared nested type).
+   * types are followed (including the generic arguments of collections/optionals/maps, the upper
+   * bounds of wildcards and type variables, and array component types). A component declared as
+   * {@code Object} or as a non-sealed interface names no type to follow and is not reported.
+   * Because {@code @Encrypted} lives on a record component but the path from a registered type to
+   * that record may cross a NON-record container or an interface-typed component, the scan also
+   * descends through a non-record class's declared fields and through a sealed interface/class's
+   * permitted subclasses. This mirrors {@link CryptoShreddingModule}'s Jackson serializer modifier,
+   * which fires for every bean type Jackson builds regardless of the container's shape, so the
+   * startup guard's coverage matches the encryption scope. JDK/platform, primitive and enum types
+   * are not descended into; the {@code visited} set bounds the walk (prevents infinite recursion on
+   * cyclic graphs and re-reporting a shared nested type).
    */
-  private static void scan(Class<?> type, Set<Class<?>> visited, List<String> offenders) {
+  private static void scan(Class<?> type, Set<Type> visited, List<String> offenders) {
     if (type == null || !visited.add(type)) {
       return;
     }
@@ -143,7 +148,7 @@ public final class CryptoConfigValidator {
 
   /** Descends into the permitted subtypes of a sealed interface/class (no-op when not sealed). */
   private static void scanPermittedSubclasses(
-      Class<?> type, Set<Class<?>> visited, List<String> offenders) {
+      Class<?> type, Set<Type> visited, List<String> offenders) {
     for (Class<?> subclass : permittedOrEmpty(type)) {
       scan(subclass, visited, offenders);
     }
@@ -172,7 +177,7 @@ public final class CryptoConfigValidator {
         || name.startsWith("com.sun.");
   }
 
-  private static void scanType(Type t, Set<Class<?>> visited, List<String> offenders) {
+  private static void scanType(Type t, Set<Type> visited, List<String> offenders) {
     if (t instanceof Class<?> c) {
       if (c.isArray()) {
         scanType(c.getComponentType(), visited, offenders);
@@ -184,9 +189,26 @@ public final class CryptoConfigValidator {
       for (Type arg : pt.getActualTypeArguments()) {
         scanType(arg, visited, offenders);
       }
+    } else {
+      for (Type declared : declaredBehind(t, visited)) {
+        scanType(declared, visited, offenders);
+      }
     }
-    // WildcardType / GenericArrayType / TypeVariable: best-effort skip (rarely serialized as
-    // beans).
+  }
+
+  /**
+   * The declared types behind a wildcard ({@code List<? extends Customer>}), a type variable or a
+   * generic array: the upper bounds, or the component type. Empty for every other type, and for a
+   * type variable already followed, which may be bounded by itself ({@code T extends
+   * Comparable<T>}).
+   */
+  private static Type[] declaredBehind(Type t, Set<Type> visited) {
+    return switch (t) {
+      case WildcardType wildcard -> wildcard.getUpperBounds();
+      case GenericArrayType array -> new Type[] {array.getGenericComponentType()};
+      case TypeVariable<?> variable when visited.add(variable) -> variable.getBounds();
+      case null, default -> new Type[0];
+    };
   }
 
   // ── Property-level Jackson overrides over an @Encrypted-bearing type ───────────────
@@ -261,15 +283,14 @@ public final class CryptoConfigValidator {
     if (types == null || types.isEmpty()) {
       return;
     }
-    Set<Class<?>> visited = new HashSet<>();
+    Set<Type> visited = new HashSet<>();
     for (Class<?> type : types) {
       scanForOverrides(type, visited, offenders);
     }
   }
 
   /** Mirrors {@link #scan} but looks for override annotations instead of missing engines. */
-  private static void scanForOverrides(
-      Class<?> type, Set<Class<?>> visited, List<String> offenders) {
+  private static void scanForOverrides(Class<?> type, Set<Type> visited, List<String> offenders) {
     if (type == null || !visited.add(type)) {
       return;
     }
@@ -304,13 +325,17 @@ public final class CryptoConfigValidator {
     scanForOverrides(type.getSuperclass(), visited, offenders);
   }
 
-  private static void scanTypeForOverrides(Type t, Set<Class<?>> visited, List<String> offenders) {
+  private static void scanTypeForOverrides(Type t, Set<Type> visited, List<String> offenders) {
     if (t instanceof Class<?> c) {
       scanForOverrides(c.isArray() ? c.getComponentType() : c, visited, offenders);
     } else if (t instanceof ParameterizedType pt) {
       scanTypeForOverrides(pt.getRawType(), visited, offenders);
       for (Type arg : pt.getActualTypeArguments()) {
         scanTypeForOverrides(arg, visited, offenders);
+      }
+    } else {
+      for (Type declared : declaredBehind(t, visited)) {
+        scanTypeForOverrides(declared, visited, offenders);
       }
     }
   }
@@ -368,11 +393,12 @@ public final class CryptoConfigValidator {
 
   /**
    * Whether {@code t}, or any type reachable from it, declares an {@link Encrypted} record
-   * component. The walk follows record components, generic type arguments, array component types, a
-   * sealed type's permitted subclasses, and a non-record class's declared and inherited fields, the
-   * same type graph {@link #validate} scans. JDK/platform, primitive and enum types are not
-   * descended into, so a component declared as {@code Object} or as a non-sealed interface answers
-   * {@code false} whatever it holds at run time.
+   * component. The walk follows record components, generic type arguments, the upper bounds of
+   * wildcards and type variables, array component types, a sealed type's permitted subclasses, and
+   * a non-record class's declared and inherited fields, the same type graph {@link #validate}
+   * scans. JDK/platform, primitive and enum types are not descended into, so a component declared
+   * as {@code Object} or as a non-sealed interface answers {@code false} whatever it holds at run
+   * time.
    *
    * <p>Public for the dead-letter replay's redaction check ({@code DeadLetterRetryRunner}), which
    * uses it to decide whether a record component it cannot read could hold a crypto-shredded value
@@ -390,7 +416,7 @@ public final class CryptoConfigValidator {
     return referencesEncrypted(t, new HashSet<>());
   }
 
-  private static boolean referencesEncrypted(Type t, Set<Class<?>> visited) {
+  private static boolean referencesEncrypted(Type t, Set<Type> visited) {
     if (t instanceof ParameterizedType pt) {
       if (referencesEncrypted(pt.getRawType(), visited)) {
         return true;
@@ -403,6 +429,11 @@ public final class CryptoConfigValidator {
       return false;
     }
     if (!(t instanceof Class<?> c)) {
+      for (Type declared : declaredBehind(t, visited)) {
+        if (referencesEncrypted(declared, visited)) {
+          return true;
+        }
+      }
       return false;
     }
     if (c.isArray()) {

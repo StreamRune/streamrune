@@ -18,7 +18,7 @@ package org.streamrune.core.crypto;
  *
  * <p>This is deliberately <em>distinct</em> from {@link KeyNotFoundException}: a forgotten subject
  * is not the same as a subject who never had a key. {@code KeyNotFoundException} on a
- * <em>decrypt</em> of old ciphertext still means "key gone, return the tombstone"; {@code
+ * <em>decrypt</em> of old ciphertext still means "key erased, return the tombstone"; {@code
  * SubjectForgottenException} on an <em>encrypt</em> means "this write must not happen — the subject
  * was erased".
  *

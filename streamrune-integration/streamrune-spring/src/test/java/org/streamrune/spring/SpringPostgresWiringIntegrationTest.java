@@ -70,6 +70,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Testcontainers
 class SpringPostgresWiringIntegrationTest {
 
+  /** One for every context: they share the database, and its events need the keys they got. */
+  private static final CryptoEngine CRYPTO = new InMemoryCryptoEngine();
+
   @Container
   static final PostgreSQLContainer PG =
       PostgresTestImage.container().withDatabaseName("streamrune_spring_it");
@@ -98,12 +101,10 @@ class SpringPostgresWiringIntegrationTest {
 
     // Run Flyway migrations once for both tests. CustomerRegistered carries an @Encrypted field,
     // so CryptoConfigValidator (wired into PostgresEventStoreFactory#create) requires a
-    // CryptoEngine here too — a throwaway one, since only schema init runs through this factory;
+    // CryptoEngine here too, although only schema init runs through this factory;
     // each @Test below builds its own EventStore (with its own crypto wiring) via the
     // ApplicationContextRunner.
-    new PostgresEventStoreFactory(dataSource, typeRegistry)
-        .cryptoEngine(new InMemoryCryptoEngine())
-        .create();
+    new PostgresEventStoreFactory(dataSource, typeRegistry).cryptoEngine(CRYPTO).create();
   }
 
   @Test
@@ -115,7 +116,7 @@ class SpringPostgresWiringIntegrationTest {
         .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
         .withBean(DataSource.class, () -> dataSource)
         .withBean(EventTypeRegistry.class, () -> typeRegistry)
-        .withBean(CryptoEngine.class, InMemoryCryptoEngine::new)
+        .withBean(CryptoEngine.class, () -> CRYPTO)
         .run(
             ctx -> {
               // The startup line names the backend the integration built the store from.
@@ -141,9 +142,7 @@ class SpringPostgresWiringIntegrationTest {
     // CustomerRegistered carries an @Encrypted field, so CryptoConfigValidator requires a
     // CryptoEngine here too, even though this test only exercises the health indicator.
     EventStore store =
-        new PostgresEventStoreFactory(dataSource, typeRegistry)
-            .cryptoEngine(new InMemoryCryptoEngine())
-            .create();
+        new PostgresEventStoreFactory(dataSource, typeRegistry).cryptoEngine(CRYPTO).create();
     var indicator = new StreamRuneHealthIndicator(dataSource, null, store, null);
 
     try (var conn = dataSource.getConnection();
@@ -191,7 +190,7 @@ class SpringPostgresWiringIntegrationTest {
         .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
         .withBean(DataSource.class, () -> dataSource)
         .withBean(EventTypeRegistry.class, () -> typeRegistry)
-        .withBean(CryptoEngine.class, InMemoryCryptoEngine::new)
+        .withBean(CryptoEngine.class, () -> CRYPTO)
         .run(
             ctxA -> {
               var leaderA =
@@ -208,7 +207,7 @@ class SpringPostgresWiringIntegrationTest {
                   .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
                   .withBean(DataSource.class, () -> dataSource)
                   .withBean(EventTypeRegistry.class, () -> typeRegistry)
-                  .withBean(CryptoEngine.class, InMemoryCryptoEngine::new)
+                  .withBean(CryptoEngine.class, () -> CRYPTO)
                   .run(
                       ctxB -> {
                         var leaderB =
@@ -239,7 +238,7 @@ class SpringPostgresWiringIntegrationTest {
         .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
         .withBean(DataSource.class, () -> dataSource)
         .withBean(EventTypeRegistry.class, () -> typeRegistry)
-        .withBean(CryptoEngine.class, InMemoryCryptoEngine::new)
+        .withBean(CryptoEngine.class, () -> CRYPTO)
         .withPropertyValues("streamrune.saga.compensation-retry-enabled=false")
         .run(
             ctx -> {
@@ -270,7 +269,7 @@ class SpringPostgresWiringIntegrationTest {
         .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
         .withBean(DataSource.class, () -> dataSource)
         .withBean(EventTypeRegistry.class, () -> typeRegistry)
-        .withBean(CryptoEngine.class, InMemoryCryptoEngine::new)
+        .withBean(CryptoEngine.class, () -> CRYPTO)
         .withBean(
             PostgresSnapshotStorePurger.class,
             () ->
@@ -324,7 +323,7 @@ class SpringPostgresWiringIntegrationTest {
             AutoConfigurations.of(StreamRuneAutoConfiguration.class, ProjectionAutoConfig.class))
         .withBean(DataSource.class, () -> dataSource)
         .withBean(EventTypeRegistry.class, () -> typeRegistry)
-        .withBean(CryptoEngine.class, InMemoryCryptoEngine::new)
+        .withBean(CryptoEngine.class, () -> CRYPTO)
         .withUserConfiguration(RoutedProjectionsConfig.class)
         .run(
             ctx -> {
@@ -390,7 +389,7 @@ class SpringPostgresWiringIntegrationTest {
             AutoConfigurations.of(StreamRuneAutoConfiguration.class, ProjectionAutoConfig.class))
         .withBean(DataSource.class, () -> dataSource)
         .withBean(EventTypeRegistry.class, () -> typeRegistry)
-        .withBean(CryptoEngine.class, InMemoryCryptoEngine::new)
+        .withBean(CryptoEngine.class, () -> CRYPTO)
         .withUserConfiguration(RoutedProjectionsConfig.class)
         .run(
             ctx -> {
@@ -466,7 +465,7 @@ class SpringPostgresWiringIntegrationTest {
         .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
         .withBean(DataSource.class, () -> dataSource)
         .withBean(EventTypeRegistry.class, () -> typeRegistry)
-        .withBean(CryptoEngine.class, InMemoryCryptoEngine::new)
+        .withBean(CryptoEngine.class, () -> CRYPTO)
         .withBean(
             org.streamrune.core.projection.OffsetStore.class,
             () -> new org.streamrune.postgres.PostgresOffsetStore(second))
@@ -685,7 +684,7 @@ class SpringPostgresWiringIntegrationTest {
             AutoConfigurations.of(StreamRuneAutoConfiguration.class, ProjectionAutoConfig.class))
         .withBean(DataSource.class, () -> database)
         .withBean(EventTypeRegistry.class, () -> typeRegistry)
-        .withBean(CryptoEngine.class, InMemoryCryptoEngine::new);
+        .withBean(CryptoEngine.class, () -> CRYPTO);
   }
 
   /** The transactional projection over the injected {@code ProjectionRepository} bean. */
@@ -767,9 +766,7 @@ class SpringPostgresWiringIntegrationTest {
     second.setUrl(PG.getJdbcUrl().replace("/streamrune_spring_it", "/" + database));
     second.setUser(PG.getUsername());
     second.setPassword(PG.getPassword());
-    new PostgresEventStoreFactory(second, typeRegistry)
-        .cryptoEngine(new InMemoryCryptoEngine())
-        .create();
+    new PostgresEventStoreFactory(second, typeRegistry).cryptoEngine(CRYPTO).create();
     return second;
   }
 
