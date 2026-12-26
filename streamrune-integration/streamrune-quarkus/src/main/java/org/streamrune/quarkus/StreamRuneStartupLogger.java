@@ -90,17 +90,20 @@ public class StreamRuneStartupLogger {
         version,
         eventStore.isResolvable() ? "present" : "none",
         cryptoEngine.isResolvable() ? "active" : "none",
-        StartupSummary.locker(locker()),
+        locker(),
         ProjectionProducer.runningProjectionCount(projections, config, beanManager));
   }
 
-  /** The locker the command bus takes; {@code null} without a decider or without one locker. */
-  private AggregateLocker locker() {
+  /** The text for the locker the command bus takes: none without a decider. */
+  private String locker() {
     Instance<Object> beans = beanManager.createInstance();
     if (beans.select(new TypeLiteral<DeciderRegistration<?, ?, ?>>() {}).isUnsatisfied()) {
-      return null;
+      return StartupSummary.locker(null);
     }
     Instance<AggregateLocker> lockers = beans.select(AggregateLocker.class);
-    return lockers.isResolvable() ? ClientProxy.unwrap(lockers.get()) : null;
+    if (lockers.isAmbiguous()) {
+      return StartupSummary.SEVERAL_LOCKERS;
+    }
+    return StartupSummary.locker(lockers.isResolvable() ? ClientProxy.unwrap(lockers.get()) : null);
   }
 }

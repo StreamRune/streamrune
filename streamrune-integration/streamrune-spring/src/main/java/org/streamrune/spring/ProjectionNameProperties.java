@@ -6,8 +6,6 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
-import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
-import org.springframework.core.env.AbstractEnvironment;
 import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.EnumerablePropertySource;
 import org.springframework.core.env.Environment;
@@ -65,10 +63,8 @@ final class ProjectionNameProperties {
 
   /** The look-up of the discovery in an environment that holds {@code key} alone. */
   private static Predicate<String> lookUp(String key) {
-    // The environment of the base class has no property source of its own.
-    var environment = new AbstractEnvironment() {};
-    environment.getPropertySources().addFirst(new MapPropertySource("key", Map.of(key, "set")));
-    ConfigurationPropertySources.attach(environment);
-    return environment::containsProperty;
+    Environment alone =
+        ProjectionProperties.alone(new MapPropertySource("key", Map.of(key, "set")));
+    return asked -> ProjectionProperties.text(alone, asked) != null;
   }
 }

@@ -2,6 +2,7 @@ package org.streamrune.micronaut;
 
 import io.micronaut.context.annotation.Bean;
 import io.micronaut.context.annotation.Factory;
+import io.micronaut.context.annotation.Property;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.core.annotation.Nullable;
 import jakarta.inject.Singleton;
@@ -22,6 +23,7 @@ import org.streamrune.crypto.aws.AwsKmsCryptoEngine;
 import org.streamrune.crypto.filesystem.FileSystemCryptoEngine;
 import org.streamrune.crypto.postgres.PostgresCryptoBackend;
 import org.streamrune.crypto.vault.VaultCryptoEngine;
+import org.streamrune.integration.KeyStoreRequirement;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kms.KmsClient;
 
@@ -211,11 +213,13 @@ public class StreamRuneCryptoFactory {
       CryptoBackend cryptoBackend,
       @Nullable DataSource dataSource,
       StreamRuneMicronautCryptoProperties props,
+      @Property(name = KeyStoreRequirement.PROPERTY, defaultValue = "false")
+          boolean requireExistingStore,
       @Nullable StreamRuneMetrics metrics) {
     // Wire the LISTEN/NOTIFY forget channel when a DataSource is present so a
     // deleteKey on any replica promptly evicts a forgotten subject's cached plaintext on peers.
     return wrapWithCache(
-        buildFileSystemDelegate(props, metrics),
+        buildFileSystemDelegate(props, requireExistingStore, metrics),
         props.cache(),
         resolveForgetSignal(
             cryptoBackend, dataSource, props.cache().expireAfterWrite(), "filesystem"));
@@ -226,8 +230,11 @@ public class StreamRuneCryptoFactory {
   @Requires(property = "streamrune.crypto.filesystem.enabled", value = "true")
   @Requires(property = "streamrune.crypto.cache.enabled", value = "false")
   CryptoEngine fileSystemCryptoEngineUncached(
-      StreamRuneMicronautCryptoProperties props, @Nullable StreamRuneMetrics metrics) {
-    return buildFileSystemDelegate(props, metrics);
+      StreamRuneMicronautCryptoProperties props,
+      @Property(name = KeyStoreRequirement.PROPERTY, defaultValue = "false")
+          boolean requireExistingStore,
+      @Nullable StreamRuneMetrics metrics) {
+    return buildFileSystemDelegate(props, requireExistingStore, metrics);
   }
 
   @Singleton
@@ -380,12 +387,18 @@ public class StreamRuneCryptoFactory {
 
   // The metrics count discarded encryptions and retried decryptions; NOOP without a metrics bean.
   private CryptoEngine buildFileSystemDelegate(
-      StreamRuneMicronautCryptoProperties props, @Nullable StreamRuneMetrics metrics) {
+      StreamRuneMicronautCryptoProperties props,
+      boolean requireExistingStore,
+      @Nullable StreamRuneMetrics metrics) {
     try {
-      return FileSystemCryptoEngine.builder()
-          .keyDirectory(Path.of(props.filesystem().keyDirectory()))
-          .metrics(StreamRuneMicronautModule.metricsOrNoop(metrics))
-          .build();
+      return KeyStoreRequirement.build(
+          requireExistingStore,
+          () ->
+              FileSystemCryptoEngine.builder()
+                  .keyDirectory(Path.of(props.filesystem().keyDirectory()))
+                  .requireExistingKeyStore(requireExistingStore)
+                  .metrics(StreamRuneMicronautModule.metricsOrNoop(metrics))
+                  .build());
     } catch (Exception e) {
       throw new IllegalStateException(
           "Failed to build FileSystemCryptoEngine. Check streamrune.crypto.filesystem.key-directory.",

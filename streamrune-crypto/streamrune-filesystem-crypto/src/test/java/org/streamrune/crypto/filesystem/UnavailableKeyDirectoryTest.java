@@ -129,6 +129,24 @@ class UnavailableKeyDirectoryTest {
     assertArrayEquals(PLAINTEXT, engine.decrypt(BOB, engine.encrypt(BOB, PLAINTEXT)));
   }
 
+  /** A wrong path: entries of another program that only have the name of a shard. */
+  @Test
+  void anEntryThatOnlyHasTheNameOfAShardIsNoKeyStore() throws Exception {
+    var other = Files.createDirectory(dir.resolve("other-program"));
+    Files.createFile(other.resolve("db"));
+    Files.createFile(Files.createDirectory(other.resolve("ca")).resolve("root.pem"));
+    Files.createFile(Files.createDirectory(other.resolve("de")).resolve("ab".repeat(32) + ".key"));
+
+    assertThrows(IllegalStateException.class, () -> engineOverAnExistingStore(other));
+    var engine = engine(other);
+    try (LogCapture log = LogCapture.attach(FileSystemCryptoEngine.class)) {
+      engine.encrypt(BOB, PLAINTEXT);
+
+      assertEquals(1, log.warnings().size(), () -> log.warnings().toString());
+    }
+    engineOverAnExistingStore(other);
+  }
+
   /** The files 1.0.0 writes are enough: a key, or the tombstone of a subject without one. */
   @Test
   void theStoreOfAnyVersionCountsAsExisting() throws Exception {

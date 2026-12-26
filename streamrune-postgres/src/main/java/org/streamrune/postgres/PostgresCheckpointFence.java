@@ -607,13 +607,18 @@ final class PostgresCheckpointFence {
             + table.tableName()
             + (LockWait.ranOut(cause)
                 ? " within " + bound.inForce()
-                : " before the server canceled the statement (statement_timeout)")
+                : " before the server ended the wait (" + firstLine(cause) + ")")
             + " and changed nothing. Another transaction holds the row: a batch of an instance that"
             + " stopped answering or lost its connection, a batch that is still running, or a"
             + " dead-letter replay. The projection goes on once that transaction ends; the"
             + " production guide (\"When a projection waits for its checkpoint row\") shows how to"
             + " find and end it",
         cause);
+  }
+
+  /** The server's reason, without the lines on the place in the query that follow it. */
+  private static String firstLine(SQLException cause) {
+    return String.valueOf(cause.getMessage()).lines().findFirst().orElse("");
   }
 
   /** The epoch stored on the row, or {@code 0} when there is none, on {@code conn}. */

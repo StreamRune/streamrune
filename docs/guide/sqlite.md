@@ -398,7 +398,8 @@ The consequences:
   updater makes a write that does not, fails like any other batch. `HALT` retries it from the
   checkpoint with backoff and stops the runner once it has failed a bounded number of times in a
   row. `SKIP` and `DLQ` treat it as transient: they retry from the checkpoint with backoff and give
-  the batch up only when the retries are used up. `DLQ` then dead-letters the range, and
+  the batch up only when the retries are used up. (A full disk or a file that cannot be opened or
+  read is an outage, which they wait out.) `DLQ` then dead-letters the range, and
   `ProjectionDeadLetterReplayer` applies it later; `SKIP` logs one WARN and records nothing, so the
   batch's events are missing from the read model. Do not use `SKIP` for a projection whose read
   model must be complete; use `DLQ` or `HALT`.

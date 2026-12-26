@@ -1,7 +1,10 @@
 package org.streamrune.integration.tck;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -15,9 +18,14 @@ import org.streamrune.core.ProjectionConfig;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.SnapshotPolicy;
 import org.streamrune.core.crypto.CryptoEngine;
+import org.streamrune.core.projection.ProjectionOptions;
 import org.streamrune.core.saga.SagaStore;
+import org.streamrune.core.subscription.SubscriptionHealth;
+import org.streamrune.integration.KeyStoreRequirement;
 import org.streamrune.integration.ProjectionBatchingSetting;
+import org.streamrune.integration.ProjectionErrorStrategySetting;
 import org.streamrune.integration.ProjectionNameCheck;
+import org.streamrune.integration.ProjectionStartSetting;
 import org.streamrune.integration.ReplayBus;
 import org.streamrune.integration.StartupSettings;
 import org.streamrune.integration.tck.ContractBeans.ContractCommandRegistration;
@@ -27,10 +35,12 @@ import org.streamrune.runtime.DeadLetterRetryRunner;
 import org.streamrune.runtime.DerivedCommandTypes;
 import org.streamrune.runtime.SagaCompensationRetrySweeper;
 import org.streamrune.runtime.SagaRunner;
+import org.streamrune.runtime.SubscriptionHealthContributor;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 import org.streamrune.test.ScriptedSubscriptionLeadership;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * An application that keeps every rule of {@link IntegrationParityContract} with a few lines each.
@@ -52,10 +62,13 @@ final class ParityReferenceApplication implements Application {
     LAG_THRESHOLD,
     KNOWN_PROJECTIONS,
     EVERY_SPELLING,
+    DOTTED_NAMES_READ,
+    KEY_STORE_REQUIRED,
     OFFSET_STORE_NEEDED,
     LEASES_GIVEN_UP_LAST,
     REFUSED_START_STOPS_THE_SWEEPERS,
-    LOCKER_NAMED
+    LOCKER_NAMED,
+    DEGRADED_SAYS_WHY
   }
 
   private final DataSource dataSource;
@@ -83,7 +96,12 @@ final class ParityReferenceApplication implements Application {
           .map(ContractBeans::create)
           .forEach(beans::add);
       beans.add(leadership);
+      beans.add(
+          new SubscriptionHealthContributor(
+              new InMemoryEventStore(TestEventTypes.simpleNames(), null),
+              new InMemoryOffsetStore()));
       checkValues();
+      checkKeyStore();
       checkSeveralBeans();
       checkProjections();
       buildDeadLetterRetry();
@@ -113,6 +131,19 @@ final class ParityReferenceApplication implements Application {
     if (keeps(Rule.LAG_THRESHOLD)) {
       StartupSettings.requireLagThreshold(
           Long.parseLong(properties.getOrDefault(StartupSettings.LAG_THRESHOLD, "1000")));
+    }
+  }
+
+  private void checkKeyStore() {
+    String directory = properties.get("streamrune.crypto.filesystem.key-directory");
+    if ("true".equals(properties.get(KeyStoreRequirement.PROPERTY))
+        && !Files.isDirectory(Path.of(directory, "00"))
+        && keeps(Rule.KEY_STORE_REQUIRED)) {
+      KeyStoreRequirement.build(
+          true,
+          () -> {
+            throw new IllegalStateException("no key store in " + directory);
+          });
     }
   }
 
@@ -149,16 +180,44 @@ final class ParityReferenceApplication implements Application {
             .toList();
     if (keeps(Rule.KNOWN_PROJECTIONS)) {
       ProjectionNameCheck.require(
-          keys, projections.stream().map(ProjectionConfig::name).toList(), key -> key::equals);
+          keys,
+          projections.stream().map(ProjectionConfig::name).toList(),
+          key -> asked -> read(Map.of(key, "set"), asked) != null);
     }
     for (ProjectionConfig projection : projections) {
-      ProjectionBatchingSetting.resolve(projection, properties::get);
+      String prefix = ProjectionNameCheck.PREFIX + projection.name();
+      if (!"false".equals(read(properties, prefix + ".enabled"))) {
+        ProjectionBatchingSetting.resolve(projection, key -> read(properties, key));
+        ProjectionStartSetting.applyTo(
+            ProjectionOptions.DEFAULT, projection, key -> read(properties, key));
+        ProjectionErrorStrategySetting.resolve(
+            read(properties, prefix + ".error-strategy"),
+            projection.errorStrategy(),
+            projection.name());
+      }
     }
     if (!beanClasses.contains(ContractBeans.NoOffsetStore.class)) {
       beans.add(new InMemoryOffsetStore());
     } else if (!projections.isEmpty() && keeps(Rule.OFFSET_STORE_NEEDED)) {
       throw new IllegalStateException("projections need an OffsetStore bean");
     }
+  }
+
+  /** The form this application has of its own for a name in a key. */
+  static String own(String name) {
+    return "<" + name + ">";
+  }
+
+  private String read(Map<String, String> properties, String key) {
+    String text = properties.get(key);
+    if (text != null || !keeps(Rule.DOTTED_NAMES_READ)) {
+      return text;
+    }
+    int setting = key.lastIndexOf('.');
+    return properties.get(
+        ProjectionNameCheck.PREFIX
+            + own(key.substring(ProjectionNameCheck.PREFIX.length(), setting))
+            + key.substring(setting));
   }
 
   private void buildDeadLetterRetry() {
@@ -251,7 +310,7 @@ final class ParityReferenceApplication implements Application {
   public Map<String, Object> health() {
     try {
       dataSource.getConnection();
-      return Map.of("status", "UP");
+      return Map.of("status", "UP", "details", subscriptionDetails());
     } catch (java.sql.SQLException e) {
       return Map.of("status", "DOWN", "error", String.valueOf(e.getMessage()));
     } catch (RuntimeException e) {
@@ -261,6 +320,18 @@ final class ParityReferenceApplication implements Application {
       String message = e.getMessage() != null ? e.getMessage() : e.getClass().getName();
       return Map.of("status", "DOWN", "error", message);
     }
+  }
+
+  private Map<String, Object> subscriptionDetails() {
+    Map<String, Object> details = new HashMap<>();
+    for (SubscriptionHealth subscription : bean(SubscriptionHealthContributor.class).health()) {
+      String prefix = "subscription." + subscription.name().value();
+      details.put(prefix + ".status", subscription.status().name());
+      if (subscription.reason() != null && keeps(Rule.DEGRADED_SAYS_WHY)) {
+        details.put(prefix + ".reason", subscription.reason());
+      }
+    }
+    return details;
   }
 
   @Override

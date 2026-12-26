@@ -1291,6 +1291,29 @@ class FileSystemCryptoEngineTest {
     assertThrows(CryptoOperationException.class, () -> engine.encrypt(subject, "x".getBytes()));
   }
 
+  /** The same without a key file: the key is lost, the record of an earlier erasure unreadable. */
+  @Test
+  void aRepeatedErasureOfALostKeyFinishesOverARecordThatStaysUnreadable() throws Exception {
+    SubjectId subject = SubjectId.of("lost-key-unreadable-record");
+    engine.encrypt(subject, "pii".getBytes());
+    engine.deleteKey(subject);
+    engine.reinstate(subject);
+    byte[] lost = engine.encrypt(subject, "pii".getBytes());
+    Files.delete(resolveKeyPathForTest(subject));
+    Path record = generationPathFor(subject);
+    Files.setPosixFilePermissions(record, java.util.Set.of());
+    org.junit.jupiter.api.Assumptions.assumeFalse(Files.isReadable(record), "running as root");
+
+    var failure = assertThrows(CryptoOperationException.class, () -> engine.deleteKey(subject));
+    assertTrue(failure.getMessage().contains("run the erasure again"), failure.getMessage());
+    assertThrows(KeyNotFoundException.class, () -> engine.decrypt(subject, lost));
+    engine.deleteKey(subject);
+
+    engine.reinstate(subject);
+    assertThrows(KeyNotFoundException.class, () -> engine.decrypt(subject, lost));
+    assertThrows(CryptoOperationException.class, () -> engine.encrypt(subject, "x".getBytes()));
+  }
+
   /** What an erasure by 1.0.0 leaves for a key that was deleted by hand: a tombstone alone. */
   @Test
   void aTombstoneWithoutAGenerationGetsOneAtTheReinstate() throws Exception {

@@ -1,5 +1,6 @@
 package org.streamrune.quarkus;
 
+import java.util.List;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
@@ -23,5 +24,10 @@ class QuarkusIntegrationParityContractTest extends IntegrationParityContract {
   @Override
   protected IntegrationWiringContract integration() {
     return contract;
+  }
+
+  @Override
+  protected List<String> spellingsOfADottedName(String name) {
+    return List.of("." + name + ".", ".\"" + name + "\".");
   }
 }

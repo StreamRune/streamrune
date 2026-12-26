@@ -26,8 +26,8 @@ public @interface ProjectionConfig {
   Mode mode() default Mode.CONTINUOUS;
 
   /**
-   * Cron expression in Spring 6-field format ("sec min hr dom mon dow"). Required iff {@code mode
-   * == SCHEDULED}; ignored otherwise.
+   * Cron expression in Spring 6-field format ("sec min hr dom mon dow"), read in UTC whatever the
+   * time zone of the JVM. Required iff {@code mode == SCHEDULED}; ignored otherwise.
    */
   String cron() default "";
 

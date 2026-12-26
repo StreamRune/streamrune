@@ -1,6 +1,7 @@
 package org.streamrune.spring;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
@@ -23,6 +24,7 @@ import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.runtime.BackgroundRelayHealthContributor;
+import org.streamrune.runtime.HealthReport;
 import org.streamrune.runtime.SubscriptionHealthContributor;
 
 class StreamRuneHealthIndicatorTest {
@@ -170,16 +172,19 @@ class StreamRuneHealthIndicatorTest {
     DataSource ds = validDataSource();
 
     var contributor = mock(SubscriptionHealthContributor.class);
-    when(contributor.health())
+    when(contributor.report(any()))
         .thenReturn(
-            List.of(
-                new SubscriptionHealth(
-                    SubscriptionName.of("orders"),
-                    SubscriptionLifecycleState.RUNNING,
-                    5,
-                    0,
-                    SubscriptionHealth.Status.UP,
-                    LeaseRole.NOT_REPORTED)));
+            new HealthReport(
+                List.of(
+                    new SubscriptionHealth(
+                        SubscriptionName.of("orders"),
+                        SubscriptionLifecycleState.RUNNING,
+                        5,
+                        0,
+                        SubscriptionHealth.Status.UP,
+                        LeaseRole.NOT_REPORTED)),
+                0,
+                null));
     when(contributor.overallStatus()).thenReturn(SubscriptionHealth.Status.UP);
 
     var indicator = new StreamRuneHealthIndicator(ds, contributor);
@@ -193,23 +198,26 @@ class StreamRuneHealthIndicatorTest {
   void rendersTheRoleOfEachSubscription() throws Exception {
     DataSource ds = validDataSource();
     var contributor = mock(SubscriptionHealthContributor.class);
-    when(contributor.health())
+    when(contributor.report(any()))
         .thenReturn(
-            List.of(
-                new SubscriptionHealth(
-                    SubscriptionName.of("orders-saga"),
-                    SubscriptionLifecycleState.RUNNING,
-                    5,
-                    0,
-                    SubscriptionHealth.Status.UP,
-                    LeaseRole.LEADING),
-                new SubscriptionHealth(
-                    SubscriptionName.of("orders"),
-                    SubscriptionLifecycleState.RUNNING,
-                    5,
-                    0,
-                    SubscriptionHealth.Status.UP,
-                    LeaseRole.NOT_REPORTED)));
+            new HealthReport(
+                List.of(
+                    new SubscriptionHealth(
+                        SubscriptionName.of("orders-saga"),
+                        SubscriptionLifecycleState.RUNNING,
+                        5,
+                        0,
+                        SubscriptionHealth.Status.UP,
+                        LeaseRole.LEADING),
+                    new SubscriptionHealth(
+                        SubscriptionName.of("orders"),
+                        SubscriptionLifecycleState.RUNNING,
+                        5,
+                        0,
+                        SubscriptionHealth.Status.UP,
+                        LeaseRole.NOT_REPORTED)),
+                0,
+                null));
     when(contributor.overallStatus()).thenReturn(SubscriptionHealth.Status.UP);
 
     Health health = new StreamRuneHealthIndicator(ds, contributor).health();
@@ -226,24 +234,27 @@ class StreamRuneHealthIndicatorTest {
   void rendersTheStoreOfAProjection_andNoneForAnEntryWithout() throws Exception {
     DataSource ds = validDataSource();
     var contributor = mock(SubscriptionHealthContributor.class);
-    when(contributor.health())
+    when(contributor.report(any()))
         .thenReturn(
-            List.of(
-                new SubscriptionHealth(
-                    SubscriptionName.of("order-summary"),
-                    SubscriptionLifecycleState.RUNNING,
-                    0,
-                    0,
-                    SubscriptionHealth.Status.UP,
-                    LeaseRole.LEADING,
-                    "postgres"),
-                new SubscriptionHealth(
-                    SubscriptionName.of("listener"),
-                    SubscriptionLifecycleState.RUNNING,
-                    0,
-                    0,
-                    SubscriptionHealth.Status.UP,
-                    LeaseRole.NOT_REPORTED)));
+            new HealthReport(
+                List.of(
+                    new SubscriptionHealth(
+                        SubscriptionName.of("order-summary"),
+                        SubscriptionLifecycleState.RUNNING,
+                        0,
+                        0,
+                        SubscriptionHealth.Status.UP,
+                        LeaseRole.LEADING,
+                        "postgres"),
+                    new SubscriptionHealth(
+                        SubscriptionName.of("listener"),
+                        SubscriptionLifecycleState.RUNNING,
+                        0,
+                        0,
+                        SubscriptionHealth.Status.UP,
+                        LeaseRole.NOT_REPORTED)),
+                0,
+                null));
 
     Health health = new StreamRuneHealthIndicator(ds, contributor).health();
 
@@ -259,25 +270,28 @@ class StreamRuneHealthIndicatorTest {
   void rendersWhereASubscriptionBegan_andThatOneHasNotBegun() throws Exception {
     DataSource ds = validDataSource();
     var contributor = mock(SubscriptionHealthContributor.class);
-    when(contributor.health())
+    when(contributor.report(any()))
         .thenReturn(
-            List.of(
-                new SubscriptionHealth(
-                    SubscriptionName.of("order-summary"),
-                    SubscriptionLifecycleState.RUNNING,
-                    0,
-                    0,
-                    SubscriptionHealth.Status.UP,
-                    LeaseRole.LEADING,
-                    "postgres",
-                    org.streamrune.core.types.GlobalOffset.of(42)),
-                new SubscriptionHealth(
-                    SubscriptionName.of("listener"),
-                    SubscriptionLifecycleState.RUNNING,
-                    0,
-                    0,
-                    SubscriptionHealth.Status.UP,
-                    LeaseRole.NOT_REPORTED)));
+            new HealthReport(
+                List.of(
+                    new SubscriptionHealth(
+                        SubscriptionName.of("order-summary"),
+                        SubscriptionLifecycleState.RUNNING,
+                        0,
+                        0,
+                        SubscriptionHealth.Status.UP,
+                        LeaseRole.LEADING,
+                        "postgres",
+                        org.streamrune.core.types.GlobalOffset.of(42)),
+                    new SubscriptionHealth(
+                        SubscriptionName.of("listener"),
+                        SubscriptionLifecycleState.RUNNING,
+                        0,
+                        0,
+                        SubscriptionHealth.Status.UP,
+                        LeaseRole.NOT_REPORTED)),
+                0,
+                null));
 
     Health health = new StreamRuneHealthIndicator(ds, contributor).health();
 
@@ -296,16 +310,19 @@ class StreamRuneHealthIndicatorTest {
     DataSource ds = validDataSource();
 
     var contributor = mock(SubscriptionHealthContributor.class);
-    when(contributor.health())
+    when(contributor.report(any()))
         .thenReturn(
-            List.of(
-                new SubscriptionHealth(
-                    SubscriptionName.of("orders"),
-                    SubscriptionLifecycleState.STOPPED,
-                    0,
-                    0,
-                    SubscriptionHealth.Status.DOWN,
-                    LeaseRole.NOT_REPORTED)));
+            new HealthReport(
+                List.of(
+                    new SubscriptionHealth(
+                        SubscriptionName.of("orders"),
+                        SubscriptionLifecycleState.STOPPED,
+                        0,
+                        0,
+                        SubscriptionHealth.Status.DOWN,
+                        LeaseRole.NOT_REPORTED)),
+                3,
+                null));
     when(contributor.overallStatus()).thenReturn(SubscriptionHealth.Status.DOWN);
 
     var indicator = new StreamRuneHealthIndicator(ds, contributor, eventStoreAt(3L), null);
@@ -408,22 +425,25 @@ class StreamRuneHealthIndicatorTest {
     // never be UP while its own details show a DOWN subscription (or the reverse).
     DataSource ds = validDataSource();
     var contributor = mock(SubscriptionHealthContributor.class);
-    when(contributor.health())
+    when(contributor.report(any()))
         .thenReturn(
-            List.of(
-                new SubscriptionHealth(
-                    SubscriptionName.of("orders"),
-                    SubscriptionLifecycleState.STOPPED,
-                    0,
-                    0,
-                    SubscriptionHealth.Status.DOWN,
-                    LeaseRole.NOT_REPORTED)));
+            new HealthReport(
+                List.of(
+                    new SubscriptionHealth(
+                        SubscriptionName.of("orders"),
+                        SubscriptionLifecycleState.STOPPED,
+                        0,
+                        0,
+                        SubscriptionHealth.Status.DOWN,
+                        LeaseRole.NOT_REPORTED)),
+                0,
+                null));
     when(contributor.overallStatus()).thenReturn(SubscriptionHealth.Status.UP);
 
     Health health = new StreamRuneHealthIndicator(ds, contributor).health();
 
     assertThat(health.getStatus()).isEqualTo(Status.DOWN);
-    verify(contributor, times(1)).health();
+    verify(contributor, times(1)).report(any());
   }
 
   /** A relay-health contributor stub reporting a fixed overall status and one component. */

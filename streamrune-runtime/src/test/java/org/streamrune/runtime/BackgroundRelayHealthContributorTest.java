@@ -617,4 +617,26 @@ class BackgroundRelayHealthContributorTest {
     assertTrue(contributor.components().isEmpty());
     assertEquals(Status.UP, contributor.overallStatus());
   }
+
+  /** A component of the application that throws is one component's problem. */
+  @Test
+  void aComponentThatThrowsReadsDegraded_andTheOthersAreReported() {
+    var contributor = new BackgroundRelayHealthContributor();
+    var channel = mock(CryptoForgetSignal.class);
+    when(channel.isSubscribed()).thenReturn(true);
+    when(channel.isListening()).thenThrow(new IllegalStateException("closed"));
+    contributor.registerCryptoForgetSignal(channel);
+    var other = mock(CryptoForgetSignal.class);
+    when(other.isSubscribed()).thenReturn(true);
+    when(other.isListening()).thenReturn(true);
+    contributor.registerCryptoForgetSignal(other);
+
+    var components = contributor.components();
+
+    assertEquals(2, components.size());
+    assertEquals(Status.DEGRADED, components.getFirst().status());
+    assertEquals("java.lang.IllegalStateException", components.getFirst().details().get("failure"));
+    assertEquals(Status.UP, components.getLast().status());
+    assertEquals(Status.DEGRADED, contributor.overallStatus());
+  }
 }

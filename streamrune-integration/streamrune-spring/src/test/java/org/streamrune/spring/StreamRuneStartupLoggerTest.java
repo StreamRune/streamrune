@@ -11,9 +11,11 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.streamrune.core.AggregateLocker;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.EventStoreFactory;
 import org.streamrune.core.crypto.CryptoEngine;
+import org.streamrune.runtime.DeciderRegistration;
 
 class StreamRuneStartupLoggerTest {
 
@@ -113,6 +115,22 @@ class StreamRuneStartupLoggerTest {
       ctx.refresh();
 
       assertThat(startupLinesFor(ctx)).singleElement().asString().contains("EventStore: none");
+    }
+  }
+
+  /** Only an application with a command bus of its own runs so, and only that bus knows. */
+  @Test
+  void reportsSeveralLockersOfWhichNoneIsPrimary() {
+    try (var ctx = new org.springframework.context.support.GenericApplicationContext()) {
+      ctx.registerBean(DeciderRegistration.class, () -> mock(DeciderRegistration.class));
+      ctx.registerBean("lockerA", AggregateLocker.class, () -> mock(AggregateLocker.class));
+      ctx.registerBean("lockerB", AggregateLocker.class, () -> mock(AggregateLocker.class));
+      ctx.refresh();
+
+      assertThat(startupLinesFor(ctx))
+          .singleElement()
+          .asString()
+          .contains("Locker: several beans, none preferred |");
     }
   }
 

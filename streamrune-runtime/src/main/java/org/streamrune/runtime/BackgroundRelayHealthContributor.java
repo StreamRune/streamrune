@@ -4,7 +4,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.crypto.CachedCryptoEngine;
 import org.streamrune.crypto.CryptoForgetSignal;
@@ -63,6 +66,13 @@ public class BackgroundRelayHealthContributor {
    * counts the sagas this release cannot read; absent while there are none.
    */
   static final String UNREADABLE_SAGAS = "unreadableSagas";
+
+  /** The detail of a component that threw when it was asked: the class of the exception. */
+  static final String FAILURE = "failure";
+
+  private static final Logger log = LoggerFactory.getLogger(BackgroundRelayHealthContributor.class);
+
+  private final Set<String> failureWarned = ConcurrentHashMap.newKeySet();
 
   private static Map<String, String> unreadableSagas(int count) {
     return count == 0 ? Map.of() : Map.of(UNREADABLE_SAGAS, Integer.toString(count));
@@ -699,18 +709,46 @@ public class BackgroundRelayHealthContributor {
     sources.add(source);
   }
 
-  /** Per-component health for every registered background relay. */
+  /**
+   * Per-component health for every registered background relay. A component that throws when it is
+   * asked, such as a forget channel of the application, is {@link Status#DEGRADED} with the
+   * exception's class as its detail {@value #FAILURE}, logged once per episode; the others are
+   * reported as usual.
+   */
   public List<ComponentHealth> components() {
     var components = new ArrayList<ComponentHealth>(sources.size());
     for (RelayStatusSource s : sources) {
-      s.refresh();
-      boolean started = s.started();
-      boolean alive = s.alive();
-      int failures = s.consecutiveFailures();
-      Status status = s.status(started, alive, failures);
-      components.add(new ComponentHealth(s.name(), status, started, alive, failures, s.details()));
+      HealthReads.Answer<ComponentHealth> answer = HealthReads.ask(() -> healthOf(s));
+      if (!answer.failed()) {
+        failureWarned.remove(s.name());
+        components.add(answer.value());
+        continue;
+      }
+      if (failureWarned.add(s.name())) {
+        log.warn(
+            "Health component '{}' cannot be asked; it reads DEGRADED until it answers again",
+            s.name(),
+            answer.failure());
+      }
+      components.add(
+          new ComponentHealth(
+              s.name(),
+              Status.DEGRADED,
+              true,
+              true,
+              0,
+              Map.of(FAILURE, answer.failure().getClass().getName())));
     }
     return components;
+  }
+
+  private static ComponentHealth healthOf(RelayStatusSource s) {
+    s.refresh();
+    boolean started = s.started();
+    boolean alive = s.alive();
+    int failures = s.consecutiveFailures();
+    Status status = s.status(started, alive, failures);
+    return new ComponentHealth(s.name(), status, started, alive, failures, s.details());
   }
 
   /**
