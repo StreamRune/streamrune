@@ -1,6 +1,8 @@
 package org.streamrune.crypto;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnore;
@@ -418,10 +420,17 @@ class CryptoShreddingModuleTest {
   }
 
   @Test
-  void corruptedBase64PropagatesInsteadOfRedacting() {
-    String json = "{\"userId\":\"user-60\",\"email\":\"not-valid-base64!!!\",\"locale\":\"en\"}";
+  void aValueThatIsNotBase64IsRefusedForGoodWithoutShowingIt() {
+    String json = "{\"userId\":\"user-60\",\"email\":\"plain#text\",\"locale\":\"en\"}";
 
-    assertThrows(Exception.class, () -> mapper.readValue(json, UserRegistered.class));
+    Exception thrown =
+        assertThrows(Exception.class, () -> mapper.readValue(json, UserRegistered.class));
+
+    CryptoOperationException refusal = findCryptoCause(thrown);
+    assertInstanceOf(CryptoMappingException.class, refusal, "quarantined, not retried");
+    assertNull(refusal.getCause(), "the decoder's message quotes the value");
+    assertFalse(refusal.getMessage().contains("plain"), refusal.getMessage());
+    assertFalse(refusal.getMessage().contains("user-60"), refusal.getMessage());
   }
 
   private static CryptoOperationException findCryptoCause(Throwable thrown) {

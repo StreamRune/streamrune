@@ -226,7 +226,6 @@ class CachedCryptoEngineFailClosedTest {
   @Test
   void aClosedCacheDoesNotStandInTheWayOfAnErasureOrAnswerForAKey() {
     engine.decrypt(ALICE, CIPHERTEXT);
-    assertTrue(engine.isKeyAvailable(ALICE), "an open cache answers for a cached subject");
     ticker.failAlways(new IllegalStateException("the cache cannot evict"));
     thrownBy(() -> channel.forget(ALICE));
 

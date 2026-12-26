@@ -1,10 +1,17 @@
 package org.streamrune.crypto;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.invoke.MethodHandles;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.streamrune.core.crypto.Encrypted;
 import org.streamrune.test.InMemoryCryptoEngine;
 import org.streamrune.test.UnregisteredSealedTypes;
@@ -696,5 +703,51 @@ class CryptoConfigValidatorTest {
         "Jackson still applies the field-level override, so reading only the accessor would miss a"
             + " real plaintext-PII bypass");
     assertTrue(offenders.get(0).endsWith("#customer"), offenders.toString());
+  }
+
+  // ── wildcards, type variables and generic arrays ─────────────────────────────────────────────
+
+  record BehindAWildcard(List<? extends CustomerWithPii> customers) {}
+
+  record BehindATypeVariable<T extends CustomerWithPii>(T customer) {}
+
+  record BehindAGenericArray(List<CustomerWithPii>[] customers) {}
+
+  record BoundedByItself<T extends Comparable<T>>(T value, List<? super T> more) {}
+
+  record BehindAnObject(Object anything) {}
+
+  record OverrideBehindAWildcard(List<? extends OrderWithPropertySerializerUsing> orders) {}
+
+  @ParameterizedTest
+  @ValueSource(
+      classes = {BehindAWildcard.class, BehindATypeVariable.class, BehindAGenericArray.class})
+  void anEncryptedFieldBehindABoundOrAGenericArrayNeedsAnEngine(Class<?> type) {
+    List<Class<?>> types = List.of(type);
+
+    var failure =
+        assertThrows(
+            IllegalStateException.class, () -> CryptoConfigValidator.validate(types, null));
+
+    assertTrue(
+        failure.getMessage().contains(CustomerWithPii.class.getName()), failure.getMessage());
+    assertTrue(CryptoConfigValidator.referencesEncrypted(type));
+  }
+
+  @ParameterizedTest
+  @ValueSource(classes = {BoundedByItself.class, BehindAnObject.class})
+  void aTypeThatNamesNoEncryptedFieldPasses(Class<?> type) {
+    List<Class<?>> types = List.of(type);
+
+    assertDoesNotThrow(() -> CryptoConfigValidator.validate(types, null));
+    assertFalse(CryptoConfigValidator.referencesEncrypted(type));
+  }
+
+  @Test
+  void anOverrideBehindAWildcardIsFound() {
+    var offenders = new java.util.ArrayList<String>();
+    CryptoConfigValidator.collectJacksonOverridesOverEncryptedTypes(
+        List.of(OverrideBehindAWildcard.class), offenders);
+    assertEquals(1, offenders.size(), offenders::toString);
   }
 }

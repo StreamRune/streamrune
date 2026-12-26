@@ -20,6 +20,8 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.streamrune.core.crypto.CryptoMappingException;
 import org.streamrune.core.crypto.CryptoOperationException;
 import org.streamrune.core.crypto.KeyNotFoundException;
@@ -1001,7 +1003,7 @@ class AwsKmsCryptoEngineTest {
     }
   }
 
-  // ---- isKeyAvailable (unchanged taxonomy) ---------------------------------------------------
+  // ---- isKeyAvailable --------------------------------------------------
 
   private void describeKeyState(String state) {
     DescribeKeyResponse response = mock(DescribeKeyResponse.class);
@@ -1012,13 +1014,28 @@ class AwsKmsCryptoEngineTest {
   }
 
   @Test
-  void isKeyAvailableFollowsTheCmkState() {
+  void isKeyAvailableIsTrueForAnEnabledCmk() {
     describeKeyState("Enabled");
     assertTrue(engine.isKeyAvailable(SubjectId.of("subject-3")));
-    describeKeyState("Disabled");
-    assertFalse(engine.isKeyAvailable(SubjectId.of("subject-5")));
-    describeKeyState("PendingDeletion");
-    assertFalse(engine.isKeyAvailable(SubjectId.of("subject-6")));
+  }
+
+  /** No state of the one shared key says that a single subject was erased, or that it can read. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "Disabled",
+        "PendingDeletion",
+        "PendingImport",
+        "PendingReplicaDeletion",
+        "Unavailable",
+        "Creating",
+        "Updating"
+      })
+  void isKeyAvailableThrowsForACmkInAnyOtherState(String state) {
+    describeKeyState(state);
+    SubjectId subject = SubjectId.of("subject-5");
+    var thrown = assertThrows(CryptoOperationException.class, () -> engine.isKeyAvailable(subject));
+    assertTrue(thrown.getMessage().contains(state), thrown.getMessage());
   }
 
   @Test

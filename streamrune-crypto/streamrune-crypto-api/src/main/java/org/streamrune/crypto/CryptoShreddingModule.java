@@ -69,12 +69,12 @@ import org.streamrune.core.types.SubjectId;
  * (transient backend outage, corrupt ciphertext) propagates so replay does not silently persist
  * corrupted state.
  *
- * <p><b>The redact fallback is observable, not silent.</b> A {@link KeyNotFoundException} is raised
- * both for a legitimately crypto-shredded subject <em>and</em> for a whole-store misconfiguration
- * (a DB restored without the key rows, a truncated key table, the engine pointed at the wrong
- * datasource) — in which case <em>every</em> {@code @Encrypted} field on <em>every</em> event
- * decrypts to {@code [REDACTED]} and is written into read models, indistinguishable from lawful
- * erasure. To keep that from being silent, each redact fallback increments the {@code
+ * <p><b>The redact fallback is observable, not silent.</b> The engines of StreamRune raise {@link
+ * KeyNotFoundException} only where the key store holds the record of an erasure; a key that is
+ * missing without one is a {@link CryptoOperationException}, which propagates. An engine that does
+ * not tell the two apart (one written for the application) turns an empty or wrong key store into
+ * {@code [REDACTED]} for every subject, and so does a store whose tombstones cover subjects nobody
+ * erased. To keep that from being silent, each redact fallback increments the {@code
  * streamrune.crypto.subject_redacted} metric (alert on its rate — a spike is a key-store outage)
  * and logs. Crucially the module distinguishes the two cases: a run of redactions for many
  * <em>distinct</em> subjects with <em>no successful decrypt in between</em> (the signature of a
@@ -138,9 +138,10 @@ public final class CryptoShreddingModule extends SimpleModule {
    *
    * <p>The marker is in-band: a legitimate field whose plaintext happens to equal {@code
    * "[REDACTED]"} round-trips unchanged while its key exists, so equality with this constant alone
-   * does not prove the subject was shredded. To distinguish definitively, ask the engine — {@link
-   * CryptoEngine#isKeyAvailable(SubjectId) isKeyAvailable(subjectId)} returns {@code false} once a
-   * subject has been crypto-shredded.
+   * does not prove the subject was shredded. The proof is the record of the erasure: the subject's
+   * tombstone in the engine's key store, or the audit entry of the forget. {@link
+   * CryptoEngine#isKeyAvailable(SubjectId)} is no proof, because it is also {@code false} for a
+   * subject that never had a key and for a key that is lost.
    */
   public static final String REDACTED = "[REDACTED]";
 
@@ -1770,7 +1771,16 @@ public final class CryptoShreddingModule extends SimpleModule {
      * not silently turn recoverable data into tombstones.
      */
     private String decryptValue(String subjectId, String base64Value) {
-      byte[] encrypted = Base64.getDecoder().decode(base64Value);
+      byte[] encrypted;
+      try {
+        encrypted = Base64.getDecoder().decode(base64Value);
+      } catch (IllegalArgumentException _) {
+        // Without the cause: its message quotes a character of the stored value.
+        throw new CryptoMappingException(
+            "The stored value of an @Encrypted field is not Base64 (subject-hash="
+                + subjectHash(subjectId)
+                + "): it was corrupted, or it was stored without encryption");
+      }
       try {
         byte[] decrypted = cryptoEngine.decrypt(SubjectId.of(subjectId), encrypted);
         onDecryptSuccess();
@@ -1829,8 +1839,9 @@ public final class CryptoShreddingModule extends SimpleModule {
       log.error(
           "SYSTEMIC key-store failure suspected: {} DISTINCT subjects decrypted to \"{}\" with no"
               + " successful decrypt in between. This is far beyond normal GDPR-erasure volume and"
-              + " indicates the crypto key store is unavailable or empty (a DB restored without the"
-              + " key rows, a truncated key table, or the engine pointed at the wrong datasource) —"
+              + " indicates that the crypto engine answers \"erased\" for keys nobody erased (an"
+              + " engine that does not tell a lost key from an erased one, over an empty or wrong key"
+              + " store) —"
               + " every @Encrypted field is being written into read models as \"{}\", silently"
               + " corrupting them and masquerading as lawful erasure. Verify the key store"
               + " immediately; do NOT treat these redactions as right-to-erasure.",
@@ -1851,10 +1862,10 @@ public final class CryptoShreddingModule extends SimpleModule {
 
     if (newInThisRun) {
       log.warn(
-          "decrypt fell back to \"{}\" for subject-hash {}: its key is absent — a legitimately"
-              + " crypto-shredded (GDPR-erased) subject, OR a key the store is missing. Expected for"
-              + " a lawfully erased subject; a rising streamrune.crypto.subject_redacted rate (or an"
-              + " ERROR alarm) means the key store itself is failing, not that subjects were erased.",
+          "decrypt fell back to \"{}\" for subject-hash {}: the crypto engine reports its key as"
+              + " erased. Expected for a crypto-shredded (GDPR-erased) subject; a rising"
+              + " streamrune.crypto.subject_redacted rate (or an ERROR alarm) without as many"
+              + " erasures means that the engine or its key store is at fault.",
           REDACTED,
           subjectHash);
     }
