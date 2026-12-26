@@ -18,20 +18,26 @@ import org.streamrune.core.ForwardingCommandBus;
 import org.streamrune.core.ProjectionConfig;
 import org.streamrune.core.SnapshotPolicy;
 import org.streamrune.core.crypto.CryptoEngine;
+import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.Projection;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.SubscriptionLeadership;
+import org.streamrune.core.subscription.SubscriptionLifecycle;
+import org.streamrune.core.subscription.SubscriptionLifecycleState;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.integration.tck.ContractBeans.ContractSagaState;
 import org.streamrune.runtime.SagaRunner;
 import org.streamrune.runtime.VirtualThreadCommandBus;
+import org.streamrune.test.FaultInjectingOffsetStore;
 import org.streamrune.test.FaultInjectingSagaStore;
+import org.streamrune.test.FaultSchedule;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryCryptoEngine;
+import org.streamrune.test.InMemoryOffsetStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
 
@@ -356,5 +362,38 @@ public final class ParityBeans {
         .sagaDeadLetterStore(new InMemorySagaDeadLetterStore(store))
         .forwardFence(false)
         .build();
+  }
+
+  /** A subscription that runs. */
+  static SubscriptionLifecycle running() {
+    return new SubscriptionLifecycle() {
+      @Override
+      public void start() {}
+
+      @Override
+      public void pause() {}
+
+      @Override
+      public void resume() {}
+
+      @Override
+      public void close() {}
+
+      @Override
+      public boolean isRunning() {
+        return true;
+      }
+
+      @Override
+      public SubscriptionLifecycleState state() {
+        return SubscriptionLifecycleState.RUNNING;
+      }
+    };
+  }
+
+  /** Checkpoints whose database does not answer. */
+  static OffsetStore unreadableCheckpoints() {
+    return new FaultInjectingOffsetStore(
+        new InMemoryOffsetStore(), FaultSchedule.none().failAlways("getLastOffset"));
   }
 }

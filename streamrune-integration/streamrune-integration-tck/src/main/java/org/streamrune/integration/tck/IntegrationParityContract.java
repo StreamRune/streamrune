@@ -30,6 +30,7 @@ import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.StreamId;
+import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.integration.StartupSettings;
 import org.streamrune.integration.tck.ContractBeans.CommandInboxBean;
 import org.streamrune.integration.tck.ContractBeans.ContractCommand;
@@ -53,6 +54,8 @@ import org.streamrune.integration.tck.ParityBeans.SecondCryptoEngine;
 import org.streamrune.integration.tck.ParityBeans.SecondSnapshotPolicy;
 import org.streamrune.integration.tck.ParityBeans.SweptSagaStore;
 import org.streamrune.runtime.DeadLetterRetryRunner;
+import org.streamrune.runtime.SubscriptionHealthContributor;
+import org.streamrune.test.InMemoryOffsetStore;
 
 /**
  * Further rules the Spring, Quarkus and Micronaut integrations keep alike, beside {@link
@@ -320,6 +323,38 @@ public abstract class IntegrationParityContract {
                 throw e.getCause();
               }
             });
+  }
+
+  /**
+   * The health check says why a subscription is degraded, here one whose checkpoint cannot be read,
+   * and gives no reason for one that is well.
+   */
+  @Test
+  public void aDegradedSubscriptionSaysWhyInTheHealth() {
+    try (Application application =
+        integration().start(integration().database(), Map.of(), Set.of())) {
+      assertStarted(application);
+      var contributor = application.bean(SubscriptionHealthContributor.class);
+      contributor.register(
+          SubscriptionName.of("well"), ParityBeans.running(), new InMemoryOffsetStore(), "well-db");
+      contributor.register(
+          SubscriptionName.of("unread"),
+          ParityBeans.running(),
+          ParityBeans.unreadableCheckpoints(),
+          "unread-db");
+
+      Map<String, Object> health = application.health();
+      Map<String, Object> details = IntegrationWiringContract.details(health);
+      assertEquals("UP", String.valueOf(health.get("status")), health::toString);
+      assertEquals(
+          "DEGRADED", String.valueOf(details.get("subscription.unread.status")), health::toString);
+      assertTrue(
+          String.valueOf(details.get("subscription.unread.reason"))
+              .contains("the checkpoint cannot be read"),
+          health::toString);
+      assertEquals("UP", String.valueOf(details.get("subscription.well.status")), health::toString);
+      assertFalse(details.containsKey("subscription.well.reason"), health::toString);
+    }
   }
 
   /** A keepalive interval that rounds to no milliseconds refuses the start; zero writes none. */

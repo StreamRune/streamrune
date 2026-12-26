@@ -11,6 +11,13 @@ import org.streamrune.core.Internal;
 @Internal
 public final class StartupSummary {
 
+  /**
+   * The text after {@code Locker:} for several lockers of which the container prefers none: no
+   * component of the integration takes one of them. Only an application that builds its own command
+   * bus runs with such beans, and only that bus knows its locker.
+   */
+  public static final String SEVERAL_LOCKERS = "several beans, none preferred";
+
   private StartupSummary() {}
 
   /**

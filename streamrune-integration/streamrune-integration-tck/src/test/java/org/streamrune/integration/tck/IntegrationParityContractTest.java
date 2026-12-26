@@ -65,6 +65,7 @@ class IntegrationParityContractTest extends IntegrationParityContract {
           this::aStartRefusedAtTheSecondSweeperLeavesNoneRunning;
       case DOTTED_NAMES_READ -> this::theSettingsOfAProjectionWithADottedNameAreRead;
       case KEY_STORE_REQUIRED -> () -> aRequiredKeyStoreThatIsNotThereRefusesStart(keys);
+      case DEGRADED_SAYS_WHY -> this::aDegradedSubscriptionSaysWhyInTheHealth;
       case LOCKER_NAMED -> this::theStartupLineNamesTheLockerOfTheCommandBus;
     };
   }

@@ -141,8 +141,9 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     the old answer.
 21. **The health check answers during an outage,** where `1.0.0` can throw and answer `500`: a
     subscription whose store does not answer reads `DEGRADED`. The output also has more in it: the
-    block `relay.event-notify-listen`, and `begun` and `startOffset` in each subscription's and
-    projection's details. Adapt a check or a dashboard that compares the whole output.
+    block `relay.event-notify-listen`, and `begun`, `startOffset` and, for a degraded one, `reason`
+    in each subscription's and projection's details. Adapt a check or a dashboard that compares the
+    whole output.
 22. **Micronaut stops on `ShutdownEvent`.** An application that closes its own subscriptions in a
     `@PreDestroy` method or with `@Bean(preDestroy = "close")` moves that to an
     `ApplicationEventListener<ShutdownEvent>`: both now run after the command bus and the leadership
@@ -691,7 +692,9 @@ with `-Xlint:deprecation -Werror` stops at each use.
   that cannot report its state and a relay component that throws read `DEGRADED` too. A call reads
   the head once for all subscriptions, where `1.0.0` reads it once for each, waits at most 2 seconds
   for the checkpoints and 2 for the head, and sends a store one statement at a time. The new
-  `SubscriptionHealth.reason()` says why an entry is `DEGRADED`. Give the readiness probe a timeout
+  `SubscriptionHealth.reason()`, the detail `reason` in the health output, says why an entry is
+  `DEGRADED`. The detail `eventStore.lastGlobalOffset` comes from the same read; where the head does
+  not answer in time, `eventStore.error` says so. Give the readiness probe a timeout
   of 10 seconds. See [Health checks](docs/guide/production.md#health-checks).
 - **A projection that is being stopped gives nothing up and reports no failure.** A live batch that
   the stop cuts short is neither skipped nor dead-lettered, a scheduled runner logs no `ERROR` for

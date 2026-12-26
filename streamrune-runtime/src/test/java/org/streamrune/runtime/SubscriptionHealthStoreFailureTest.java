@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
 import static org.streamrune.core.StreamRuneMetrics.NOOP;
@@ -415,6 +416,83 @@ class SubscriptionHealthStoreFailureTest {
 
     assertThat(Thread.interrupted()).isTrue();
     assertThat(health).hasSize(1);
+  }
+
+  /** A check shows the head the subscriptions are compared with, and also without any. */
+  @Test
+  void aReportCarriesTheHead_readOnceForBoth() {
+    var order = new CopyOnWriteArrayList<String>();
+    EventStore events = store(order);
+    var contributor = contributor(events, offsets(order), NOOP);
+
+    assertThat(contributor.report(events)).isEqualTo(new HealthReport(List.of(), 5, null));
+    assertThat(order).containsExactly("head");
+
+    order.clear();
+    contributor.register(ORDERS, running());
+    HealthReport report = contributor.report(events);
+
+    assertThat(report.subscriptions()).singleElement().matches(h -> h.status() == Status.UP);
+    assertThat(report.head()).isEqualTo(5);
+    assertThat(order).containsExactly("checkpoint", "head");
+  }
+
+  /** The store a check shows may be another one than the contributor's. */
+  @Test
+  void aReportCarriesTheHeadOfTheStoreItIsAskedFor() {
+    var contributor =
+        contributor(emptyStore(), offsets(new CopyOnWriteArrayList<>()), StreamRuneMetrics.NOOP);
+    contributor.register(ORDERS, running());
+
+    HealthReport report = contributor.report(store(new CopyOnWriteArrayList<>()));
+
+    assertThat(report.head()).isEqualTo(5);
+    assertThat(report.subscriptions())
+        .singleElement()
+        .matches(h -> h.reason().equals("the checkpoint is ahead of the event store"));
+  }
+
+  @Test
+  void aReportSaysWhyThereIsNoHead() {
+    var events = mock(EventStore.class);
+    var contributor = contributor(events, new InMemoryOffsetStore(), NOOP);
+
+    when(events.lastGlobalOffset()).thenThrow(new EventStoreException("the database is down"));
+    assertThat(contributor.report(events).headError()).isEqualTo("the database is down");
+
+    reset(events);
+    when(events.lastGlobalOffset()).thenThrow(new IllegalStateException());
+    assertThat(contributor.report(events).headError())
+        .isEqualTo(IllegalStateException.class.getName());
+
+    reset(events);
+    when(events.lastGlobalOffset()).thenThrow(new UnsupportedOperationException("no head"));
+    assertThat(contributor.report(events)).isEqualTo(new HealthReport(List.of(), 0, null));
+  }
+
+  @Test
+  void aHeadThatHangsCostsAReportTheLimit() {
+    var release = new CountDownLatch(1);
+    var events = mock(EventStore.class);
+    when(events.lastGlobalOffset())
+        .thenAnswer(
+            _ -> {
+              release.await();
+              return GlobalOffset.of(0);
+            });
+    var contributor = contributor(events, new InMemoryOffsetStore(), NOOP);
+    contributor.register(ORDERS, running());
+
+    long before = System.nanoTime();
+    HealthReport report = contributor.report(events);
+    Duration took = Duration.ofNanos(System.nanoTime() - before);
+    release.countDown();
+
+    assertThat(took).isLessThan(READ_LIMIT.multipliedBy(10));
+    assertThat(report.headError()).isEqualTo("no answer in time");
+    assertThat(report.subscriptions())
+        .singleElement()
+        .matches(h -> h.reason().contains("no answer in time"));
   }
 
   private static GlobalOffset answer(boolean down, long offset) {

@@ -4,6 +4,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -19,6 +20,7 @@ import org.streamrune.core.SnapshotPolicy;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.projection.ProjectionOptions;
 import org.streamrune.core.saga.SagaStore;
+import org.streamrune.core.subscription.SubscriptionHealth;
 import org.streamrune.integration.KeyStoreRequirement;
 import org.streamrune.integration.ProjectionBatchingSetting;
 import org.streamrune.integration.ProjectionErrorStrategySetting;
@@ -33,10 +35,12 @@ import org.streamrune.runtime.DeadLetterRetryRunner;
 import org.streamrune.runtime.DerivedCommandTypes;
 import org.streamrune.runtime.SagaCompensationRetrySweeper;
 import org.streamrune.runtime.SagaRunner;
+import org.streamrune.runtime.SubscriptionHealthContributor;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 import org.streamrune.test.ScriptedSubscriptionLeadership;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * An application that keeps every rule of {@link IntegrationParityContract} with a few lines each.
@@ -63,7 +67,8 @@ final class ParityReferenceApplication implements Application {
     OFFSET_STORE_NEEDED,
     LEASES_GIVEN_UP_LAST,
     REFUSED_START_STOPS_THE_SWEEPERS,
-    LOCKER_NAMED
+    LOCKER_NAMED,
+    DEGRADED_SAYS_WHY
   }
 
   private final DataSource dataSource;
@@ -91,6 +96,10 @@ final class ParityReferenceApplication implements Application {
           .map(ContractBeans::create)
           .forEach(beans::add);
       beans.add(leadership);
+      beans.add(
+          new SubscriptionHealthContributor(
+              new InMemoryEventStore(TestEventTypes.simpleNames(), null),
+              new InMemoryOffsetStore()));
       checkValues();
       checkKeyStore();
       checkSeveralBeans();
@@ -301,7 +310,7 @@ final class ParityReferenceApplication implements Application {
   public Map<String, Object> health() {
     try {
       dataSource.getConnection();
-      return Map.of("status", "UP");
+      return Map.of("status", "UP", "details", subscriptionDetails());
     } catch (java.sql.SQLException e) {
       return Map.of("status", "DOWN", "error", String.valueOf(e.getMessage()));
     } catch (RuntimeException e) {
@@ -311,6 +320,18 @@ final class ParityReferenceApplication implements Application {
       String message = e.getMessage() != null ? e.getMessage() : e.getClass().getName();
       return Map.of("status", "DOWN", "error", message);
     }
+  }
+
+  private Map<String, Object> subscriptionDetails() {
+    Map<String, Object> details = new HashMap<>();
+    for (SubscriptionHealth subscription : bean(SubscriptionHealthContributor.class).health()) {
+      String prefix = "subscription." + subscription.name().value();
+      details.put(prefix + ".status", subscription.status().name());
+      if (subscription.reason() != null && keeps(Rule.DEGRADED_SAYS_WHY)) {
+        details.put(prefix + ".reason", subscription.reason());
+      }
+    }
+    return details;
   }
 
   @Override

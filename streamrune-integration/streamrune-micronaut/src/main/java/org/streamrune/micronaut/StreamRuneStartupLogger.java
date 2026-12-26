@@ -63,22 +63,19 @@ public class StreamRuneStartupLogger implements ApplicationEventListener<Startup
         version,
         ctx.containsBean(EventStore.class) ? "present" : "none",
         ctx.containsBean(CryptoEngine.class) ? "active" : "none",
-        StartupSummary.locker(locker()),
+        locker(),
         ProjectionFactory.runningProjectionCount(ctx));
   }
 
-  /**
-   * The locker the command bus takes; {@code null} without a decider, without a locker or with
-   * several of which none is primary.
-   */
-  private AggregateLocker locker() {
+  /** The text for the locker the command bus takes: none without a decider. */
+  private String locker() {
     if (!ctx.containsBean(DeciderRegistration.class)) {
-      return null;
+      return StartupSummary.locker(null);
     }
     try {
-      return ctx.findBean(AggregateLocker.class).orElse(null);
+      return StartupSummary.locker(ctx.findBean(AggregateLocker.class).orElse(null));
     } catch (NonUniqueBeanException _) {
-      return null;
+      return StartupSummary.SEVERAL_LOCKERS;
     }
   }
 }
