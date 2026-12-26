@@ -111,17 +111,17 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 15. **Projections follow within milliseconds** on PostgreSQL, woken by `NOTIFY`; the polling
     interval is the fallback.
 16. **`DLQ` dead-letters a batch at once when the database refuses a row** (a violated constraint, a
-    value too long) **or JSON does not bind,** where `1.0.0` retries 50
-    times. A unique or foreign-key violation caused by a race is dead-lettered too: replay it, or
-    answer `TRANSIENT` for `23505` and `23503` in a `ProjectionErrorClassifier`.
+    value too long) **or JSON does not bind,** where `1.0.0` retries 50 times. A unique or
+    foreign-key violation caused by a race is dead-lettered too: replay it, or answer `TRANSIENT`
+    for `23505` and `23503` in a `ProjectionErrorClassifier`.
 17. **`SKIP` retries a transient failure**, up to 50 times and about 45 minutes, before it skips.
     During an outage of the database or the key store `SKIP` and `DLQ` retry without a limit, so an
-    outage shows as lag and a `DEGRADED` entry, not as skipped or dead-lettered batches. Alert on a
-    rate of `streamrune.projections.failed` that stays above zero.
-    Alert on the new counter `streamrune.projections.skipped`; `streamrune.projections.failed`
-    counts attempts.
+    outage shows as lag and a `DEGRADED` entry, not as skipped or dead-lettered batches. Alert on
+    the new counter `streamrune.projections.skipped`, and on a rate of
+    `streamrune.projections.failed`, which counts attempts, that stays above zero.
 18. **Alerts on log text.** The retry WARN of `DLQ` reads "not advancing, retrying from checkpoint"
-    or "not advancing, retrying the tick" where `1.0.0` logs "not dead-lettering".
+    or "not advancing, retrying the tick" where `1.0.0` logs "not dead-lettering". During an outage
+    it says how many of the attempts are not counted.
     **Alerts on `streamrune.dlq.exhausted`.** An outage, a veto and an open circuit exhaust no
     dead-lettered command: alert on a rate of the new counter `streamrune.dlq.not_counted` that
     stays above zero too, and read *A dead-letter replay counts when the command itself failed*
