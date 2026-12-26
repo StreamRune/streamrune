@@ -13,6 +13,8 @@ dependencies {
     // A GDPR forget through ForgetSubjectService (in streamrune-runtime), end to end against a real
     // Vault transit key that encrypt created on first use.
     testImplementation(project(":streamrune-runtime"))
+    // The contract suites every engine runs.
+    testImplementation(project(":streamrune-test"))
     testImplementation(libs.mockito.core)
     testImplementation(libs.testcontainers.vault)
     testImplementation(libs.testcontainers.junit)

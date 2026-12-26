@@ -1093,7 +1093,7 @@ class VaultCryptoEngineTest {
   }
 
   @Test
-  void decryptThrowsKeyNotFoundOn400WithEncryptionKeyNotFoundError() throws Exception {
+  void aKeyVaultDoesNotHaveIsNotReportedAsErased() throws Exception {
     // Vault transit's actual decrypt error text for a missing key.
     HttpResponse<String> response = mock(HttpResponse.class);
     when(response.statusCode()).thenReturn(400);
@@ -1101,9 +1101,14 @@ class VaultCryptoEngineTest {
     when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
         .thenReturn(response);
 
-    assertThrows(
-        KeyNotFoundException.class,
-        () -> engine.decrypt(SubjectId.of("subject-nf"), "vault:v1:abc".getBytes()));
+    var thrown =
+        assertThrows(
+            org.streamrune.core.crypto.CryptoOperationException.class,
+            () -> engine.decrypt(SubjectId.of("subject-nf"), "vault:v1:abc".getBytes()));
+    assertEquals(
+        org.streamrune.core.crypto.CryptoOperationException.class,
+        thrown.getClass(),
+        "retried, neither redacted nor quarantined");
   }
 
   @Test
