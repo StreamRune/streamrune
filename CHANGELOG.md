@@ -293,7 +293,10 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   `db/readmodel-migration/V002__readmodel_start_offset.sql` on PostgreSQL,
   `db/sqlite-migration/V002__subscription_start_offset.sql` and
   `db/sqlite-readmodel-migration/V002__readmodel_start_offset.sql` on SQLite. `1.0.0` starts and
-  runs on a migrated database, with a warning that the schema is ahead of it. See
+  runs on a migrated database, with a warning that the schema is ahead of it. The PostgreSQL scripts
+  need no privilege that `V001` did not. The validation on PostgreSQL refuses a `start_offset`
+  somebody added by hand with another type, a default or `NOT NULL`, and names the statement that
+  repairs it. See
   [Flyway in production](docs/guide/production.md#flyway-in-production).
 
 ### Changed

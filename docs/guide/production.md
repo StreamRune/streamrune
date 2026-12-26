@@ -177,6 +177,8 @@ Apply it through the same Flyway run that applied `V001`: the location and the h
    ALTER TABLE readmodel_checkpoint ADD COLUMN IF NOT EXISTS start_offset BIGINT;
    ```
 
+   Add it exactly like that: nullable and without a default. A takeover stamp writes a row without naming the column, so with `DEFAULT 0` a consumer that has not begun reads as one that began at the first event, and an `EXTERNAL_EFFECT` projection that is new repeats its effects for all of history. On PostgreSQL the startup validation refuses a `start_offset` of another type, with a default or with `NOT NULL`, and names the `ALTER TABLE` that repairs it.
+
    SQLite has no `ADD COLUMN IF NOT EXISTS`. Look at the columns first, and add the column only to a table that lacks it:
 
    ```sql
