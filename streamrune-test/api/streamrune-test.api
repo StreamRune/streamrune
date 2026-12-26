@@ -565,6 +565,8 @@ public abstract class org.streamrune.test.EventStoreUpcastingContract
   public void aStepThatReturnsNullFailsTheReadAndIsNamed()
   public void aTimeAndADurationKeepTheirNanoseconds()
   public void aValueAStepComputesIsBound()
+  public void aWholeNumberAStepComputesIsBoundWithEveryDigit()
+  public void aWholeNumberAStepComputesThatDoesNotFitIsRefused()
   public void anEncryptedTextIsDecryptedAndTheValuesBesideItAreUnchanged()
   public void anUpcasterForANameTheRegistryDoesNotKnowIsRefused()
   public void anUpcasterForAnAliasIsAccepted()

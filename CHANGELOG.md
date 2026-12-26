@@ -413,8 +413,10 @@ here. Read them in this order.
     eventClass)`, which takes the stored JSON as text and hands the step the types it gets in
     production.
   - **The event itself reads as it does without an upcaster.** A component without a type of its own
-    (`Object`, `Map<String, Object>`, `JsonNode`) holds a `Double`, as in `1.0.0`. One value differs: a
-    `double` of `-0.0` reads as `0.0`, since a `BigDecimal` has no negative zero.
+    (`Object`, `Map<String, Object>`, `JsonNode`) holds a `Double`, as in `1.0.0`. Two values
+    differ: a `double` of `-0.0` reads as `0.0`, since a `BigDecimal` has no negative zero, and a
+    number that binds to a `String` component can have another notation (`1e3` reads as `"1E+3"`).
+    A step that computes a whole number puts it as a `Long`, with `value.longValueExact()`.
   - **The stored events are intact.** Read models and snapshots built from such reads keep the
     rounded values: rebuild the projections, and delete the snapshots, of event types that have an
     upcaster and hold amounts of more than about 15 digits, or where the scale matters.
@@ -434,7 +436,7 @@ here. Read them in this order.
     once, when the store is built, so an upcaster whose `currentVersion()` throws fails the build
     instead of the first append.
 - **A large `byte[]` reads through an upcaster.** Its Base64 text is longer than the
-  `maxStringLength` of Jackson from 15,000,000 bytes on. `1.0.0` stores such an event and reads it
+  `maxStringLength` of Jackson above 15,000,000 bytes. `1.0.0` stores such an event and reads it
   until the event type gets an upcaster, and then the stream does not load. Events stored by `1.0.0`
   read too.
 - **`EventStreamFixtures` keeps decimal numbers.** In `1.0.0` an amount of `10.50` replays from a

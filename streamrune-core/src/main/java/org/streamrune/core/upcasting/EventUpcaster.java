@@ -70,8 +70,15 @@ public interface EventUpcaster {
    * <p>A step may put any value the event class binds from. The map binds to the class as the
    * stored JSON does: a {@code BigDecimal} component receives every digit, and a component without
    * a type of its own ({@code Object}, {@code Map<String, Object>}, a JSON tree) a {@code Double},
-   * as it does without an upcaster. One value differs: a {@code double} or {@code float} of {@code
-   * -0.0} reads as {@code 0.0}, since a {@code BigDecimal} has no negative zero.
+   * as it does without an upcaster. Two values differ: a {@code double} or {@code float} of {@code
+   * -0.0} reads as {@code 0.0}, since a {@code BigDecimal} has no negative zero, and a number that
+   * binds to a {@code String} component can have another notation ({@code 1e3} reads as {@code
+   * "1E+3"}).
+   *
+   * <p>Put a whole number a step computes as an {@code Integer}, a {@code Long} or a {@code
+   * BigInteger}, for example with {@code value.longValueExact()}. A {@code BigDecimal} with decimal
+   * places, {@code 5.00} included, binds as a decimal, to a {@code long} component through a {@code
+   * double}.
    *
    * <p>A step can receive data that already has the shape it produces. The stored schema version is
    * the {@link #currentVersion()} in effect for the writing store when the event was appended

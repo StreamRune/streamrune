@@ -713,8 +713,13 @@ a decimal can be very large: check `scale()` before `toBigInteger()` or `toPlain
 
 The result binds to the event class as the stored JSON does: a `BigDecimal` component receives every
 digit, and a component without a type of its own (`Object`, `Map<String, Object>`, `JsonNode`) a
-`Double`, as it does without an upcaster. One value differs: a `double` or `float` of `-0.0` reads as
-`0.0`, since a `BigDecimal` has no negative zero.
+`Double`, as it does without an upcaster. Two values differ: a `double` or `float` of `-0.0` reads
+as `0.0`, since a `BigDecimal` has no negative zero, and a number that binds to a `String` component
+can have another notation (`1e3` reads as `"1E+3"`).
+
+Put a whole number a step computes as an `Integer`, a `Long` or a `BigInteger`, for example with
+`value.longValueExact()`. A `BigDecimal` with decimal places, `5.00` included, binds as a decimal, to a
+`long` component through a `double`.
 
 **A stored version above the reader's is refused with `EventSchemaAheadException`.** The read
 fails closed rather than binding a newer-shaped payload to an older class. The exception

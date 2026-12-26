@@ -264,12 +264,7 @@ public abstract class EventStoreUpcastingContract {
   public void aDecimalReadAsAWholeNumberReadsAsItDoesWithoutAnUpcaster() {
     for (String count : List.of("9223372036854775808.0", "9007199254740993.0", "-7.50")) {
       append(COUNTED, new CountedAsDecimal(new BigDecimal(count)));
-      Setup whole =
-          Setup.defaults()
-              .withRegistry(
-                  SimpleEventTypeRegistry.builder()
-                      .registerEvent(COUNTED, CountedAsWhole.class)
-                      .build());
+      Setup whole = countedAsWhole();
       DomainEvent direct = only(reopen(store, whole));
 
       EventStore upcasting =
@@ -400,6 +395,50 @@ public abstract class EventStoreUpcastingContract {
   }
 
   @Test
+  public void aWholeNumberAStepComputesIsBoundWithEveryDigit() {
+    append(COUNTED, new CountedAsDecimal(new BigDecimal("1767323045.123456789")));
+
+    var read =
+        (CountedAsWhole)
+            only(
+                reopen(
+                    store,
+                    countedAsWhole()
+                        .withUpcasters(
+                            List.of(
+                                upcaster(
+                                    COUNTED,
+                                    2,
+                                    (data, from) -> {
+                                      var seconds = (BigDecimal) data.get("count");
+                                      data.put("count", seconds.movePointRight(9));
+                                      return data;
+                                    })))));
+
+    assertEquals(1_767_323_045_123_456_789L, read.count());
+  }
+
+  @Test
+  public void aWholeNumberAStepComputesThatDoesNotFitIsRefused() {
+    append(COUNTED, new CountedAsDecimal(new BigDecimal("0.5")));
+    EventStore upcasting =
+        reopen(
+            store,
+            countedAsWhole()
+                .withUpcasters(
+                    List.of(
+                        upcaster(
+                            COUNTED,
+                            2,
+                            (data, from) -> {
+                              data.put("count", new BigDecimal("9223372036854775808"));
+                              return data;
+                            }))));
+
+    assertThrows(EventDeserializationException.class, () -> only(upcasting));
+  }
+
+  @Test
   public void aStepMayMutateItsInputAfterAStepThatReturnedAnImmutableMap() {
     append(INVOICE, invoice(new BigDecimal("10.50"), NANOSECONDS));
 
@@ -488,6 +527,13 @@ public abstract class EventStoreUpcastingContract {
 
   private static Setup types() {
     return Setup.defaults().withRegistry(registry().build());
+  }
+
+  /** Reads the count as a {@code long}. */
+  private static Setup countedAsWhole() {
+    return Setup.defaults()
+        .withRegistry(
+            SimpleEventTypeRegistry.builder().registerEvent(COUNTED, CountedAsWhole.class).build());
   }
 
   private static Setup secretTypes(InMemoryCryptoEngine crypto) {

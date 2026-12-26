@@ -12,6 +12,7 @@ import com.fasterxml.jackson.databind.util.TokenBuffer;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.Map;
 import java.util.Objects;
 import org.streamrune.core.Internal;
@@ -75,9 +76,11 @@ public final class StoreObjectMappers {
 
   /**
    * Binds an upcast payload to its event class as a read of the same JSON text would, without the
-   * text in between. A typed component receives a {@link BigDecimal} of the map with every digit; a
-   * component without a type of its own ({@code Object}, a JSON tree) receives the number type the
-   * mapper gives it on a direct read, a {@code Double} or a {@code DoubleNode}.
+   * text in between. A decimal of the map reaches a {@link BigDecimal}, an {@link
+   * java.time.Instant} or a {@link java.time.Duration} component with every digit; a component
+   * without a type of its own ({@code Object}, a JSON tree) receives the number type the mapper
+   * gives it on a direct read, a {@code Double} or a {@code DoubleNode}. A whole number a step puts
+   * as a {@code BigDecimal} of scale 0 binds as that whole number.
    *
    * @param mapper the store's mapper
    * @param payload the upcast payload
@@ -109,6 +112,9 @@ public final class StoreObjectMappers {
    */
   private static final class PayloadTokens extends TokenBuffer {
 
+    /** The bits up to which a {@code double} holds every whole number. */
+    private static final int DOUBLE_PRECISION = 53;
+
     /** The buffer's codec is the mapper: a deserializer can ask its parser for it. */
     PayloadTokens(ObjectMapper mapper) {
       super(mapper, false);
@@ -118,9 +124,31 @@ public final class StoreObjectMappers {
     public void writeNumber(BigDecimal value) throws IOException {
       if (value == null) {
         writeNull();
+      } else if (isWholeNumberNoDoubleHolds(value)) {
+        BigInteger whole = value.unscaledValue();
+        if (whole.bitLength() < Long.SIZE) {
+          writeNumber(whole.longValue());
+        } else {
+          writeNumber(whole);
+        }
       } else {
         writeNumber(value.toString());
       }
+    }
+
+    /**
+     * Whether {@code value} is a whole number that a step computed, such as the nanoseconds of a
+     * time: a {@code long} component reads the text of a decimal through a {@code double}, which
+     * would change it. A stored {@code double} is never one. Only a scale of 0 counts, so no
+     * exponent is expanded.
+     */
+    private static boolean isWholeNumberNoDoubleHolds(BigDecimal value) {
+      if (value.scale() != 0) {
+        return false;
+      }
+      int bits = value.unscaledValue().bitLength();
+      return bits > Long.SIZE - 1
+          || (bits > DOUBLE_PRECISION && new BigDecimal(value.doubleValue()).compareTo(value) != 0);
     }
   }
 

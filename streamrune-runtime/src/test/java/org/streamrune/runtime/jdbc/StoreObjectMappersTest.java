@@ -131,6 +131,41 @@ class StoreObjectMappersTest {
         .isEqualTo(new Stamped(AT));
   }
 
+  @Test
+  void aWholeNumberOfAStepBindsWithEveryDigit() {
+    for (String number :
+        List.of("9007199254740993", "-9007199254740993", "9223372036854775807", "4", "1E+3")) {
+      var value = new BigDecimal(number);
+      assertThat(
+              StoreObjectMappers.bindPayload(EVENTS, Map.of("number", value), Numbers.class)
+                  .number())
+          .as(number)
+          .isEqualTo(value.longValueExact());
+    }
+    assertThat(
+            StoreObjectMappers.bindPayload(
+                    EVENTS, Map.of("any", new BigDecimal("9007199254740993")), Numbers.class)
+                .any())
+        .isEqualTo(9_007_199_254_740_993L);
+    // More digits than the largest double.
+    var huge = new BigDecimal("7".repeat(400));
+    assertThat(StoreObjectMappers.bindPayload(EVENTS, Map.of("whole", huge), Numbers.class).whole())
+        .isEqualTo(huge.toBigIntegerExact());
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            StoreObjectMappers.bindPayload(
+                EVENTS, Map.of("number", new BigDecimal("9223372036854775808")), Numbers.class));
+  }
+
+  /** The text of a stored {@code double} can be a whole number too: 12345678901234568. */
+  @Test
+  void aStoredDoubleWithoutAFractionStaysADouble() throws Exception {
+    String json = EVENTS.writeValueAsString(Map.of("value", 1.2345678901234568E16));
+
+    assertThat(throughTheMap(EVENTS, json, Loose.class).value()).isEqualTo(1.2345678901234568E16);
+  }
+
   /**
    * Expanded, each of these numbers takes hundreds of megabytes: read, bound and written, none is.
    */
