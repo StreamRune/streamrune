@@ -126,7 +126,9 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     `ForgetSubjectService` has that record and reads `[REDACTED]`. If you ever deleted key rows, key
     files or Vault keys by hand, or restored a key store without them, run
     `ForgetSubjectService.forget` for those subjects before you deploy: otherwise the projections
-    and sagas that read their events wait. See *A lost key is not an erased one* under Fixed.
+    and sagas that read their events wait. A test with an `InMemoryCryptoEngine` per application
+    context over one database needs one engine for all of them. See *A lost key is not an erased
+    one* under Fixed.
 25. **Two more things refuse the start.** A Vault address that is not an absolute `http://` or
     `https://` one with a host; `1.0.0` fails at the first request. And, without a crypto engine, an
     event, command or state type that reaches an `@Encrypted` component only through a wildcard, a
