@@ -3,6 +3,7 @@ package org.streamrune.outbox.rabbitmq;
 import com.rabbitmq.client.AMQP;
 import com.rabbitmq.client.Channel;
 import com.rabbitmq.client.ConfirmListener;
+import com.rabbitmq.client.Connection;
 import com.rabbitmq.client.ReturnListener;
 import com.rabbitmq.client.ShutdownSignalException;
 import java.io.IOException;
@@ -24,6 +25,8 @@ import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
 import org.streamrune.core.outbox.OutboxEntrySpans;
@@ -61,11 +64,11 @@ import org.streamrune.core.tracing.TraceScope;
  *       nack or timeout, and a client-initiated close is never reopened by automatic recovery.
  * </ul>
  *
- * <p>A single {@link ConfirmListener} is registered at build time on the channel. It settles
- * confirms against a {@link ConcurrentNavigableMap} of outstanding (unconfirmed) sequence numbers
- * plus an immutable per-batch snapshot (entry ids, {@link CountDownLatch}, acked/nacked sets)
- * published through a single volatile field — the connection's confirm callback thread never reads
- * a collection the publishing thread might still be mutating.
+ * <p>A single {@link ConfirmListener} is registered on each channel the publisher uses. It settles
+ * confirms against a {@link ConcurrentNavigableMap} of that channel's outstanding (unconfirmed)
+ * sequence numbers plus an immutable per-batch snapshot (entry ids, {@link CountDownLatch},
+ * acked/nacked sets) published through a single volatile field — the connection's confirm callback
+ * thread never reads a collection the publishing thread might still be mutating.
  *
  * <p><b>Unroutable messages are retried, never dropped.</b> Every publish sets the {@code
  * mandatory} flag and a {@link ReturnListener} is registered at build time. A message the broker
@@ -75,7 +78,35 @@ import org.streamrune.core.tracing.TraceScope;
  * lose the integration event. With {@code mandatory=true} the broker first {@code basic.return}s
  * such a message; the return listener records its entry id, so {@link #publishBatch} moves it to
  * {@link BatchResult#failed()} (retried) instead of {@link BatchResult#confirmed()}, and {@link
- * #publish} throws — preserving the outbox's at-least-once contract until a queue is bound.
+ * #publish} throws — preserving the outbox's at-least-once contract until a queue is bound. A
+ * missing binding concerns every entry alike, so it is {@link FailureKind#TRANSPORT}: the entries
+ * wait, whatever the outage takes, and none becomes {@code FAILED}.
+ *
+ * <p><b>A closed channel.</b> The broker closes a channel, and leaves its connection open, when a
+ * message goes to an exchange that does not exist, when it is larger than the broker's {@code
+ * max_message_size}, and when the user may not write to the exchange. The amqp-client's automatic
+ * recovery opens channels again after a lost <em>connection</em> only, never such a one. What the
+ * publisher can recover from depends on what it is built with:
+ *
+ * <ul>
+ *   <li>{@link Builder#connection(Connection)} — the publisher opens its own channel, and opens a
+ *       new one at the next publish when the broker closed it. A lost connection comes back through
+ *       the client's automatic recovery, when it is on (the client's default).
+ *   <li>{@link Builder#channel(Channel)} — only a lost connection, through the client's automatic
+ *       recovery. A channel the broker closed stays closed: every publish fails with a {@link
+ *       ChannelFailureException} that names the reason, until the application builds a new
+ *       publisher.
+ * </ul>
+ *
+ * <p>Entries whose confirm was outstanding when a channel closed fail at once with an {@link
+ * FailureKind#IN_FLIGHT} failure that names the reason, and are published again after the claim
+ * lease. Each channel has its own bookkeeping, so a late confirm of an old channel settles nothing
+ * published on the new one.
+ *
+ * <p><b>Message size.</b> An entry whose payload is larger than {@link Builder#maxMessageSize(int)}
+ * (16 MiB by default, the broker's own default) fails alone with {@link
+ * UnpublishableEntryException} and never reaches the channel. A broker with a lower limit says so
+ * when it closes the channel; the publisher then applies the broker's limit from there on.
  *
  * <p>The channel must be <b>owned exclusively by this publisher</b>: sharing it with other
  * producers would couple their failures and latencies to this one.
@@ -94,10 +125,11 @@ import org.streamrune.core.tracing.TraceScope;
  * {@link FailureKind#TRANSPORT} (nothing was handed off) and repeat on every cycle until the
  * application rebuilds the publisher on a working channel. An unchecked exception thrown by {@code
  * basicPublish} itself is returned as a failure too, never thrown out of the batch. Give the
- * publisher a dedicated channel of its own amqp-client connection.
+ * publisher an amqp-client connection, or a dedicated channel of one.
  *
  * <p>Does <b>not</b> declare exchanges or queues — that is an operational concern. Does <b>not</b>
- * close the channel — lifecycle is the caller's responsibility.
+ * close the channel or the connection it was given — their lifecycle is the caller's
+ * responsibility. A channel it opened itself ends with its connection.
  */
 public final class RabbitMqOutboxPublisher implements OutboxPublisher {
 
@@ -108,42 +140,81 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
    */
   public static final Duration DEFAULT_PUBLISH_BLOCK_BUDGET = Duration.ofSeconds(30);
 
-  private final Channel channel;
+  /** Default {@link Builder#maxMessageSize(int) message size limit}: 16 MiB. */
+  public static final int DEFAULT_MAX_MESSAGE_SIZE = 16 * 1024 * 1024;
+
+  /** What the broker says when it closes a channel over a message above its own limit. */
+  private static final Pattern BROKER_SIZE_LIMIT =
+      Pattern.compile("message size \\d+ is larger than configured max size (\\d{1,9})\\b");
+
+  /** The connection to open channels on; {@code null} when the caller supplied the channel. */
+  private final Connection connection;
+
   private final String exchange;
   private final String routingKey;
   private final Duration confirmTimeout;
   private final Duration publishBlockBudget;
 
-  // outstanding: seqNo -> entry id for every published-but-not-yet-settled message. The poller
-  // thread writes (register-before-publish, publish-failure rollback, timeout sweep); the
-  // connection's confirm thread reads and removes on settle. Being a concurrent map, it is the
-  // single source of truth settleConfirms consults — no non-thread-safe collection shadows it.
-  // (The former LinkedHashSet `batchSeqNos` did exactly that: the poller mutated it mid-publish
-  // while the confirm thread read it, so a confirm could fail the membership check yet still
-  // consume the outstanding entry — dropped confirm, latch never zero, batch stalled to timeout.)
-  private final ConcurrentNavigableMap<Long, OutboxEntryId> outstanding =
-      new ConcurrentSkipListMap<>();
+  /** In UTF-8 bytes; lowered when the broker names a lower limit of its own. */
+  private volatile int maxMessageSize;
 
-  // Per-batch state, bundled in one immutable holder behind a single volatile
-  // field. One volatile read gives the confirm thread a mutually consistent snapshot of
-  // (ids, latch, acked, nacked) — separate volatile fields could tear across a batch boundary
-  // (the new latch observed together with the previous batch's accounting). publishBatch writes
-  // the fully-built holder BEFORE its first basicPublish, so the volatile write happens-before
-  // every confirm the batch can trigger.
-  private volatile Batch currentBatch;
-
-  // Entry ids the broker RETURNED as unroutable (mandatory publish, no
-  // queue bound). The return listener populates it on the connection thread;
-  // publish()/publishBatch() drain it to force the entry into failed()/throw instead of
-  // confirmed(). An unroutable message is basic.return'ed BEFORE it is basic.ack'ed and both are
-  // dispatched in frame order on the same channel thread, so by the time a confirm settles (or
-  // waitForConfirmsOrDie returns) the id is already recorded here — the check after settlement is
-  // race-free. Membership is drained per entry as each publish path builds its result, so the set
-  // does not accumulate across calls.
-  private final Set<OutboxEntryId> returned = ConcurrentHashMap.newKeySet();
+  /** The channel in use. Replaced only by the publishing thread, between two batches. */
+  private volatile ConfirmedChannel current;
 
   /**
-   * Immutable per-batch confirm-tracking state.
+   * One channel and the confirm bookkeeping that belongs to it. Its listeners write only here, so
+   * nothing a closed channel still reports can settle an entry published on its successor.
+   */
+  private static final class ConfirmedChannel {
+    final Channel channel;
+
+    // seqNo -> entry id for every published-but-not-yet-settled message. The publishing thread
+    // writes (register-before-publish, publish-failure rollback, timeout sweep); the connection's
+    // thread reads and removes on settle, and clears it when the channel shuts down. It is the
+    // single source of truth settleConfirms consults.
+    final ConcurrentNavigableMap<Long, OutboxEntryId> outstanding = new ConcurrentSkipListMap<>();
+
+    // Per-batch state, bundled in one immutable holder behind a single volatile field. One
+    // volatile read gives the confirm thread a mutually consistent snapshot of (ids, latch, acked,
+    // nacked) — separate volatile fields could tear across a batch boundary. publishBatch writes
+    // the fully-built holder BEFORE its first basicPublish, so the volatile write happens-before
+    // every confirm the batch can trigger.
+    volatile Batch currentBatch;
+
+    // Entry ids the broker RETURNED as unroutable (mandatory publish, no queue bound). The return
+    // listener populates it on the connection thread; publishBatch drains it to force the entry
+    // into failed() instead of confirmed(). An unroutable message is basic.return'ed BEFORE it is
+    // basic.ack'ed and both are dispatched in frame order on the same channel thread, so by the
+    // time a confirm settles the id is already recorded here. Membership is drained per entry as
+    // the result is built, so the set does not accumulate across calls.
+    final Set<OutboxEntryId> returned = ConcurrentHashMap.newKeySet();
+
+    ConfirmedChannel(Channel channel) {
+      this.channel = channel;
+    }
+
+    /**
+     * The channel shut down: no confirm of what it published arrives any more. Ends the batch's
+     * wait at once, and drops the sequence numbers — a channel that automatic recovery brings back
+     * counts from 1 again, so an old number would stand for a new message. The confirms received
+     * before the shutdown are settled by now: the connection's thread delivers both in order.
+     */
+    void lost(ShutdownSignalException reason) {
+      Batch batch = currentBatch;
+      if (batch != null) {
+        batch.lost = reason;
+      }
+      outstanding.clear();
+      if (batch != null) {
+        for (long open = batch.latch.getCount(); open > 0; open--) {
+          batch.latch.countDown();
+        }
+      }
+    }
+  }
+
+  /**
+   * Per-batch confirm-tracking state, immutable but for the shutdown it may end with.
    *
    * <p>{@code ids} is the complete set of entry ids in the batch, built and frozen before the first
    * publish — entry ids are known up front, unlike publish seqNos, which are handed out per message
@@ -161,6 +232,9 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
     final Set<OutboxEntryId> acked;
     final Set<OutboxEntryId> nacked;
 
+    /** Why the channel shut down while this was its batch; {@code null} while it did not. */
+    volatile ShutdownSignalException lost;
+
     Batch(
         Set<OutboxEntryId> ids,
         CountDownLatch latch,
@@ -176,10 +250,9 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
   /**
    * A {@code mandatory} message the broker returned as unroutable (no queue bound to the
    * exchange/routing key). A distinct {@link IOException} subtype so {@link #classifyFailure} can
-   * tell it apart from a connection-loss {@code IOException}: an unroutable message is a per-{@link
-   * FailureKind#ENTRY ENTRY} routing condition (counts toward the retry ladder), whereas a bare
-   * {@code IOException}/{@code ShutdownSignalException} is a broker-wide {@link
-   * FailureKind#TRANSPORT TRANSPORT} outage.
+   * name it. The exchange and the routing key are the publisher's, not the message's, so a missing
+   * binding meets every entry alike: {@link FailureKind#TRANSPORT}. The broker discarded the
+   * message, so publishing it again duplicates nothing.
    */
   static final class UnroutableException extends IOException {
     UnroutableException(String message) {
@@ -215,17 +288,16 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
    * process hits an internal error, or on {@code reject-publish} overflow of a length-limited queue
    * — a <b>broker-side</b> condition that sweeps whatever happens to be in flight (often with
    * {@code multiple=true}), never a verdict about one message. Message-level problems surface
-   * through other channels entirely (an unroutable message is {@code basic.return}ed — {@link
-   * UnroutableException}; an over-limit or malformed frame is a channel error). A distinct {@link
-   * IOException} subtype so {@link #classifyFailure} can bin it {@link FailureKind#TRANSPORT}: the
-   * nack asserts the message was NOT enqueued, so an immediate re-arm cannot duplicate, and — being
-   * broker-wide-transient shaped — it must never count toward terminal {@code FAILED} (binned ENTRY
-   * like a bare {@code RuntimeException}, a transient broker-wide alarm would mass-terminal-FAIL
-   * the whole in-flight set in ~maxAttempts cycles: permanent gaps plus the {@code FAILED}-head
-   * same-aggregate reorder). The residual trade is a nack condition that never clears retrying
-   * forever — a loud stall (the poller's aggregated transport WARN fires every cycle), consistent
-   * with how {@code HttpOutboxPublisher} bins a 5xx/429 and {@code KafkaOutboxPublisher} a
-   * retriable broker error response.
+   * through other channels entirely (an over-limit message or a malformed frame is a channel
+   * error). A distinct {@link IOException} subtype so {@link #classifyFailure} can bin it {@link
+   * FailureKind#TRANSPORT}: the nack asserts the message was NOT enqueued, so an immediate re-arm
+   * cannot duplicate, and — being broker-wide-transient shaped — it must never count toward
+   * terminal {@code FAILED} (binned ENTRY like a bare {@code RuntimeException}, a transient
+   * broker-wide alarm would mass-terminal-FAIL the whole in-flight set in ~maxAttempts cycles:
+   * permanent gaps plus the {@code FAILED}-head same-aggregate reorder). The residual trade is a
+   * nack condition that never clears retrying forever — a loud stall (the poller's aggregated
+   * transport WARN fires every cycle), consistent with how {@code HttpOutboxPublisher} bins a
+   * 5xx/429 and {@code KafkaOutboxPublisher} a retriable broker error response.
    */
   static final class NackedPublishException extends IOException {
     NackedPublishException(String message) {
@@ -247,11 +319,13 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
   }
 
   /**
-   * The channel failed with an unchecked exception other than a connection shutdown before this
-   * entry was published — typically a channel wrapper that could not obtain a working channel,
-   * which fails the first call of a publish. Also reported for the entries of a batch that were not
-   * attempted because {@code basicPublish} failed that way for an earlier entry. The original
-   * exception is the cause. Nothing was handed off — {@link FailureKind#TRANSPORT}.
+   * There was no working channel before this entry was published: the broker closed the channel the
+   * publisher was built with, a new one could not be opened, or the channel failed with an
+   * unchecked exception other than a connection shutdown — typically a channel wrapper that could
+   * not obtain a working channel, which fails the first call of a publish. Also reported for the
+   * entries of a batch that were not attempted because {@code basicPublish} failed that way for an
+   * earlier entry. The original exception is the cause. Nothing was handed off — {@link
+   * FailureKind#TRANSPORT}.
    */
   public static final class ChannelFailureException extends IOException {
     ChannelFailureException(String message, Throwable cause) {
@@ -261,10 +335,12 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
 
   /**
    * The entry cannot be published at all: its id (the AMQP {@code message-id}) or its payload type
-   * (the AMQP {@code type}) is longer than the protocol's short-string limit of 255 UTF-8 bytes.
-   * The entry never reaches the channel — the amqp-client would reject it only after taking its
-   * publish sequence number, leaving the channel's numbering ahead of the broker's confirms for the
-   * rest of its life. A property of the message: {@link FailureKind#ENTRY}.
+   * (the AMQP {@code type}) is longer than the protocol's short-string limit of 255 UTF-8 bytes, or
+   * its payload is larger than {@link Builder#maxMessageSize(int)}. The entry never reaches the
+   * channel — the broker would close the channel over the payload, and the amqp-client would reject
+   * it only after taking its publish sequence number, leaving the channel's numbering ahead of the
+   * broker's confirms for the rest of its life. Also reported for a payload the broker refused by a
+   * lower limit of its own. A property of the message: {@link FailureKind#ENTRY}.
    */
   public static final class UnpublishableEntryException extends IllegalArgumentException {
     UnpublishableEntryException(String message) {
@@ -284,17 +360,75 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
         && value.getBytes(StandardCharsets.UTF_8).length > SHORT_STRING_MAX_BYTES;
   }
 
-  private RabbitMqOutboxPublisher(
-      Channel channel,
-      String exchange,
-      String routingKey,
-      Duration confirmTimeout,
-      Duration publishBlockBudget) {
-    this.channel = channel;
-    this.exchange = exchange;
-    this.routingKey = routingKey;
-    this.confirmTimeout = confirmTimeout;
-    this.publishBlockBudget = publishBlockBudget;
+  private RabbitMqOutboxPublisher(Builder builder) {
+    this.connection = builder.connection;
+    this.exchange = builder.exchange;
+    this.routingKey = builder.routingKey;
+    this.confirmTimeout = builder.confirmTimeout;
+    this.publishBlockBudget = builder.publishBlockBudget;
+    this.maxMessageSize = builder.maxMessageSize;
+  }
+
+  /**
+   * Puts {@code channel} into confirm mode, registers the listeners and makes it the channel in
+   * use.
+   */
+  private void use(Channel channel) throws IOException {
+    channel.confirmSelect();
+    if (channel.getNextPublishSeqNo() <= 0) {
+      throw new IllegalStateException(
+          "RabbitMQ channel is "
+              + NOT_IN_CONFIRM_MODE
+              + " after confirmSelect() (publish sequence number 0); pass the publisher a"
+              + " plain amqp-client channel or connection");
+    }
+    var next = new ConfirmedChannel(channel);
+    channel.addConfirmListener(
+        new ConfirmListener() {
+          @Override
+          public void handleAck(long deliveryTag, boolean multiple) {
+            settleConfirms(next, deliveryTag, multiple, true);
+          }
+
+          @Override
+          public void handleNack(long deliveryTag, boolean multiple) {
+            settleConfirms(next, deliveryTag, multiple, false);
+          }
+        });
+    channel.addReturnListener(
+        (replyCode, replyText, exchangeName, rKey, properties, body) ->
+            handleReturn(next, properties));
+    channel.addShutdownListener(next::lost);
+    current = next;
+  }
+
+  /**
+   * Opens a new channel when the publisher opens its own and the broker closed the last one. Does
+   * nothing while the connection is down: automatic recovery brings the channel back with it. The
+   * connection is asked first, since a recovered one reads open only once its channels are.
+   *
+   * @return why no channel could be opened, or {@code null}
+   */
+  private Exception reopenIfClosed() {
+    if (connection == null || !connection.isOpen() || current.channel.isOpen()) {
+      return null;
+    }
+    try {
+      // The closed channel is left alone. Its number is free, so another channel of the connection
+      // may have it by now, and abort() would take that one out of automatic recovery.
+      use(openChannel(connection));
+      return null;
+    } catch (IOException | RuntimeException e) {
+      return new ChannelFailureException("could not open a new RabbitMQ channel: " + e, e);
+    }
+  }
+
+  private static Channel openChannel(Connection connection) throws IOException {
+    Channel channel = connection.createChannel();
+    if (channel == null) {
+      throw new IOException("the RabbitMQ connection has no free channel number");
+    }
+    return channel;
   }
 
   /**
@@ -309,24 +443,26 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
    *       broker-side condition, so re-arming cannot duplicate and a broker-wide alarm can never
    *       mass-terminal-FAIL the backlog), exactly matching {@link #publishBatch};
    *   <li>unroutable ({@code basic.return}ed) — throws {@link UnroutableException} ({@link
-   *       FailureKind#ENTRY});
+   *       FailureKind#TRANSPORT}: the entry waits for a binding);
    *   <li>confirm timeout — throws {@link TimeoutException} ({@link FailureKind#IN_FLIGHT}: the
-   *       broker may already hold the message, so the claim is held for lease-reclaim). If the
-   *       channel/connection is dead by the time the confirm wait ends, the confirm can never
-   *       arrive: the timeout is reported as {@link UnconfirmedPublishException} carrying the
-   *       channel's close reason — the same post-hand-off {@link FailureKind#IN_FLIGHT}
-   *       classification;
+   *       broker may already hold the message, so the claim is held for lease-reclaim);
+   *   <li>channel or connection closed before the confirm — throws {@link
+   *       UnconfirmedPublishException} carrying the close reason, at once and not after the confirm
+   *       timeout: the confirm can never arrive, and the broker may hold the message ({@link
+   *       FailureKind#IN_FLIGHT});
    *   <li>{@code basicPublish} failure — rethrows the original {@link IOException}/{@link
    *       ShutdownSignalException}: nothing was handed off, pre-hand-off {@link
-   *       FailureKind#TRANSPORT};
+   *       FailureKind#TRANSPORT}. A channel of the caller's that the broker closed is reported as
+   *       {@link ChannelFailureException}, as is a new channel that could not be opened;
    *   <li>channel not in confirm mode — throws {@link NotInConfirmModeException} without
    *       publishing; an unchecked exception from the channel before the publish — throws {@link
    *       ChannelFailureException} caused by it; both pre-hand-off {@link FailureKind#TRANSPORT};
    *       an unchecked exception from {@code basicPublish} itself — throws {@link
    *       UnconfirmedPublishException} caused by it ({@link FailureKind#IN_FLIGHT}: whether the
    *       message was written is not provable);
-   *   <li>id or payload type longer than an AMQP short string — throws {@link
-   *       UnpublishableEntryException} without touching the channel ({@link FailureKind#ENTRY});
+   *   <li>id or payload type longer than an AMQP short string, or payload larger than {@link
+   *       Builder#maxMessageSize(int)} — throws {@link UnpublishableEntryException} without
+   *       touching the channel ({@link FailureKind#ENTRY});
    *   <li>interrupted — restores the interrupt flag and throws {@link InterruptedException}.
    * </ul>
    *
@@ -368,6 +504,7 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
       throw new IllegalStateException(
           "publishBatch returned no outcome for entry " + entry.id().value());
     }
+    Channel channel = current.channel;
     if (failure instanceof TimeoutException && !channel.isOpen()) {
       // The confirm wait timed out AND the channel is dead: the confirm can never arrive because
       // the connection died after basicPublish handed the message off — the broker may already
@@ -392,8 +529,13 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
    * an unchecked exception before it ({@link ChannelFailureException}), or the channel is not in
    * confirm mode ({@link NotInConfirmModeException}, checked before publishing) — that entry and
    * all subsequent unpublished entries are placed in {@link BatchResult#failed()}; no exception
-   * escapes. An entry whose id or payload type exceeds an AMQP short string is failed alone with
-   * {@link UnpublishableEntryException} and never reaches the channel.
+   * escapes. An entry whose id or payload type exceeds an AMQP short string, or whose payload
+   * exceeds {@link Builder#maxMessageSize(int)}, is failed alone with {@link
+   * UnpublishableEntryException} and never reaches the channel.
+   *
+   * <p>When the channel shuts down during the batch, the wait ends at once: published entries whose
+   * confirm did not arrive fail with {@link UnconfirmedPublishException} naming the close reason,
+   * and the entries after them are not published.
    *
    * <p>After publishing, waits up to {@code confirmTimeout} for the broker to ack or nack every
    * sequence number in the batch. Acked entries go to {@link BatchResult#confirmed()}; nacked or
@@ -428,17 +570,25 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
     if (entries.isEmpty()) {
       return new BatchResult(Set.of(), Map.of());
     }
-    Batch batch = startBatch(entries);
     var failed = new LinkedHashMap<OutboxEntryId, Exception>();
-    List<OutboxEntry> published = publishAll(entries, deadline, spans, batch.latch, failed);
-    if (!published.isEmpty()) {
-      awaitConfirms(published, deadline, batch, failed);
+    Exception noChannel = reopenIfClosed();
+    if (noChannel != null) {
+      for (OutboxEntry entry : entries) {
+        failed.put(entry.id(), noChannel);
+      }
+      return new BatchResult(Set.of(), failed);
     }
-    return batchResult(published, batch.acked, failed);
+    ConfirmedChannel on = current;
+    Batch batch = startBatch(on, entries);
+    List<OutboxEntry> published = publishAll(on, entries, deadline, spans, batch, failed);
+    if (!published.isEmpty()) {
+      awaitConfirms(on, published, deadline, batch, failed);
+    }
+    return batchResult(on, published, batch.acked, failed);
   }
 
   /** Sets up the per-batch tracking of {@code entries}, before the first of them is published. */
-  private Batch startBatch(List<OutboxEntry> entries) {
+  private Batch startBatch(ConfirmedChannel on, List<OutboxEntry> entries) {
     // The batch's entry ids are all known up front, so the scoping set is built complete and
     // frozen BEFORE the first publish — the confirm thread never reads a collection this thread
     // is still mutating. (Publish seqNos cannot be pre-collected the same way:
@@ -450,7 +600,7 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
       // post-confirm `returned` check only ever observes a basic.return produced by THIS batch. A
       // late return from a prior timed-out attempt of the same id would otherwise spuriously fail
       // an entry the broker delivers this time (one needless retry of an already-delivered entry).
-      returned.remove(entry.id());
+      on.returned.remove(entry.id());
     }
     Set<OutboxEntryId> acked = Collections.newSetFromMap(new ConcurrentHashMap<>());
     Set<OutboxEntryId> nacked = Collections.newSetFromMap(new ConcurrentHashMap<>());
@@ -458,22 +608,24 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
     // Single volatile write of the fully-built holder: happens-before every basicPublish below,
     // so every confirm this batch can trigger observes a consistent snapshot.
     Batch batch = new Batch(Set.copyOf(idsInBatch), latch, acked, nacked);
-    currentBatch = batch;
+    on.currentBatch = batch;
     return batch;
   }
 
   /**
    * Hands every entry to the channel, in order, recording each failure in {@code failed} and
-   * counting down {@code latch} for every entry no confirm will arrive for.
+   * counting down the batch's latch for every entry no confirm will arrive for.
    *
    * @return the entries {@code basicPublish} accepted, in order
    */
   private List<OutboxEntry> publishAll(
+      ConfirmedChannel on,
       List<OutboxEntry> entries,
       Instant deadline,
       OutboxEntrySpans spans,
-      CountDownLatch latch,
+      Batch batch,
       Map<OutboxEntryId, Exception> failed) {
+    CountDownLatch latch = batch.latch;
     List<OutboxEntry> published = new ArrayList<>(entries.size());
     Exception publishError = null;
     boolean stopPublishing = false;
@@ -501,7 +653,7 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
         latch.countDown(); // account for this entry in the latch
         continue;
       }
-      Exception failure = handOffInItsSpan(entry, spans);
+      Exception failure = handOffInItsSpan(on, batch, entry, spans);
       if (failure == null) {
         published.add(entry);
         continue;
@@ -520,11 +672,12 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
   }
 
   /** {@link #handOff Hands off} {@code entry} inside its span, recording the outcome on it. */
-  private Exception handOffInItsSpan(OutboxEntry entry, OutboxEntrySpans spans) {
+  private Exception handOffInItsSpan(
+      ConfirmedChannel on, Batch batch, OutboxEntry entry, OutboxEntrySpans spans) {
     TraceScope scope = spans.start(entry);
     Exception failure;
     try {
-      failure = handOff(entry);
+      failure = handOff(on, batch, entry);
       if (failure == null) {
         scope.recordSuccess();
       } else {
@@ -561,6 +714,7 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
    * not settle by the timeout, the deadline or an interrupt.
    */
   private void awaitConfirms(
+      ConfirmedChannel on,
       List<OutboxEntry> published,
       Instant deadline,
       Batch batch,
@@ -575,8 +729,10 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
             Math.clamp(Duration.between(Instant.now(), deadline).toMillis(), 0L, confirmWaitMillis);
       }
       boolean settled = batch.latch.await(confirmWaitMillis, TimeUnit.MILLISECONDS);
-      if (!settled) {
-        failTimedOut(published, batch, failed);
+      if (batch.lost != null) {
+        failLost(on, published, batch, failed);
+      } else if (!settled) {
+        failTimedOut(on, published, batch, failed);
       }
     } catch (InterruptedException e) {
       // Shutdown during the confirm wait: keep what the broker already settled (the poller must
@@ -592,13 +748,76 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
   }
 
   /**
+   * The channel shut down: every published entry not settled by now stays unconfirmed. The broker
+   * may hold it, so it fails as in flight — unless the broker closed the channel over a message
+   * size, and the entry is above the limit it named: that one it can never take.
+   */
+  private void failLost(
+      ConfirmedChannel on,
+      List<OutboxEntry> published,
+      Batch batch,
+      Map<OutboxEntryId, Exception> failed) {
+    ShutdownSignalException reason = batch.lost;
+    boolean overSize = adoptBrokerSizeLimit(reason);
+    for (OutboxEntry entry : published) {
+      if (!isUnsettled(batch, entry.id())) {
+        continue;
+      }
+      int size = overSize ? payloadOf(entry).length : 0;
+      failed.put(
+          entry.id(),
+          overSize && size > maxMessageSize
+              ? tooLarge(size)
+              : new UnconfirmedPublishException(
+                  "RabbitMQ channel closed while awaiting the publisher confirm for "
+                      + entry.id().value()
+                      + " — the message may already be enqueued: "
+                      + reason.getMessage(),
+                  reason));
+    }
+    // A sequence number registered while the channel shut down may have missed the clean-up.
+    on.outstanding.values().removeIf(batch.ids::contains);
+  }
+
+  /**
+   * Lowers {@link #maxMessageSize} to the limit the broker named when it closed the channel over a
+   * message size, so the next such message does not cost another channel.
+   *
+   * @return whether that was the reason of the shutdown
+   */
+  private boolean adoptBrokerSizeLimit(ShutdownSignalException reason) {
+    Matcher limit = BROKER_SIZE_LIMIT.matcher(String.valueOf(reason.getMessage()));
+    if (!limit.find()) {
+      return false;
+    }
+    maxMessageSize = Math.min(maxMessageSize, Integer.parseInt(limit.group(1)));
+    return true;
+  }
+
+  private UnpublishableEntryException tooLarge(int size) {
+    return new UnpublishableEntryException(
+        "outbox payload of "
+            + size
+            + " bytes is larger than the message size limit of "
+            + maxMessageSize
+            + " bytes");
+  }
+
+  private static byte[] payloadOf(OutboxEntry entry) {
+    return entry.payload().getBytes(StandardCharsets.UTF_8);
+  }
+
+  /**
    * Timeout: every published entry not settled by now is unconfirmed. Marks it failed and sweeps
    * its seqNo(s) out of {@code outstanding} by id -> seq reverse lookup, so a late confirm finds
    * nothing to settle (the Batch.ids gate in settleConfirms is the second line of defense should a
    * confirm race this sweep).
    */
   private void failTimedOut(
-      List<OutboxEntry> published, Batch batch, Map<OutboxEntryId, Exception> failed) {
+      ConfirmedChannel on,
+      List<OutboxEntry> published,
+      Batch batch,
+      Map<OutboxEntryId, Exception> failed) {
     var timedOut = new HashSet<OutboxEntryId>();
     for (OutboxEntry entry : published) {
       if (isUnsettled(batch, entry.id())) {
@@ -608,7 +827,7 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
     }
     // Weakly consistent removeIf tolerates a settle racing this sweep; it also clears any
     // stale seqNo a retried id may have left behind in an earlier abandoned batch.
-    outstanding.values().removeIf(timedOut::contains);
+    on.outstanding.values().removeIf(timedOut::contains);
   }
 
   /** Whether the broker has neither acked nor nacked {@code id} in {@code batch}. */
@@ -618,6 +837,7 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
 
   /** The outcome of every published entry: confirmed when acked, otherwise failed. */
   private BatchResult batchResult(
+      ConfirmedChannel on,
       List<OutboxEntry> published,
       Set<OutboxEntryId> acked,
       LinkedHashMap<OutboxEntryId, Exception> failed) {
@@ -628,7 +848,7 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
       // `returned`. Such an entry was never enqueued, so it must be FAILED (retried), not
       // confirmed. The return precedes the ack in frame order, so by now it is reliably visible.
       // Drain per id so the set does not accumulate across batches.
-      if (returned.remove(entry.id())) {
+      if (on.returned.remove(entry.id())) {
         failed.putIfAbsent(
             entry.id(),
             new UnroutableException(
@@ -661,10 +881,11 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
    * entry's sequence number stays registered in {@code outstanding} for its confirm), or the
    * failure with nothing left registered: {@link UnpublishableEntryException} (the channel was not
    * touched), {@link NotInConfirmModeException} or {@link ChannelFailureException} (nothing was
-   * published), the {@link IOException}/{@link ShutdownSignalException} {@code basicPublish} threw,
-   * or an {@link UnconfirmedPublishException} caused by any other unchecked exception it threw.
+   * published), the {@link IOException}/{@link ShutdownSignalException} {@code basicPublish} threw
+   * or the shutdown the batch met before this entry (nothing was handed off), or an {@link
+   * UnconfirmedPublishException} caused by any other unchecked exception it threw.
    */
-  private Exception handOff(OutboxEntry entry) {
+  private Exception handOff(ConfirmedChannel on, Batch batch, OutboxEntry entry) {
     if (exceedsShortString(entry.id().value())) {
       return new UnpublishableEntryException(
           "outbox entry id is longer than the 255 UTF-8 bytes an AMQP message-id allows");
@@ -673,6 +894,17 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
       return new UnpublishableEntryException(
           "outbox payload type is longer than the 255 UTF-8 bytes an AMQP type allows");
     }
+    byte[] payload = payloadOf(entry);
+    if (payload.length > maxMessageSize) {
+      return tooLarge(payload.length);
+    }
+    ShutdownSignalException lost = batch.lost;
+    if (lost != null) {
+      // Automatic recovery may have the channel back by now. The batch still ends here: its wait
+      // is over, so a confirm of this entry would find no one.
+      return lost;
+    }
+    Channel channel = on.channel;
     long seq;
     try {
       seq = channel.getNextPublishSeqNo();
@@ -694,7 +926,7 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
     }
     // Register in outstanding BEFORE basicPublish so a confirm arriving on the connection thread
     // during or immediately after the publish always finds its seqNo registered.
-    outstanding.put(seq, entry.id());
+    on.outstanding.put(seq, entry.id());
     try {
       channel.basicPublish(
           exchange,
@@ -702,7 +934,7 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
           // mandatory: an unroutable message is RETURNED (see the ReturnListener in build())
           true,
           buildProperties(entry),
-          entry.payload().getBytes(StandardCharsets.UTF_8));
+          payload);
       return null;
     } catch (IOException | ShutdownSignalException e) {
       // basicPublish fails either with a checked IOException or, when the channel/connection is
@@ -711,21 +943,36 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
       // seq registration so it cannot linger in `outstanding` forever (no confirm will arrive for
       // a publish that failed, and after channel recreation the seq counter resets so a later
       // `multiple` ack never sweeps the stale seq).
-      outstanding.remove(seq);
-      return e;
+      on.outstanding.remove(seq);
+      return connection == null && isClosedByTheBroker(e) ? notReopened(e) : e;
     } catch (RuntimeException e) {
       // Any other unchecked failure, returned as a per-entry outcome so the batch result stays
       // complete. Whether the message was written is not provable (see
       // UnconfirmedPublishException), so the claim is held. Its seq is unregistered all the same:
       // the entry is settled as failed here, and a late confirm must not count its latch slot
       // down a second time.
-      outstanding.remove(seq);
+      on.outstanding.remove(seq);
       return new UnconfirmedPublishException(
           "RabbitMQ channel failed the publish with "
               + e
               + " — the message may have been handed off",
           e);
     }
+  }
+
+  /** Whether the channel was closed on its own, by the broker, with the connection left open. */
+  private static boolean isClosedByTheBroker(Exception e) {
+    return e instanceof ShutdownSignalException shutdown
+        && !shutdown.isHardError()
+        && !shutdown.isInitiatedByApplication();
+  }
+
+  private static ChannelFailureException notReopened(Exception e) {
+    return new ChannelFailureException(
+        "the broker closed the RabbitMQ channel, and a channel passed to channel(...) is not opened"
+            + " again; build the publisher with connection(...) to have it open a new one: "
+            + e.getMessage(),
+        e);
   }
 
   /**
@@ -735,7 +982,7 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
    * up here as a non-zero residual.
    */
   int outstandingSize() {
-    return outstanding.size();
+    return current.outstanding.size();
   }
 
   /**
@@ -753,11 +1000,13 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
    * {@link FailureKind#IN_FLIGHT}, so the claim is held and only lease-reclaim redelivers; an
    * {@link UnconfirmedPublishException} also wraps an unchecked exception thrown by {@code
    * basicPublish}, whose phase is not provable. A {@link NotInConfirmModeException} or {@link
-   * ChannelFailureException} is raised before anything was handed off: {@code TRANSPORT}. An {@link
-   * UnroutableException} (no queue bound) or {@link UnpublishableEntryException} (an over-long id
-   * or payload type) is the per-{@link FailureKind#ENTRY} rejection that counts toward terminal
-   * {@code FAILED}. The whole cause chain is inspected, and every {@code IOException} subtype is
-   * tested before its supertype.
+   * ChannelFailureException} is raised before anything was handed off, and an {@link
+   * UnroutableException} (no queue bound) is the broker's word that it kept nothing: {@code
+   * TRANSPORT}, so the entries wait until the channel or the binding is back. An {@link
+   * UnpublishableEntryException} (an over-long id or payload type, a payload above the size limit)
+   * is the per-{@link FailureKind#ENTRY} rejection that counts toward terminal {@code FAILED}. The
+   * whole cause chain is inspected, and every {@code IOException} subtype is tested before its
+   * supertype.
    */
   @Override
   public FailureKind classifyFailure(Exception failure) {
@@ -765,8 +1014,13 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
     // terminates instead of spinning forever, matching EventReadPath.hasCryptoCause.
     Throwable c = failure;
     for (int depth = 0; c != null && depth < 50; depth++, c = c.getCause()) {
-      if (c instanceof UnroutableException || c instanceof UnpublishableEntryException) {
+      if (c instanceof UnpublishableEntryException) {
         return FailureKind.ENTRY;
+      }
+      if (c instanceof UnroutableException) {
+        // The exchange and the routing key are the publisher's: every entry meets the same missing
+        // binding, and counting it would walk the whole backlog to FAILED.
+        return FailureKind.TRANSPORT;
       }
       if (c instanceof NotInConfirmModeException || c instanceof ChannelFailureException) {
         // Raised before basicPublish handed anything off. Explicit, like the nack below, so the
@@ -873,6 +1127,8 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
   public static final class Builder {
 
     private Channel channel;
+    private Connection connection;
+    private int maxMessageSize = DEFAULT_MAX_MESSAGE_SIZE;
     private String exchange;
     private String routingKey = "";
     private Duration confirmTimeout = Duration.ofSeconds(30);
@@ -881,13 +1137,31 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
     private Builder() {}
 
     /**
-     * Sets the AMQP channel to use for publishing. The channel is put into confirm mode by {@link
-     * #build()}, must not be shared with other producers, and must keep confirm mode and the
-     * listeners {@code build()} registers for its whole lifetime — use a channel of an
+     * Sets the AMQP connection to publish on. {@link #build()} opens a channel of the publisher's
+     * own on it, and the publisher opens a new one whenever the broker closes that channel: over a
+     * missing exchange, a refused message or a missing permission. Recovery from a lost connection
+     * is the client's: leave its automatic recovery on. Without it, a lost connection stops the
+     * publisher until the application builds a new one. The publisher does not close the
+     * connection.
+     *
+     * @param connection the AMQP connection (required unless {@link #channel(Channel)} is set)
+     * @return this builder
+     */
+    public Builder connection(Connection connection) {
+      this.connection = Objects.requireNonNull(connection, "connection is required");
+      return this;
+    }
+
+    /**
+     * Sets the AMQP channel to use for publishing. Prefer {@link #connection(Connection)}: a
+     * channel supplied here comes back after a lost connection, through the client's automatic
+     * recovery, but not after the broker closed the channel itself. The channel is put into confirm
+     * mode by {@link #build()}, must not be shared with other producers, and must keep confirm mode
+     * and the listeners {@code build()} registers for its whole lifetime — use a channel of an
      * auto-recovering amqp-client connection, not a wrapper that replaces a closed channel with a
      * fresh one (see the class javadoc).
      *
-     * @param channel the AMQP channel (required, not null)
+     * @param channel the AMQP channel (required unless {@link #connection(Connection)} is set)
      * @return this builder
      */
     public Builder channel(Channel channel) {
@@ -971,45 +1245,47 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
     }
 
     /**
-     * Builds the {@link RabbitMqOutboxPublisher}, puts the channel into confirm mode via {@link
-     * Channel#confirmSelect()}, registers a {@link ConfirmListener} that drives the per-batch async
-     * confirm tracking, and registers a {@link ReturnListener} so an unroutable {@code mandatory}
-     * message is recorded and retried instead of being silently marked delivered.
+     * Sets the largest payload to publish, in UTF-8 bytes. Defaults to {@link
+     * #DEFAULT_MAX_MESSAGE_SIZE 16 MiB}, the default of the broker's own {@code max_message_size}.
+     * A larger entry fails alone with {@link UnpublishableEntryException}, which counts toward
+     * {@code FAILED}; sent to the broker it would close the channel and take the entries around it
+     * down with it. Set it to the broker's value when that one is configured.
+     *
+     * @param maxMessageSize the limit in bytes (positive)
+     * @return this builder
+     */
+    public Builder maxMessageSize(int maxMessageSize) {
+      if (maxMessageSize <= 0) {
+        throw new IllegalArgumentException("maxMessageSize must be positive");
+      }
+      this.maxMessageSize = maxMessageSize;
+      return this;
+    }
+
+    /**
+     * Builds the {@link RabbitMqOutboxPublisher}, opens its channel when it was given a connection,
+     * puts the channel into confirm mode via {@link Channel#confirmSelect()}, registers a {@link
+     * ConfirmListener} that drives the per-batch async confirm tracking, and registers a {@link
+     * ReturnListener} so an unroutable {@code mandatory} message is recorded and retried instead of
+     * being silently marked delivered.
      *
      * @return a new {@link RabbitMqOutboxPublisher}
-     * @throws IOException if enabling publisher confirms on the channel fails
-     * @throws IllegalStateException if the channel still reports publish sequence number 0 after
-     *     {@code confirmSelect()} — it is not in confirm mode, so no publish could be confirmed
+     * @throws IOException if opening the channel or enabling publisher confirms on it fails
+     * @throws IllegalStateException if neither or both of {@link #connection(Connection)} and
+     *     {@link #channel(Channel)} are set, or if the channel still reports publish sequence
+     *     number 0 after {@code confirmSelect()} — it is not in confirm mode, so no publish could
+     *     be confirmed
      */
     public RabbitMqOutboxPublisher build() throws IOException {
-      Objects.requireNonNull(channel, "channel is required");
-      Objects.requireNonNull(exchange, "exchange is required");
-      channel.confirmSelect();
-      if (channel.getNextPublishSeqNo() <= 0) {
-        throw new IllegalStateException(
-            "RabbitMQ channel is "
-                + NOT_IN_CONFIRM_MODE
-                + " after confirmSelect() (publish sequence number 0); pass the publisher a"
-                + " plain amqp-client channel");
+      if (channel != null && connection != null) {
+        throw new IllegalStateException("set either connection or channel, not both");
       }
-      var publisher =
-          new RabbitMqOutboxPublisher(
-              channel, exchange, routingKey, confirmTimeout, publishBlockBudget);
-      channel.addConfirmListener(
-          new ConfirmListener() {
-            @Override
-            public void handleAck(long deliveryTag, boolean multiple) {
-              publisher.settleConfirms(deliveryTag, multiple, true);
-            }
-
-            @Override
-            public void handleNack(long deliveryTag, boolean multiple) {
-              publisher.settleConfirms(deliveryTag, multiple, false);
-            }
-          });
-      channel.addReturnListener(
-          (replyCode, replyText, exchangeName, rKey, properties, body) ->
-              publisher.handleReturn(properties));
+      if (channel == null) {
+        Objects.requireNonNull(connection, "connection or channel is required");
+      }
+      Objects.requireNonNull(exchange, "exchange is required");
+      var publisher = new RabbitMqOutboxPublisher(this);
+      publisher.use(channel != null ? channel : openChannel(connection));
       return publisher;
     }
   }
@@ -1019,13 +1295,14 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
    * unroutable {@code mandatory} message. Records the entry id so the publishing path treats it as
    * a delivery failure (retried) rather than the delivered confirm that the broker still issues.
    *
+   * @param on the channel that returned it
    * @param properties the returned message's AMQP properties, carrying the entry id in {@code
    *     messageId} (with the {@code X-Outbox-Entry-Id} header as a fallback)
    */
-  void handleReturn(AMQP.BasicProperties properties) {
+  private static void handleReturn(ConfirmedChannel on, AMQP.BasicProperties properties) {
     OutboxEntryId id = resolveEntryId(properties);
     if (id != null) {
-      returned.add(id);
+      on.returned.add(id);
     }
   }
 
@@ -1055,13 +1332,16 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
    * Called by the {@link ConfirmListener} on the connection's I/O thread when the broker acks or
    * nacks one or more messages.
    *
+   * @param on the channel the confirm arrived on
    * @param deliveryTag the highest sequence number being confirmed
    * @param multiple if {@code true}, all sequence numbers up to and including {@code deliveryTag}
    *     are confirmed
    * @param ack {@code true} for ack, {@code false} for nack
    */
-  void settleConfirms(long deliveryTag, boolean multiple, boolean ack) {
-    Batch batch = currentBatch;
+  private static void settleConfirms(
+      ConfirmedChannel on, long deliveryTag, boolean multiple, boolean ack) {
+    ConcurrentNavigableMap<Long, OutboxEntryId> outstanding = on.outstanding;
+    Batch batch = on.currentBatch;
     if (batch == null) {
       // No batch has ever been active — a confirm arrived before the first publish on this
       // publisher (both SPI paths settle through the batch machinery). Drop the bookkeeping.
@@ -1087,8 +1367,18 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
     }
   }
 
+  /** Settles on the channel in use. Package-private for testing. */
+  void settleConfirms(long deliveryTag, boolean multiple, boolean ack) {
+    settleConfirms(current, deliveryTag, multiple, ack);
+  }
+
+  /** Records a return on the channel in use. Package-private for testing. */
+  void handleReturn(AMQP.BasicProperties properties) {
+    handleReturn(current, properties);
+  }
+
   /** Records one claimed confirm against the batch's accounting and latch. */
-  private void settle(Batch batch, OutboxEntryId id, boolean ack) {
+  private static void settle(Batch batch, OutboxEntryId id, boolean ack) {
     if (!batch.ids.contains(id)) {
       // Leftover seqNo from an earlier batch — its late confirm must not touch this latch.
       return;
