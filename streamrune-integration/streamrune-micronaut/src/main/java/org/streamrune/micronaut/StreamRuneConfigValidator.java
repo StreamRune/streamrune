@@ -77,6 +77,13 @@ public class StreamRuneConfigValidator implements ApplicationEventListener<Start
     } catch (IllegalArgumentException e) {
       throw new IllegalStateException(e.getMessage(), e);
     }
+    // The contributor that reads the threshold is built only when something injects it.
+    ctx.getProperty(org.streamrune.integration.StartupSettings.LAG_THRESHOLD, Long.class)
+        .ifPresent(org.streamrune.integration.StartupSettings::requireLagThreshold);
+    if (ctx.getProperty("streamrune.sse.enabled", Boolean.class).orElse(false)) {
+      org.streamrune.integration.StartupSettings.requireSseKeepAliveInterval(
+          properties.sseKeepAliveInterval());
+    }
     // streamrune.subscription.listen-notify.enabled, parsed here as on Spring and Quarkus: the
     // append signal that reads it is built only when something injects it.
     try {

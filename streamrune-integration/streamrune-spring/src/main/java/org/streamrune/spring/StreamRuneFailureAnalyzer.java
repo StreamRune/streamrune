@@ -12,7 +12,7 @@ public class StreamRuneFailureAnalyzer
     Class<?> missingType = cause.getBeanType();
     String beanType = missingType != null ? missingType.getName() : "";
 
-    if (beanType.contains("DataSource")) {
+    if (beanType.equals("javax.sql.DataSource")) {
       return new FailureAnalysis(
           "StreamRune requires a DataSource bean but none was found. "
               + "The streamrune-postgres module is on the classpath and needs a database connection.",
@@ -21,7 +21,7 @@ public class StreamRuneFailureAnalyzer
           cause);
     }
 
-    if (beanType.contains("CryptoEngine")) {
+    if (beanType.equals("org.streamrune.core.crypto.CryptoEngine")) {
       // Name only knobs that actually exist. There is no single "provider"
       // selector key — each backend is enabled by its own streamrune.crypto.<backend>.enabled flag
       // (@ConditionalOnProperty on the five

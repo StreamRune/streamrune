@@ -10,7 +10,6 @@ import static org.mockito.Mockito.when;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Factory;
 import io.micronaut.context.annotation.Requires;
-import io.micronaut.context.exceptions.BeanInstantiationException;
 import jakarta.inject.Singleton;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -49,16 +48,16 @@ class MicronautSubscriptionHealthWiringTest {
   void aLagThresholdBelowOneIsRefusedNamingTheProperty() {
     var e =
         assertThrows(
-            BeanInstantiationException.class,
+            IllegalStateException.class,
             () -> {
-              try (var ctx =
+              try (var _ =
                   ApplicationContext.run(
                       Map.of(
                           "spec.name",
                           SPEC,
                           "streamrune.subscription.health.lag-threshold",
                           "0"))) {
-                ctx.getBean(SubscriptionHealthContributor.class);
+                // The start is refused, whether or not anything reads the health.
               }
             });
     assertTrue(

@@ -37,6 +37,18 @@ class StreamRuneFailureAnalyzerTest {
     assertThat(analysis).isNull();
   }
 
+  /** Beans of other libraries whose type names only contain the names of StreamRune's needs. */
+  interface TenantDataSourceRouter {}
+
+  interface PaymentCryptoEngineClient {}
+
+  @Test
+  void leavesAMissingBeanOfAnotherTypeToOthers() {
+    for (Class<?> type : List.of(TenantDataSourceRouter.class, PaymentCryptoEngineClient.class)) {
+      assertThat(analyzer.analyze(null, new NoSuchBeanDefinitionException(type))).isNull();
+    }
+  }
+
   @Test
   void analyzesMissingCryptoEngine_namingTheRealEnableKnobs() {
     // The analyzer used to tell operators to set `streamrune.crypto.provider` — a key

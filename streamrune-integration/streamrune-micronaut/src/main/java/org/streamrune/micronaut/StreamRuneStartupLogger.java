@@ -7,8 +7,11 @@ import io.micronaut.context.event.StartupEvent;
 import jakarta.inject.Singleton;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.streamrune.core.AggregateLocker;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.crypto.CryptoEngine;
+import org.streamrune.integration.StartupSummary;
+import org.streamrune.runtime.DeciderRegistration;
 
 /**
  * Logs a single StreamRune startup summary line on {@link StartupEvent} — the Micronaut counterpart
@@ -21,6 +24,10 @@ import org.streamrune.core.crypto.CryptoEngine;
  * which leaves the runners unstarted. The line counts an {@code INLINE} projection registered on
  * the integration's interceptor, also where the application builds its own command bus, which runs
  * it only with that interceptor.
+ *
+ * <p>{@code Locker: <class>} names the {@link org.streamrune.core.AggregateLocker} the command bus
+ * takes: {@code LocalStripedLocker}, the default, locks inside one instance, {@code
+ * PgAdvisoryLocker} across instances; {@code none} without a decider.
  *
  * <p>Disabled with {@code streamrune.startup-log=false}. The event store and crypto checks use bean
  * definitions. The projection count evaluates the projection factory's bean conditions, which read
@@ -51,10 +58,18 @@ public class StreamRuneStartupLogger implements ApplicationEventListener<Startup
       version = "dev";
     }
     LOG.info(
-        "StreamRune v{} | EventStore: {} | Crypto: {} | Projections: {} active",
+        "StreamRune v{} | EventStore: {} | Crypto: {} | Locker: {} | Projections: {} active",
         version,
         ctx.containsBean(EventStore.class) ? "present" : "none",
         ctx.containsBean(CryptoEngine.class) ? "active" : "none",
+        StartupSummary.locker(locker()),
         ProjectionFactory.runningProjectionCount(ctx));
+  }
+
+  /** The locker the command bus takes; {@code null} without a decider or a locker. */
+  private AggregateLocker locker() {
+    return ctx.containsBean(DeciderRegistration.class)
+        ? ctx.findBean(AggregateLocker.class).orElse(null)
+        : null;
   }
 }

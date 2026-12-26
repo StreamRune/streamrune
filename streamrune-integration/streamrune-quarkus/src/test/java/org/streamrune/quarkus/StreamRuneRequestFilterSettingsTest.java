@@ -48,7 +48,7 @@ class StreamRuneRequestFilterSettingsTest {
     when(properties.get())
         .thenReturn(TestProperties.of(Map.of("streamrune.metadata.baggage-allowlist", "tenant")));
     when(policy.get()).thenReturn(RequestIdentityPolicy.of(null, true));
-    when(roles.isResolvable()).thenReturn(false);
+    when(roles.isUnsatisfied()).thenReturn(true);
     var filter = new StreamRuneRequestFilter(holder, properties, policy, roles);
 
     filter.filter(requestFrom("gateway-user"));
@@ -58,7 +58,7 @@ class StreamRuneRequestFilterSettingsTest {
 
     verify(properties, times(1)).get();
     verify(policy, times(1)).get();
-    verify(roles, times(1)).isResolvable();
+    verify(roles, times(1)).isUnsatisfied();
     verify(roles, times(0)).get();
   }
 
@@ -67,7 +67,7 @@ class StreamRuneRequestFilterSettingsTest {
     UserRoleResolver resolver = mock(UserRoleResolver.class);
     when(properties.get()).thenReturn(TestProperties.defaults());
     when(policy.get()).thenReturn(RequestIdentityPolicy.of(null, true));
-    when(roles.isResolvable()).thenReturn(true);
+    when(roles.isUnsatisfied()).thenReturn(false);
     when(roles.get()).thenReturn(resolver);
     var filter = new StreamRuneRequestFilter(holder, properties, policy, roles);
 
@@ -85,7 +85,7 @@ class StreamRuneRequestFilterSettingsTest {
     when(properties.get()).thenReturn(TestProperties.defaults());
     IllegalStateException failure = new IllegalStateException("not yet");
     when(policy.get()).thenThrow(failure).thenReturn(trusted);
-    when(roles.isResolvable()).thenReturn(false);
+    when(roles.isUnsatisfied()).thenReturn(true);
     var filter = new StreamRuneRequestFilter(holder, properties, policy, roles);
 
     assertSame(failure, assertThrows(IllegalStateException.class, () -> filter.filter(request())));

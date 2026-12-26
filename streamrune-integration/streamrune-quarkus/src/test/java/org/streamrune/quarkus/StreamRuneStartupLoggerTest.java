@@ -1,6 +1,7 @@
 package org.streamrune.quarkus;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -49,7 +50,7 @@ class StreamRuneStartupLoggerTest {
             resolvable(mock(CryptoEngine.class)),
             projections(mock(Projection.class), mock(Projection.class)),
             TestProperties.config(Map.of()),
-            mock(BeanManager.class));
+            mock(BeanManager.class, RETURNS_DEEP_STUBS));
     assertDoesNotThrow(() -> logger.onStart(new StartupEvent()));
   }
 
@@ -62,7 +63,7 @@ class StreamRuneStartupLoggerTest {
             unresolvable(),
             projections(),
             TestProperties.config(Map.of()),
-            mock(BeanManager.class));
+            mock(BeanManager.class, RETURNS_DEEP_STUBS));
     assertDoesNotThrow(() -> logger.onStart(new StartupEvent()));
   }
 

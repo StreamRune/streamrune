@@ -38,6 +38,7 @@ import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.integration.ProjectionBatchingSetting;
 import org.streamrune.integration.ProjectionDiscoveryMessages;
+import org.streamrune.integration.ProjectionErrorStrategySetting;
 import org.streamrune.integration.ProjectionRoutes;
 import org.streamrune.integration.ProjectionStartSetting;
 import org.streamrune.integration.ProjectionStoreRouting;
@@ -639,7 +640,7 @@ public class ProjectionProducer {
       }
 
       ProjectionErrorStrategy strategy =
-          parseStrategy(
+          ProjectionErrorStrategySetting.resolve(
               config
                   .getOptionalValue(
                       "streamrune.projections." + name + ".error-strategy", String.class)
@@ -737,19 +738,6 @@ public class ProjectionProducer {
       clazz = clazz.getSuperclass();
     }
     return null;
-  }
-
-  private static ProjectionErrorStrategy parseStrategy(
-      String prop, ProjectionErrorStrategy fallback, String name) {
-    if (prop == null || prop.isBlank()) {
-      return fallback;
-    }
-    try {
-      return ProjectionErrorStrategy.valueOf(prop.trim().toUpperCase());
-    } catch (IllegalArgumentException e) {
-      throw new IllegalStateException(
-          ProjectionDiscoveryMessages.invalidErrorStrategy(prop, name), e);
-    }
   }
 
   private static void requireNoDlqStrategy(List<DiscoveredEntry> entries) {
