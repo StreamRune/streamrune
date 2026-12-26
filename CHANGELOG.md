@@ -110,7 +110,9 @@ here. Read them in this order.
     `StreamRuneMetrics` of your own overrides `recordProjectionSkipped` to keep that count. An
     `AtomicBatchProcessor` of your own has two new cases in `AtomicBatchProcessorContract`. A
     decorator around the `AppendSignal` bean implements `PacedWakeSignal`. The bean methods that
-    produce the `AppendSignal` take more parameters.
+    produce the `AppendSignal` take more parameters. A `SagaStore` that wraps another one returns
+    the `storageIdentity()` of the wrapped one, or `SagaDeadLetterReplayer` refuses to be built
+    with it beside a runner over the wrapped store.
 
 **After every instance runs `1.1.0`**
 
@@ -381,6 +383,14 @@ here. Read them in this order.
   `AtomicBatchProcessorContract` has the case `aCaughtWriteFailureCommitsNothing`: such a batch or
   replay throws an `EventStoreException` and commits nothing. A processor that commits it passes the
   suite of `1.0.0` and fails this one.
+- **`SagaDeadLetterReplayer` refuses a saga store that is not the runner's.** `build()` throws
+  `IllegalArgumentException` when the `sagaStore` and the store of the `SagaRunner` answer different
+  `storageIdentity()` values, as `SagaTimeoutRunner` does. A store that wraps another must return
+  the wrapped store's identity. In `1.0.0` such a pair is built, reads the sagas in one store and
+  steps them in the other. `SagaCompensationRetrySweeper`, which the integrations build over the
+  `SagaStore` bean, logs a WARN for such a pair.
+- **Stopping a `SagaTimeoutRunner` on the leading replica logs an INFO,** as closing the
+  compensation-retry sweeper does. In `1.0.0` it is a WARN on every normal shutdown.
 
 ### Fixed
 
@@ -479,6 +489,28 @@ here. Read them in this order.
   WARN names the cause and the call of `SagaDeadLetterReplayer` that goes on after the repair:
   `compensateFaulted` after a timeout, `resumeFaulted` after a compensation. In `1.0.0` they try the
   same saga again in every cycle, and a batch full of such sagas holds up the others.
+- **A saga whose stored state the running release cannot read holds up no other saga.** The timeout
+  runner and the compensation-retry sweeper leave the row as it is, because another replica of a
+  rolling deployment may read it, and read past it. The deadlines and compensation retries of the
+  other sagas of the type go on, and each unreadable saga is acted on once a release reads it. While
+  there are any, a WARN names their number at most once per 5 minutes and the health component reads
+  `DEGRADED` with the detail `unreadableSagas`. In `1.0.0` a batch full of such sagas stops every
+  deadline and every compensation retry of the type.
+- **A compensation goes on while one of its commands can still succeed.** A saga whose compensation
+  has one command rejected for good and another that fails transiently stays `COMPENSATING` and is
+  retried; it ends `FAILED` when only rejections are left. In `1.0.0` the rejection ends it `FAILED`
+  at once, and the other command, a refund for example, is never sent again.
+- **`SagaDeadLetterReplayer.replayAll` drains events that arrive while it runs.** The answer to a
+  replayed command can arrive before the drain ends, and is then held. `replayAll` reads the backlog
+  again and feeds it, so it can return more outcomes than the saga had entries. In `1.0.0` the entry
+  stays behind, the saga holds every later event, and its deadline compensates it although all its
+  events arrived.
+- **An event no router can name a saga for is recorded after the steps of its page have succeeded.**
+  While the page is delivered again, a WARN names such events and no dead-letter entry exists. In
+  `1.0.0` the entry is written before the steps and once more on each redelivery, and replaying it
+  before the page is acknowledged makes the saga skip its earlier events of the page.
+- **A null-saga entry whose event the saga has applied is moot.** `SagaDeadLetterReplayer` discards
+  it. In `1.0.0` a replay applies the event a second time when it is the last one the saga applied.
 - **`InMemoryDeadLetterQueue` refuses JSON the PostgreSQL and SQLite queues cannot store,** with
   `UnstorableValueException`: U+0000, a number `numeric` cannot hold, half of a surrogate pair
   written as an escape. In `1.0.0` it keeps them, so a test can pass on a payload the PostgreSQL

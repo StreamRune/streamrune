@@ -58,8 +58,9 @@ import org.streamrune.core.types.SagaType;
  * Postgres saga store with {@code new PostgresSagaDeadLetterStore(dataSource)} / {@code new
  * InMemorySagaDeadLetterStore(postgresSagaStore)}.
  *
- * <p>Implementations: {@code InMemorySagaDeadLetterStore} (in streamrune-test) and {@code
- * PostgresSagaDeadLetterStore} (in streamrune-postgres).
+ * <p>Implementations: {@code PostgresSagaDeadLetterStore} (in streamrune-postgres), {@code
+ * SqliteSagaDeadLetterStore} (in streamrune-sqlite) and {@code InMemorySagaDeadLetterStore} (in
+ * streamrune-test).
  */
 public interface SagaDeadLetterStore {
 
@@ -302,7 +303,8 @@ public interface SagaDeadLetterStore {
    * fail loudly rather than silently return nothing — an empty answer here IS the drain corruption
    * described above. {@code SagaDeadLetterReplayer.replayAll} catches the throw and degrades
    * EXPLICITLY, with a WARNING naming the exposure, to the named-only drain. The framework's {@code
-   * PostgresSagaDeadLetterStore} and {@code InMemorySagaDeadLetterStore} override it.
+   * PostgresSagaDeadLetterStore}, {@code SqliteSagaDeadLetterStore} and {@code
+   * InMemorySagaDeadLetterStore} override it.
    *
    * @param sagaType the replayer's saga type (required)
    * @param targetSagaId the resolved target saga (required)
@@ -420,8 +422,8 @@ public interface SagaDeadLetterStore {
    * target is still FAULTED — the sole record of a never-consumed event that saga still owes a
    * delivery — with no error anywhere. A store that genuinely cannot persist the hint may implement
    * this as a no-op — a visible, deliberate choice, documented against the retention exposure it
-   * accepts. The framework's {@code PostgresSagaDeadLetterStore} and {@code
-   * InMemorySagaDeadLetterStore} persist it.
+   * accepts. The framework's {@code PostgresSagaDeadLetterStore}, {@code SqliteSagaDeadLetterStore}
+   * and {@code InMemorySagaDeadLetterStore} persist it.
    *
    * @param sagaType the saga type scoping the write (required)
    * @param eventOffset the null-saga entries' event offset (required)
@@ -461,8 +463,8 @@ public interface SagaDeadLetterStore {
    *
    * <p>A store that cannot answer must never clear — the shield invariant errs toward recording. It
    * throws {@link UnsupportedOperationException} instead, and {@code SagaDeadLetterReplayer} WARNs
-   * and leaves the shield set. The framework's {@code PostgresSagaDeadLetterStore} and {@code
-   * InMemorySagaDeadLetterStore} answer it.
+   * and leaves the shield set. The framework's {@code PostgresSagaDeadLetterStore}, {@code
+   * SqliteSagaDeadLetterStore} and {@code InMemorySagaDeadLetterStore} answer it.
    *
    * @param sagaId the saga whose shield may be cleared (required)
    * @param sagaType the replayer's saga type (required — the flag is per {@code (saga_id,

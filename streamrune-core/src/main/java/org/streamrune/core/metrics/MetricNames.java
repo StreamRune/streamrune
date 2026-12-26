@@ -575,13 +575,13 @@ public final class MetricNames {
   /**
    * Pages of saga steps that ended with a failure, tagged by {@link #TAG_SAGA_TYPE} and {@link
    * #TAG_STOP}: one sample per failed page of a runner with a parallelism above 1, also a page
-   * whose routing failed before any step started, such as a quarantine write that failed (none for
-   * an {@link Error} or an interrupted delivery). The page WARN beside it is written for the first
-   * failed page, then at most once per 5 minutes with the number of pages since. The stop tag is
-   * {@link #STOP_CONNECTION} when the failure the page stopped on (or, when it did not stop, the
-   * one it threw) is connection-class — a lost database connection, a pool that handed out none in
-   * time, too many connections — {@link #STOP_THIRD_FAILURE} when three or more steps of the page
-   * failed, and {@link #STOP_NONE} otherwise.
+   * whose steps succeeded and whose unroutable event could not be recorded because the quarantine
+   * write failed (none for an {@link Error} or an interrupted delivery). The page WARN beside it is
+   * written for the first failed page, then at most once per 5 minutes with the number of pages
+   * since. The stop tag is {@link #STOP_CONNECTION} when the failure the page stopped on (or, when
+   * it did not stop, the one it threw) is connection-class — a lost database connection, a pool
+   * that handed out none in time, too many connections — {@link #STOP_THIRD_FAILURE} when three or
+   * more steps of the page failed, and {@link #STOP_NONE} otherwise.
    */
   public static final String SAGA_PAGE_FAILED = "streamrune.saga.page.failed";
 
