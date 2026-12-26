@@ -333,8 +333,13 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
             sagaTypeName);
       }
     }
-    thread =
-        Thread.ofVirtual().name("saga-compensation-retry-" + sagaType.value()).start(this::runLoop);
+    // Stored before it runs: a close() called on the thread itself must find the thread it stops.
+    Thread t =
+        Thread.ofVirtual()
+            .name("saga-compensation-retry-" + sagaType.value())
+            .unstarted(this::runLoop);
+    thread = t;
+    t.start();
   }
 
   private void runLoop() {

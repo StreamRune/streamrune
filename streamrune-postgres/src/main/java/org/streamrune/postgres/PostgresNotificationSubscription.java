@@ -537,10 +537,13 @@ public final class PostgresNotificationSubscription implements EventSubscription
       throw anotherAnchor;
     }
     anchor = opened;
-    listenerThread =
+    // Stored before it runs: a close() called on the thread itself must find the thread it stops.
+    Thread t =
         Thread.ofVirtual()
             .name("streamrune-listen-" + subscriptionName.value())
-            .start(() -> listenLoop(opened));
+            .unstarted(() -> listenLoop(opened));
+    listenerThread = t;
+    t.start();
   }
 
   @Override
