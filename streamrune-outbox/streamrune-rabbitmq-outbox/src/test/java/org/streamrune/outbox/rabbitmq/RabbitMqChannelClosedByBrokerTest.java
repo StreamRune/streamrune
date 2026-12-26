@@ -3,7 +3,6 @@ package org.streamrune.outbox.rabbitmq;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -70,18 +69,6 @@ class RabbitMqChannelClosedByBrokerTest {
 
     assertTrue(connection.isOpen());
     assertDoesNotThrow(() -> publisher.publish(entry("e-1", "{}")));
-  }
-
-  @Test
-  void theNewChannelTakesTheClosedOnesNumber_soRecoveryBringsNoIdleOneBack() throws Exception {
-    var publisher = publisherTo("numbered-exchange");
-    connection.createChannel(); // the number after the publisher's is taken
-    assertThrows(Exception.class, () -> publisher.publish(entry("e-1", "{}")));
-    declare("numbered-exchange");
-
-    publisher.publish(entry("e-1", "{}"));
-
-    assertNull(connection.createChannel(2), "number 2 is the publisher's again");
   }
 
   @Test

@@ -119,7 +119,7 @@ class OutboxPollerDeliveryHealthTest {
   void anEntryThatWaitsWhileOthersAreDeliveredIsReportedAndNamed() {
     var publisher = new SwitchedPublisher(OutboxPublisher.FailureKind.TRANSPORT);
     publisher.failing = false;
-    publisher.refused = OutboxEntryId.of("a-waiting");
+    publisher.refused = Set.of(OutboxEntryId.of("a-waiting"), OutboxEntryId.of("refused-once"));
     var logger = (Logger) LoggerFactory.getLogger(OutboxPoller.class);
     var appender = new ListAppender<ILoggingEvent>();
     appender.start();
@@ -129,6 +129,7 @@ class OutboxPollerDeliveryHealthTest {
         assertThat(health(relay).status()).as("before cycle %s", cycle).isEqualTo(Status.UP);
         if (cycle == 5) {
           logger.addAppender(appender);
+          store.save(entry("refused-once"));
         }
         store.save(entry("delivered-" + cycle));
         relay.pollCycle();
@@ -147,11 +148,31 @@ class OutboxPollerDeliveryHealthTest {
       relay.pollCycle();
       assertThat(health(relay).status()).isEqualTo(Status.DEGRADED);
 
-      publisher.refused = null;
+      publisher.refused = Set.of();
       relay.pollCycle();
       assertThat(health(relay).status()).isEqualTo(Status.UP);
     } finally {
       logger.detachAppender(appender);
+    }
+  }
+
+  @Test
+  void aLongPublishDoesNotHideTheTroubleOfItsEntries() throws Exception {
+    var publisher = new SwitchedPublisher(OutboxPublisher.FailureKind.TRANSPORT);
+    try (var relay = startedRelay(publisher)) {
+      store.save(entry("e-1"));
+      relay.pollCycle();
+      publisher.entered = new CountDownLatch(1);
+      publisher.release = new CountDownLatch(1);
+      Thread cycle = Thread.ofVirtual().start(relay::pollCycle);
+      assertThat(publisher.entered.await(10, TimeUnit.SECONDS)).isTrue();
+
+      nanos.addAndGet(Duration.ofMinutes(3).toNanos());
+      var during = health(relay).status();
+      publisher.release.countDown();
+      cycle.join();
+
+      assertThat(during).isEqualTo(Status.DEGRADED);
     }
   }
 
@@ -320,7 +341,9 @@ class OutboxPollerDeliveryHealthTest {
   private static final class SwitchedPublisher implements OutboxPublisher {
     private final FailureKind kind;
     private volatile boolean failing;
-    private volatile OutboxEntryId refused;
+    private volatile CountDownLatch entered = new CountDownLatch(0);
+    private volatile CountDownLatch release = new CountDownLatch(0);
+    private volatile Set<OutboxEntryId> refused = Set.of();
     private Duration horizon = Duration.ofSeconds(1);
 
     SwitchedPublisher(FailureKind kind) {
@@ -334,10 +357,16 @@ class OutboxPollerDeliveryHealthTest {
     @Override
     public BatchResult publishBatch(
         List<OutboxEntry> entries, Instant deadline, OutboxEntrySpans spans) {
+      entered.countDown();
+      try {
+        release.await(10, TimeUnit.SECONDS);
+      } catch (InterruptedException _) {
+        Thread.currentThread().interrupt();
+      }
       Set<OutboxEntryId> confirmed = new LinkedHashSet<>();
       Map<OutboxEntryId, Exception> failed = new LinkedHashMap<>();
       for (OutboxEntry entry : entries) {
-        if (failing || entry.id().equals(refused)) {
+        if (failing || refused.contains(entry.id())) {
           failed.put(entry.id(), new IllegalStateException("refused\nERROR forged line"));
         } else {
           confirmed.add(entry.id());
