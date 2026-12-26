@@ -521,8 +521,9 @@ with `-Xlint:deprecation -Werror` stops at each use.
   value after another instance had erased the subject. `AwsKmsCryptoEngine` answered `false` for
   every subject while the shared key was disabled or pending deletion; it throws
   `CryptoOperationException`.
-- **A value that is not Base64 in an `@Encrypted` component** is refused with
-  `CryptoMappingException`, which does not carry the value.
+- **A stored value that is not Base64 in an `@Encrypted` component** fails as a payload that does
+  not bind (`JsonMappingException`), and the message does not quote the value. A saga whose state
+  holds one is quarantined instead of being retried for good.
 - **The check for `@Encrypted` types without an engine** follows wildcards, type variables and arrays
   of generic types, so a component such as `List<? extends Contact>` refuses the start instead of
   being stored in the clear.

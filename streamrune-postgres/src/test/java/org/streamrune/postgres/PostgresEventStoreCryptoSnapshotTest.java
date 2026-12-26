@@ -446,12 +446,9 @@ class PostgresEventStoreCryptoSnapshotTest {
 
   @Test
   void rootLevelCorruptCiphertextSnapshotDiscardsAndReplays() throws Exception {
-    // The snapshot-deserialize catch was IOException-only, but a corrupt Base64 value in
-    // a ROOT-level @Encrypted field throws a raw IllegalArgumentException (Jackson wraps only
-    // NESTED property failures into JsonMappingException, and CryptoShreddingModule's
-    // Base64.getDecoder().decode() runs before any crypto wrapping). The raw IAE escaped the catch
-    // and propagated out of load() — permanently wedging the aggregate and defeating the
-    // discard-and-replay guard that exists for exactly this case: an unreadable snapshot is a
+    // A corrupt Base64 value in
+    // a ROOT-level @Encrypted field is a value that does not bind (JsonMappingException), and the
+    // discard-and-replay guard exists for exactly this case: an unreadable snapshot is a
     // DERIVED CACHE, never the source of truth. There is no CryptoOperationException anywhere in
     // the chain (the failure happens before the engine is called), so the fail-closed crypto guard
     // does not apply — the snapshot must be discarded and the state rebuilt from events.

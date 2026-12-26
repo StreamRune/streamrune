@@ -13,6 +13,7 @@ import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.fasterxml.jackson.annotation.JsonValue;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.DoubleNode;
@@ -423,11 +424,11 @@ class CryptoShreddingModuleTest {
   void aValueThatIsNotBase64IsRefusedForGoodWithoutShowingIt() {
     String json = "{\"userId\":\"user-60\",\"email\":\"plain#text\",\"locale\":\"en\"}";
 
-    Exception thrown =
-        assertThrows(Exception.class, () -> mapper.readValue(json, UserRegistered.class));
+    var refusal =
+        assertThrows(
+            JsonMappingException.class, () -> mapper.readValue(json, UserRegistered.class));
 
-    CryptoOperationException refusal = findCryptoCause(thrown);
-    assertInstanceOf(CryptoMappingException.class, refusal, "quarantined, not retried");
+    assertNull(findCryptoCause(refusal), "a snapshot with such a value is discarded");
     assertNull(refusal.getCause(), "the decoder's message quotes the value");
     assertFalse(refusal.getMessage().contains("plain"), refusal.getMessage());
     assertFalse(refusal.getMessage().contains("user-60"), refusal.getMessage());

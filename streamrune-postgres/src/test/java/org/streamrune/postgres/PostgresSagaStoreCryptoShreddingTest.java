@@ -323,6 +323,31 @@ class PostgresSagaStoreCryptoShreddingTest {
   }
 
   @Test
+  void aStoredValueThatIsNotBase64IsQuarantined() throws Exception {
+    var sagaStore =
+        new PostgresSagaStore(dataSource, cryptoAwareMapper(new InMemoryCryptoEngine()));
+    var sagaId = SagaId.of("saga-not-base64");
+    var sagaType = SagaType.of("customer-saga");
+    sagaStore.create(
+        sagaId,
+        sagaType,
+        new CustomerSagaState(SagaStatus.RUNNING, "customer-b64", "alice@example.com"),
+        SagaStatus.RUNNING);
+    try (var conn = dataSource.getConnection();
+        var ps =
+            conn.prepareStatement(
+                "UPDATE saga_state SET state_json = jsonb_set(state_json, '{email}', '\"#\"')"
+                    + " WHERE saga_id = ?")) {
+      ps.setString(1, sagaId.value());
+      ps.executeUpdate();
+    }
+
+    assertThatThrownBy(() -> sagaStore.load(sagaId, sagaType, CustomerSagaState.class))
+        .isInstanceOf(SagaStateSerializationException.class)
+        .hasCauseInstanceOf(java.io.IOException.class); // what the saga runner quarantines
+  }
+
+  @Test
   void jdbcFailuresStayEventStoreExceptions() {
     // The other half of the split: a genuine STORAGE failure must keep its infrastructure
     // classification, so SagaRunner's retry-the-batch behaviour is unchanged for the case it was

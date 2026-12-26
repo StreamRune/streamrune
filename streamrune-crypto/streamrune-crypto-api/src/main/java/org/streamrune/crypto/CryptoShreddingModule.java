@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.DeserializationConfig;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.PropertyName;
 import com.fasterxml.jackson.databind.SerializationConfig;
@@ -112,12 +113,14 @@ import org.streamrune.core.types.SubjectId;
  * non-null {@link Encrypted} field is null — silently writing plaintext PII is never acceptable.
  *
  * <p><b>Every refusal this module raises itself is a {@link CryptoMappingException}</b> (a {@link
- * CryptoOperationException} subtype), and engine failures are <b>never</b> wrapped: a {@code
- * CryptoEngine.encrypt}/{@code decrypt} failure propagates with the engine's own type. That is what
- * lets a caller which must choose between "quarantine this event" and "retry the batch" — {@code
- * SagaRunner} classifying a {@code SagaStateSerializationException}, for one — tell a deterministic
- * mapping refusal (retrying can never succeed) from a transient key-store outage (retrying is the
- * only correct answer) without inspecting messages or stack frames.
+ * CryptoOperationException} subtype), except for a stored value that is not Base64, which is
+ * Jackson's {@link JsonMappingException} like any other value that does not bind. Engine failures
+ * are <b>never</b> wrapped: a {@code CryptoEngine.encrypt}/{@code decrypt} failure propagates with
+ * the engine's own type. That is what lets a caller which must choose between "quarantine this
+ * event" and "retry the batch" — {@code SagaRunner} classifying a {@code
+ * SagaStateSerializationException}, for one — tell a deterministic mapping refusal (retrying can
+ * never succeed) from a transient key-store outage (retrying is the only correct answer) without
+ * inspecting messages or stack frames.
  *
  * <p>When stored data carries a {@code null} subjectId at read time (e.g. events written before the
  * type gained its subjectId component, or whose subjectId an upcaster renamed or dropped — this
@@ -1657,7 +1660,8 @@ public final class CryptoShreddingModule extends SimpleModule {
     private void decryptEncryptedFields(
         Map<String, ScalarProperty> scalars,
         Map<String, String> plaintextByJsonName,
-        List<String> forgottenComponents) {
+        List<String> forgottenComponents)
+        throws IOException {
       for (Map.Entry<String, String> entry : encryptedFields.entrySet()) {
         String encComponent = entry.getKey();
         String subjectIdComponent = entry.getValue();
@@ -1770,13 +1774,16 @@ public final class CryptoShreddingModule extends SimpleModule {
      * transient backend outage, corrupt Base64, bad ciphertext — propagates so event replay does
      * not silently turn recoverable data into tombstones.
      */
-    private String decryptValue(String subjectId, String base64Value) {
+    private String decryptValue(String subjectId, String base64Value) throws IOException {
       byte[] encrypted;
       try {
         encrypted = Base64.getDecoder().decode(base64Value);
       } catch (IllegalArgumentException _) {
-        // Without the cause: its message quotes a character of the stored value.
-        throw new CryptoMappingException(
+        // A value that does not bind, and no crypto failure: a store discards a snapshot that does
+        // not bind and replays the events, but never one the crypto engine refused. Without the
+        // cause: its message quotes a character of the stored value.
+        throw new JsonMappingException(
+            null,
             "The stored value of an @Encrypted field is not Base64 (subject-hash="
                 + subjectHash(subjectId)
                 + "): it was corrupted, or it was stored without encryption");
