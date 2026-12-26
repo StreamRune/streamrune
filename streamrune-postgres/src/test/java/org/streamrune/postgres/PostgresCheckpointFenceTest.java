@@ -1,11 +1,17 @@
 package org.streamrune.postgres;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -25,6 +31,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.postgresql.PGConnection;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.projection.ProjectionCommitFencedException;
@@ -745,7 +752,10 @@ class PostgresCheckpointFenceTest {
         assertThat(
                 assertThrows(
                     CheckpointRowHeldException.class, () -> fence.stampEpoch(sessions, name, 2L)))
-            .hasMessageContaining("statement_timeout");
+            .hasMessageContaining("statement timeout")
+            .extracting(Throwable::getMessage)
+            .asString()
+            .doesNotContain("\n");
         try (Connection waiter = sessions.getConnection()) {
           waiter.setAutoCommit(false);
           assertThrows(
@@ -755,6 +765,82 @@ class PostgresCheckpointFenceTest {
         holder.rollback();
       }
     }
+  }
+
+  /** The session ends with its transaction; the row is held all the same. */
+  @Test
+  void aTransactionTimeoutBelowTheBoundIsAHeldRowToo() throws Exception {
+    try (Connection conn = dataSource.getConnection()) {
+      assumeTrue(conn.getMetaData().getDatabaseMajorVersion() >= 17, "the setting is newer");
+    }
+    for (CheckpointTable table : CheckpointTable.values()) {
+      var fence = new PostgresCheckpointFence(table);
+      var name = freshName();
+      var sessions = withOption("transaction_timeout", "300ms");
+      try (Connection holder = begin()) {
+        fence.lockForReplay(holder, name);
+
+        assertThat(
+                assertThrows(
+                    CheckpointRowHeldException.class, () -> fence.stampEpoch(sessions, name, 2L)))
+            .hasMessageContaining("transaction timeout");
+        try (Connection waiter = sessions.getConnection()) {
+          waiter.setAutoCommit(false);
+          assertThrows(
+              CheckpointRowHeldException.class, () -> fence.lockForBatch(waiter, name, 2L, null));
+        }
+        holder.rollback();
+      }
+    }
+  }
+
+  /** The message gives the server's reason, which need not be a timeout. */
+  @Test
+  void aWaitAnOperatorCancelsSaysSo() throws Exception {
+    var fence = new PostgresCheckpointFence(CheckpointTable.values()[0]);
+    var name = freshName();
+    try (Connection holder = begin();
+        Connection waiter = dataSource.getConnection()) {
+      fence.lockForReplay(holder, name);
+      waiter.setAutoCommit(false);
+      int pid = waiter.unwrap(PGConnection.class).getBackendPID();
+      var canceller =
+          Thread.ofVirtual()
+              .start(
+                  () -> {
+                    await().until(() -> waitingForALock() > 0);
+                    try (Connection conn = dataSource.getConnection();
+                        var st = conn.createStatement()) {
+                      st.execute("SELECT pg_cancel_backend(" + pid + ")");
+                    } catch (SQLException e) {
+                      throw new IllegalStateException(e);
+                    }
+                  });
+
+      assertThat(
+              assertThrows(
+                  CheckpointRowHeldException.class,
+                  () -> fence.lockForBatch(waiter, name, 2L, null)))
+          .hasMessageContaining("user request");
+
+      canceller.join();
+      waiter.rollback();
+      holder.rollback();
+    }
+  }
+
+  /** A driver or a pool may leave the message out; the row is held all the same. */
+  @Test
+  void aServerThatGivesNoReasonLeavesTheRowHeld() throws Exception {
+    var silent = mock(Connection.class, RETURNS_DEEP_STUBS);
+    when(silent.prepareStatement(anyString()).execute())
+        .thenThrow(new SQLException((String) null, "57014"));
+
+    assertThrows(
+        CheckpointRowHeldException.class,
+        () ->
+            new PostgresCheckpointFence(CheckpointTable.values()[0])
+                .lockForBatch(silent, freshName(), 2L, null));
   }
 
   /** The driver's ways to run a statement; {@code -1} asks for every result in binary. */

@@ -600,7 +600,9 @@ When a projection batch fails, the runner writes the offset range to a projectio
 blocking the read model. `ProjectionDeadLetterReplayer` is the recovery half: once the underlying
 cause is fixed, an operator re-reads each dead-lettered range from the event store and re-runs it
 through the projection. There is no background loop — replay is explicit and operator-driven,
-because a batch that failed deterministically would only re-fail on a schedule.
+because a batch that failed deterministically would only re-fail on a schedule. Entries are not
+deleted by age either: they stay in `projection_dead_letters` until a replay or `discard` removes
+them.
 
 Construct it directly (no builder) with the event store, the dead-letter store and **the
 checkpoint target of each projection's runner registration**: a

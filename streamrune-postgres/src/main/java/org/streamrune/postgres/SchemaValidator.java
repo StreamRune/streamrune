@@ -831,7 +831,7 @@ public final class SchemaValidator {
                     default -> type;
                   }
                   + (notNull ? " NOT NULL" : "")
-                  + (defaultValue == null ? "" : " DEFAULT " + defaultValue)
+                  + described(generated, defaultValue)
                   + "; it must be a nullable BIGINT without a default, as V002 creates it, because"
                   + " NULL means that no start is recorded. Stop every instance and run: ALTER TABLE "
                   + name
@@ -846,6 +846,14 @@ public final class SchemaValidator {
                   + " begun, and do step 3 of \"When the script was run by hand beside a history"
                   + " table\" in docs/guide/production.md"));
     }
+  }
+
+  /** The default or the generation expression of a column, as it is declared. */
+  private static String described(boolean generated, String value) {
+    if (value == null) {
+      return "";
+    }
+    return generated ? " GENERATED ALWAYS AS (" + value + ")" : " DEFAULT " + value;
   }
 
   /**

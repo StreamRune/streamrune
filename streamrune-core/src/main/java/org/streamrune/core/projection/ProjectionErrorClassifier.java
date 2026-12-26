@@ -5,9 +5,12 @@ package org.streamrune.core.projection;
  * ProjectionErrorClass#POISON}. Consulted by the {@link ProjectionErrorStrategy#SKIP} and {@link
  * ProjectionErrorStrategy#DLQ} strategies: TRANSIENT failures are retried with bounded backoff
  * (skipped or dead-lettered only if the bound is exhausted); POISON failures are skipped or
- * dead-lettered after the first failure. {@link ProjectionErrorStrategy#HALT} retries every failure
- * and does not ask. A {@link RuntimeException} from {@link #classify} is logged at ERROR, and the
- * failure is treated as POISON.
+ * dead-lettered after the first failure. A TRANSIENT failure that says that the database or the key
+ * store serves nobody counts towards no bound: a refused or lost connection to it, a pool without a
+ * connection to give, a server that shuts down or has no disk space. The batch is retried for as
+ * long as that lasts. A connection of the projection's own that is refused or lost counts. {@link
+ * ProjectionErrorStrategy#HALT} retries every failure and does not ask. A {@link RuntimeException}
+ * from {@link #classify} is logged at ERROR, and the failure is treated as POISON.
  */
 @FunctionalInterface
 public interface ProjectionErrorClassifier {
@@ -66,7 +69,9 @@ public interface ProjectionErrorClassifier {
    *   <li>a {@link java.sql.SQLException} that reports the data of the statement ⇒ flag
    *       <b>deterministic</b>, keep walking: its SQLSTATE class is {@code 22} (data exception),
    *       {@code 23} (integrity constraint violation) or {@code 44} (a view's {@code WITH CHECK
-   *       OPTION}), or it is a {@link java.sql.SQLDataException} or a {@link
+   *       OPTION}), its SQLSTATE is {@code 54001}, {@code 54011} or {@code 54023} (a statement too
+   *       complex, with too many columns or too many arguments), or it is a {@link
+   *       java.sql.SQLDataException} or a {@link
    *       java.sql.SQLIntegrityConstraintViolationException}. The same row is refused again. Two
    *       codes of class {@code 22} report the state of the database instead, which an operator
    *       heals, and are transient: {@code 2200H}, a sequence at its limit, and {@code 22P07}, a
@@ -86,6 +91,16 @@ public interface ProjectionErrorClassifier {
    *       blip, a deadlock, a table a migration has yet to create, a disabled or inaccessible key
    *       an operator restores), not of the event, so the same event can succeed once that
    *       condition clears — even when it surfaced wrapped in a deterministic-looking outer frame.
+   *   <li>a Jackson exception ({@code JsonProcessingException} of Jackson 2, {@code
+   *       JacksonException} of Jackson 3) ⇒ flag <b>deterministic</b>, keep walking, although
+   *       Jackson 2 makes it an {@code IOException}: the same JSON fails again. That covers an
+   *       event the projection parses and a stored read model that does not bind to its class. A
+   *       frame of the next rule <em>below</em> it takes the flag back, because Jackson then passes
+   *       on a failure of the source it read from. A property, a type id or an enum constant the
+   *       class does not know ({@code UnrecognizedPropertyException}, {@code
+   *       InvalidTypeIdException}, and for the constant Jackson's message) is weak transient
+   *       evidence instead: a newer release wrote it, during a rolling deployment or before a
+   *       rollback, and that release reads it.
    *   <li>a plain {@link org.streamrune.core.EventStoreException} / {@link
    *       org.streamrune.core.OptimisticLockException} / {@link org.streamrune.core.LockException}
    *       / {@link java.io.IOException} / {@link java.io.UncheckedIOException} ⇒ flag
@@ -115,6 +130,7 @@ public interface ProjectionErrorClassifier {
   private static ProjectionErrorClass classifyDefault(Throwable error) {
     boolean sawDeterministic = false;
     boolean sawTransient = false;
+    boolean sawJson = false;
     boolean sawSql = false;
     ProjectionErrorClass sqlVerdict = null;
     int remaining = 128;
@@ -143,21 +159,40 @@ public interface ProjectionErrorClassifier {
         // Fail-safe short-circuit: engine evidence outranks every deterministic marker, so a
         // key-store outage that surfaced wrapped in a typed deterministic frame still retries.
         return ProjectionErrorClass.TRANSIENT;
+      } else if (isA(t, ProjectionFailureNames.JACKSON)) {
+        if (isA(t, ProjectionFailureNames.UNKNOWN_IN_THIS_RELEASE)
+            || (t.getMessage() != null
+                && t.getMessage().contains(ProjectionFailureNames.UNKNOWN_ENUM_CONSTANT))) {
+          sawTransient = true;
+        } else {
+          sawJson = true;
+        }
       } else if (t instanceof org.streamrune.core.EventStoreException
           || t instanceof org.streamrune.core.OptimisticLockException
           || t instanceof org.streamrune.core.LockException
           || t instanceof java.io.IOException
           || t instanceof java.io.UncheckedIOException) {
         sawTransient = true;
+        sawJson = false;
       }
     }
     if (sawSql && sqlVerdict == null) {
       return ProjectionErrorClass.TRANSIENT;
     }
-    if (sawDeterministic || sqlVerdict == ProjectionErrorClass.POISON) {
+    if (sawDeterministic || sawJson || sqlVerdict == ProjectionErrorClass.POISON) {
       return ProjectionErrorClass.POISON;
     }
     return sawTransient ? ProjectionErrorClass.TRANSIENT : ProjectionErrorClass.POISON;
+  }
+
+  /** Whether the class of {@code failure} or a superclass has one of {@code names}. */
+  private static boolean isA(Throwable failure, java.util.Set<String> names) {
+    for (Class<?> c = failure.getClass(); c != Throwable.class; c = c.getSuperclass()) {
+      if (names.contains(c.getName())) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -182,7 +217,8 @@ public interface ProjectionErrorClassifier {
         return ProjectionErrorClass.POISON;
       }
       if (sqlState != null && sqlState.length() >= 2) {
-        return sqlState.startsWith("22") || sqlState.startsWith("23") || sqlState.startsWith("44")
+        return ProjectionFailureNames.DATA_SQLSTATE_CLASSES.contains(sqlState.substring(0, 2))
+                || ProjectionFailureNames.STATEMENT_LIMITS.contains(sqlState)
             ? ProjectionErrorClass.POISON
             : ProjectionErrorClass.TRANSIENT;
       }

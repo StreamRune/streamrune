@@ -154,6 +154,8 @@ public final class MultiProjectionRunner implements AutoCloseable {
       }
     }
 
+    // One backlog for all of them: the gauge covers the whole store.
+    var deadLetterBacklog = new DeadLetterBacklog(deadLetterStore);
     for (var reg : registrations) {
       // The registration's own pair: the offset store it reads and the processor that commits it
       // always come from the same target (or both from the runner's default).
@@ -173,6 +175,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
               .checkpointTargetName(pair.targetName())
               .errorStrategy(reg.errorStrategy())
               .deadLetterStore(deadLetterStore)
+              .deadLetterBacklog(deadLetterBacklog)
               .metrics(metrics)
               // Same leadership instance threaded into every per-registration runner: the
               // projection name is the leadership consumerName, so each name is led independently
