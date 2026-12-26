@@ -1,0 +1,461 @@
+package org.streamrune.test;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import java.math.BigDecimal;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.streamrune.core.DomainEvent;
+import org.streamrune.core.EventDeserializationException;
+import org.streamrune.core.EventEnvelope;
+import org.streamrune.core.EventMetadata;
+import org.streamrune.core.EventStore;
+import org.streamrune.core.SimpleEventTypeRegistry;
+import org.streamrune.core.crypto.Encrypted;
+import org.streamrune.core.types.AggregateId;
+import org.streamrune.core.types.AggregateType;
+import org.streamrune.core.types.CommandId;
+import org.streamrune.core.types.CorrelationId;
+import org.streamrune.core.types.EventId;
+import org.streamrune.core.types.EventType;
+import org.streamrune.core.types.GlobalOffset;
+import org.streamrune.core.types.StreamId;
+import org.streamrune.core.types.Version;
+import org.streamrune.core.upcasting.EventUpcaster;
+import org.streamrune.test.EventStoreContract.Setup;
+
+/**
+ * What an {@link EventStore} hands to an {@link EventUpcaster} and what becomes of it, beside
+ * {@link EventStoreContract}, which holds the cases of the schema version. A store that passes both
+ * reads an event through an upcaster as the shipped stores do:
+ *
+ * <ul>
+ *   <li>A value no step touches binds as it does without an upcaster: a decimal with every digit
+ *       and trailing zero, a time to the nanosecond, a {@code byte[]}, an {@code @Encrypted} text.
+ *   <li>A step receives a decimal as a {@link BigDecimal}, and an {@code @Encrypted} text as its
+ *       ciphertext. A component without a type of its own ({@code Object}, a JSON tree) keeps that
+ *       decimal.
+ *   <li>Every step receives a mutable map, whatever the step before it returned; a step that
+ *       returns {@code null} fails the read with an {@link EventDeserializationException}.
+ *   <li>A store is not built with an upcaster for a name its registry does not resolve, or with one
+ *       whose current version is below 1: {@link IllegalStateException}.
+ * </ul>
+ *
+ * <p>To run it on a store of your own, extend it and implement {@link #newStore(Setup)} and {@link
+ * #reopen(EventStore, Setup)} as for {@link EventStoreContract}.
+ */
+public abstract class EventStoreUpcastingContract {
+
+  private static final EventType INVOICE = new EventType("ContractInvoiceIssued");
+  private static final EventType LOOSE = new EventType("ContractLooseEvent");
+  private static final EventType SECRET = new EventType("ContractSecretInvoice");
+  private static final StreamId STREAM =
+      StreamId.of(AggregateType.of("contract_invoice"), AggregateId.of("invoice-1"));
+  private static final Instant NANOSECONDS = Instant.parse("2026-01-02T03:04:05.123456789Z");
+
+  /** More digits than a double holds, and a trailing zero. */
+  private static final BigDecimal LONG_AMOUNT = new BigDecimal("12345678901234567.890");
+
+  record Line(BigDecimal price, int quantity) {}
+
+  record InvoiceIssued(
+      BigDecimal amount,
+      Instant issuedAt,
+      Duration payableWithin,
+      List<Line> lines,
+      Map<String, BigDecimal> rates,
+      String note)
+      implements DomainEvent {}
+
+  record LooseEvent(Object value, Map<String, Object> values, JsonNode tree, byte[] bytes)
+      implements DomainEvent {}
+
+  record SecretInvoice(
+      String subject,
+      @Encrypted(subjectId = "subject") String email,
+      BigDecimal amount,
+      Instant issuedAt)
+      implements DomainEvent {}
+
+  private EventStore store;
+
+  /** For a subclass that supplies the store under test through the hooks. */
+  protected EventStoreUpcastingContract() {}
+
+  /**
+   * A new store over empty storage, built with {@code setup}, as {@link
+   * EventStoreContract#newStore(Setup)} describes.
+   *
+   * @param setup the registry, crypto engine, upcasters and migrations of the store
+   * @return the store
+   */
+  protected abstract EventStore newStore(Setup setup);
+
+  /**
+   * A new store over the same data as {@code store}, built with {@code setup}, as {@link
+   * EventStoreContract#reopen(EventStore, Setup)} describes.
+   *
+   * @param store the store whose data the new one reads
+   * @param setup the setup of the new store
+   * @return the new store
+   */
+  protected abstract EventStore reopen(EventStore store, Setup setup);
+
+  @BeforeEach
+  void freshStore() {
+    store = newStore(types());
+  }
+
+  // ── Values no step touches ────────────────────────────────────────────────────────────────
+
+  @Test
+  public void aDecimalKeepsEveryDigitAndTrailingZero() {
+    for (String amount :
+        List.of(
+            "19.99", "10.50", "0.00", "-7.10", "12345678901234567.89", "0.123456789012345678")) {
+      readsTheSameThroughAnUpcaster(invoice(new BigDecimal(amount), NANOSECONDS));
+    }
+  }
+
+  @Test
+  public void aDecimalInAListAndInAMapKeepsEveryDigitAndTrailingZero() {
+    readsTheSameThroughAnUpcaster(
+        new InvoiceIssued(
+            new BigDecimal("1.0"),
+            NANOSECONDS,
+            Duration.ofDays(14),
+            List.of(new Line(new BigDecimal("2.50"), 3), new Line(LONG_AMOUNT, 1)),
+            Map.of("CZK", new BigDecimal("24.310"), "BTC", new BigDecimal("0.000012345678901234")),
+            "n"));
+  }
+
+  @Test
+  public void aTimeAndADurationKeepTheirNanoseconds() {
+    readsTheSameThroughAnUpcaster(
+        new InvoiceIssued(
+            new BigDecimal("10.55"),
+            NANOSECONDS,
+            Duration.ofSeconds(1_209_600, 123_456_789),
+            List.of(),
+            Map.of(),
+            "n"));
+    readsTheSameThroughAnUpcaster(
+        invoice(new BigDecimal("10.55"), Instant.parse("1903-04-05T06:07:08.000000001Z")));
+  }
+
+  @Test
+  public void aNumberWithAnExponentReadsAsItDoesWithoutAnUpcaster() {
+    for (String amount : List.of("1E+30", "1.50E+20", "1E-30", "0E+5", "9.99E+900", "1E-900")) {
+      append(INVOICE, invoice(new BigDecimal(amount), NANOSECONDS));
+      Object direct = only(store);
+
+      assertEquals(direct, only(upcasting(INVOICE, 2, (data, from) -> data)), amount);
+    }
+  }
+
+  @Test
+  public void bytesAreUnchanged() {
+    byte[] bytes = new byte[300];
+    for (int i = 0; i < bytes.length; i++) {
+      bytes[i] = (byte) i;
+    }
+    append(LOOSE, new LooseEvent(1, Map.of(), null, bytes));
+
+    var read = (LooseEvent) only(upcasting(LOOSE, 2, (data, from) -> data));
+
+    assertArrayEquals(bytes, read.bytes());
+  }
+
+  @Test
+  public void anEncryptedTextIsDecryptedAndTheValuesBesideItAreUnchanged() {
+    var secret = new SecretInvoice("subject-1", "ada@example.com", LONG_AMOUNT, NANOSECONDS);
+    Setup crypto = secretTypes(new InMemoryCryptoEngine());
+    store = newStore(crypto);
+    append(SECRET, secret);
+    Map<String, Object> received = new HashMap<>();
+
+    EventStore upcasting =
+        reopen(
+            store,
+            crypto.withUpcasters(
+                List.of(
+                    upcaster(
+                        SECRET,
+                        2,
+                        (data, from) -> {
+                          received.putAll(data);
+                          return data;
+                        }))));
+
+    assertEquals(secret, only(upcasting));
+    assertInstanceOf(String.class, received.get("email"));
+    assertNotEquals("ada@example.com", received.get("email"), "a step receives the ciphertext");
+  }
+
+  // ── What a step receives and returns ──────────────────────────────────────────────────────
+
+  @Test
+  public void aStepReceivesADecimalAsABigDecimalAndAWholeNumberAsAnInteger() {
+    append(
+        INVOICE,
+        new InvoiceIssued(
+            LONG_AMOUNT,
+            NANOSECONDS,
+            Duration.ofDays(14),
+            List.of(new Line(new BigDecimal("2.50"), 3)),
+            Map.of(),
+            "n"));
+    Map<String, Object> received = new HashMap<>();
+
+    only(
+        upcasting(
+            INVOICE,
+            2,
+            (data, from) -> {
+              received.putAll(data);
+              return data;
+            }));
+
+    assertEquals(LONG_AMOUNT, received.get("amount"));
+    assertEquals(new BigDecimal("1767323045.123456789"), received.get("issuedAt"));
+    var line = (Map<?, ?>) ((List<?>) received.get("lines")).getFirst();
+    assertEquals(new BigDecimal("2.50"), line.get("price"));
+    assertEquals(3, line.get("quantity"));
+  }
+
+  @Test
+  public void aValueAStepComputesIsBound() {
+    append(INVOICE, invoice(new BigDecimal("10.50"), NANOSECONDS));
+
+    var read =
+        (InvoiceIssued)
+            only(
+                upcasting(
+                    INVOICE,
+                    2,
+                    (data, from) -> {
+                      data.put("amount", ((BigDecimal) data.get("amount")).add(LONG_AMOUNT));
+                      data.put("note", null);
+                      return data;
+                    }));
+
+    assertEquals(new BigDecimal("12345678901234578.390"), read.amount());
+    assertEquals(NANOSECONDS, read.issuedAt());
+  }
+
+  @Test
+  public void aComponentWithoutATypeOfItsOwnKeepsTheDecimal() {
+    var tree = JsonNodeFactory.instance.objectNode();
+    tree.set("price", JsonNodeFactory.instance.numberNode(new BigDecimal("10.50")));
+    tree.set("total", JsonNodeFactory.instance.numberNode(LONG_AMOUNT));
+    append(
+        LOOSE,
+        new LooseEvent(
+            LONG_AMOUNT,
+            Map.of("price", new BigDecimal("10.50"), "list", List.of(LONG_AMOUNT)),
+            tree,
+            new byte[0]));
+
+    var read = (LooseEvent) only(upcasting(LOOSE, 2, (data, from) -> data));
+
+    assertEquals(LONG_AMOUNT, read.value());
+    assertEquals(
+        Map.of("price", new BigDecimal("10.50"), "list", List.of(LONG_AMOUNT)), read.values());
+    assertEquals(new BigDecimal("10.50"), read.tree().get("price").decimalValue());
+    assertEquals(LONG_AMOUNT, read.tree().get("total").decimalValue());
+  }
+
+  @Test
+  public void aStepMayMutateItsInputAfterAStepThatReturnedAnImmutableMap() {
+    append(INVOICE, invoice(new BigDecimal("10.50"), NANOSECONDS));
+
+    var read =
+        (InvoiceIssued)
+            only(
+                upcasting(
+                    INVOICE,
+                    3,
+                    (data, from) -> {
+                      if (from == 1) {
+                        return Map.of("amount", data.get("amount"));
+                      }
+                      data.put("note", "from step " + from);
+                      return data;
+                    }));
+
+    assertEquals(new BigDecimal("10.50"), read.amount());
+    assertEquals("from step 2", read.note());
+  }
+
+  @Test
+  public void aStepThatReturnsNullFailsTheReadAndIsNamed() {
+    append(INVOICE, invoice(new BigDecimal("10.50"), NANOSECONDS));
+    EventStore upcasting = upcasting(INVOICE, 2, (data, from) -> null);
+
+    var failure = assertThrows(EventDeserializationException.class, () -> only(upcasting));
+
+    boolean named = false;
+    for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+      named |= String.valueOf(cause.getMessage()).contains(INVOICE.value());
+    }
+    assertTrue(named, "the event type is named: " + failure);
+  }
+
+  // ── Upcasters a store is not built with ───────────────────────────────────────────────────
+
+  @Test
+  public void anUpcasterForANameTheRegistryDoesNotKnowIsRefused() {
+    var typo = new EventType("ContractInvoiceIsued");
+
+    var refused =
+        assertThrows(IllegalStateException.class, () -> upcasting(typo, 2, (data, from) -> data));
+
+    assertTrue(refused.getMessage().contains(typo.value()), refused.getMessage());
+  }
+
+  @Test
+  public void anUpcasterForAnAliasIsAccepted() {
+    var formerName = new EventType("ContractInvoiceSent");
+    append(INVOICE, invoice(new BigDecimal("10.50"), NANOSECONDS));
+    Setup renamed =
+        Setup.defaults()
+            .withRegistry(
+                SimpleEventTypeRegistry.builder()
+                    .registerEvent(formerName, InvoiceIssued.class)
+                    .registerEventAlias(INVOICE.value(), InvoiceIssued.class)
+                    .build());
+
+    EventStore upcasting =
+        reopen(
+            store,
+            renamed.withUpcasters(
+                List.of(
+                    upcaster(
+                        INVOICE,
+                        2,
+                        (data, from) -> {
+                          data.put("note", "upcast");
+                          return data;
+                        }))));
+
+    assertEquals("upcast", ((InvoiceIssued) only(upcasting)).note());
+  }
+
+  @Test
+  public void anUpcasterWhoseCurrentVersionIsBelowOneIsRefused() {
+    var refused =
+        assertThrows(
+            IllegalStateException.class, () -> upcasting(INVOICE, 0, (data, from) -> data));
+
+    assertTrue(refused.getMessage().contains(INVOICE.value()), refused.getMessage());
+  }
+
+  // ── Fixtures ──────────────────────────────────────────────────────────────────────────────
+
+  private static Setup types() {
+    return Setup.defaults().withRegistry(registry().build());
+  }
+
+  private static Setup secretTypes(InMemoryCryptoEngine crypto) {
+    return Setup.defaults()
+        .withRegistry(registry().registerEvent(SECRET, SecretInvoice.class).build())
+        .withCrypto(crypto);
+  }
+
+  private static SimpleEventTypeRegistry.Builder registry() {
+    return SimpleEventTypeRegistry.builder()
+        .registerEvent(INVOICE, InvoiceIssued.class)
+        .registerEvent(LOOSE, LooseEvent.class);
+  }
+
+  private static InvoiceIssued invoice(BigDecimal amount, Instant issuedAt) {
+    return new InvoiceIssued(amount, issuedAt, Duration.ofDays(14), List.of(), Map.of(), "n");
+  }
+
+  /**
+   * Stores {@code event} at version 1 and reads it as it was, first without an upcaster and then
+   * through one whose steps leave the payload alone.
+   */
+  private void readsTheSameThroughAnUpcaster(InvoiceIssued event) {
+    append(INVOICE, event);
+
+    assertEquals(event, only(store), "read without an upcaster");
+    assertEquals(event, only(upcasting(INVOICE, 2, (data, from) -> data)), "one step");
+    assertEquals(event, only(upcasting(INVOICE, 3, (data, from) -> Map.copyOf(data))), "two steps");
+  }
+
+  /** Empties the storage and stores {@code event} as the only one, at version 1 of its type. */
+  private void append(EventType type, DomainEvent event) {
+    if (!store.load(STREAM).events().isEmpty()) {
+      store = newStore(types());
+    }
+    var metadata =
+        new EventMetadata(
+            EventId.of("event-1"),
+            CommandId.of("command-1"),
+            null,
+            CorrelationId.of("correlation-1"),
+            null,
+            null,
+            NANOSECONDS);
+    store.append(
+        STREAM,
+        List.of(
+            new EventEnvelope(GlobalOffset.of(1), STREAM, new Version(1), type, event, metadata)),
+        Version.initial());
+  }
+
+  /** The one stored event, the same on every read path. */
+  private static DomainEvent only(EventStore store) {
+    DomainEvent loaded = store.load(STREAM).events().getFirst().event();
+    DomainEvent fromStream = store.readStream(STREAM, Version.initial(), 10).getFirst().event();
+    List<EventEnvelope> global = store.readGlobalStream(GlobalOffset.initial(), 10);
+    assertFalse(global.isEmpty());
+    if (!(loaded instanceof LooseEvent)) {
+      // A record with an array is equal to itself only.
+      assertEquals(loaded, fromStream, "readStream");
+      assertEquals(loaded, global.getFirst().event(), "readGlobalStream");
+    }
+    return loaded;
+  }
+
+  private EventStore upcasting(EventType type, int currentVersion, Step step) {
+    return reopen(store, types().withUpcasters(List.of(upcaster(type, currentVersion, step))));
+  }
+
+  private interface Step {
+    Map<String, Object> apply(Map<String, Object> data, int fromVersion);
+  }
+
+  private static EventUpcaster upcaster(EventType type, int currentVersion, Step step) {
+    return new EventUpcaster() {
+      @Override
+      public EventType eventType() {
+        return type;
+      }
+
+      @Override
+      public int currentVersion() {
+        return currentVersion;
+      }
+
+      @Override
+      public Map<String, Object> upcast(Map<String, Object> eventData, int fromVersion) {
+        return step.apply(eventData, fromVersion);
+      }
+    };
+  }
+}

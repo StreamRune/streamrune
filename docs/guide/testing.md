@@ -1056,8 +1056,8 @@ EventStreamFixtures.appendTo(replayed, EventStreamFixtures.read(Path.of("src/tes
 ```
 
 The file is a JSON array of `{streamId, version, eventType, schemaVersion, payload, metadata}`,
-written with sorted keys, so the same stream is always the same file, and its ids and timestamps
-replay unchanged. `appendTo` binds each payload as the store binds a stored one: the
+written with sorted keys, so the same stream is always the same file, and its ids, timestamps and
+decimal numbers replay unchanged. `appendTo` binds each payload as the store binds a stored one: the
 store's `EventTypeRegistry` resolves the type (an unregistered one fails with
 `UnknownEventTypeException`) and its upcasters upcast a payload written at an older schema version.
 `write` serializes the payloads with a copy of the store's own `ObjectMapper`, so a type that declares its own serializer by annotation
@@ -1142,6 +1142,10 @@ class MyEventStoreContractTest extends EventStoreContract {
   again.
   `PostgresEventStoreContractTest` kills the backend from a row trigger for the points before the
   commit, and from a connection wrapper right after it.
+- `EventStoreUpcastingContract` — the same two hooks, `newStore(setup)` and `reopen(store, setup)`. It
+  covers what an `EventUpcaster` receives and what binds after it: decimals with every digit and
+  trailing zero, times to the nanosecond, bytes, `@Encrypted` text, a mutable map for every step, and
+  the upcasters a store refuses when it is built.
 - `CommandInboxContract` — `newStore()` returns an `Inboxed` pair: an empty `CommandInbox` and the
   event store whose `appendWithKey` writes its rows (the inbox has no write method of its own).
   `setProcessedAt(inboxed, key, processedAt)` moves a recorded row's processed time, so the
@@ -1224,6 +1228,7 @@ Every public type of `streamrune-test` (package `org.streamrune.test`):
 | `TestEventTypes` | `simpleNames()`: an `EventTypeRegistry` for a command bus that names any class by its simple name and resolves the names it has handed out; `simpleName(type)`: the name alone. Not for a store, whose `@Encrypted` check runs over the types its registry lists when it is built. |
 | `SagaEnvelopes` | The metadata and envelopes of the events a saga's commands, and the commands of a continuation, produce. |
 | `EventPayloadAssertions` | `assertRoundTrips(event)` and `assertUpcastBinds(...)`: an event that writes what it cannot read, or an upcaster that writes a misspelled key, fails the test instead of a read in production. |
+| `EventStoreUpcastingContract` | The contract suite of what an `EventStore` hands to an `EventUpcaster` and binds after it: exact decimals and times, `@Encrypted` text, a mutable map for every step, the upcasters a store refuses. |
 | `AtomicBatchProcessorContract` | The contract suite of a transactional, fencing `AtomicBatchProcessor` (`transactional()`, `fencesCheckpoint()`); extend it to prove a custom processor. |
 | `ProjectionRepositoryQueryContract` | The contract suite of a `ProjectionRepository`'s paged reads and index declaration: filter, numbers, code-point order with the id tiebreak, paging, totals, the field rule, `@Encrypted` components. |
 | `ProjectionRepositoryBulkContract` | The contract suite of a `ProjectionRepository`'s bulk methods `findAllById`, `saveAll` and `deleteAllById`: result order, versions, refused arguments, and the commit and rollback of a batch. |
@@ -1296,9 +1301,16 @@ A test of an event class or an upcaster binds the payload the way the event stor
 ```java
 OrderPlaced placed = new OrderPlaced("order-1", "SKU-A", 2);
 EventPayloadAssertions.assertRoundTrips(placed);
+String storedAtVersion1 = """
+    {"orderId": "order-1", "sku": "SKU-A"}
+    """;
 EventPayloadAssertions.assertUpcastBinds(
-    new OrderPlacedUpcaster(), Map.of("orderId", "order-1", "sku", "SKU-A"), 1, OrderPlaced.class);
+    new OrderPlacedUpcaster(), storedAtVersion1, 1, OrderPlaced.class);
 ```
+
+Give `assertUpcastBinds` the stored JSON as text: the steps then receive the value types they receive
+in production, a decimal as a `BigDecimal` for example, so a cast to `Double` fails in the test. The
+overload that takes a `Map` passes on the values the test put there.
 
 ---
 

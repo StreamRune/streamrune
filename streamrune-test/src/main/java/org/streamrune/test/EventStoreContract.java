@@ -3271,7 +3271,12 @@ public abstract class EventStoreContract {
     store.append(A, events(A, 1, 1), Version.initial());
 
     EventStore older =
-        reopen(store, Setup.defaults().withUpcasters(List.of(tagging(OTHER_EVENT, 5))));
+        reopen(
+            store,
+            Setup.defaults()
+                .withRegistry(
+                    contractTypes().registerEvent(OTHER_EVENT, RetiredEvent.class).build())
+                .withUpcasters(List.of(tagging(OTHER_EVENT, 5))));
 
     everyReadOfAFails(older, EventSchemaAheadException.class);
   }

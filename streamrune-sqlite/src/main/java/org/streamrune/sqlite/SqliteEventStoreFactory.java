@@ -272,9 +272,11 @@ public final class SqliteEventStoreFactory implements EventStoreFactory {
       requireSameFile("eventAuditStore", eventAuditStore.file());
     }
     EventAppendSupport.validateCryptoConfig(typeRegistry, cryptoEngine);
-    // Validated before anything is migrated: a bad migration set is a configuration error.
+    // Validated before anything is migrated: a bad migration or upcaster set is a configuration
+    // error.
     SnapshotMigrationChain migrationChain = SnapshotMigrationChain.of(snapshotMigrations);
     UpcasterChain upcasterChain = new UpcasterChain(upcasters);
+    upcasterChain.requireRegistered(typeRegistry);
     Set<String> cryptoTables =
         cryptoEngine == null ? Set.of() : cryptoEngine.requiredCryptoTables();
 

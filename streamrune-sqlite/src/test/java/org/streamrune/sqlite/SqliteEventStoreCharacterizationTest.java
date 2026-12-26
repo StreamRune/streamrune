@@ -727,17 +727,28 @@ class SqliteEventStoreCharacterizationTest {
   // ── Serialization order ─────────────────────────────────────────────────────────────────────
 
   /**
-   * An upcaster whose {@code currentVersion()} throws and an event whose serialization fails: the
-   * payload is serialized first, so its failure wins, and no connection is borrowed.
+   * The schema version is asked when the store is built, so an upcaster whose {@code
+   * currentVersion()} throws fails the build, unwrapped, before a connection is borrowed.
    */
   @Test
-  void payloadIsSerializedBeforeTheSchemaVersionIsAsked() {
+  void theSchemaVersionIsAskedWhenTheStoreIsBuilt() {
     var marker = new IllegalStateException("schema version asked");
+    SqliteEventStoreFactory factory =
+        new SqliteEventStoreFactory(database, ANY_EVENT)
+            .upcasters(List.of(throwingUpcaster(marker)));
+    recorder.clear();
+
+    assertThat(catchThrowable(factory::create)).isSameAs(marker);
+    assertThat(recorder.connectionsOpened()).isZero();
+  }
+
+  /** The payload is serialized before a connection is borrowed. */
+  @Test
+  void payloadIsSerializedBeforeAConnectionIsBorrowed() {
     SqliteEventStore store =
         (SqliteEventStore)
             new SqliteEventStoreFactory(database, ANY_EVENT)
                 .clock(Clock.fixed(NOW, ZoneOffset.UTC))
-                .upcasters(List.of(throwingUpcaster(marker)))
                 .create();
     recorder.clear();
     EventEnvelope unserializable = envelope(A, EventStoreContract.EVENT_TYPE, new Unserializable());
@@ -751,12 +762,6 @@ class SqliteEventStoreCharacterizationTest {
     assertThat(thrown.getCause())
         .isExactlyInstanceOf(com.fasterxml.jackson.databind.JsonMappingException.class);
     assertThat(thrown.getSuppressed()).isEmpty();
-    assertThat(recorder.connectionsOpened()).isZero();
-
-    // With a payload that serializes, the schema version is asked next and its failure escapes
-    // as itself.
-    assertThat(catchThrowable(() -> store.append(A, events(A, 1), Version.initial())))
-        .isSameAs(marker);
     assertThat(recorder.connectionsOpened()).isZero();
   }
 

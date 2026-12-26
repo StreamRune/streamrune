@@ -3,12 +3,15 @@ package org.streamrune.test;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import java.io.IOException;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.upcasting.EventUpcaster;
 import org.streamrune.core.upcasting.UpcasterChain;
+import org.streamrune.runtime.jdbc.StoreObjectMappers;
 
 /**
  * Test-time checks of event payloads. The event stores bind stored payloads strictly, so an event
@@ -22,7 +25,7 @@ import org.streamrune.core.upcasting.UpcasterChain;
  *
  * OrderPlaced upcast =
  *     EventPayloadAssertions.assertUpcastBinds(
- *         new OrderPlacedUpcaster(), Map.of("orderId", "o-1"), 1, OrderPlaced.class);
+ *         new OrderPlacedUpcaster(), "{\"orderId\":\"o-1\",\"amount\":10.50}", 1, OrderPlaced.class);
  * assertEquals("EUR", upcast.currency());
  * }</pre>
  */
@@ -63,6 +66,38 @@ public final class EventPayloadAssertions {
   }
 
   /**
+   * Runs {@code upcaster} on the stored JSON {@code storedPayload} from {@code fromVersion} up to
+   * its current version, and binds the result strictly to {@code eventClass}. The JSON is read as
+   * the event store reads it, so the upcaster receives the value types it receives in production: a
+   * decimal number as a {@link java.math.BigDecimal}, an object as a map. Prefer it to the method
+   * that takes a map, whose values are those the test puts there.
+   *
+   * @param upcaster the upcaster of the event type
+   * @param storedPayload the payload as stored at {@code fromVersion}, a JSON object
+   * @param fromVersion the stored schema version
+   * @param eventClass the class the current release binds the type to
+   * @param <E> the event type
+   * @return the bound event
+   * @throws IllegalArgumentException if {@code storedPayload} is not a JSON object
+   * @throws AssertionError when the upcast payload carries a property {@code eventClass} does not
+   *     declare, or does not bind for another reason
+   */
+  public static <E extends DomainEvent> E assertUpcastBinds(
+      EventUpcaster upcaster, String storedPayload, int fromVersion, Class<E> eventClass) {
+    Objects.requireNonNull(storedPayload, "storedPayload is required");
+    Map<String, Object> payload;
+    try {
+      payload = StoreObjectMappers.payloadMap(STRICT, storedPayload);
+    } catch (IOException e) {
+      throw new IllegalArgumentException("storedPayload is not a JSON object", e);
+    }
+    if (payload == null) {
+      throw new IllegalArgumentException("storedPayload is not a JSON object");
+    }
+    return assertUpcastBinds(upcaster, payload, fromVersion, eventClass);
+  }
+
+  /**
    * Runs {@code upcaster} on {@code storedPayload} from {@code fromVersion} up to its current
    * version, as the event store does on read, and binds the result strictly to {@code eventClass}.
    *
@@ -83,9 +118,9 @@ public final class EventPayloadAssertions {
     Objects.requireNonNull(upcaster, "upcaster is required");
     Map<String, Object> upcast =
         new UpcasterChain(List.of(upcaster))
-            .upcast(upcaster.eventType(), new java.util.HashMap<>(storedPayload), fromVersion);
+            .upcast(upcaster.eventType(), new HashMap<>(storedPayload), fromVersion);
     try {
-      return STRICT.convertValue(upcast, eventClass);
+      return StoreObjectMappers.bindPayload(STRICT, upcast, eventClass);
     } catch (IllegalArgumentException e) {
       throw new AssertionError(
           upcaster.eventType().value()

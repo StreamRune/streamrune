@@ -207,7 +207,10 @@ class InMemoryEventStoreReadTransformParityTest {
     // closed,
     // mirroring PostgresEventStore, so the double cannot mask the divergence.
     var registry =
-        SimpleEventTypeRegistry.builder().registerEvent("Evolving", EvolvingV1.class).build();
+        SimpleEventTypeRegistry.builder()
+            .registerEvent("Evolving", EvolvingV1.class)
+            .registerEvent("Other", EvolvingV2.class)
+            .build();
     var store = new InMemoryEventStore(registry);
     StreamId s = StreamId.of(TYPE, AggregateId.of("agg-ahead"));
 

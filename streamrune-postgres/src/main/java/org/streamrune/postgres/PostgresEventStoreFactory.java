@@ -21,6 +21,7 @@ import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.tracing.TracingArea;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.upcasting.EventUpcaster;
+import org.streamrune.core.upcasting.UpcasterChain;
 import org.streamrune.runtime.GuardedTracing;
 import org.streamrune.runtime.jdbc.EventAppendSupport;
 
@@ -568,6 +569,8 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
     // and PostgresEventStore.builder(); with an engine it still runs, to warn about a
     // property-level Jackson serializer override that would bypass encryption.
     EventAppendSupport.validateCryptoConfig(typeRegistry, cryptoEngine);
+    // A bad upcaster set is a configuration error as well.
+    new UpcasterChain(upcasters).requireRegistered(typeRegistry);
 
     // PostgreSQL 17 or newer. Refused before the first migration — an unsupported server is
     // never written to — and independent of the schema flags below, which govern the schema, not

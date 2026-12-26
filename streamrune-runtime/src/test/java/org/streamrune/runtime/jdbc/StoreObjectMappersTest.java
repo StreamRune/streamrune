@@ -2,9 +2,19 @@ package org.streamrune.runtime.jdbc;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeout;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import java.lang.management.ManagementFactory;
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.crypto.Encrypted;
@@ -19,6 +29,73 @@ class StoreObjectMappersTest {
   public record Stamped(Instant at) {}
 
   private static final Instant AT = Instant.parse("2026-11-27T10:15:30.500Z");
+
+  /** One component of each numeric type a stored number binds to. */
+  public record Numbers(BigInteger whole, Long number, Double floating, Instant at, Object any) {}
+
+  /** A JSON tree and an untyped value. */
+  public record Loose(JsonNode tree, Object value) {}
+
+  private static final ObjectMapper EVENTS =
+      StoreObjectMappers.eventsAndSagas(null, StreamRuneMetrics.NOOP);
+
+  @Test
+  void anUpcastPayloadKeepsItsDecimals_andADirectReadKeepsTheTypesOfTheMapper() throws Exception {
+    String json = "{\"tree\":{\"a\":10.50},\"value\":12345678901234567.890}";
+
+    Loose upcast =
+        StoreObjectMappers.bindPayload(
+            EVENTS, StoreObjectMappers.payloadMap(EVENTS, json), Loose.class);
+
+    assertThat(upcast.tree().get("a").decimalValue()).isEqualTo(new BigDecimal("10.50"));
+    assertThat(upcast.value()).isEqualTo(new BigDecimal("12345678901234567.890"));
+    assertThat(EVENTS.readValue(json, Loose.class).value()).isInstanceOf(Double.class);
+  }
+
+  @Test
+  void aMapperThatWrapsTheRootBindsAPayload() throws Exception {
+    ObjectMapper wrapping =
+        StoreObjectMappers.eventsAndSagas(null, StreamRuneMetrics.NOOP)
+            .enable(SerializationFeature.WRAP_ROOT_VALUE)
+            .enable(DeserializationFeature.UNWRAP_ROOT_VALUE);
+
+    assertThat(
+            StoreObjectMappers.bindPayload(
+                wrapping, Map.of("at", "2026-11-27T10:15:30.500Z"), Stamped.class))
+        .isEqualTo(new Stamped(AT));
+  }
+
+  /**
+   * Expanded, each of these numbers takes hundreds of megabytes: read, bound and written, none is.
+   */
+  @Test
+  void aVeryLargeExponentIsNotExpanded() throws Exception {
+    for (String number : List.of("1E+1073741823", "-1.5E+999999999", "1E-1073741823")) {
+      Map<String, Object> payload =
+          assertTimeout(
+              Duration.ofSeconds(5),
+              () -> StoreObjectMappers.payloadMap(EVENTS, "{\"value\":" + number + "}"));
+      assertThat(payload).containsEntry("value", new BigDecimal(number));
+
+      for (String component : List.of("whole", "number", "floating", "at", "any")) {
+        long before = allocated();
+        try {
+          StoreObjectMappers.bindPayload(
+              EVENTS, Map.of(component, payload.get("value")), Numbers.class);
+        } catch (IllegalArgumentException _) {
+          // The type cannot hold the number: a refusal is as good as a value here.
+        }
+        assertThat(allocated() - before)
+            .as("bytes allocated to bind %s to %s", number, component)
+            .isLessThan(16_000_000);
+      }
+    }
+  }
+
+  private static long allocated() {
+    return ((com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean())
+        .getCurrentThreadAllocatedBytes();
+  }
 
   @Test
   void metricsAreRequired() {
