@@ -1,6 +1,7 @@
 package org.streamrune.runtime;
 
 import java.time.Duration;
+import java.util.function.LongSupplier;
 import org.slf4j.Logger;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.projection.ProjectionDeadLetterStore;
@@ -20,12 +21,13 @@ final class DeadLetterBacklog {
 
   private final ProjectionDeadLetterStore store;
   private final long intervalNanos;
+  private final LongSupplier nanoTime;
 
-  /** When the next sample is due, in {@link System#nanoTime()}; guarded by {@code this}. */
-  private long due = System.nanoTime();
+  /** When the next sample is due, on {@link #nanoTime}; guarded by {@code this}. */
+  private long due;
 
   /** When a dead-letter write may ask for the next one; guarded by {@code this}. */
-  private long dueAfterWrite = due;
+  private long dueAfterWrite;
 
   /** Whether an entry was written that no sample has counted; guarded by {@code this}. */
   private boolean uncounted;
@@ -38,17 +40,20 @@ final class DeadLetterBacklog {
    * @param store the store; {@code null} when none is wired, which samples nothing
    */
   DeadLetterBacklog(ProjectionDeadLetterStore store) {
-    this(store, INTERVAL);
+    this(store, INTERVAL, System::nanoTime);
   }
 
-  DeadLetterBacklog(ProjectionDeadLetterStore store, Duration interval) {
+  DeadLetterBacklog(ProjectionDeadLetterStore store, Duration interval, LongSupplier nanoTime) {
     this.store = store;
     this.intervalNanos = interval.toNanos();
+    this.nanoTime = nanoTime;
+    this.due = nanoTime.getAsLong();
+    this.dueAfterWrite = due;
   }
 
   /** Whether the interval has passed; the caller that is told so takes the sample. */
   synchronized boolean isDue() {
-    return System.nanoTime() - due >= 0 && claim();
+    return nanoTime.getAsLong() - due >= 0 && claim();
   }
 
   /**
@@ -57,7 +62,7 @@ final class DeadLetterBacklog {
    * is then left for {@link #isDue} a second later, or for {@link #hasUncounted}.
    */
   synchronized boolean isDueAfterWrite() {
-    long now = System.nanoTime();
+    long now = nanoTime.getAsLong();
     if (now - dueAfterWrite >= 0) {
       dueAfterWrite = now + AFTER_WRITE.toNanos();
       return claim();
@@ -73,7 +78,7 @@ final class DeadLetterBacklog {
   }
 
   private boolean claim() {
-    due = System.nanoTime() + intervalNanos;
+    due = nanoTime.getAsLong() + intervalNanos;
     uncounted = false;
     return true;
   }

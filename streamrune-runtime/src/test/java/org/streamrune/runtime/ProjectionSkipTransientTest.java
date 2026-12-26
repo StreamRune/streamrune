@@ -28,8 +28,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.locks.LockSupport;
 import java.util.function.IntFunction;
+import java.util.function.LongSupplier;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -146,6 +146,7 @@ class ProjectionSkipTransientTest {
 
   private String cron = "* * * * * *";
   private Clock clock = Clock.systemUTC();
+  private LongSupplier backlogTime = System::nanoTime;
   private int batchSize = 1;
   private ProjectionErrorStrategy strategy = ProjectionErrorStrategy.SKIP;
   private ProjectionErrorClassifier classifier;
@@ -702,6 +703,8 @@ class ProjectionSkipTransientTest {
   @Test
   void aCatchUpCountsTheDeadLettersBetweenItsBatches() throws Exception {
     strategy = ProjectionErrorStrategy.DLQ;
+    var backlogClock = new AtomicLong();
+    backlogTime = backlogClock::get;
     var shown = new AtomicReference<OptionalLong>();
     failure.set(
         attempt -> {
@@ -709,10 +712,7 @@ class ProjectionSkipTransientTest {
             return new IllegalStateException("a bug");
           }
           if (attempt == 3) {
-            long end = System.nanoTime() + Duration.ofMillis(1_100).toNanos();
-            while (System.nanoTime() - end < 0) {
-              LockSupport.parkNanos(1_000_000); // a park may end early
-            }
+            backlogClock.addAndGet(Duration.ofSeconds(1).toNanos());
           } else {
             shown.set(metrics.lastGauge(MetricNames.PROJECTIONS_DEAD_LETTER_BACKLOG));
           }
@@ -830,6 +830,8 @@ class ProjectionSkipTransientTest {
             .healthContributor(health)
             .classifier(classifier)
             .errorRetry(retryBound, backoff)
+            .deadLetterBacklog(
+                new DeadLetterBacklog(deadLetters, DeadLetterBacklog.INTERVAL, backlogTime))
             .build();
     runner = continuous;
     Thread.ofVirtual().start(() -> continuous.run(NAME, projection, AT_LEAST_ONCE_IDEMPOTENT));

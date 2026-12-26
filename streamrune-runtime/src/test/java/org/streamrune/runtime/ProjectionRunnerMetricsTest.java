@@ -15,6 +15,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -206,7 +207,8 @@ class ProjectionRunnerMetricsTest {
     var sink = new RecordingMetrics(false);
     var store = new CountingStore(() -> 5L);
     var metrics =
-        new ProjectionRunnerMetrics(sink, new DeadLetterBacklog(store, Duration.ZERO), logger);
+        new ProjectionRunnerMetrics(
+            sink, new DeadLetterBacklog(store, Duration.ZERO, System::nanoTime), logger);
 
     metrics.sampleDeadLetterBacklog();
     metrics.sampleDeadLetterBacklog();
@@ -245,7 +247,8 @@ class ProjectionRunnerMetricsTest {
               throw new UnsupportedOperationException("cannot count");
             });
     var metrics =
-        new ProjectionRunnerMetrics(sink, new DeadLetterBacklog(store, Duration.ZERO), logger);
+        new ProjectionRunnerMetrics(
+            sink, new DeadLetterBacklog(store, Duration.ZERO, System::nanoTime), logger);
 
     metrics.sampleDeadLetterBacklog();
     metrics.sampleDeadLetterBacklog();
@@ -273,7 +276,8 @@ class ProjectionRunnerMetricsTest {
               return 3L;
             });
     var metrics =
-        new ProjectionRunnerMetrics(sink, new DeadLetterBacklog(store, Duration.ZERO), logger);
+        new ProjectionRunnerMetrics(
+            sink, new DeadLetterBacklog(store, Duration.ZERO, System::nanoTime), logger);
 
     metrics.sampleDeadLetterBacklog();
     metrics.sampleDeadLetterBacklog();
@@ -328,10 +332,13 @@ class ProjectionRunnerMetricsTest {
   /** A run of dead letters counts the growing table once a second, and none is left uncounted. */
   @Test
   void aRunOfDeadLettersIsCountedOnceASecond_andAtItsEnd() {
+    var clock = new AtomicLong();
     var store = mock(ProjectionDeadLetterStore.class);
     var metrics =
         new ProjectionRunnerMetrics(
-            new RecordingMetrics(false), new DeadLetterBacklog(store), logger);
+            new RecordingMetrics(false),
+            new DeadLetterBacklog(store, DeadLetterBacklog.INTERVAL, clock::get),
+            logger);
     metrics.sampleUncountedDeadLetters();
     verify(store, times(0)).countPending();
     for (int i = 0; i < 100; i++) {
@@ -344,12 +351,10 @@ class ProjectionRunnerMetricsTest {
     verify(store, times(2)).countPending();
 
     metrics.sampleDeadLetterBacklogAfterWrite();
-    org.awaitility.Awaitility.await()
-        .atMost(Duration.ofSeconds(5))
-        .untilAsserted(
-            () -> {
-              metrics.sampleDeadLetterBacklog();
-              verify(store, times(3)).countPending();
-            });
+    metrics.sampleDeadLetterBacklog();
+    verify(store, times(2)).countPending();
+    clock.addAndGet(Duration.ofSeconds(1).toNanos());
+    metrics.sampleDeadLetterBacklog();
+    verify(store, times(3)).countPending();
   }
 }
