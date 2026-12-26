@@ -329,7 +329,7 @@ class SagaFixtureTest {
   }
 
   @Test
-  void anEventStoredByARequest_carriesNoOrigin_andTheFixtureClocksTimestamp() {
+  void anEventStoredByARequestCarriesNoOrigin_andAReplyItsSaga_bothAtTheFixtureClocksInstant() {
     var fixture = fixture();
     fixture.advance(Duration.ofSeconds(5));
 
@@ -339,6 +339,7 @@ class SagaFixtureTest {
     assertNull(event.metadata().sagaOrigin());
     assertEquals(SagaFixture.START.plusSeconds(5), event.metadata().timestamp());
     assertEquals(SAGA_1, reply.metadata().sagaOrigin().sagaId());
+    assertEquals(SagaFixture.START.plusSeconds(5), reply.metadata().timestamp());
     assertEquals(GlobalOffset.initial(), event.globalOffset(), "a step gives it its offset");
   }
 
