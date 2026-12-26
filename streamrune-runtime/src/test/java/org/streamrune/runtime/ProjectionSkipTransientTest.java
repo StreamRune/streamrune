@@ -15,15 +15,20 @@ import ch.qos.logback.core.read.ListAppender;
 import java.io.UncheckedIOException;
 import java.net.ConnectException;
 import java.sql.SQLException;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.OptionalLong;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.IntFunction;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
@@ -139,6 +144,8 @@ class ProjectionSkipTransientTest {
 
   private final ListAppender<ILoggingEvent> log = new ListAppender<>();
 
+  private String cron = "* * * * * *";
+  private Clock clock = Clock.systemUTC();
   private int batchSize = 1;
   private ProjectionErrorStrategy strategy = ProjectionErrorStrategy.SKIP;
   private ProjectionErrorClassifier classifier;
@@ -622,7 +629,7 @@ class ProjectionSkipTransientTest {
   /** The rest of a wait below a millisecond is one sleep, not a loop of looks at the lease. */
   @Test
   void aShortWaitLooksAtTheLeaseAFewTimes() throws Exception {
-    int outage = 40;
+    int batches = 40;
     var asked = new AtomicInteger();
     lease = mock(SubscriptionLeadership.class, delegatesTo(leadership));
     doAnswer(
@@ -632,12 +639,16 @@ class ProjectionSkipTransientTest {
             })
         .when(lease)
         .current(any());
-    failure.set(attempt -> attempt <= outage ? connectionLost() : null);
+    failure.set(attempt -> attempt % 2 == 1 ? connectionLost() : null);
 
-    start(Path.CATCH_UP, RETRY_BOUND, Duration.ofMillis(1));
+    start(
+        Path.CATCH_UP,
+        RETRY_BOUND,
+        Duration.ofMillis(1),
+        Collections.nCopies(batches, "bad").toArray(String[]::new));
 
-    awaitCheckpoint(2);
-    assertThat(asked.get()).isLessThan(outage * 6);
+    awaitCheckpoint(batches);
+    assertThat(asked.get()).isLessThan(batches * 10);
   }
 
   @Test
@@ -686,6 +697,53 @@ class ProjectionSkipTransientTest {
         .atMost(Duration.ofSeconds(5))
         .until(() -> metrics.samples(MetricNames.PROJECTIONS_DEAD_LETTER_BACKLOG).size() > before);
     assertThat(metrics.lastGauge(MetricNames.PROJECTIONS_DEAD_LETTER_BACKLOG)).hasValue(1);
+  }
+
+  /** A long catch-up shows the entries that a write a moment before left uncounted. */
+  @Test
+  void aCatchUpCountsTheDeadLettersBetweenItsBatches() throws Exception {
+    strategy = ProjectionErrorStrategy.DLQ;
+    var shown = new AtomicReference<OptionalLong>();
+    failure.set(
+        attempt -> {
+          if (attempt <= 2) {
+            return new IllegalStateException("a bug");
+          }
+          if (attempt == 3) {
+            LockSupport.parkNanos(Duration.ofMillis(1_100).toNanos());
+          } else {
+            shown.set(metrics.lastGauge(MetricNames.PROJECTIONS_DEAD_LETTER_BACKLOG));
+          }
+          return null;
+        });
+
+    start(Path.CATCH_UP, RETRY_BOUND, FAST, "bad", "bad", "bad", "bad");
+
+    awaitCheckpoint(4);
+    assertThat(shown.get()).hasValue(2);
+  }
+
+  /** The next tick may be a day away, and only the first of these entries is counted at once. */
+  @Test
+  void aDrainCountsItsLastDeadLettersBeforeItSleeps() throws Exception {
+    strategy = ProjectionErrorStrategy.DLQ;
+    failure.set(attempt -> new IllegalStateException("a bug"));
+    Instant aMoment = Instant.now();
+    Instant midnight = aMoment.truncatedTo(ChronoUnit.DAYS).plus(1, ChronoUnit.DAYS);
+    clock =
+        Clock.offset(
+            Clock.systemUTC(), Duration.between(aMoment, midnight).minus(Duration.ofSeconds(1)));
+    cron = "0 0 0 * * *";
+
+    start(Path.SCHEDULED, RETRY_BOUND, FAST, "bad", "bad", "bad");
+
+    awaitCheckpoint(3);
+    await()
+        .atMost(Duration.ofSeconds(5))
+        .untilAsserted(
+            () ->
+                assertThat(metrics.lastGauge(MetricNames.PROJECTIONS_DEAD_LETTER_BACKLOG))
+                    .hasValue(3));
   }
 
   private List<ILoggingEvent> logged(Level level) {
@@ -746,9 +804,10 @@ class ProjectionSkipTransientTest {
               .healthContributor(health)
               .classifier(classifier)
               .deadLetterStore(deadLetters)
+              .clock(clock)
               .drainRetryBackoff(backoff, backoff.multipliedBy(6))
               .maxTransientRetries(retryBound)
-              .register(NAME, projection, "* * * * * *", strategy, AT_LEAST_ONCE_IDEMPOTENT)
+              .register(NAME, projection, cron, strategy, AT_LEAST_ONCE_IDEMPOTENT)
               .build();
       runner = scheduled;
       scheduled.start();
