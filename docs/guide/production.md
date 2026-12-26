@@ -385,23 +385,23 @@ a reset. A relay component that throws when it is asked reads `DEGRADED`, and it
 names the class of the exception.
 
 This part waits at most 2 seconds for the checkpoints and 2 seconds for the head, and sends each
-store one statement at a time, however many probes ask. The connection test before it takes up to 3
-seconds once the pool has given a connection. **Give the readiness probe a `timeoutSeconds` of 10:**
-with the default of 1 second a database that hangs takes every instance out of service by the
-timeout of the probe. Two waits are not in these 7 seconds: the one for a connection from the pool,
-and, with sagas, the read behind the relay component `saga-types`, once a minute at most, for which
-StreamRune sets no timeout: a lock on `saga_state` holds one probe until it is released, and the
-other probes go on without that read. A store with more checkpoints than it can read in 2 seconds,
-about 200 at 10 ms each, reports the last ones as `DEGRADED`.
+store one statement at a time, however many probes ask. With sagas, the relay component `saga-types`
+reads the saga types once a minute at most and waits 2 seconds for them; without an answer it reads
+`DEGRADED` until a read succeeds. The connection test before these reads takes up to 3 seconds once
+the pool has given a connection. **Give the readiness probe a `timeoutSeconds` of 10:** with the
+default of 1 second a database that hangs takes every instance out of service by the timeout of the
+probe. One wait is not in these 9 seconds: the one of the connection test for a connection from the
+pool. A store with more checkpoints than it can read in 2 seconds, about 200 at 10 ms each, reports
+the last ones as `DEGRADED`.
 
 A read on a connection whose peer is gone may never return. After 30 seconds the check sends the
 next one beside it. When three of one store are stuck and a fourth is due, it ends the oldest by
 closing its connection, and once a read has ended, it ends all that began before it. So the entry
 recovers within about 30 seconds after the database is back, and the connections return to the pool.
 Until then this part of the check holds at most 3 connections for each store: for the event store's
-database 6, 3 for the checkpoints and 3 for the head, and 3 more for each read-model store. HikariCP
-logs a `WARN` with a stack trace for each connection closed this way. Set the driver's
-`socketTimeout` or TCP keepalives to end such reads sooner.
+database 6, 3 for the checkpoints and 3 for the head, with sagas 3 more for their types, and 3 more
+for each read-model store. HikariCP logs a `WARN` with a stack trace for each connection closed this
+way. Set the driver's `socketTimeout` or TCP keepalives to end such reads sooner.
 
 **Lag never makes the check `DOWN`.** Lag is measured against the checkpoint every replica shares:
 a projection's own checkpoint — in `readmodel_checkpoint` for one routed to a read-model store, in

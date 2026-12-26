@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaState;
@@ -33,6 +34,7 @@ import org.streamrune.test.ScriptedSubscriptionLeadership;
  * reads, at most once per interval, and the health component {@code saga-types} is DEGRADED while a
  * type is stranded or the read fails.
  */
+@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class SagaTypeWatchTest {
 
   record State(SagaStatus status) implements SagaState {}
@@ -209,5 +211,92 @@ class SagaTypeWatchTest {
     clock.advance(INTERVAL);
     slow.refreshIfDue();
     assertThat(slow.stranded()).as("found by two reads in a row").containsExactly("refund");
+  }
+
+  /** A lock on the saga table, or a connection whose peer is gone: a probe is not held by it. */
+  @Test
+  void aReadThatDoesNotAnswerIsLeftBehindAndReportedAsFailed_andItsLateAnswerCounts()
+      throws Exception {
+    var release = new java.util.concurrent.CountDownLatch(1);
+    var answering = new java.util.concurrent.atomic.AtomicBoolean();
+    var watch =
+        new SagaTypeWatch(
+            () -> {
+              if (!answering.get()) {
+                awaitUninterruptibly(release);
+              }
+              return Map.of("refund", "RUNNING=1; saga dead letters: 0");
+            },
+            clock,
+            INTERVAL,
+            new HealthReads(Duration.ofMillis(100), Duration.ZERO));
+    var health = new BackgroundRelayHealthContributor();
+    health.registerSagaTypeWatch(watch);
+    clock.advance(INTERVAL);
+
+    assertThat(health.overallStatus()).isEqualTo(Status.DEGRADED);
+    assertThat(watch.consecutiveFailures()).isEqualTo(1);
+    assertThat(logged(Level.WARN)).hasSize(1);
+    assertThat(health.overallStatus()).as("not read again before the interval").isNotNull();
+    assertThat(watch.consecutiveFailures()).isEqualTo(1);
+
+    release.countDown();
+    org.awaitility.Awaitility.await()
+        .atMost(Duration.ofSeconds(10))
+        .until(() -> watch.consecutiveFailures() == 0);
+    assertThat(watch.stranded()).as("found by one read").isEmpty();
+    answering.set(true);
+    clock.advance(INTERVAL);
+    watch.refreshIfDue();
+    assertThat(watch.stranded()).containsExactly("refund");
+  }
+
+  /** The answer of a read that a later one has overtaken is older than what is known. */
+  @Test
+  void aStuckReadHoldsUpNoLaterRead_andItsAnswerIsDropped() throws Exception {
+    var release = new java.util.concurrent.CountDownLatch(1);
+    var left = new java.util.concurrent.CountDownLatch(1);
+    var number = new AtomicInteger();
+    var watch =
+        new SagaTypeWatch(
+            () -> {
+              if (number.incrementAndGet() > 1) {
+                throw new IllegalStateException("database unreachable");
+              }
+              awaitUninterruptibly(release);
+              left.countDown();
+              return Map.of();
+            },
+            clock,
+            INTERVAL,
+            new HealthReads(Duration.ofMillis(500), Duration.ZERO));
+    clock.advance(INTERVAL);
+    watch.refreshIfDue();
+    assertThat(watch.consecutiveFailures()).isEqualTo(1);
+
+    clock.advance(INTERVAL);
+    watch.refreshIfDue();
+    assertThat(number).as("the second read ran beside the stuck one").hasValue(2);
+    assertThat(watch.consecutiveFailures()).isEqualTo(2);
+
+    release.countDown();
+    left.await();
+    Thread.sleep(100);
+    assertThat(watch.consecutiveFailures()).isEqualTo(2);
+  }
+
+  private static void awaitUninterruptibly(java.util.concurrent.CountDownLatch latch) {
+    boolean interrupted = false;
+    while (true) {
+      try {
+        latch.await();
+        break;
+      } catch (InterruptedException _) {
+        interrupted = true;
+      }
+    }
+    if (interrupted) {
+      Thread.currentThread().interrupt();
+    }
   }
 }

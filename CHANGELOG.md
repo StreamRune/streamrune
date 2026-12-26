@@ -698,7 +698,9 @@ with `-Xlint:deprecation -Werror` stops at each use.
   for the checkpoints and 2 for the head, and sends a store one statement at a time. The detail
   `reason` in the health output says why an entry is `DEGRADED`. The detail
   `eventStore.lastGlobalOffset` comes from the same read; where the head does not answer in time,
-  `eventStore.error` says so. Give the readiness probe a timeout of 10 seconds.
+  `eventStore.error` says so. The relay component `saga-types` waits at most 2 seconds for its read
+  of the saga types and reads `DEGRADED` without an answer, where in `1.0.0` a lock on `saga_state`
+  holds the call until it is released. Give the readiness probe a timeout of 10 seconds.
   See [Health checks](docs/guide/production.md#health-checks).
 - **A stop does not cut a subscription's resign short.** A `pause()` or `close()` could interrupt
   the poll thread of a subscription with a lease while its resign was running. On PostgreSQL the
