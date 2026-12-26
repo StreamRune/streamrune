@@ -94,7 +94,7 @@ import org.streamrune.core.types.SubscriptionName;
  * here, for the reason lag is none: every replica would leave service at once. The call waits for
  * at most 2 seconds for the checkpoints and 2 seconds for the head, and sends a store one statement
  * at a time. A read that has not returned after 30 seconds, on a connection whose peer is gone,
- * keeps the others back no longer. The recorded start of a subscription is read again after a
+ * lets a new one start beside it. The recorded start of a subscription is read again after a
  * minute.
  *
  * <p>When a {@link StreamRuneMetrics} is supplied, every {@link #health()} sample also reports each

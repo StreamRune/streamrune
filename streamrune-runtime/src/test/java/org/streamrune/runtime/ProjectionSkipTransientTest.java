@@ -709,7 +709,10 @@ class ProjectionSkipTransientTest {
             return new IllegalStateException("a bug");
           }
           if (attempt == 3) {
-            LockSupport.parkNanos(Duration.ofMillis(1_100).toNanos());
+            long end = System.nanoTime() + Duration.ofMillis(1_100).toNanos();
+            while (System.nanoTime() - end < 0) {
+              LockSupport.parkNanos(1_000_000); // a park may end early
+            }
           } else {
             shown.set(metrics.lastGauge(MetricNames.PROJECTIONS_DEAD_LETTER_BACKLOG));
           }

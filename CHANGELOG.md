@@ -946,8 +946,7 @@ with `-Xlint:deprecation -Werror` stops at each use.
   and `DLQ` retry. A batch that has the row runs for as long as it needs. **Set the server's TCP
   keepalives:** they, not the lease TTL, bound the takeover from an instance that vanished inside a
   batch. The guide has the values, a query that finds the holder and what to do about each kind:
-  [When a projection waits for its checkpoint
-  row](docs/guide/production.md#when-a-projection-waits-for-its-checkpoint-row).
+  [When a projection waits for its checkpoint row](docs/guide/production.md#when-a-projection-waits-for-its-checkpoint-row).
 - **A write past the batch fails instead of hanging (PostgreSQL).** An updater that writes through the
   application's `JdbcProjectionRepository` instead of the repository it is handed, to a row the batch
   has already changed, waits for a lock of its own batch. In `1.0.0` it waits forever and holds the
