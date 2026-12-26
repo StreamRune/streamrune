@@ -140,8 +140,8 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     `InMemoryDeadLetterQueue` and `InMemoryProjectionRepository` refuse or change what PostgreSQL
     refuses or changes, so a test that passed on a value production does not store fails now.
     `InMemoryOutboxStore.save` stores every entry `PENDING` without attempts, as the databases do: a
-    test that saves an entry in another state, or with a retry time, fails now. Claim the entry with
-    `loadPending` and mark it with `markFailed`, `markDelivered` or `markRetry`.
+    test that relies on an entry saved in another state, or with a retry time, fails now. Claim the
+    entry with `loadPending` and mark it with `markFailed`, `markDelivered` or `markRetry`.
 24. **An `EventUpcaster` receives a decimal number as a `BigDecimal`**, where `1.0.0` hands it a
     `Double`. Before you deploy, search every upcaster for `(Double)`, `(double)`,
     `instanceof Double`, `case Double` and `equals` with a `double`. A cast fails when an old event is
@@ -328,9 +328,9 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   `commandInbox(inbox)`, the `InMemoryCommandInbox` the event store has through
   `withCommandInbox(inbox)`. `execute(command, key)` then answers a repeated key with the recorded
   outcome and refuses a key of another command or stream, as `VirtualThreadCommandBus` does, and a
-  `SagaRunner` accepts the bus. Without an inbox the call throws `UnsupportedOperationException`, as
-  in `1.0.0`. The listener example of the testing guide, which failed with that exception, passes
-  the inbox. See
+  `SagaRunner` accepts the bus (its forward fence needs `withSagaStore(sagaStore)` on the event
+  store too). Without an inbox the call throws `UnsupportedOperationException`, as in `1.0.0`. The
+  listener example of the testing guide, which failed with that exception, passes the inbox. See
   [Testing a listener that dispatches commands](docs/guide/testing.md#testing-a-listener-that-dispatches-commands).
 - **A guide for migrating from Axon Framework:**
   [Migrating from Axon](docs/guide/migrating-from-axon.md).
