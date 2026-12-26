@@ -8,7 +8,8 @@ import java.util.concurrent.ThreadLocalRandom;
  *
  * @param maxAttempts maximum number of attempts (>= 1)
  * @param initialDelay delay before the first retry (required, must not be negative)
- * @param backoffMultiplier multiplier applied to the delay on each subsequent retry (>= 1.0)
+ * @param backoffMultiplier multiplier applied to the delay on each subsequent retry (>= 1.0,
+ *     finite)
  * @param jitterEnabled whether to add random jitter to prevent thundering herd (default: true)
  */
 public record RetryPolicy(
@@ -30,8 +31,10 @@ public record RetryPolicy(
     if (initialDelay.isNegative()) {
       throw new IllegalArgumentException("initialDelay must not be negative: " + initialDelay);
     }
-    if (backoffMultiplier < 1.0) {
-      throw new IllegalArgumentException("backoffMultiplier must be >= 1.0");
+    // Negated, so that NaN is refused too: every comparison with it is false.
+    if (!(backoffMultiplier >= 1.0) || Double.isInfinite(backoffMultiplier)) {
+      throw new IllegalArgumentException(
+          "backoffMultiplier must be >= 1.0 and finite: " + backoffMultiplier);
     }
   }
 
