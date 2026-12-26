@@ -6,6 +6,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.streamrune.core.projection.ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT;
 
 import java.time.Duration;
@@ -13,7 +16,9 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeEach;
@@ -739,6 +744,54 @@ class ProjectionRunnerHealthTest {
     } finally {
       t.join(TimeUnit.SECONDS.toMillis(5));
     }
+  }
+
+  /** A live subscription that is being closed is no stopped projection. */
+  @Test
+  void continuousRunner_closingItsLiveSubscription_isNeverDown() throws Exception {
+    var contributor = new SubscriptionHealthContributor(eventStore, offsetStore, 100);
+    var onceClosed = new CopyOnWriteArrayList<SubscriptionHealth>();
+    var runner =
+        ContinuousProjectionRunner.builder()
+            .eventStore(eventStore)
+            .offsetStore(offsetStore)
+            .atomicProcessor(AtomicBatchProcessor.nonAtomicAtLeastOnce())
+            .subscriptionConfig(fastConfig())
+            .healthContributor(contributor)
+            .subscriptionFactory(
+                (name, listener, readPoisonBound, checkpoints) -> {
+                  var closed = new AtomicBoolean();
+                  SubscriptionLifecycle live = mock(SubscriptionLifecycle.class);
+                  when(live.isRunning()).thenReturn(true);
+                  when(live.state())
+                      .thenAnswer(
+                          _ ->
+                              closed.get()
+                                  ? SubscriptionLifecycleState.STOPPED
+                                  : SubscriptionLifecycleState.RUNNING);
+                  doAnswer(
+                          _ -> {
+                            closed.set(true);
+                            onceClosed.addAll(contributor.health());
+                            return null;
+                          })
+                      .when(live)
+                      .close();
+                  return live;
+                })
+            .build();
+    Thread t =
+        Thread.ofVirtual()
+            .start(
+                () -> runner.run(ProjectionName.of("orders"), _ -> {}, AT_LEAST_ONCE_IDEMPOTENT));
+    Awaitility.await().until(() -> runner.state() == ProjectionState.LIVE);
+    Thread.sleep(200);
+
+    runner.close();
+    t.join(TimeUnit.SECONDS.toMillis(3));
+
+    assertEquals(1, onceClosed.size());
+    assertEquals(SubscriptionHealth.Status.UP, onceClosed.getFirst().status());
   }
 
   /** A deliberate clean stop still drops the projection out of the health view. */

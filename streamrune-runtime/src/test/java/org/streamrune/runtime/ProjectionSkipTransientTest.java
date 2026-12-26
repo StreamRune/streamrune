@@ -22,6 +22,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.DomainEvent;
@@ -35,6 +36,8 @@ import org.streamrune.core.metrics.MetricNames;
 import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.Projection;
+import org.streamrune.core.projection.ProjectionCommitFencedException;
+import org.streamrune.core.projection.ProjectionCommitFencedException.Guard;
 import org.streamrune.core.projection.ProjectionErrorClass;
 import org.streamrune.core.projection.ProjectionErrorClassifier;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
@@ -415,6 +418,127 @@ class ProjectionSkipTransientTest {
             deadLettered -> assertThat(deadLettered).contains("DLQ", "POISON"));
   }
 
+  /** An outage is not the batch's fault: however long it lasts, nothing is given up for it. */
+  @ParameterizedTest
+  @CsvSource({
+    "CATCH_UP, SKIP", "LIVE, SKIP", "SCHEDULED, SKIP",
+    "CATCH_UP, DLQ", "LIVE, DLQ", "SCHEDULED, DLQ"
+  })
+  void anOutageLongerThanTheBoundLosesNothing(Path path, ProjectionErrorStrategy strategy)
+      throws Exception {
+    this.strategy = strategy;
+    int outage = RETRY_BOUND + 2;
+    failure.set(attempt -> attempt <= outage ? connectionLost() : null);
+
+    start(path, RETRY_BOUND, FAST);
+
+    awaitCheckpoint(2);
+    assertThat(attempts).hasSize(outage + 2).endsWith("bad", "good");
+    assertThat(skippedTo).isEmpty();
+    assertThat(deadLetters.all()).isEmpty();
+  }
+
+  /** The failures of an outage are not taken from the tries of a failure after it. */
+  @ParameterizedTest
+  @EnumSource(Path.class)
+  void aFailureAfterAnOutageHasAllOfItsRetries(Path path) throws Exception {
+    failure.set(attempt -> attempt <= RETRY_BOUND ? connectionLost() : deadlock());
+
+    start(path, RETRY_BOUND, FAST);
+
+    awaitCheckpoint(2);
+    assertThat(attempts).hasSize(2 * RETRY_BOUND + 1);
+    assertThat(skippedTo).containsExactly(1L);
+  }
+
+  /** The application's classifier is asked first, also about an outage. */
+  @ParameterizedTest
+  @EnumSource(Path.class)
+  void anOutageTheApplicationCallsPoisonIsSkippedAtOnce(Path path) throws Exception {
+    failure.set(attempt -> connectionLost());
+    classifier = error -> ProjectionErrorClass.POISON;
+
+    start(path, RETRY_BOUND, LONG);
+
+    awaitCheckpoint(2);
+    assertThat(attempts).containsExactly("bad", "good");
+  }
+
+  /**
+   * An entry whose checkpoint did not move is written again and counted once, when it has moved.
+   */
+  @ParameterizedTest
+  @EnumSource(Path.class)
+  void aDeadLetterIsCountedOnceTheCheckpointHasMoved(Path path) throws Exception {
+    strategy = ProjectionErrorStrategy.DLQ;
+    failure.set(attempt -> new IllegalStateException("a bug"));
+    failingSkips.set(2);
+
+    start(path, RETRY_BOUND, FAST);
+
+    awaitCheckpoint(2);
+    await().atMost(Duration.ofSeconds(5)).until(() -> attempts.contains("good"));
+    assertThat(metrics.total(MetricNames.PROJECTIONS_DEAD_LETTERED)).isEqualTo(1);
+    assertThat(deadLetters.all()).hasSize(1);
+  }
+
+  /** A live batch the stop cut short fails like any other; it is neither skipped nor recorded. */
+  @ParameterizedTest
+  @EnumSource(
+      value = ProjectionErrorStrategy.class,
+      names = {"SKIP", "DLQ"})
+  void aLiveBatchThatFailsDuringTheStopIsNotGivenUp(ProjectionErrorStrategy strategy)
+      throws Exception {
+    this.strategy = strategy;
+    failure.set(
+        attempt -> {
+          ((ContinuousProjectionRunner) runner).requestStop();
+          return new IllegalStateException("interrupted");
+        });
+
+    start(Path.LIVE, RETRY_BOUND, FAST);
+    await().atMost(Duration.ofSeconds(5)).until(() -> badAttempts.get() >= 1);
+    runner.close();
+
+    assertThat(checkpoint()).isZero();
+    assertThat(deadLetters.all()).isEmpty();
+    assertThat(logged(Level.WARN)).isEmpty();
+  }
+
+  /** A commit the fence refuses says that another instance leads, not that the projection fails. */
+  @ParameterizedTest
+  @EnumSource(Path.class)
+  void aFencedCommitIsNoFailureOfTheProjection(Path path) throws Exception {
+    failure.set(
+        attempt ->
+            attempt == 1
+                ? new ProjectionCommitFencedException(Guard.EPOCH_FENCE, "a newer leader")
+                : null);
+
+    start(path, RETRY_BOUND, FAST);
+
+    awaitCheckpoint(2);
+    assertThat(attempts).startsWith("bad", "bad");
+    assertThat(metrics.total(MetricNames.PROJECTIONS_FAILED)).isZero();
+  }
+
+  /** The wait before the next try ends with the lease, not with the backoff. */
+  @ParameterizedTest
+  @EnumSource(
+      value = Path.class,
+      names = {"CATCH_UP", "SCHEDULED"})
+  void aLeaseLostDuringALongBackoffIsNoticed(Path path) throws Exception {
+    failure.set(attempt -> connectionLost());
+    start(path, RETRY_BOUND, LONG);
+    await().atMost(Duration.ofSeconds(5)).until(() -> badAttempts.get() == 1);
+
+    leadership.revoke();
+
+    int polls = leadership.attempts();
+    await().atMost(Duration.ofSeconds(10)).until(() -> leadership.attempts() > polls);
+    assertThat(checkpoint()).isZero();
+  }
+
   private List<ILoggingEvent> logged(Level level) {
     return log.list.stream().filter(event -> event.getLevel() == level).toList();
   }
@@ -422,6 +546,11 @@ class ProjectionSkipTransientTest {
   private long skipped() {
     return metrics.count(
         MetricNames.PROJECTIONS_SKIPPED, MetricNames.TAG_PROJECTION_NAME, NAME.value());
+  }
+
+  private static RuntimeException connectionLost() {
+    return new EventStoreException(
+        "Failed to save projection", new SQLException("the connection is closed", "08006"));
   }
 
   private static RuntimeException deadlock() {

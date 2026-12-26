@@ -5,7 +5,6 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.streamrune.core.StreamRuneMetrics;
-import org.streamrune.core.projection.ProjectionDeadLetterStore;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.types.ProjectionName;
 
@@ -16,8 +15,8 @@ import org.streamrune.core.types.ProjectionName;
  * owned by the runner and that projection, so its WARN names both.
  *
  * <p>Each runner owns one instance and passes in its own logger, so every line keeps the runner's
- * logger name. One instance per runner also means one backlog-sampling flag per runner: a scheduled
- * runner's projection threads share it, exactly as they share the dead-letter store.
+ * logger name. A scheduled runner's projection threads share the instance, and the runners of a
+ * {@link MultiProjectionRunner} share its {@link DeadLetterBacklog}.
  */
 final class ProjectionRunnerMetrics {
 
@@ -28,25 +27,21 @@ final class ProjectionRunnerMetrics {
   private final Map<ProjectionName, StreamRuneMetrics> perProjection = new ConcurrentHashMap<>();
 
   private final String owner;
-  private final ProjectionDeadLetterStore deadLetterStore;
+  private final DeadLetterBacklog backlog;
   private final Logger logger;
-  // Set false the first time countPending() throws UnsupportedOperationException (a store that does
-  // not support counting), so the projection dead-letter depth gauge degrades gracefully without
-  // retrying every cycle — mirrors DeadLetterRetryRunner.backlogSamplingSupported.
-  private volatile boolean deadLetterBacklogSamplingSupported = true;
 
   /**
    * @param metrics the runner's metrics sink; not {@code null}
-   * @param deadLetterStore the runner's dead-letter store; {@code null} when none is wired
+   * @param backlog the backlog of the runner's dead-letter store, shared with the other runners
+   *     over that store
    * @param logger the owning runner's logger; not {@code null}
    */
-  ProjectionRunnerMetrics(
-      StreamRuneMetrics metrics, ProjectionDeadLetterStore deadLetterStore, Logger logger) {
+  ProjectionRunnerMetrics(StreamRuneMetrics metrics, DeadLetterBacklog backlog, Logger logger) {
     this.logger = Objects.requireNonNull(logger, "logger is required");
     String name = logger.getName();
     this.owner = name.substring(name.lastIndexOf('.') + 1);
     this.metrics = GuardedMetrics.of(Objects.requireNonNull(metrics, "metrics is required"), owner);
-    this.deadLetterStore = deadLetterStore;
+    this.backlog = Objects.requireNonNull(backlog, "backlog is required");
   }
 
   /** The guard whose WARN names this runner and {@code projectionName}. */
@@ -73,7 +68,7 @@ final class ProjectionRunnerMetrics {
     of(projectionName).recordProjectionDeliveryMode(projectionName, mode);
   }
 
-  /** Records a dead-letter. */
+  /** Records a dead-lettered batch; called once the checkpoint has moved past it. */
   void recordDeadLettered(ProjectionName projectionName) {
     of(projectionName).recordProjectionDeadLettered(projectionName);
   }
@@ -91,31 +86,24 @@ final class ProjectionRunnerMetrics {
   /**
    * Samples the projection dead-letter backlog gauge ({@code
    * streamrune.projections.dead_letter_backlog}) — the projection analog of {@code
-   * DeadLetterRetryRunner.sampleObservability}. The scheduled runner calls it once per tick; the
-   * continuous runner once per LIVE wait cycle, once per STANDBY poll, on entering catch-up, and
-   * right after every successful dead-letter write on both the catch-up and live paths (with the
-   * live loop as the sole call site the gauge would be blind through the whole catch-up phase).
+   * DeadLetterRetryRunner.sampleObservability} — unless a runner over the same store has done so
+   * within {@link DeadLetterBacklog#INTERVAL}. The scheduled runner calls it once per tick; the
+   * continuous runner in every LIVE wait cycle, in every STANDBY poll and on entering catch-up.
    * Skipped when no metrics or no dead-letter store is wired, and the sample is disabled after the
    * first {@link UnsupportedOperationException} from a store that does not support {@code
    * countPending()}. A transient count failure is logged and swallowed so it never disturbs the
    * caller's loop; the gauge simply holds its last value.
    */
   void sampleDeadLetterBacklog() {
-    if (metrics == StreamRuneMetrics.NOOP
-        || deadLetterStore == null
-        || !deadLetterBacklogSamplingSupported) {
-      return;
+    if (metrics != StreamRuneMetrics.NOOP && backlog.isDue()) {
+      backlog.sample(metrics, logger);
     }
-    try {
-      metrics.recordProjectionDeadLetterBacklog(deadLetterStore.countPending());
-    } catch (UnsupportedOperationException _) {
-      deadLetterBacklogSamplingSupported = false;
-      logger.debug(
-          "ProjectionDeadLetterStore {} does not support countPending(); projection dead-letter"
-              + " backlog gauge disabled",
-          deadLetterStore.getClass().getSimpleName());
-    } catch (RuntimeException e) {
-      logger.warn("Failed to sample projection dead-letter backlog this cycle: {}", e.getMessage());
+  }
+
+  /** The sample after a dead-letter write, which the gauge shows at once. */
+  void sampleDeadLetterBacklogNow() {
+    if (metrics != StreamRuneMetrics.NOOP) {
+      backlog.sample(metrics, logger);
     }
   }
 }

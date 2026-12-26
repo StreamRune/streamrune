@@ -13,7 +13,9 @@ package org.streamrune.core;
  * mapper's exception, and a retry can succeed.
  *
  * <p>A stored read model that cannot be read into its class is not reported with this type: it is a
- * plain {@link EventStoreException}, because a deployment that knows the stored shape reads it.
+ * plain {@link EventStoreException} with the mapper's exception as the cause. It is {@code POISON}
+ * as well, except for a property or a type id the class does not have: a deployment that knows the
+ * stored shape reads it.
  */
 public class ReadModelSerializationException extends EventStoreException {
 
