@@ -55,6 +55,8 @@ engine.encrypt(subject, ...);           // mints a brand-new key, one generation
 
 `decrypt` of the subject's **old** ciphertext after a forget throws `KeyNotFoundException` (which `CryptoShreddingModule` maps to `"[REDACTED]"`).
 
+A key file that is missing without a tombstone, and without a `.generation` record that covers the value, is not an erasure: `decrypt` throws `CryptoOperationException` and readers wait. See [A lost key is not an erased one](../../docs/guide/advanced/gdpr-erasure.md#a-lost-key-is-not-an-erased-one).
+
 `engine.reinstate(subjectId)` is the only way to re-register a forgotten subject: it removes that subject's tombstone, and there is no engine-wide opt-out. The old key and old ciphertext stay unrecoverable; only future encrypts are re-enabled. When `deleteKey` destroyed a key it also wrote that key's generation to `<hash>.generation`, and while that record is intact the next key is minted one generation above the destroyed one, so the subject's pre-erasure ciphertext keeps reading as `"[REDACTED]"` rather than failing the GCM tag check. `reinstate` only deletes the tombstone: it never rebuilds a missing `.generation` file (see *Best Practices* on backups). A subject supports at most 126 erase/re-register cycles. In an application, call it through `ForgetSubjectService.reinstate(subjectId, requester)`, which records the reinstate in the audit log as `GDPR_REINSTATE`; the engine method alone writes no audit record.
 
 ## Verified encryption and retried decryption
@@ -71,6 +73,12 @@ Every key-directory change is forced to stable storage (fsync) before the call t
 - **First use of a key this engine instance did not mint** — a key file another instance or process sharing the directory published (and may not have forced yet, or died before forcing), or that the application's previous run published, is forced — the file, its shard directory and the key directory — by the first `encrypt` in this engine instance that uses it, before anything is encrypted under it. The engine instance then remembers that key file (by a fingerprint of its content, for the 16,384 most recently used keys), so later encrypts force nothing; a key file replaced under the same name is forced again on its first use. `decrypt` never forces: it produces no ciphertext, and every ciphertext it can read was written by an `encrypt` that had already forced its key. The key directory itself is assumed provisioned, or created by a mint that completed its forces: a first use forces nothing above the key directory, so if a peer's first-ever mint created the directory and died before forcing it, a power loss can still take the directory with every key under it. When several instances or processes share a key directory, create it ahead of first use.
 
 A failed fsync fails the call loudly: a mint or first use whose fsync failed returns no key (the same engine instance forces that key again before its next `encrypt` uses it), and an erasure or reinstate whose fsync failed reports failure; re-running the call converges. On Windows/NTFS the engine cannot fsync a directory, so there directory-entry durability is whatever NTFS provides. See the [GDPR erasure guide](../../docs/guide/advanced/gdpr-erasure.md) for the crash points.
+
+## A key directory without a key store
+
+In a directory that is missing or empty the engine starts a new key store with the first key or tombstone and logs a `WARN`. On a first start that is expected. On an application that has run before it means that the volume is not mounted or the path is wrong: stop the application, because what it writes now is hidden or lost once the right directory is back.
+
+`encrypt` and `deleteKey` refuse to write there, with `CryptoOperationException`, once the engine has found a key store in the directory or has been asked to read a value whose key is not there. If the keys are lost for good, create the subdirectory `00` in the key directory: that makes it a key store.
 
 ## Key Components
 

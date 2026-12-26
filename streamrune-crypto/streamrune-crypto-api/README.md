@@ -111,7 +111,7 @@ To legitimately re-register a forgotten subject, lift its tombstone explicitly w
 | `CryptoEngine` | Interface in `streamrune-core`: `encrypt`, `decrypt`, `deleteKey`, `reinstate`, `isKeyAvailable`, `requiredCryptoTables`, `maxCiphertextLength` (the bound an event store checks an `@Encrypted` field's stored length with before it encrypts) |
 | `CryptoOperationException` | Infrastructure failures (I/O, database, remote KMS/Vault). Thrown bare, it reads as transient: callers retry |
 | `CryptoMappingException` | Deterministic subtype of `CryptoOperationException`: a mapping refusal raised by `CryptoShreddingModule`, or an engine's verdict on the ciphertext itself (malformed, tampered, unsupported format). Read-path classifiers quarantine it instead of retrying. Every shipped engine raises it for such verdicts; a third-party engine should too — the bare type is retried as an outage |
-| `KeyNotFoundException` | Thrown when a deleted key is accessed on **decrypt** (mapped to `"[REDACTED]"`) |
+| `KeyNotFoundException` | Thrown on **decrypt** when the engine holds a record that the key was erased (mapped to `"[REDACTED]"`). A key missing without one is a `CryptoOperationException`; an engine of your own must keep the two apart, because `"[REDACTED]"` is final once a projection has stored it |
 | `SubjectForgottenException` | Thrown when **encrypt** is attempted for a crypto-shredded subject — see *Terminal erasure* |
 
 ## Requirements
@@ -150,5 +150,5 @@ implementation("org.streamrune:streamrune-crypto-api:1.0.0")
 - **No key rotation** — rotating a key requires re-encrypting all events. Plan for this before go-live.
 - **`@Encrypted` only works on record components** — not on regular class fields.
 - **IV is stored with ciphertext** — the AES-GCM engines (in-memory, filesystem, PostgreSQL) store a random 12-byte IV inside each ciphertext.
-- **`[REDACTED]` is an in-band marker** — a field whose real plaintext is `"[REDACTED]"` reads the same as a shredded one. Ask the engine (`isKeyAvailable(subjectId)`) to tell them apart.
+- **`[REDACTED]` is an in-band marker** — a field whose real plaintext is `"[REDACTED]"` reads the same as a shredded one. The audit row or the tombstone of the erasure tells them apart; `isKeyAvailable(subjectId)` does not, because it is `false` also for a key that was never created or was lost.
 - **Validation must tolerate the marker** — a record whose compact constructor rejects `"[REDACTED]"` in an `@Encrypted` component cannot be loaded once its subject is forgotten; the module then fails with a `CryptoMappingException` naming the record and field.

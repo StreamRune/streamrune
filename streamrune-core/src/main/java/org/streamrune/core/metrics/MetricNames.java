@@ -340,23 +340,22 @@ public final class MetricNames {
   // ==================== Crypto Metrics ====================
 
   /**
-   * A decrypt fell back to the {@code [REDACTED]} tombstone because the subject's key was absent
-   * ({@code KeyNotFoundException}). Expected at a low, steady rate for legitimately crypto-shredded
-   * subjects. A <b>spike</b> is the alertable signal that a whole key store is unavailable/empty (a
-   * restored DB without the key rows, a truncated key table, a wrong datasource) — every
-   * {@code @Encrypted} field would then be silently redacted into read models, indistinguishable
-   * from lawful erasure without this metric. Alert on the rate.
+   * A decrypt fell back to the {@code [REDACTED]} tombstone because the subject's key was erased
+   * ({@code KeyNotFoundException}). Expected at a low, steady rate for crypto-shredded subjects,
+   * and at a high one while a projection is rebuilt. A key that is missing without a record of its
+   * erasure does not count here: the engines of StreamRune answer {@code CryptoOperationException}
+   * for it and the reader waits. An engine of your own that answers {@code KeyNotFoundException}
+   * for a key it has lost shows as a spike.
    */
   public static final String CRYPTO_SUBJECT_REDACTED = "streamrune.crypto.subject_redacted";
 
   /**
-   * A <b>systemic</b> key-store failure was detected: many distinct subjects decrypted to {@code
-   * [REDACTED]} with no successful decrypt in between — the signature of a wiped/misconfigured key
-   * store (a restored DB without key rows, a truncated key table, a wrong datasource), NOT lawful
-   * per-subject GDPR erasure (which leaves every other subject decryptable). Emitted once per
-   * detected outage episode alongside an {@code ERROR} log. This is the crisp "key store
-   * unavailable" alarm, cleanly separated from the steady {@link #CRYPTO_SUBJECT_REDACTED} trickle
-   * of legitimate erasures — page on any nonzero value.
+   * Many distinct subjects decrypted to {@code [REDACTED]} with no successful decrypt in between.
+   * Emitted once per episode, alongside an {@code ERROR} log. The engines of StreamRune redact only
+   * with a record of the erasure, so with them it means that many subjects were erased, or that a
+   * table of tombstones holds subjects nobody erased. With an engine of your own that answers
+   * {@code KeyNotFoundException} for a key it has lost, it means that the key store is empty or the
+   * wrong one. Look into any nonzero value.
    */
   public static final String CRYPTO_KEYSTORE_SYSTEMIC_FAILURE =
       "streamrune.crypto.keystore_systemic_failure";

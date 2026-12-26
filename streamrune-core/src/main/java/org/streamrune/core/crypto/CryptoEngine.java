@@ -110,15 +110,18 @@ public interface CryptoEngine {
    * @param ciphertext the bytes to decrypt; must not be null
    * @return the plaintext
    * @throws IllegalArgumentException if {@code subjectId} or {@code ciphertext} is null
-   * @throws KeyNotFoundException if no key exists for the subject — either never created or
-   *     crypto-shredded — or (an engine that keeps per-subject keys in its own store, for example
-   *     PostgreSQL or filesystem) if the ciphertext was written under an earlier key generation
-   *     that a GDPR erasure destroyed, even though the subject was later reinstated and re-keyed.
+   * @throws KeyNotFoundException if the engine holds a record that the key was erased: a tombstone
+   *     for the subject or (an engine that keeps per-subject keys in its own store, for example
+   *     PostgreSQL or filesystem) the record that an erasure destroyed the key generation the
+   *     ciphertext was written under, even though the subject was later reinstated and re-keyed.
    *     Decrypting pre-forget ciphertext after a forget always throws this (the {@code
    *     CryptoShreddingModule} maps it to the {@code [REDACTED]} tombstone); it is never reported
    *     as {@link SubjectForgottenException}, which is reserved for the encrypt path.
    * @throws CryptoOperationException if decryption fails (corrupted or foreign ciphertext,
-   *     infrastructure failure)
+   *     infrastructure failure), and if the key is missing without a record of its erasure. The key
+   *     store has then lost the key, is empty, or is not the one that wrote the value. A caller
+   *     stores {@code [REDACTED]} for a {@link KeyNotFoundException}, so an engine never throws
+   *     that for a key it merely cannot find
    */
   byte[] decrypt(SubjectId subjectId, byte[] ciphertext);
 
@@ -228,17 +231,18 @@ public interface CryptoEngine {
    * Returns true if an encryption key exists for the given subject.
    *
    * <p>Advisory only: the result is stale the moment it returns. It cannot distinguish "never had a
-   * key" from "crypto-shredded". It is also {@code false} for a subject that was forgotten before
-   * any key was minted for it, and, for an engine that mints keys on first {@link
-   * #encrypt(SubjectId, byte[]) encrypt}, after a {@link #reinstate(SubjectId) reinstate} until the
-   * next encrypt mints a key: reinstating removes the tombstone but mints no key. Checking it
-   * before {@link #encrypt(SubjectId, byte[])} does not prevent key re-creation (TOCTOU race with
-   * concurrent encrypt calls) nor substitute for terminal-erasure enforcement inside {@code
-   * encrypt}.
+   * key" from "crypto-shredded" or "lost", so {@code false} is no proof of an erasure. It is also
+   * {@code false} for a subject that was forgotten before any key was minted for it, and, for an
+   * engine that mints keys on first {@link #encrypt(SubjectId, byte[]) encrypt}, after a {@link
+   * #reinstate(SubjectId) reinstate} until the next encrypt mints a key: reinstating removes the
+   * tombstone but mints no key. Checking it before {@link #encrypt(SubjectId, byte[])} does not
+   * prevent key re-creation (TOCTOU race with concurrent encrypt calls) nor substitute for
+   * terminal-erasure enforcement inside {@code encrypt}.
    *
    * @param subjectId the data subject to check; must not be null
    * @throws IllegalArgumentException if {@code subjectId} is null
-   * @throws CryptoOperationException if the lookup fails
+   * @throws CryptoOperationException if the lookup fails, or if the engine cannot tell: a shared
+   *     master key that is disabled or pending deletion is no missing key
    */
   boolean isKeyAvailable(SubjectId subjectId);
 

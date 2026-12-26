@@ -72,7 +72,8 @@ boolean isKeyAvailable(SubjectId subjectId);
 Five production backends ship, each obtained via `builder()`. All five enforce **terminal**
 erasure: after `deleteKey(subjectId)`, `encrypt` for that subject throws `SubjectForgottenException`
 and `decrypt` of old ciphertext throws `KeyNotFoundException` (mapped to `[REDACTED]` by
-`CryptoShreddingModule`).
+`CryptoShreddingModule`). A key that is missing without a record of its erasure is not an erasure:
+see [A lost key is not an erased one](#a-lost-key-is-not-an-erased-one).
 
 | Backend | Class (package) | Construction | Notes |
 |---|---|---|---|
@@ -88,6 +89,47 @@ and `decrypt` of old ciphertext throws `KeyNotFoundException` (mapped to `[REDAC
 > request destroys **every** subject's data system-wide, irreversibly. Always erase via
 > `deleteKey`/`ForgetSubjectService.forget(...)`; never delete or schedule deletion of the CMK for a
 > per-subject request.
+
+### A lost key is not an erased one
+
+`[REDACTED]` is final once a projection has stored it. So an engine answers `KeyNotFoundException`
+only when it holds a record that the key was erased. Every erasure through `deleteKey` leaves one,
+in `1.0.0` as well:
+
+| Engine | The record of an erasure | A key missing without it |
+|---|---|---|
+| filesystem | `<hash>.forgotten`, or a `<hash>.generation` that covers the value's generation | `CryptoOperationException` |
+| postgres, sqlite | a row in `forgotten_subjects`, or one in `erased_key_generations` that covers the value's generation | `CryptoOperationException` |
+| vault | a row in the `ForgottenSubjectStore` | `CryptoOperationException` |
+| aws-kms | a row in the `ForgottenSubjectStore` | there is no key per subject; a CMK that cannot be used is `CryptoOperationException` |
+
+A key goes missing without a record when a volume is not mounted, a path, a database or a transit
+mount is the wrong one, a restore left the keys out, or somebody deleted a key row or file by hand.
+Readers then wait, and nothing is stored in place of the value:
+
+- **A projection** retries the read of the events without a limit, under every error strategy. Its
+  checkpoint and its read model stay as they are, each attempt logs an `ERROR`, its health entry
+  counts the failures and its lag grows. A projection that reads `@Encrypted` components back from
+  its own read model can fail inside a batch instead. Its error strategy applies there, with the
+  usual limit of 50 attempts in about 45 minutes, so `DLQ` can dead-letter the batch and `SKIP` can
+  skip it. Neither stores `[REDACTED]`.
+- **A saga** retries its event. Its state stays as it is, no command is sent and nothing is
+  quarantined.
+- **A read of a stream** or the load of an aggregate throws `EventStoreException`, with the
+  `CryptoOperationException` as a cause.
+
+All of them go on by themselves once the keys are back. When a key is lost for good, its values
+cannot be read again: forget the subject (`ForgetSubjectService.forget`). That records the erasure,
+and the readers go on with `[REDACTED]`. Do the same for subjects that were erased by deleting key
+rows or files outside the engine.
+
+**What the engine cannot know.** A restore of the key store to a point before an erasure brings back
+the key and removes the record, so the subject is readable again until you re-apply the erasure. A
+filesystem engine that starts on an empty directory cannot tell a first start from a volume that is
+not mounted. It starts a new store there and logs a `WARN`, unless a read has already asked it for
+a key that is not there: after that it refuses to write. Watch for that `WARN` on an application
+that has run before. If the keys of a directory are lost for good, start a new store by creating the
+subdirectory `00` in it.
 
 ### `reinstate(SubjectId)` — undoing an erasure
 
@@ -131,7 +173,7 @@ same re-run records it.
     same key, same generation — and its ciphertext becomes readable again. Re-run `deleteKey`
     first — it is idempotent and converges — whenever an erasure may not have completed (on
     filesystem, `isKeyAvailable(subjectId)` returning `true` for a tombstoned subject is exactly
-    this residue). Postgres has no such window: it deletes the key, records its generation and
+    this residue; its values read as `[REDACTED]` all the same). Postgres has no such window: it deletes the key, records its generation and
     writes the tombstone in one transaction.
 - **vault** — `reinstate` **refuses after a completed erasure** (throws
   `CryptoOperationException` with remediation guidance). Vault's transit engine owns the
@@ -374,7 +416,7 @@ When the module is registered:
   runs. Only `@Encrypted` components are touched: every other component reads back exactly as
   it would without the module — a `BigDecimal` keeps its scale, an `Instant` or `Duration` its
   nanoseconds.
-- After the subject's key is deleted, decryption cannot succeed and the component
+- After the subject's key is erased with `deleteKey`, decryption cannot succeed and the component
   deserializes to the constant `CryptoShreddingModule.REDACTED` (`"[REDACTED]"`). The ciphertext in
   the log is untouched — it is simply unrecoverable.
 
@@ -1159,6 +1201,12 @@ touched. A custom `EventTypeRegistry` that does not implement `registeredTypes()
 too, because it cannot be checked. Each integration additionally validates its command types on
 boot.
 
+The check follows the declared types: components, type arguments, wildcards and type variables by
+their upper bound, arrays, and the permitted subtypes of a sealed interface. It cannot see behind
+`Object`, a raw type or an interface that is not sealed, whose value is known only when it is
+written. Declare a record that carries `@Encrypted` components by its own type or behind a sealed
+interface.
+
 One path is not checked. Command types registered with the plain-Java `StreamRune` builder are not
 scanned, so a dead-lettered command's `@Encrypted` components are encrypted only when the bus's
 `.objectMapper(...)` is `DeadLetterRetryRunner.createObjectMapper(cryptoEngine)`.
@@ -1348,7 +1396,7 @@ start rather than leak.
   re-check leaves a key file (possibly plus a `*.tmp` link) beside the tombstone. This is the
   filesystem twin of the Vault crashed-client residue: brand-new random material returned to
   nobody — nothing was ever encrypted under it, every later `encrypt` refuses while the
-  tombstone exists, and a `decrypt` attempted against it fails the GCM tag check (fail-closed) —
+  tombstone exists, and every `decrypt` answers `KeyNotFoundException` from the tombstone —
   compliance hygiene, not recoverable PII. It is self-identifying: a `<hash>.subjectId` file
   whose `<hash>.forgotten` sibling exists. Remove it by re-running the forget for that subject
   (`deleteKey` is idempotent: tombstone re-write no-ops, key delete + sweep clear the residue)
@@ -1413,8 +1461,10 @@ start rather than leak.
   key under it. When several instances or processes share a key directory, create it ahead of
   first use.
 - **`[REDACTED]` is a sentinel, not proof of erasure.** A field whose plaintext literally equals
-  `"[REDACTED]"` round-trips unchanged while its key exists; confirm erasure via
-  `CryptoEngine.isKeyAvailable(subjectId)`, not by string comparison.
+  `"[REDACTED]"` round-trips unchanged while its key exists; confirm an
+  erasure by its audit row (`GDPR_FORGET` with `SUCCESS` for the subject's hash) or by the subject's
+  tombstone, not by string comparison. `CryptoEngine.isKeyAvailable(subjectId)` is no proof either:
+  it is `false` also for a subject that never had a key and for a key that was lost.
 - **The audit log stores `userId` as plaintext, by design** — the audit trail must survive the
   subject's erasure. Do not put the subject's PII in audit fields, and make the request identity an
   opaque id (see *Request identities are not erased*). A GDPR audit row whose requester is the

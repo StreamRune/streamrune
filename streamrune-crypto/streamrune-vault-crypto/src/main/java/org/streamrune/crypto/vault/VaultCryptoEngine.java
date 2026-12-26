@@ -39,7 +39,8 @@ import org.streamrune.crypto.InMemoryForgottenSubjectStore;
  * HashiCorp Vault Transit Engine-backed {@link CryptoEngine}. Key material never leaves Vault.
  *
  * <p><b>Resilience:</b> every request uses a configurable {@link Builder#requestTimeout(Duration)}
- * (default 10s). Transient failures — connection errors and HTTP 429/5xx — are retried up to {@link
+ * (default 10s), which bounds the wait for the response headers and again the wait for the body.
+ * Transient failures — connection errors and HTTP 429/5xx — are retried up to {@link
  * Builder#maxRetries(int)} times (default 2) with exponential backoff starting at {@link
  * Builder#retryDelay(Duration)} (default 200ms) and doubling per retry up to a 30s ceiling. All
  * operations used here are idempotent against Vault transit (encrypt/decrypt are pure
@@ -97,21 +98,24 @@ import org.streamrune.crypto.InMemoryForgottenSubjectStore;
  *
  * <p><b>400 disambiguation.</b> Vault transit's {@code /decrypt} returns HTTP 400 for several
  * distinct causes — a missing encryption key, invalid/malformed ciphertext, a bad key version,
- * general validation errors. Only a response body positively identifying a missing key (Vault's
- * {@code "encryption key not found"} error text) is mapped to {@link KeyNotFoundException}. A body
- * positively identifying a DETERMINISTIC verdict on the ciphertext itself — Vault's {@code "invalid
- * ciphertext ..."} family (shape, base64, length) or the AEAD failure text if forwarded ({@code
- * "message authentication failed"}) — throws the deterministic {@link CryptoMappingException}
- * subtype: retrying can never succeed, and the read-path classifiers must quarantine the one blob
- * instead of treating it as a Vault outage and retrying forever. Every other 400 — including an
- * unparseable or empty body, a request-validation error, a version refused by the key's {@code
- * min_decryption_version} policy ({@code "... disallowed by policy (too old)"}), and a ciphertext
- * version Vault reports as {@code "too new"} for this node (despite sharing the {@code "invalid
- * ciphertext"} prefix, this is reversible without touching the blob — a lagging secondary, a
- * restore from an older snapshot, or key material temporarily missing, not a verdict on the blob —
- * exactly like the policy refusal) — throws the bare {@link CryptoOperationException} with the
- * Vault error text preserved. This prevents ciphertext corruption or tampering from masquerading as
- * a GDPR forget, and a reversible node/policy state from masquerading as corruption.
+ * general validation errors. A response body that positively identifies a missing key (Vault's
+ * {@code "encryption key not found"} error text) reads the tombstone once more: with one, an
+ * erasure ran meanwhile and the answer is {@link KeyNotFoundException}; without one, the key was
+ * not erased (Vault was restored without it, or the mount is wrong) and the answer is the bare
+ * {@link CryptoOperationException}. A body positively identifying a DETERMINISTIC verdict on the
+ * ciphertext itself — Vault's {@code "invalid ciphertext ..."} family (shape, base64, length) or
+ * the AEAD failure text if forwarded ({@code "message authentication failed"}) — throws the
+ * deterministic {@link CryptoMappingException} subtype: retrying can never succeed, and the
+ * read-path classifiers must quarantine the one blob instead of treating it as a Vault outage and
+ * retrying forever. Every other 400 — including an unparseable or empty body, a request-validation
+ * error, a version refused by the key's {@code min_decryption_version} policy ({@code "...
+ * disallowed by policy (too old)"}), and a ciphertext version Vault reports as {@code "too new"}
+ * for this node (despite sharing the {@code "invalid ciphertext"} prefix, this is reversible
+ * without touching the blob — a lagging secondary, a restore from an older snapshot, or key
+ * material temporarily missing, not a verdict on the blob — exactly like the policy refusal) —
+ * throws the bare {@link CryptoOperationException} with the Vault error text preserved. This
+ * prevents ciphertext corruption or tampering from masquerading as a GDPR forget, and a reversible
+ * node/policy state from masquerading as corruption.
  */
 public final class VaultCryptoEngine implements CryptoEngine {
 

@@ -121,10 +121,23 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     `instanceof Double`, `case Double` and `equals` with a `double`. A cast fails when an old event is
     read; the others turn false **without an error**. The entry *An event read through an upcaster
     keeps its values* under Fixed shows what to write instead.
+24. **An encryption key that is missing without a record of its erasure stops the reader**, where
+    `1.0.0` reads the value as `[REDACTED]`. Every subject erased through `deleteKey` or
+    `ForgetSubjectService` has that record and reads as before. If you ever deleted key rows, key
+    files or Vault keys by hand, or restored a key store without them, run
+    `ForgetSubjectService.forget` for those subjects before you deploy: otherwise the projections
+    and sagas that read their events wait. See *A lost key is not an erased one* under Fixed.
+25. **Two more things refuse the start.** A Vault address that is not an absolute `http://` or
+    `https://` one with a host; `1.0.0` fails at the first request. And, without a crypto engine, an
+    event, command or state type that reaches an `@Encrypted` component only through a wildcard, a
+    type variable or an array of a generic type; `1.0.0` stores that component in the clear.
+26. **`isKeyAvailable` of the AWS KMS engine throws** `CryptoOperationException` while the shared
+    key is disabled or pending deletion, where `1.0.0` answers `false`. `CachedCryptoEngine` asks
+    the engine on every call and never answers from its cached values.
 
 **If you implement an interface of the framework**
 
-24. An `OffsetStore` that wraps another one forwards `beginAt`, `startOffset` and `discard`. A
+27. An `OffsetStore` that wraps another one forwards `beginAt`, `startOffset` and `discard`. A
     `StreamRuneMetrics` of your own overrides `recordProjectionSkipped` to keep that count. The
     contract suites of `1.0.0` ask nothing new of a store of your own; the new cases are in suites
     of their own (*Contract suites for values and failures* under Added). A
@@ -138,7 +151,7 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 
 **After every instance runs `1.1.0`**
 
-25. Only then deploy a new saga, a new `EXTERNAL_EFFECT` projection or a stated `HEAD`, and do not
+28. Only then deploy a new saga, a new `EXTERNAL_EFFECT` projection or a stated `HEAD`, and do not
     reset a checkpoint from a `1.0.0` instance in between: `1.0.0` knows no start, and an instance
     of it that takes the lease handles the whole history. See
     [Upgrading from 1.0.0](docs/guide/advanced/start-positions.md#upgrading-from-100).
@@ -274,15 +287,20 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   `SubscriptionHealth.startOffset()`. The constructors of `1.0.0` stay; a record pattern over
   `SubscriptionHealth` needs the new component. An entry's `lag` counts from its checkpoint, so one
   that began at the head reports no lag for the events before it.
-- **Contract suites for values and failures.** `streamrune-test` has four new suites beside those of
+- **Contract suites for values and failures.** `streamrune-test` has five new suites beside those of
   `1.0.0`, which ask what they asked: `EventStoreValueContract` (what a stored text and id read back
   as, and which are refused), `OutboxStoreValueContract` (a payload no store can hold is refused),
   `AtomicBatchProcessorFailureContract` (a batch whose updater caught a write failure commits
-  nothing, and is classified by that failure) and `CryptoKeyStoreSubjectContract` (two subjects
-  never share a key). A store that passes the suites of `1.0.0` still does. Extend the new ones to
+  nothing, and is classified by that failure), `CryptoKeyStoreSubjectContract` (two subjects
+  never share a key) and `CryptoKeyStoreMissingKeyContract` (a key missing without a record of its
+  erasure is not an erasure). A store that passes the suites of `1.0.0` still does. Extend the new ones to
   check the rest. See [Testing](docs/guide/testing.md).
 - **A guide for migrating from Axon Framework:**
   [Migrating from Axon](docs/guide/migrating-from-axon.md).
+- **`VaultCryptoEngine.Builder.tokenSupplier(Supplier<String>)`** takes the Vault token from a
+  supplier that the engine asks once for every operation, so a token that Vault Agent renews is used
+  without a restart. `token(String)` stays. See the
+  [module README](streamrune-crypto/streamrune-vault-crypto/README.md#token-renewal).
 - **`streamrune.saga.event_dropped`**, tagged `saga.type`, counts the correlated events a
   `SagaRunner` drops because their saga has no state (`StreamRuneMetrics.recordSagaEventDropped`).
 - **The migration `V002`.** The event-store and read-model series of PostgreSQL and SQLite add the
@@ -465,6 +483,44 @@ with `-Xlint:deprecation -Werror` stops at each use.
 
 ### Fixed
 
+- **A lost key is not an erased one.** In `1.0.0` an engine answers `KeyNotFoundException` for every
+  key it cannot find, so an unmounted key volume, a wrong database or Vault mount, or a restore
+  without its keys reads as an erasure of every subject, and projections store `[REDACTED]` for
+  good. The filesystem, PostgreSQL, SQLite, Vault and in-memory engines answer it only with a record
+  of the erasure: the subject's tombstone, or the record of the erased key generation. Without one
+  they throw `CryptoOperationException`. Projections and sagas then retry and store nothing, a read
+  of a stream throws `EventStoreException`, and all go on once the keys are back. For a key that is
+  lost for good, `ForgetSubjectService.forget` records the erasure. No schema change is needed, and
+  every erasure `1.0.0` recorded is recognized. A tombstoned subject reads as erased also while a
+  crash left its key behind. An engine of your own keeps the two apart the same way;
+  `CryptoKeyStoreMissingKeyContract` in `streamrune-test` checks it. See
+  [A lost key is not an erased one](docs/guide/advanced/gdpr-erasure.md#a-lost-key-is-not-an-erased-one).
+- **The filesystem engine does not write keys into the place of a missing volume.** `encrypt` and
+  `deleteKey` throw `CryptoOperationException` when the key directory holds no key store although
+  the engine has found one there before, or has been asked for a key that is not there. A new store
+  in an empty directory logs a `WARN`: on an application that has run before, the volume is not
+  mounted or the path is wrong.
+- **A forget reaches the other instances after a start without the database.** When the database
+  refused the first connection of `PostgresCryptoForgetSignal`, the signal could not listen for the
+  life of the application, and the instance served an erased subject's cached plaintext until the
+  cache's TTL (5 minutes by default). It connects when the database answers. Its connection also
+  takes the driver properties of the application's pool, TLS settings among them.
+- **An encrypt cannot create a key for a subject being erased** on a PostgreSQL pool or role whose
+  default isolation is `REPEATABLE READ` or higher. `PostgresCryptoEngine` runs its writing
+  transactions at `READ COMMITTED`, which costs one more round trip each.
+- **`VaultCryptoEngine` waits no longer than its time limit.** The request timeout ends with the
+  response headers in `1.0.0`, so a body that stalls holds the caller for good; the same time is
+  allowed for the body. A forget with Vault down records its tombstone after 2 s, not after every
+  retry. An address with a trailing slash works.
+- **`isKeyAvailable` answers from the key store.** `CachedCryptoEngine` answered `true` from a cached
+  value after another instance had erased the subject. `AwsKmsCryptoEngine` answered `false` for
+  every subject while the shared key was disabled or pending deletion; it throws
+  `CryptoOperationException`.
+- **A value that is not Base64 in an `@Encrypted` component** is refused with
+  `CryptoMappingException`, which does not carry the value.
+- **The check for `@Encrypted` types without an engine** follows wildcards, type variables and arrays
+  of generic types, so a component such as `List<? extends Contact>` refuses the start instead of
+  being stored in the clear.
 - **An event read through an upcaster keeps its values.** In `1.0.0` every event an `EventUpcaster`
   applies to changes on the way: a `BigDecimal` of `12345678901234567.89` reads as
   `12345678901234568`, `10.50` as `10.5`, and an `Instant` with nanoseconds loses the last digits. No

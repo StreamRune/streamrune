@@ -1223,7 +1223,8 @@ stores have no storage to fail and skip it.
 A released suite gets no new case in a minor release, so a backend that passes the suites of one
 version passes the same suites of the next. What a release adds is a suite of its own:
 `EventStoreValueContract`, `OutboxStoreValueContract`, `CryptoKeyStoreSubjectContract`,
-`AtomicBatchProcessorFailureContract`, `ProjectionRepositoryBulkContract` and
+`CryptoKeyStoreMissingKeyContract`, `AtomicBatchProcessorFailureContract`,
+`ProjectionRepositoryBulkContract` and
 `OffsetStoreStartContract` in `1.1.0`. Add a test class for each that applies to your backend. A
 `@Nested` class inside the test of the first suite can call its factory hooks, as the shipped
 stores' tests do.
@@ -1293,6 +1294,7 @@ Every public type of `streamrune-test` (package `org.streamrune.test`):
 | `AuditStoreContract`, `EventAuditStoreContract` | The contract suites of the audit sinks: what `save` accepts, the one-entry-per-`eventId` rule and the atomic `saveAll`. |
 | `CryptoKeyStoreContract`, `ForgottenSubjectStoreContract` | The contract suites of a crypto engine that keeps per-subject keys and tombstones itself (per-subject keys, terminal erasure, `reinstate`, the ciphertext bound `maxCiphertextLength`; a heap-only engine skips the restart cases) and of a `ForgottenSubjectStore` (idempotent tombstones, first-write-wins evidence, durability across a restart). |
 | `CryptoKeyStoreSubjectContract` | The contract suite beside `CryptoKeyStoreContract`: that subjects whose ids differ in one supplementary-plane character have keys of their own. |
+| `CryptoKeyStoreMissingKeyContract` | The contract suite beside `CryptoKeyStoreContract`: that a key missing without a record of its erasure is a `CryptoOperationException`, and an erased one a `KeyNotFoundException`. |
 | `CommandAuditQueryContract`, `EventAuditQueryContract`, `ComplianceReportQueryContract` | The contract suites of the audit reads: filters, inclusive time windows, order, paging, the causal chain and the compliance totals. |
 | `ProjectionDeadLetterStoreContract` | The contract suite of every `ProjectionDeadLetterStore`: oldest-first reads, per-projection isolation, discard and the backlog count. |
 | `OffsetStoreContract` | The contract suite of every `OffsetStore`: reads, saves, `reset` and the monotonic guard. |

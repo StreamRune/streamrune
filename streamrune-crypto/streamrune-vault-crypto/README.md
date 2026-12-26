@@ -71,17 +71,42 @@ boolean exists = engine.isKeyAvailable(subject);
 | Component | Description |
 |---|---|
 | `VaultCryptoEngine` | Implements `CryptoEngine` backed by Vault Transit Engine |
-| `Builder` | `.httpClient(HttpClient)`, `.vaultAddress(String)`, `.token(String)`, `.engineMount(String)`, **`.forgottenSubjectStore(ForgottenSubjectStore)` (required — see *Terminal Erasure*)**, `.requestTimeout(Duration)` (default 10s), `.maxRetries(int)` (default 2), `.retryDelay(Duration)` (default 200ms), `.revivalIdentityMargin(Duration)` (default 60s — a safety bound for `reinstate`; raising it is always safe) |
+| `Builder` | `.httpClient(HttpClient)`, `.vaultAddress(String)`, `.token(String)` or `.tokenSupplier(Supplier<String>)` (see *Token renewal*), `.engineMount(String)`, **`.forgottenSubjectStore(ForgottenSubjectStore)` (required — see *Terminal Erasure*)**, `.requestTimeout(Duration)` (default 10s, for the response headers and again for the body), `.maxRetries(int)` (default 2), `.retryDelay(Duration)` (default 200ms), `.revivalIdentityMargin(Duration)` (default 60s — a safety bound for `reinstate`; raising it is always safe) |
 
 ## Resilience
 
 Transient failures — connection errors/timeouts and HTTP 429/5xx — are retried up to `maxRetries` times with exponential backoff starting at `retryDelay` and doubling per retry up to a 30s ceiling (a `retryDelay` above 30s is used as configured for every retry). All operations are idempotent against Vault transit, so retrying is safe. `isKeyAvailable` answers `false` only on a definitive HTTP 404; any other non-200 (403 token expiry, 5xx outage) throws so a live key is never misreported as absent.
 
+Before its tombstone, a forget reads the key's creation time, the evidence `reinstate` needs. It waits at most 2 s for it and does not retry: with Vault down the tombstone is recorded after that time, without the evidence, and a later `reinstate` refuses.
+
+## Vault Address
+
+`vaultAddress` takes an absolute `http://` or `https://` address with a host, with or without a path. Trailing slashes are ignored. `build()` throws `IllegalArgumentException` for any other address and does not repeat it in the message, because an address can carry credentials. It logs a `WARN` for an `http://` address of another host, over which the token and every plaintext travel unencrypted.
+
+## Token renewal
+
+`token(String)` is one token for the life of the engine. For a token that is replaced while the application runs, pass a supplier. The engine asks it once for every operation:
+
+```java
+Path sink = Path.of("/vault/secrets/token"); // the file Vault Agent keeps current
+VaultCryptoEngine.builder()
+    .tokenSupplier(
+        () -> {
+          try {
+            return Files.readString(sink);
+          } catch (IOException e) {
+            throw new UncheckedIOException("cannot read the Vault token file", e);
+          }
+        })
+```
+
+White space around the token is ignored. A supplier that throws or gives no token fails the operation with `CryptoOperationException`, which readers retry. It is called by many threads at once.
+
 ## Decrypt Error Classification
 
 Vault transit answers HTTP 400 for several distinct causes, and the engine maps them by the response body:
 
-- `"encryption key not found"` → `KeyNotFoundException` (→ `"[REDACTED]"`).
+- `"encryption key not found"` → `KeyNotFoundException` (→ `"[REDACTED]"`) if the subject has a tombstone, otherwise the bare `CryptoOperationException`: the key was not erased, Vault was restored without it or the mount is the wrong one, and readers wait. See [A lost key is not an erased one](../../docs/guide/advanced/gdpr-erasure.md#a-lost-key-is-not-an-erased-one).
 - A deterministic verdict on the ciphertext itself — Vault's `"invalid ciphertext ..."` family (shape, base64, length) or the forwarded AEAD failure text `"message authentication failed"` → `CryptoMappingException`, the deterministic subtype the read-path classifiers quarantine instead of retrying. A stored value that is not `vault:v<N>:<base64>` is rejected the same way before any request is sent.
 - Every other 400 stays the bare `CryptoOperationException` with Vault's error text preserved — including a version refused by the key's `min_decryption_version` policy (`"... disallowed by policy (too old)"`) and `"version is too new"`, which shares the `"invalid ciphertext"` prefix but is reversible (a lagging node, a restore from an older snapshot) rather than a verdict on the blob.
 
@@ -118,7 +143,7 @@ implementation("org.streamrune:streamrune-vault-crypto:1.0.0")
 ## Best Practices
 
 - **Use with CachedCryptoEngine** — Vault round-trip latency (~1-5ms) makes caching essential for aggregate replay.
-- **Token management** — use Vault Agent Sidecar or kubernetes auth for token renewal; short-lived tokens reduce risk.
+- **Token management** — prefer short-lived tokens that Vault Agent renews, and pass them with `tokenSupplier` (see *Token renewal*).
 - **Network security** — run Vault on a private network; use TLS in production.
 - **Wrap with CachedCryptoEngine** — reduces Vault API calls and costs.
 
