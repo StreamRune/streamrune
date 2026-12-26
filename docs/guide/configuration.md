@@ -169,9 +169,14 @@ message that lists the projections there are; inline and disabled projections co
 that exists only under some profile, or behind a condition, needs its keys in the configuration of
 that profile. Quarkus checks `.enabled` and `.error-strategy` too, unless
 `quarkus.config.mapping.validate-unknown=false`; Spring Boot and Micronaut ignore these two under
-an unknown name. No integration checks a key given as an environment variable, whose name cannot be
-mapped back, and none checks anything while `streamrune.projections.auto-discovery.enabled` is
-`false`.
+an unknown name.
+
+Write the name as the projection declares it. Spring Boot and Micronaut read some other spellings of
+a key too, `batchSize` for `batch-size` for example, and which ones depends on the name; Quarkus
+reads the key only as written here. A spelling that is not read fails the start like an unknown
+name. Three things are not checked: a key given as an environment variable, whose name cannot be
+mapped back; a key in a Spring property source that does not list its keys; and any key while
+`streamrune.projections.auto-discovery.enabled` is `false`.
 
 Projection indexes are beans, not properties: at startup, before the projection runners start,
 each `org.streamrune.core.projection.ProjectionIndex` bean in the context is declared on the
@@ -212,7 +217,7 @@ bean fail the start.
 |---|---|---|
 | `streamrune.outbox.enabled` | `false` | Whether the outbox relay runs. |
 | `streamrune.outbox.batch-size` | `100` | Entries the relay claims per batch, at most one per stream. A poll claims the next batch at once while they come back full or deliver entries of streams, whose next entries the following claim finds. |
-| `streamrune.outbox.flush-interval` | `1s` | Interval between two polls of the relay: the wait after a poll that ended on an empty batch, a partial batch of entries without a stream or of entries written since the batch before it, a batch that delivered nothing, claimed again an entry the batch before it failed, or hit a transport or in-flight failure, or its drain budget of ten intervals. A poll that failed waits the relay's backoff instead. On `sqlite`, and on `postgres` while `streamrune.subscription.listen-notify.enabled` is `true`, an append ends the wait after a poll that delivered everything it claimed. |
+| `streamrune.outbox.flush-interval` | `5s` | Interval between two polls of the relay (a relay you build with `OutboxPoller.builder()` waits `1s` by default): the wait after a poll that ended on an empty batch, a partial batch of entries without a stream or of entries written since the batch before it, a batch that delivered nothing, claimed again an entry the batch before it failed, or hit a transport or in-flight failure, or its drain budget of ten intervals. A poll that failed waits the relay's backoff instead. On `sqlite`, and on `postgres` while `streamrune.subscription.listen-notify.enabled` is `true`, an append ends the wait after a poll that delivered everything it claimed. |
 | `streamrune.outbox.retry-max-attempts` | `10` | Delivery attempts a rejected entry may accrue before it is `FAILED`. |
 | `streamrune.outbox.retry-initial-delay` | `1s` | First retry delay; it grows by the multiplier, up to 60s. |
 | `streamrune.outbox.retry-backoff-multiplier` | `2.0` | Factor by which the retry delay grows with each attempt. |
@@ -225,7 +230,7 @@ bean fail the start.
 |---|---|---|
 | `streamrune.sse.enabled` | `false` | Whether the Server-Sent Events endpoint and its feed exist. |
 | `streamrune.sse.timeout` | `5m` | How long a stream stays open; `0s` or negative sets no timeout. |
-| `streamrune.sse.keep-alive-interval` | `30s` | Interval of the keepalive comment frame; `0s` or negative writes none, a positive value below `1ms` fails the start. |
+| `streamrune.sse.keep-alive-interval` | `30s` | Interval of the keepalive comment frame; `0s` or negative writes none, a positive value below `1ms` fails the start while `streamrune.sse.enabled` is `true`. |
 | `streamrune.sse.polling-interval` | `1s` | How often the feed reads the global stream; at least `1ms`. On `sqlite`, and on `postgres` while `streamrune.subscription.listen-notify.enabled` is `true`, an append wakes it, and the interval is the safety net. |
 
 ## Metrics and startup
@@ -234,7 +239,7 @@ bean fail the start.
 |---|---|---|
 | `streamrune.metrics.enabled` | `true` | Whether the Micrometer `StreamRuneMetrics` bean is created. |
 | `streamrune.metrics.prefix` | `streamrune` | The prefix of every meter name. |
-| `streamrune.startup-log` | `true` | Whether the integration logs its banner at startup. Its `Projections: <n> active` counts the `@ProjectionConfig` projections the integration runs: not one that `streamrune.projections.<name>.enabled=false` disables, none while `streamrune.projections.auto-discovery.enabled` is `false`, none of a mode whose runner or inline interceptor the application declares itself, and on Micronaut no `CONTINUOUS` or `SCHEDULED` one while the runner lifecycle is [switched off](../../streamrune-integration/streamrune-micronaut/README.md#lifecycle). The line counts an `INLINE` projection registered on the integration's interceptor, also where the application builds its own command bus, which runs it only with that interceptor. |
+| `streamrune.startup-log` | `true` | Whether the integration logs its banner at startup. Its `Locker: <class>` names the `AggregateLocker` of the command bus: `LocalStripedLocker`, the default, locks inside one instance only, see [The aggregate lock across replicas](production.md#the-aggregate-lock-across-replicas); `none` without a decider. Its `Projections: <n> active` counts the `@ProjectionConfig` projections the integration runs: not one that `streamrune.projections.<name>.enabled=false` disables, none while `streamrune.projections.auto-discovery.enabled` is `false`, none of a mode whose runner or inline interceptor the application declares itself, and on Micronaut no `CONTINUOUS` or `SCHEDULED` one while the runner lifecycle is [switched off](../../streamrune-integration/streamrune-micronaut/README.md#lifecycle). The line counts an `INLINE` projection registered on the integration's interceptor, also where the application builds its own command bus, which runs it only with that interceptor. |
 | `streamrune.jvm.allow-graal-jit` | `false` | `true` starts on a JVM the startup check refuses (one that runs the Graal JIT, or a GraalVM runtime whose options the check cannot read), with an `ERROR` line; see [Supported JVMs](production.md#supported-jvms). |
 
 ## Tracing

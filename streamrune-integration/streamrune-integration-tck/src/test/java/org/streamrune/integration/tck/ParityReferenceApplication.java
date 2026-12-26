@@ -3,11 +3,8 @@ package org.streamrune.integration.tck;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
-import java.util.stream.Stream;
 import javax.sql.DataSource;
 import org.streamrune.core.CommandBus;
 import org.streamrune.core.CommandInbox;
@@ -18,13 +15,13 @@ import org.streamrune.core.ProjectionConfig;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.SnapshotPolicy;
 import org.streamrune.core.crypto.CryptoEngine;
-import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.saga.SagaStore;
-import org.streamrune.integration.InProcessLockerNotice;
-import org.streamrune.integration.ProjectionErrorStrategySetting;
+import org.streamrune.integration.ProjectionBatchingSetting;
 import org.streamrune.integration.ProjectionNameCheck;
+import org.streamrune.integration.ReplayBus;
 import org.streamrune.integration.StartupSettings;
 import org.streamrune.integration.tck.ContractBeans.ContractCommandRegistration;
+import org.streamrune.integration.tck.ParityBeans.HidingCommandBus;
 import org.streamrune.integration.tck.ParityBeans.RecordingCommandBus;
 import org.streamrune.runtime.DeadLetterRetryRunner;
 import org.streamrune.runtime.DerivedCommandTypes;
@@ -42,11 +39,10 @@ import org.streamrune.test.ScriptedSubscriptionLeadership;
  */
 final class ParityReferenceApplication implements Application {
 
-  private static final String LEASE = "streamrune.subscription.single-active-consumer.enabled";
-
   /** The rules the application keeps unless told to break one. */
   enum Rule {
     REPLAY_ON_THE_APPLICATIONS_BUS,
+    HIDDEN_DEDUPLICATION_NAMED,
     ONE_COMMAND_INBOX,
     ONE_SNAPSHOT_POLICY,
     PREFERRED_CRYPTO_ENGINE,
@@ -55,12 +51,11 @@ final class ParityReferenceApplication implements Application {
     KEEP_ALIVE_INTERVAL,
     LAG_THRESHOLD,
     KNOWN_PROJECTIONS,
-    LOCALE_FREE_ERROR_STRATEGY,
+    EVERY_SPELLING,
     OFFSET_STORE_NEEDED,
     LEASES_GIVEN_UP_LAST,
     REFUSED_START_STOPS_THE_SWEEPERS,
-    RELAY_INTERVAL,
-    LOCKER_NOTICE
+    LOCKER_NAMED
   }
 
   private final DataSource dataSource;
@@ -142,31 +137,22 @@ final class ParityReferenceApplication implements Application {
             .map(beanClass -> beanClass.getAnnotation(ProjectionConfig.class))
             .filter(java.util.Objects::nonNull)
             .toList();
-    Map<String, String> named = new TreeMap<>();
-    for (String key : properties.keySet()) {
-      if (key.startsWith(ProjectionNameCheck.PREFIX)) {
-        String name =
-            ProjectionNameCheck.nameOf(
-                key.substring(ProjectionNameCheck.PREFIX.length()),
-                ProjectionNameCheck.CHECKED_SUFFIXES);
-        if (name != null) {
-          named.put(key, name);
-        }
-      }
-    }
+    List<String> keys =
+        properties.keySet().stream()
+            .filter(
+                key ->
+                    keeps(Rule.EVERY_SPELLING)
+                        ? ProjectionNameCheck.resembles(key)
+                        : key.startsWith(ProjectionNameCheck.PREFIX)
+                            && ProjectionNameCheck.CHECKED_SUFFIXES.stream()
+                                .anyMatch(key::endsWith))
+            .toList();
     if (keeps(Rule.KNOWN_PROJECTIONS)) {
       ProjectionNameCheck.require(
-          named, projections.stream().map(ProjectionConfig::name).toList(), String::equals);
+          keys, projections.stream().map(ProjectionConfig::name).toList(), key -> key::equals);
     }
     for (ProjectionConfig projection : projections) {
-      String strategy =
-          properties.get(ProjectionNameCheck.PREFIX + projection.name() + ".error-strategy");
-      if (keeps(Rule.LOCALE_FREE_ERROR_STRATEGY)) {
-        ProjectionErrorStrategySetting.resolve(
-            strategy, projection.errorStrategy(), projection.name());
-      } else if (strategy != null) {
-        ProjectionErrorStrategy.valueOf(strategy.toUpperCase(Locale.getDefault()));
-      }
+      ProjectionBatchingSetting.resolve(projection, properties::get);
     }
     if (!beanClasses.contains(ContractBeans.NoOffsetStore.class)) {
       beans.add(new InMemoryOffsetStore());
@@ -176,6 +162,9 @@ final class ParityReferenceApplication implements Application {
   }
 
   private void buildDeadLetterRetry() {
+    if (beanClasses.contains(HidingCommandBus.class) && keeps(Rule.HIDDEN_DEDUPLICATION_NAMED)) {
+      throw new IllegalStateException(ReplayBus.refused(HidingCommandBus.class));
+    }
     if (!beanClasses.contains(RecordingCommandBus.class)) {
       return;
     }
@@ -214,6 +203,9 @@ final class ParityReferenceApplication implements Application {
   }
 
   private void startSweepers() {
+    if ("false".equals(properties.get("streamrune.saga.compensation-retry-enabled"))) {
+      return;
+    }
     for (SagaRunner<?> runner : beansOf(SagaRunner.class)) {
       startSweeper(runner);
     }
@@ -229,10 +221,6 @@ final class ParityReferenceApplication implements Application {
             .build();
     sweepers.add(sweeper);
     sweeper.start();
-  }
-
-  Map<String, String> configurationDefaults() {
-    return Map.of("streamrune.outbox.flush-interval", keeps(Rule.RELAY_INTERVAL) ? "1s" : "5s");
   }
 
   @Override
@@ -277,13 +265,17 @@ final class ParityReferenceApplication implements Application {
 
   @Override
   public List<String> startupLogLines() {
-    String lease = properties.get(LEASE);
-    if ("false".equals(lease) || !keeps(Rule.LOCKER_NOTICE)) {
-      return List.of();
-    }
-    return Stream.of(lease == null ? "INFO" : "WARN")
-        .map(level -> level + " org.streamrune.reference.Locker: " + InProcessLockerNotice.TEXT)
-        .toList();
+    String locker =
+        !keeps(Rule.LOCKER_NAMED)
+            ? "unnamed"
+            : beanClasses.contains(ContractCommandRegistration.class)
+                ? "LocalStripedLocker"
+                : "none";
+    return List.of(
+        "INFO org.streamrune.reference: StreamRune vdev | EventStore: present | Crypto: none"
+            + " | Locker: "
+            + locker
+            + " | Projections: 0 active");
   }
 
   @Override

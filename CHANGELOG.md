@@ -108,11 +108,12 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 
 15. **Beans and settings the integrations cannot use refuse the start**, where `1.0.0` starts and
     ignores them. Look for: on Quarkus, two beans of `CommandInbox`, `SnapshotPolicy`,
-    `DeadLetterQueue` or `StreamRuneMetrics` with neither a selected `@Alternative`; on Spring Boot
+    `DeadLetterQueue` or `StreamRuneMetrics` with none a selected `@Alternative`; on Spring Boot
     with a `DeadLetterQueue`, several `CommandBus` beans with none `@Primary`; on Micronaut, a
-    `CONTINUOUS` or `SCHEDULED` projection and an `EventStore` without an `OffsetStore`; on Quarkus
-    and Micronaut, `streamrune.subscription.health.lag-threshold` below 1; on all three,
-    `streamrune.sse.keep-alive-interval` above zero and below `1ms`. See *Two beans of one type* and
+    `CONTINUOUS` or `SCHEDULED` projection and an `EventStore` without an `OffsetStore`; on all
+    three, `streamrune.subscription.health.lag-threshold` below 1 where nothing reads the
+    subscription health, and `streamrune.sse.keep-alive-interval` above zero and below `1ms` while
+    `streamrune.sse.enabled` is `true`. See *Two beans of one type* and
     the entries after it under Fixed.
 
 **What behaves differently once it runs**
@@ -168,14 +169,20 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 29. **An outage behind a gateway shows elsewhere.** An entry answered with `502` or `504` keeps its
     claim until the lease ends, 4 minutes by default, where `1.0.0` retries within a minute. It
     counts in `streamrune.outbox.in_flight`, not in `streamrune.outbox.pending`: alert on both.
-30. **The outbox relay of the integrations polls every second**, not every 5:
-    `streamrune.outbox.flush-interval` defaults to `1s`. Set `5s` to keep the interval of `1.0.0`.
-31. **On Spring Boot a replayed dead letter passes through the application's `@Primary`
-    `CommandBus`.** A decorator that checks a tenant or counts commands sees it.
+30. **On Spring Boot a replayed dead letter passes through the application's `@Primary`
+    `CommandBus`.** A decorator that checks a tenant or counts commands sees it. The replay runs on
+    the runner's thread, without the web request: a decorator that reads the request or the
+    `SecurityContextHolder` fails it, and a failure of the decorator counts as an attempt (see *A
+    dead-letter replay counts when the command itself failed* under Changed). A decorator whose
+    `supportsIdempotentExecution()` answers `false`, the default, is passed by, as in `1.0.0`, and
+    the start logs a `WARN` that names it: extend `ForwardingCommandBus`, or forward
+    `supportsIdempotentExecution()`, `sagaFenceStorageIdentity()` and `execute(command, key)`. To
+    keep every replay on the auto-configured bus, declare a `DeadLetterRetryRunner` bean of your own
+    built with it.
 
 **If you implement an interface of the framework**
 
-32. An `OffsetStore` that wraps another one forwards `beginAt`, `startOffset` and `discard`. A
+31. An `OffsetStore` that wraps another one forwards `beginAt`, `startOffset` and `discard`. A
     `StreamRuneMetrics` of your own overrides `recordProjectionSkipped` to keep that count. The
     contract suites of `1.0.0` ask nothing new of a store of your own; the new cases are in suites
     of their own (*Contract suites for values and failures* under Added). A
@@ -189,7 +196,7 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 
 **After every instance runs `1.1.0`**
 
-33. Only then deploy a new saga, a new `EXTERNAL_EFFECT` projection or a stated `HEAD`, and do not
+32. Only then deploy a new saga, a new `EXTERNAL_EFFECT` projection or a stated `HEAD`, and do not
     reset a checkpoint from a `1.0.0` instance in between: `1.0.0` knows no start, and an instance
     of it that takes the lease handles the whole history. See
     [Upgrading from 1.0.0](docs/guide/advanced/start-positions.md#upgrading-from-100).
@@ -368,25 +375,12 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 
 ### Changed
 
-- **The outbox relay of the Spring Boot, Quarkus and Micronaut integrations polls every second.**
-  `streamrune.outbox.flush-interval` defaults to `1s`, the default of `OutboxPoller.builder()`,
-  published as `OutboxPoller.DEFAULT_POLL_INTERVAL`; in `1.0.0` it is `5s`. An append still wakes
-  the relay; the interval bounds how late it sends an entry no signal announces. An idle relay asks
-  the database once a second.
-- **A `streamrune.projections.<name>.batch-size`, `.fetch-size` or `.start-at` of a projection the
-  application does not have refuses the start** on Spring Boot, Quarkus and Micronaut, with a
-  message that lists the projections there are. Keys given as environment variables are not
-  checked. See [Configuration](docs/guide/configuration.md#event-store-projections-and-subscriptions).
-- **An application with a single-active-consumer lease and the in-process aggregate locker says so
-  at startup**, once: commands of several instances on one aggregate are then kept apart by the
-  version check and the retry alone. The line is a `WARN` when the application sets
-  `streamrune.subscription.single-active-consumer.enabled` itself, an `INFO` when the lease is on by
-  default. A `PgAdvisoryLocker` bean locks across instances. See
+- **The startup line of the integrations names the aggregate locker**, as
+  `Locker: LocalStripedLocker`. The default one locks inside one instance; a `PgAdvisoryLocker` bean
+  locks across instances. See
   [The aggregate lock across replicas](docs/guide/production.md#the-aggregate-lock-across-replicas).
-- **`StreamRuneDevServicesConfig` (Quarkus) and the bean method
-  `StreamRuneAutoConfiguration.asyncCommandBus` (Spring Boot) are gone.** The first logs in dev mode
-  that the schema needs `quarkus-flyway`, which it does not: StreamRune applies its migrations
-  itself. The second is never called: the command bus bean is the `AsyncCommandBus` bean.
+- **The bean method `StreamRuneAutoConfiguration.asyncCommandBus` (Spring Boot) is gone.** It is
+  never called: the command bus bean is the `AsyncCommandBus` bean.
 - **A dead-letter replay counts when the command itself failed.** A replay ended by an open circuit
   breaker, an interceptor's veto, an outage of the store or the key store, or a payload with a field
   or type this release does not know counts no attempt and ends with the new
@@ -567,6 +561,8 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 These types and methods work in all of 1.x and are marked `@Deprecated(since = "1.1.0")`. A build
 with `-Xlint:deprecation -Werror` stops at each use.
 
+- **`StreamRuneDevServicesConfig` (Quarkus).** It does nothing. In `1.0.0` it logs in dev mode that
+  the schema needs `quarkus-flyway`, which it does not: StreamRune applies its migrations itself.
 - **`HybridEventSubscription` and `PostgresNotificationSubscription`.** Use `PollingEventSubscription`
   with a `PostgresAppendSignal`: one `LISTEN` connection wakes every subscription of the
   application. `PostgresNotificationSubscription` delivers nothing while it has no `LISTEN`
@@ -599,22 +595,25 @@ with `-Xlint:deprecation -Werror` stops at each use.
 - **Spring Boot replays dead letters on the application's `CommandBus`.** The dead-letter retry
   runner takes the `CommandBus` bean an injection takes, as on Quarkus and Micronaut, so a
   `@Primary` decorator that checks a tenant sees a replayed command too. In `1.0.0` it replays on
-  the auto-configured bus, past the decorator. Several `CommandBus` beans with none `@Primary`
-  refuse the start.
+  the auto-configured bus, past the decorator. It still does so, with a `WARN`, for a decorator
+  that does not forward `supportsIdempotentExecution()`. Several `CommandBus` beans with none
+  `@Primary` refuse the start.
 - **Two beans of one type on Quarkus refuse the start.** With two `CommandInbox`, `SnapshotPolicy`,
   `DeadLetterQueue` or `StreamRuneMetrics` beans the command bus of `1.0.0` runs without the
   component and without a word: no deduplication, no snapshot policy of the application. The start
-  fails with the container's message, which names the beans.
+  fails with a message that names the beans and what to do. Two `UserRoleResolver` beans fail the
+  request in the same way.
 - **Micronaut takes the `@Primary` one of several `CryptoEngine` or `ProjectionDeadLetterStore`
   beans.** `1.0.0` refuses the start with several, even when one is marked. Several with none
   marked still refuse it.
 - **A projection without an `OffsetStore` refuses the start on Micronaut.** With an `EventStore` and
   no `OffsetStore`, `1.0.0` starts and never runs the `CONTINUOUS` and `SCHEDULED` projections.
-- **`streamrune.sse.keep-alive-interval` above zero and below `1ms` refuses the start.** `1.0.0`
+- **`streamrune.sse.keep-alive-interval` above zero and below `1ms` refuses the start** while
+  `streamrune.sse.enabled` is `true`. `1.0.0`
   rounds it to no milliseconds: on Quarkus every stream fails, on Micronaut the frames are written
   without a pause, and Spring Boot fails without naming the property.
-- **`streamrune.subscription.health.lag-threshold` below 1 refuses the start on Quarkus and
-  Micronaut** whether or not something reads the subscription health, as on Spring Boot.
+- **`streamrune.subscription.health.lag-threshold` below 1 refuses the start** whether or
+  not something reads the subscription health. `1.0.0` checks it only where something does.
 - **`streamrune.projections.<name>.error-strategy` is read the same under every default locale.** In
   `1.0.0` `skip` fails under a Turkish one.
 - **The health check reports `DOWN` when a connection pool fails with an unchecked exception** on
@@ -978,6 +977,11 @@ with `-Xlint:deprecation -Werror` stops at each use.
   - The new properties `streamrune.projections.<name>.batch-size` and `.fetch-size` win over the
     annotation. A batch size given alone raises the fetch size with it (`max(100, batchSize)`); a
     fetch size given alone below 50 lowers the batch size to it.
+  - One of these two or `streamrune.projections.<name>.start-at` for a projection the application
+    does not have, or in a spelling that is not read, refuses the start on Spring Boot, Quarkus and
+    Micronaut, with a message that lists the projections there are. Keys given as environment
+    variables are not checked. See
+    [Configuration](docs/guide/configuration.md#event-store-projections-and-subscriptions).
   - `MultiProjectionRunner.Builder.register` and `ScheduledProjectionRunner.Builder.register` take
     the sizes of one registration, as `ProjectionOptions.DEFAULT.batching(...)`. A projection runner
     logs one `WARN` when it is built with a batch size above the fetch size.

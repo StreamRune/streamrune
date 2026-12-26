@@ -138,8 +138,7 @@ public record StreamRuneProperties(
    * @param enabled whether outbox polling is enabled (opt-in)
    * @param batchSize entries the relay claims per batch; one poll claims batch after batch while a
    *     backlog drains
-   * @param flushInterval interval between two polls of the relay; default 1s, {@link
-   *     org.streamrune.runtime.OutboxPoller#DEFAULT_POLL_INTERVAL}
+   * @param flushInterval interval between two polls of the relay
    * @param retentionMaxAge how long to keep delivered outbox entries before the retention sweeper
    *     prunes them; zero or negative disables pruning
    * @param skippedRetentionMaxAge how long to keep SKIPPED outbox entries — the audit of an
@@ -158,7 +157,7 @@ public record StreamRuneProperties(
   public record Outbox(
       @DefaultValue("false") boolean enabled,
       @DefaultValue("100") int batchSize,
-      @DefaultValue("1s") Duration flushInterval,
+      @DefaultValue("5s") Duration flushInterval,
       @DefaultValue("7d") Duration retentionMaxAge,
       @DefaultValue("30d") Duration skippedRetentionMaxAge,
       @DefaultValue("10") int retryMaxAttempts,

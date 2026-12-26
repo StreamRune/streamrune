@@ -1,5 +1,6 @@
 package org.streamrune.spring;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -19,22 +20,46 @@ class ProjectionNamePropertiesTest {
 
   @ParameterizedTest
   @CsvSource({
-    "order-totals, order-totals",
-    "order-totals, orderTotals",
-    "order-totals, order_totals",
-    "order_totals, order_totals",
-    "order_totals, order-totals",
-    "order-totals, order-total",
-    "orders.v2, orders.v2"
+    "order-totals, order-totals.batch-size, true",
+    "order-totals, orderTotals.batch-size, true",
+    "order-totals, order_totals.batch-size, true",
+    "order-totals, ORDER-TOTALS.batch-size, true",
+    "order-totals, order-totals.batchSize, true",
+    "order-totals, order-totals.batch_size, true",
+    "order-totals, order-total.batch-size, false",
+    "order-totals, order-total.batchSize, false",
+    "order-totals, order-total.batch_size, false",
+    "order_totals, order_totals.batch-size, true",
+    "order_totals, order-totals.batch-size, false",
+    "order_totals, orderTotals.batch-size, false",
+    "order_totals, order_totals.batchSize, false",
+    "orderTotals, orderTotals.batch-size, true",
+    "orderTotals, order-totals.batch-size, false",
+    "orders.v2, orders.v2.batch-size, true",
+    "orders.v2, orders.v3.batch-size, false"
   })
-  void aKeyIsRefusedWhenTheLookUpMissesIt(String projection, String written) {
-    var environment =
-        environment(
-            new MapPropertySource(
-                "file", Map.of("streamrune.projections." + written + ".batch-size", "10")));
-    boolean read =
-        environment.getProperty("streamrune.projections." + projection + ".batch-size") != null;
+  void aKeyIsRefusedWhenTheLookUpMissesIt(String projection, String written, boolean read) {
+    check(projection, "streamrune.projections." + written, read);
+  }
 
+  @ParameterizedTest
+  @CsvSource({
+    "StreamRune.projections.orders.batch-size, true",
+    "STREAMRUNE.PROJECTIONS.ORDERS.BATCH-SIZE, true",
+    "STREAMRUNE.PROJECTIONS.ORDRES.BATCH-SIZE, false",
+    "streamrune.projections[orders].batch-size, true",
+    "streamrune.projections[ordres].batch-size, false",
+    "STREAMRUNE_PROJECTIONS_ORDERS_BATCHSIZE, false"
+  })
+  void theWholeKeyIsReadInItsSpelling(String key, boolean read) {
+    check("orders", key, read);
+  }
+
+  private static void check(String projection, String key, boolean read) {
+    var environment = environment(new MapPropertySource("file", Map.of(key, "10")));
+
+    assertThat(environment.getProperty("streamrune.projections." + projection + ".batch-size"))
+        .isEqualTo(read ? "10" : null);
     if (read) {
       assertThatCode(() -> ProjectionNameProperties.check(environment, () -> List.of(projection)))
           .doesNotThrowAnyException();
@@ -42,7 +67,7 @@ class ProjectionNamePropertiesTest {
       assertThatThrownBy(
               () -> ProjectionNameProperties.check(environment, () -> List.of(projection)))
           .isInstanceOf(IllegalStateException.class)
-          .hasMessageContaining("streamrune.projections." + written + ".batch-size names no")
+          .hasMessageContaining(key + " names no")
           .hasMessageContaining(projection);
     }
   }

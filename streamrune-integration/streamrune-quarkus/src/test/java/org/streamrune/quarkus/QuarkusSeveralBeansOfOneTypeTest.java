@@ -112,7 +112,8 @@ class QuarkusSeveralBeansOfOneTypeTest {
   void twoBeansRefuseTheCommandBus(Class<?> beans) throws Exception {
     try (var arc = boot(beans)) {
       assertThatThrownBy(() -> arc.container().instance(VirtualThreadCommandBus.class).get())
-          .isInstanceOf(RuntimeException.class);
+          .hasStackTraceContaining(" beans are @Default and StreamRune takes one: ")
+          .hasStackTraceContaining("give every other one a qualifier of its own");
     }
   }
 

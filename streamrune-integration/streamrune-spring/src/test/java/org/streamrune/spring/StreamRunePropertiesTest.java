@@ -193,7 +193,7 @@ class StreamRunePropertiesTest {
     var props = defaults();
     assertThat(props.outbox().enabled()).isFalse();
     assertThat(props.outbox().batchSize()).isEqualTo(100);
-    assertThat(props.outbox().flushInterval()).isEqualTo(Duration.ofSeconds(1));
+    assertThat(props.outbox().flushInterval()).isEqualTo(Duration.ofSeconds(5));
     assertThat(props.outbox().retryInitialDelay()).isEqualTo(Duration.ofSeconds(1));
     assertThat(props.outbox().retryBackoffMultiplier()).isEqualTo(2.0);
     assertThat(props.outbox().retentionMaxAge()).isEqualTo(Duration.ofDays(7));

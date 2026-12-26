@@ -71,6 +71,6 @@ class TwoSnapshotPoliciesTest {
       exitCode = 1)
   void theStartIsRefused(LaunchResult result) {
     assertThat(result.getOutput() + result.getErrorOutput())
-        .contains("AmbiguousResolutionException", "SnapshotPolicy");
+        .contains("Several SnapshotPolicy beans are @Default");
   }
 }

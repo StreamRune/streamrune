@@ -252,12 +252,14 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
   static final String BACKEND_OUTBOX_STORE = "contract.backend-outbox-store";
 
   static final String RECORDING_COMMAND_BUS = "contract.recording-command-bus";
+  static final String HIDING_COMMAND_BUS = "contract.hiding-command-bus";
   static final String CRYPTO_ENGINE = "contract.crypto-engine";
   static final String PREFERRED_CRYPTO_ENGINE = "contract.preferred-crypto-engine";
   static final String SECOND_CRYPTO_ENGINE = "contract.second-crypto-engine";
   static final String SWEPT_SAGA_STORE = "contract.swept-saga-store";
   static final String FIRST_SWEPT_SAGA = "contract.first-swept-saga";
-  static final String SECOND_SWEPT_SAGA = "contract.second-swept-saga";
+  static final String ONE_SWEEPER_ONLY_ONE = "contract.one-sweeper-only-one";
+  static final String ONE_SWEEPER_ONLY_OTHER = "contract.one-sweeper-only-other";
 
   /**
    * The property that declares each bean of the parity contract that {@code ApplicationBeans}
@@ -266,12 +268,14 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
   private static final Map<Class<?>, String> PARITY_BEANS =
       Map.of(
           ParityBeans.RecordingCommandBus.class, RECORDING_COMMAND_BUS,
+          ParityBeans.HidingCommandBus.class, HIDING_COMMAND_BUS,
           ContractBeans.CryptoEngineBean.class, CRYPTO_ENGINE,
           ParityBeans.PreferredCryptoEngine.class, PREFERRED_CRYPTO_ENGINE,
           ParityBeans.SecondCryptoEngine.class, SECOND_CRYPTO_ENGINE,
           ParityBeans.SweptSagaStore.class, SWEPT_SAGA_STORE,
           ParityBeans.FirstSweptSaga.class, FIRST_SWEPT_SAGA,
-          ParityBeans.SecondSweptSaga.class, SECOND_SWEPT_SAGA);
+          ParityBeans.OneSweeperOnly.One.class, ONE_SWEEPER_ONLY_ONE,
+          ParityBeans.OneSweeperOnly.Other.class, ONE_SWEEPER_ONLY_OTHER);
 
   /**
    * The application's beans that Micronaut must know at compile time, each declared only for a
@@ -301,6 +305,13 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
     @Requires(property = RECORDING_COMMAND_BUS, value = "true")
     ParityBeans.RecordingCommandBus recordingCommandBus(VirtualThreadCommandBus bus) {
       return new ParityBeans.RecordingCommandBus(bus);
+    }
+
+    @Singleton
+    @Primary
+    @Requires(property = HIDING_COMMAND_BUS, value = "true")
+    ParityBeans.HidingCommandBus hidingCommandBus(VirtualThreadCommandBus bus) {
+      return new ParityBeans.HidingCommandBus(bus);
     }
 
     @Singleton
@@ -335,9 +346,15 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
     }
 
     @Singleton
-    @Requires(property = SECOND_SWEPT_SAGA, value = "true")
-    SagaRunner<ContractSagaState> secondSweptSaga() {
-      return new ParityBeans.SecondSweptSaga().get();
+    @Requires(property = ONE_SWEEPER_ONLY_ONE, value = "true")
+    SagaRunner<ContractSagaState> oneSweeperOnlyOne() {
+      return new ParityBeans.OneSweeperOnly.One().get();
+    }
+
+    @Singleton
+    @Requires(property = ONE_SWEEPER_ONLY_OTHER, value = "true")
+    SagaRunner<ContractSagaState> oneSweeperOnlyOther() {
+      return new ParityBeans.OneSweeperOnly.Other().get();
     }
 
     @Singleton

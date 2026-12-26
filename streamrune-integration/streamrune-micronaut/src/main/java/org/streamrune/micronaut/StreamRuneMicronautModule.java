@@ -1679,6 +1679,12 @@ public class StreamRuneMicronautModule {
           org.streamrune.runtime.BackgroundRelayHealthContributor relayHealth,
       StreamRuneMicronautProperties properties) {
     CryptoEngine cryptoEngine = PrimaryBean.cryptoEngine(cryptoEngines, beanContext, "");
+    if (leadership != null
+        && leadership != org.streamrune.core.subscription.SubscriptionLeadership.NOOP
+        && org.streamrune.integration.ReplayBus.hidesDeduplication(commandBus, commandBuses)) {
+      throw new IllegalStateException(
+          org.streamrune.integration.ReplayBus.refused(commandBus.getClass()));
+    }
     var builder =
         DeadLetterRetryRunner.builder()
             .deadLetterQueue(deadLetterQueue)

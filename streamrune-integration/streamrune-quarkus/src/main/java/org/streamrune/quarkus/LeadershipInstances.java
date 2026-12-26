@@ -36,7 +36,7 @@ final class LeadershipInstances {
    * qualifiers that set it apart (the bean class alone is the declaring class, the same for two
    * producers of one configuration class).
    */
-  private static String describe(jakarta.enterprise.inject.spi.Bean<?> bean) {
+  static String describe(jakarta.enterprise.inject.spi.Bean<?> bean) {
     if (bean instanceof io.quarkus.arc.InjectableBean<?> injectable
         && injectable.getKind() != io.quarkus.arc.InjectableBean.Kind.CLASS) {
       String qualifiers =

@@ -2,12 +2,16 @@ package org.streamrune.spring;
 
 import java.util.Collection;
 import java.util.Map;
-import java.util.TreeMap;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
-import org.springframework.boot.context.properties.source.ConfigurationPropertyName;
+import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
+import org.springframework.core.env.AbstractEnvironment;
 import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.EnumerablePropertySource;
 import org.springframework.core.env.Environment;
+import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.PropertySource;
 import org.springframework.core.env.SystemEnvironmentPropertySource;
 import org.streamrune.integration.ProjectionNameCheck;
@@ -33,17 +37,17 @@ final class ProjectionNameProperties {
    * @throws IllegalStateException naming every refused key and the projections there are
    */
   static void check(Environment environment, Supplier<Collection<String>> projections) {
-    Map<String, String> named = named(environment);
-    if (!named.isEmpty()) {
-      ProjectionNameCheck.require(named, projections.get(), ProjectionNameProperties::sameName);
+    Set<String> keys = keys(environment);
+    if (!keys.isEmpty()) {
+      ProjectionNameCheck.require(keys, projections.get(), ProjectionNameProperties::lookUp);
     }
   }
 
-  /** Every checked key as written, with the name in it. */
-  private static Map<String, String> named(Environment environment) {
-    Map<String, String> named = new TreeMap<>();
+  /** Every key to check, as written. */
+  private static Set<String> keys(Environment environment) {
+    Set<String> keys = new TreeSet<>();
     if (!(environment instanceof ConfigurableEnvironment configurable)) {
-      return named;
+      return keys;
     }
     for (PropertySource<?> source : configurable.getPropertySources()) {
       if (source instanceof SystemEnvironmentPropertySource
@@ -51,32 +55,20 @@ final class ProjectionNameProperties {
         continue;
       }
       for (String key : enumerable.getPropertyNames()) {
-        if (key.startsWith(ProjectionNameCheck.PREFIX)) {
-          String name =
-              ProjectionNameCheck.nameOf(
-                  key.substring(ProjectionNameCheck.PREFIX.length()),
-                  ProjectionNameCheck.CHECKED_SUFFIXES);
-          if (name != null) {
-            named.put(key, name);
-          }
+        if (ProjectionNameCheck.resembles(key)) {
+          keys.add(key);
         }
       }
     }
-    return named;
+    return keys;
   }
 
-  /**
-   * Whether Spring finds the key written with {@code written} when the discovery asks for the
-   * projection's: the same text, or, for a projection whose name is a canonical property name, one
-   * that differs in case, {@code -} or {@code _} alone.
-   */
-  private static boolean sameName(String written, String projection) {
-    if (written.equals(projection)) {
-      return true;
-    }
-    String asked = ProjectionNameCheck.PREFIX + projection;
-    return ConfigurationPropertyName.isValid(asked)
-        && ConfigurationPropertyName.of(asked)
-            .equals(ConfigurationPropertyName.adapt(ProjectionNameCheck.PREFIX + written, '.'));
+  /** The look-up of the discovery in an environment that holds {@code key} alone. */
+  private static Predicate<String> lookUp(String key) {
+    // The environment of the base class has no property source of its own.
+    var environment = new AbstractEnvironment() {};
+    environment.getPropertySources().addFirst(new MapPropertySource("key", Map.of(key, "set")));
+    ConfigurationPropertySources.attach(environment);
+    return environment::containsProperty;
   }
 }

@@ -9,9 +9,6 @@ import org.springframework.core.env.Environment;
  * clear message when the configuration is invalid.
  */
 public class StreamRuneConfigValidator implements SmartInitializingSingleton {
-  private static final org.slf4j.Logger logger =
-      org.slf4j.LoggerFactory.getLogger(StreamRuneConfigValidator.class);
-
   private final StreamRuneProperties properties;
   private final ApplicationContext ctx;
   private final Environment env;
@@ -143,15 +140,6 @@ public class StreamRuneConfigValidator implements SmartInitializingSingleton {
         && !ctx.getBeansOfType(org.streamrune.core.DeadLetterQueue.class).isEmpty()) {
       org.streamrune.integration.CommandDeadLetterRetentionValidator.validate(
           properties.deadLetter().retentionMaxAge(), properties.inbox().retentionMaxAge());
-    }
-    if (ctx.getBeanNamesForType(org.streamrune.runtime.DeciderRegistration.class).length > 0) {
-      org.streamrune.integration.InProcessLockerNotice.log(
-          env.getProperty(org.streamrune.integration.SingleActiveConsumerSetting.PROPERTY),
-          ctx.getBeanProvider(org.streamrune.core.subscription.SubscriptionLeadership.class)
-              .getIfUnique(),
-          ctx.getBeanProvider(org.streamrune.core.AggregateLocker.class).getIfUnique()
-              instanceof org.streamrune.runtime.LocalStripedLocker,
-          logger);
     }
   }
 }

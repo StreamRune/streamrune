@@ -17,9 +17,6 @@ import jakarta.inject.Singleton;
  */
 @Singleton
 public class StreamRuneConfigValidator implements ApplicationEventListener<StartupEvent>, Ordered {
-  private static final org.slf4j.Logger logger =
-      org.slf4j.LoggerFactory.getLogger(StreamRuneConfigValidator.class);
-
   private final StreamRuneMicronautProperties properties;
   private final ApplicationContext ctx;
 
@@ -165,18 +162,6 @@ public class StreamRuneConfigValidator implements ApplicationEventListener<Start
         && ctx.containsBean(org.streamrune.core.saga.SagaDeadLetterStore.class)) {
       org.streamrune.integration.SagaRetentionValidator.validateDeadLetterRetention(
           properties.sagaDeadLetterRetentionMaxAge(), properties.inboxRetentionMaxAge());
-    }
-    if (ctx.containsBean(org.streamrune.runtime.DeciderRegistration.class)
-        && ctx.containsBean(org.streamrune.core.subscription.SubscriptionLeadership.class)
-        && ctx.containsBean(org.streamrune.core.AggregateLocker.class)) {
-      org.streamrune.integration.InProcessLockerNotice.log(
-          ctx.getProperty(
-                  org.streamrune.integration.SingleActiveConsumerSetting.PROPERTY, String.class)
-              .orElse(null),
-          ctx.getBean(org.streamrune.core.subscription.SubscriptionLeadership.class),
-          ctx.getBean(org.streamrune.core.AggregateLocker.class)
-              instanceof org.streamrune.runtime.LocalStripedLocker,
-          logger);
     }
   }
 }

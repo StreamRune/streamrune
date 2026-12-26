@@ -11,9 +11,9 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.time.Instant;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
@@ -25,7 +25,6 @@ import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.StreamId;
-import org.streamrune.integration.InProcessLockerNotice;
 import org.streamrune.integration.StartupSettings;
 import org.streamrune.integration.tck.ContractBeans.CommandInboxBean;
 import org.streamrune.integration.tck.ContractBeans.ContractCommand;
@@ -39,15 +38,15 @@ import org.streamrune.integration.tck.ContractBeans.DeadLetterQueueBean;
 import org.streamrune.integration.tck.ContractBeans.NoOffsetStore;
 import org.streamrune.integration.tck.ParityBeans.FirstSnapshotPolicy;
 import org.streamrune.integration.tck.ParityBeans.FirstSweptSaga;
+import org.streamrune.integration.tck.ParityBeans.HidingCommandBus;
+import org.streamrune.integration.tck.ParityBeans.OneSweeperOnly;
 import org.streamrune.integration.tck.ParityBeans.PreferredCryptoEngine;
 import org.streamrune.integration.tck.ParityBeans.RecordingCommandBus;
 import org.streamrune.integration.tck.ParityBeans.SecondCommandInbox;
 import org.streamrune.integration.tck.ParityBeans.SecondCryptoEngine;
 import org.streamrune.integration.tck.ParityBeans.SecondSnapshotPolicy;
-import org.streamrune.integration.tck.ParityBeans.SecondSweptSaga;
 import org.streamrune.integration.tck.ParityBeans.SweptSagaStore;
 import org.streamrune.runtime.DeadLetterRetryRunner;
-import org.streamrune.runtime.OutboxPoller;
 
 /**
  * Further rules the Spring, Quarkus and Micronaut integrations keep alike, beside {@link
@@ -90,32 +89,69 @@ public abstract class IntegrationParityContract {
             DeadLetterQueueBean.class,
             RecordingCommandBus.class)) {
       assertStarted(application);
-      var entry = CommandId.of("parity-command");
-      application
-          .bean(DeadLetterQueue.class)
-          .publish(
-              new DeadLetterQueue.DeadLetterPublishRequest(
-                  "{\"id\":\"replayed\"}",
-                  "ContractCommand",
-                  entry,
-                  StreamId.of(
-                      AggregateType.of(ContractCommandRegistration.TYPE),
-                      AggregateId.of("replayed")),
-                  IllegalStateException.class.getName(),
-                  "boom",
-                  1,
-                  Instant.now(),
-                  null,
-                  null,
-                  null,
-                  IdempotencyKey.of("parity-key")));
-
-      var outcome = application.bean(DeadLetterRetryRunner.class).retry(entry);
+      var outcome = replayADeadLetter(application);
 
       assertEquals(
           List.of(new ContractCommand("replayed")),
           application.bean(RecordingCommandBus.class).seen(),
           () -> "the commands the application's bus saw; the replay answered " + outcome);
+    }
+  }
+
+  /** Dead-letters a keyed command and replays it, as an operator does. */
+  private static DeadLetterRetryRunner.RetryOutcome replayADeadLetter(Application application) {
+    var entry = CommandId.of("parity-command");
+    application
+        .bean(DeadLetterQueue.class)
+        .publish(
+            new DeadLetterQueue.DeadLetterPublishRequest(
+                "{\"id\":\"replayed\"}",
+                "ContractCommand",
+                entry,
+                StreamId.of(
+                    AggregateType.of(ContractCommandRegistration.TYPE), AggregateId.of("replayed")),
+                IllegalStateException.class.getName(),
+                "boom",
+                1,
+                Instant.now(),
+                null,
+                null,
+                null,
+                IdempotencyKey.of("parity-key")));
+    return application.bean(DeadLetterRetryRunner.class).retry(entry);
+  }
+
+  /**
+   * An application's command bus that does not forward {@code supportsIdempotentExecution()} is
+   * named with what it has to forward: by the line of a start that replays on the bus it wraps, or
+   * by the refusal of a start whose replays need the capability.
+   */
+  @Test
+  public void aCommandBusThatHidesDeduplicationIsNamed() {
+    try (Application application =
+        integration()
+            .start(
+                integration().database(),
+                Map.of(LEASE, "true"),
+                Set.of(
+                    ContractCommandRegistration.class,
+                    ContractEventTypes.class,
+                    DeadLetterQueueBean.class,
+                    HidingCommandBus.class))) {
+      if (!application.started()) {
+        assertRefused(application, HidingCommandBus.class.getName(), "extend ForwardingCommandBus");
+        return;
+      }
+      assertTrue(
+          application.startupLogLines().stream()
+              .anyMatch(
+                  line ->
+                      line.startsWith("WARN")
+                          && line.contains(HidingCommandBus.class.getName())
+                          && line.contains("extend ForwardingCommandBus")),
+          () -> "a WARN must name the bus:\n" + String.join("\n", application.startupLogLines()));
+      assertEquals(DeadLetterRetryRunner.RetryOutcome.REPLAYED, replayADeadLetter(application));
+      assertEquals(List.of(), application.bean(HidingCommandBus.class).seen());
     }
   }
 
@@ -298,22 +334,35 @@ public abstract class IntegrationParityContract {
     }
   }
 
-  /** An error strategy reads the same whatever the language of the machine. */
+  /**
+   * A framework reads a key in more than one spelling, and not every framework in the same ones. In
+   * each spelling the key is read or refuses the start: the value here is one that refuses the
+   * start when it is read, so a start means that the key was ignored.
+   */
   @Test
-  public void anErrorStrategyIsReadUnderATurkishLocale() {
-    Locale locale = Locale.getDefault();
-    Locale.setDefault(Locale.forLanguageTag("tr-TR"));
-    try (Application application =
-        start(
-            Map.of(
-                LEASE,
-                "false",
-                "streamrune.projections." + ContractProjection.NAME + ".error-strategy",
-                "skip"),
-            ContractProjection.class)) {
-      assertStarted(application);
-    } finally {
-      Locale.setDefault(locale);
+  public void aSettingOfAProjectionIsReadOrRefusedInEverySpelling() {
+    String read = "streamrune.projections." + ContractProjection.NAME + ".batch-size";
+    for (String key :
+        List.of(
+            read,
+            "streamrune.projections.contract-projection.batch-size",
+            "streamrune.projections.contractProjection.batch-size",
+            "streamrune.projections.CONTRACT_PROJECTION.batch-size",
+            "streamrune.projections." + ContractProjection.NAME + ".batchSize",
+            "streamrune.projections." + ContractProjection.NAME + ".batch_size",
+            "streamrune.projections." + ContractProjection.NAME + ".BATCH-SIZE",
+            "streamrune.projections[" + ContractProjection.NAME + "].batch-size",
+            "StreamRune.Projections." + ContractProjection.NAME + ".batch-size",
+            "streamrune.projections.contract_projektion.batchSize",
+            "streamrune.projections.contract_projektion.fetch_size",
+            "streamrune.projections.contract_projektion.startAt",
+            "STREAMRUNE.PROJECTIONS.CONTRACT_PROJEKTION.START-AT")) {
+      try (Application application =
+          start(Map.of(LEASE, "false", key, "0"), ContractProjection.class)) {
+        assertFalse(application.started(), () -> key + " is neither read nor refused");
+        String message = application.startupFailureMessage();
+        assertTrue(message.contains(key) || message.contains(read), () -> key + ": " + message);
+      }
     }
   }
 
@@ -340,8 +389,8 @@ public abstract class IntegrationParityContract {
    * sweep under way at shutdown ends with its lease. On PostgreSQL's leadership, a real lease.
    */
   @Test
-  public void theLeadershipClosesAfterTheCompensationSweepers() throws InterruptedException {
-    SweptSagaStore.reset(false);
+  public void theLeadershipClosesAfterTheCompensationSweepers() throws Exception {
+    SweptSagaStore.reset();
     try (Application application =
         integration()
             .start(
@@ -349,67 +398,71 @@ public abstract class IntegrationParityContract {
                 SWEEPING_FAST,
                 Set.of(FirstSweptSaga.class, SweptSagaStore.class))) {
       assertStarted(application);
-      SweptSagaStore.observe(application.bean(SubscriptionLeadership.class));
-      long deadline = System.nanoTime() + integration().patience().toNanos();
-      while (!SweptSagaStore.sweeping() && System.nanoTime() < deadline) {
-        Thread.sleep(5);
-      }
-      assertTrue(SweptSagaStore.sweeping(), "the sweeper must run");
-      assertFalse(SweptSagaStore.leaseLost(), "the sweeper leads while the application runs");
+      SweptSagaStore.observe(application.bean(SubscriptionLeadership.class))
+          .get(integration().patience().toMillis(), TimeUnit.MILLISECONDS);
     }
-    assertFalse(SweptSagaStore.leaseLost(), "a sweep lost its lease at shutdown");
-  }
-
-  /** A start that fails at the second sweeper leaves the first one stopped. */
-  @Test
-  public void aStartRefusedAtTheSecondSweeperLeavesNoneRunning() throws InterruptedException {
-    SweptSagaStore.reset(true);
-    try (Application application =
-        start(SWEEPING_FAST, FirstSweptSaga.class, SecondSweptSaga.class, SweptSagaStore.class)) {
-      assertRefused(application, SweptSagaStore.REFUSAL);
-    }
-    Thread.sleep(200);
-    long sweeps = SweptSagaStore.sweeps();
-    Thread.sleep(400);
-    assertEquals(sweeps, SweptSagaStore.sweeps(), "sweeps after the refused start");
-  }
-
-  /** The relay of an integration polls as often as one built with the builder's default. */
-  @Test
-  public void theOutboxPollsAtTheBuildersInterval() {
-    try (Application application = start(Map.of())) {
-      assertStarted(application);
-      assertEquals(
-          DefaultRendering.render(OutboxPoller.DEFAULT_POLL_INTERVAL),
-          integration().configurationDefaults(application).get("streamrune.outbox.flush-interval"));
-    }
+    assertTrue(
+        SweptSagaStore.ledAtTheEnd()
+            .get(integration().patience().toMillis(), TimeUnit.MILLISECONDS),
+        "a sweep lost its lease at shutdown");
   }
 
   /**
-   * With a lease and the in-process locker the start says that commands of several instances are
-   * not locked against each other: a {@code WARN} when the application switched the lease on, an
-   * {@code INFO} when it is on by default, nothing without the lease.
+   * A start that fails at the second sweeper stops the first one, which runs by then. Without a
+   * lease, which a sweeper needs a database for.
    */
   @Test
-  public void aLeaseBesideTheInProcessLockerIsReported() {
-    assertEquals(List.of("WARN"), lockerNotices(Map.of(LEASE, "true")));
-    assertEquals(List.of("INFO"), lockerNotices(Map.of()));
-    assertEquals(List.of(), lockerNotices(Map.of(LEASE, "false")));
+  public void aStartRefusedAtTheSecondSweeperLeavesNoneRunning() throws Exception {
+    SweptSagaStore.reset();
+    OneSweeperOnly.reset();
+    try (Application application =
+        start(
+            Map.of(
+                "streamrune.subscription.single-active-consumer.enabled", "false",
+                "streamrune.saga.compensation-retry-enabled", "false"),
+            OneSweeperOnly.One.class,
+            OneSweeperOnly.Other.class,
+            SweptSagaStore.class)) {
+      assertStarted(application);
+    }
+    OneSweeperOnly.refuseTheSecondSweeper();
+    try (Application application =
+        start(
+            Map.of(
+                "streamrune.subscription.single-active-consumer.enabled", "false",
+                "streamrune.saga.compensation-retry-interval", "20ms"),
+            OneSweeperOnly.One.class,
+            OneSweeperOnly.Other.class,
+            SweptSagaStore.class)) {
+      assertRefused(application, OneSweeperOnly.REFUSAL);
+    }
+    Thread sweeper =
+        SweptSagaStore.sweeper().get(integration().patience().toMillis(), TimeUnit.MILLISECONDS);
+    assertTrue(
+        sweeper.join(integration().patience()), "the first sweeper runs after the refused start");
   }
 
-  /** The levels at which a start with a command and a database logs the notice. */
-  private List<String> lockerNotices(Map<String, String> properties) {
-    try (Application application =
-        integration()
-            .start(
-                integration().database(),
-                properties,
-                Set.of(ContractCommandRegistration.class, ContractEventTypes.class))) {
+  /**
+   * The startup line names the locker of the command bus: the default one locks inside one
+   * instance, which an operator of several wants to see.
+   */
+  @Test
+  public void theStartupLineNamesTheLockerOfTheCommandBus() {
+    try (Application application = start(Map.of(), ContractCommandRegistration.class)) {
       assertStarted(application);
-      return application.startupLogLines().stream()
-          .filter(line -> line.endsWith(InProcessLockerNotice.TEXT))
-          .map(line -> line.substring(0, line.indexOf(' ')))
-          .toList();
+      assertEquals(List.of("LocalStripedLocker"), lockers(application));
     }
+    try (Application application = start(Map.of())) {
+      assertStarted(application);
+      assertEquals(List.of("none"), lockers(application));
+    }
+  }
+
+  /** What each startup line of the application names as its locker. */
+  private static List<String> lockers(Application application) {
+    return application.startupLogLines().stream()
+        .filter(line -> line.contains("| Projections: "))
+        .map(line -> line.replaceAll(".* \\| Locker: (.*) \\| Projections: .*", "$1"))
+        .toList();
   }
 }

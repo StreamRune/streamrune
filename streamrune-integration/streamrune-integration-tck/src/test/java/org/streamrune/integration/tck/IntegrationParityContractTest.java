@@ -44,6 +44,7 @@ class IntegrationParityContractTest extends IntegrationParityContract {
   private Executable testOf(Rule rule) {
     return switch (rule) {
       case REPLAY_ON_THE_APPLICATIONS_BUS -> this::aDeadLetterIsReplayedOnTheApplicationsCommandBus;
+      case HIDDEN_DEDUPLICATION_NAMED -> this::aCommandBusThatHidesDeduplicationIsNamed;
       case ONE_COMMAND_INBOX -> this::twoCommandInboxesRefuseStart;
       case ONE_SNAPSHOT_POLICY -> this::twoSnapshotPoliciesRefuseStart;
       case PREFERRED_CRYPTO_ENGINE -> this::oneOfTwoCryptoEnginesCanBePreferred;
@@ -53,13 +54,12 @@ class IntegrationParityContractTest extends IntegrationParityContract {
       case KEEP_ALIVE_INTERVAL -> this::aKeepAliveIntervalBelowOneMillisecondRefusesStart;
       case LAG_THRESHOLD -> this::aLagThresholdBelowOneRefusesStart;
       case KNOWN_PROJECTIONS -> this::aSettingOfAnUnknownProjectionRefusesStartListingTheKnownNames;
-      case LOCALE_FREE_ERROR_STRATEGY -> this::anErrorStrategyIsReadUnderATurkishLocale;
+      case EVERY_SPELLING -> this::aSettingOfAProjectionIsReadOrRefusedInEverySpelling;
       case OFFSET_STORE_NEEDED -> this::aProjectionWithoutAnOffsetStoreRefusesStart;
       case LEASES_GIVEN_UP_LAST -> this::theLeadershipClosesAfterTheCompensationSweepers;
       case REFUSED_START_STOPS_THE_SWEEPERS ->
           this::aStartRefusedAtTheSecondSweeperLeavesNoneRunning;
-      case RELAY_INTERVAL -> this::theOutboxPollsAtTheBuildersInterval;
-      case LOCKER_NOTICE -> this::aLeaseBesideTheInProcessLockerIsReported;
+      case LOCKER_NAMED -> this::theStartupLineNamesTheLockerOfTheCommandBus;
     };
   }
 
@@ -86,7 +86,7 @@ class IntegrationParityContractTest extends IntegrationParityContract {
 
     @Override
     protected Map<String, String> configurationDefaults(Application application) {
-      return ((ParityReferenceApplication) application).configurationDefaults();
+      return Map.of();
     }
 
     @Override
@@ -101,7 +101,7 @@ class IntegrationParityContractTest extends IntegrationParityContract {
 
     @Override
     protected Duration patience() {
-      return Duration.ofSeconds(5);
+      return Duration.ofSeconds(2);
     }
   }
 }

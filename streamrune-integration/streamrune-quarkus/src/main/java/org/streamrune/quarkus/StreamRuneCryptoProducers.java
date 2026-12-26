@@ -643,10 +643,11 @@ public class StreamRuneCryptoProducers {
 
   /**
    * The application's metrics bean, or {@link StreamRuneMetrics#NOOP} without one; the engines
-   * count discarded encryptions and retried decryptions with it.
+   * count discarded encryptions and retried decryptions with it. Several beans are refused ({@link
+   * OneBean}).
    */
   static StreamRuneMetrics resolvedOrNoop(Instance<StreamRuneMetrics> metrics) {
-    StreamRuneMetrics resolved = metrics.isResolvable() ? metrics.get() : null;
+    StreamRuneMetrics resolved = OneBean.orNull(metrics, StreamRuneMetrics.class);
     return resolved != null ? resolved : StreamRuneMetrics.NOOP;
   }
 

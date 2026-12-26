@@ -1,13 +1,20 @@
 package org.streamrune.spring;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
@@ -23,6 +30,7 @@ import org.streamrune.core.EventStoreFactory;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.ForwardingCommandBus;
 import org.streamrune.core.SimpleEventTypeRegistry;
+import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
@@ -34,6 +42,7 @@ import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.ScriptedSubscriptionLeadership;
 
 /**
  * An application whose {@code @Primary} command bus decorates the auto-configured one: a dead
@@ -109,8 +118,7 @@ class DeadLetterReplayDecoratorTest {
     }
   }
 
-  @Test
-  void aDeadLetterIsReplayedThroughTheApplicationsPrimaryCommandBus() {
+  private static InMemoryDeadLetterQueue queueWithOneEntry() {
     var queue = new InMemoryDeadLetterQueue();
     queue.publish(
         new DeadLetterQueue.DeadLetterPublishRequest(
@@ -126,6 +134,12 @@ class DeadLetterReplayDecoratorTest {
             null,
             null,
             IdempotencyKey.of("op-1")));
+    return queue;
+  }
+
+  @Test
+  void aDeadLetterIsReplayedThroughTheApplicationsPrimaryCommandBus() {
+    var queue = queueWithOneEntry();
     var events = new InMemoryEventStore(TYPES);
 
     new ApplicationContextRunner()
@@ -154,6 +168,82 @@ class DeadLetterReplayDecoratorTest {
                   .as("commands the primary bus saw")
                   .containsExactly(new Ship("p-1"));
             });
+  }
+
+  /** Implements {@code CommandBus} and forwards {@code execute(command)} alone. */
+  static final class PlainCommandBus implements CommandBus {
+    private final CommandBus delegate;
+    private final List<Command> seen = new CopyOnWriteArrayList<>();
+
+    PlainCommandBus(CommandBus delegate) {
+      this.delegate = delegate;
+    }
+
+    @Override
+    public <C extends Command> CommandResult execute(C command) {
+      seen.add(command);
+      return delegate.execute(command);
+    }
+  }
+
+  @Configuration(proxyBeanMethods = false)
+  static class ApplicationWithAPlainPrimaryBus {
+    @Bean
+    @Primary
+    PlainCommandBus plainCommandBus(VirtualThreadCommandBus commandBus) {
+      return new PlainCommandBus(commandBus);
+    }
+
+    @Bean
+    DeciderRegistration<Ship, ParcelState, Shipped> ship() {
+      return new DeciderRegistration<>(
+          TYPE, Ship.class, command -> AggregateId.of(command.id()), new ShipDecider());
+    }
+  }
+
+  /**
+   * A primary bus that does not forward {@code supportsIdempotentExecution()}: with a lease and
+   * without one the application starts, the runner replays the entry by itself on the
+   * auto-configured bus, and one {@code WARN} names the class and what it has to forward.
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  @ExtendWith(OutputCaptureExtension.class)
+  void aPrimaryBusThatHidesDeduplicationIsPassedByWithAWarning(
+      boolean leased, CapturedOutput output) {
+    var queue = queueWithOneEntry();
+    var events = new InMemoryEventStore(TYPES);
+    var runner =
+        new ApplicationContextRunner()
+            .withPropertyValues(
+                SpringTestMocks.NO_SNAPSHOTS,
+                "streamrune.subscription.single-active-consumer.enabled=" + leased,
+                "streamrune.dead-letter.retry-interval=10ms")
+            .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
+            .withUserConfiguration(ApplicationWithAPlainPrimaryBus.class)
+            .withBean(EventStore.class, () -> events.withCommandInbox(new InMemoryCommandInbox()))
+            .withBean(EventTypeRegistry.class, () -> TYPES)
+            .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore)
+            .withBean(DeadLetterQueue.class, () -> queue)
+            .withBean(CommandInbox.class, InMemoryCommandInbox::new);
+    if (leased) {
+      runner =
+          runner.withBean(SubscriptionLeadership.class, ScriptedSubscriptionLeadership::granting);
+    }
+    runner.run(
+        context -> {
+          assertThat(context).hasNotFailed();
+          await().atMost(Duration.ofSeconds(20)).until(() -> queue.find(ENTRY).isEmpty());
+
+          assertThat(events.load(StreamId.of(TYPE, AggregateId.of("p-1"))).events()).hasSize(1);
+          assertThat(context.getBean(PlainCommandBus.class).seen).isEmpty();
+        });
+    assertThat(output.getAll().lines().filter(line -> line.contains("are replayed on the")))
+        .singleElement()
+        .asString()
+        .contains("WARN", PlainCommandBus.class.getName(), "extend ForwardingCommandBus")
+        .contains(
+            "supportsIdempotentExecution(), sagaFenceStorageIdentity() and execute(command, key)");
   }
 
   @Configuration(proxyBeanMethods = false)

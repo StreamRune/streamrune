@@ -1,43 +1,46 @@
 package org.streamrune.micronaut;
 
 import io.micronaut.context.BeanContext;
-import io.micronaut.context.exceptions.NonUniqueBeanException;
+import io.micronaut.inject.BeanDefinition;
 import java.util.List;
 import java.util.function.Function;
 
 /**
  * The one bean of a type of which an application can declare several. An injected {@link List}
- * holds every bean, whether or not one is {@code Primary}, so the container is asked which of
- * several it chooses.
+ * holds every bean, whether or not one is {@code Primary}, so the bean definitions are asked which
+ * of several is. {@code BeanContext.getBean} is not: without a primary bean it also chooses by
+ * order and by the type a factory method declares, which says nothing about what the application
+ * wants.
  */
 final class PrimaryBean {
 
   private PrimaryBean() {}
 
   /**
-   * The bean the container chooses among {@code beans}.
+   * The bean the application marks among {@code beans}.
    *
    * @param beans every bean of the type
    * @param context the container, or {@code null} for none: several beans are then refused
    * @param type the bean type
-   * @param several the message when there are several and none is chosen, from their number
+   * @param several the message when there are several and not exactly one is {@code Primary}, from
+   *     their number
    * @param <T> the bean type
    * @return the one bean, the {@code Primary} one of several, or {@code null} for none
-   * @throws IllegalStateException with {@code several} when the container cannot choose
+   * @throws IllegalStateException with {@code several} when there is no single {@code Primary} one
    */
   static <T> T of(
       List<T> beans, BeanContext context, Class<T> type, Function<Integer, String> several) {
     if (beans.size() <= 1) {
       return beans.isEmpty() ? null : beans.getFirst();
     }
-    if (context != null) {
-      try {
-        return context.getBean(type);
-      } catch (NonUniqueBeanException e) {
-        throw new IllegalStateException(several.apply(beans.size()), e);
-      }
+    List<BeanDefinition<T>> primary =
+        context == null
+            ? List.of()
+            : context.getBeanDefinitions(type).stream().filter(BeanDefinition::isPrimary).toList();
+    if (primary.size() != 1) {
+      throw new IllegalStateException(several.apply(beans.size()));
     }
-    throw new IllegalStateException(several.apply(beans.size()));
+    return context.getBean(primary.getFirst());
   }
 
   /**

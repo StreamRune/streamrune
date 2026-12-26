@@ -153,7 +153,9 @@ accept the decorator wherever they accept the wrapped bus. The dead-letter retry
 keyed through it as well and takes, besides, the registry the wrapped bus names commands with:
 `commandTypeRegistry(bus.commandTypes())`. The Spring Boot, Quarkus and Micronaut integrations
 build it that way over the application's `CommandBus` bean: on Spring and Micronaut mark the
-decorator `@Primary` (see
+decorator `@Primary`. For a decorator that does not forward `supportsIdempotentExecution()`, Spring
+Boot replays on the bus it wraps and logs a `WARN`; Quarkus and Micronaut refuse the start when the
+runner works under a lease (see
 [Retry and resilience](../guide/advanced/retry-and-resilience.md#the-automatic-retry-runner)).
 
 ---

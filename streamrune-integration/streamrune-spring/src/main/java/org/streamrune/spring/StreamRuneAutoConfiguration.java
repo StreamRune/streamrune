@@ -1674,7 +1674,10 @@ public class StreamRuneAutoConfiguration {
    *
    * <p><b>Command bus:</b> the runner replays on the application's {@code CommandBus} bean, the one
    * an injected {@code CommandBus} is: a {@code @Primary} decorator of the auto-configured bus sees
-   * a replayed command as it saw the first dispatch.
+   * a replayed command as it saw the first dispatch. One whose {@code
+   * supportsIdempotentExecution()} answers {@code false} although the auto-configured bus answers
+   * {@code true} is passed by: the runner replays on the auto-configured bus, and a {@code WARN}
+   * names the class and the methods to forward.
    *
    * <p><b>Command-type registry:</b> the runner resolves a stored DLQ entry's command type through
    * the registry the command bus names every command with. It reads it from a {@code
@@ -1707,7 +1710,7 @@ public class StreamRuneAutoConfiguration {
       ObjectProvider<org.streamrune.core.StreamRuneMetrics> metricsProvider,
       ObjectProvider<org.streamrune.runtime.BackgroundRelayHealthContributor> relayHealthProvider,
       StreamRuneProperties properties) {
-    org.streamrune.core.CommandBus commandBus = replayBus(commandBusProvider);
+    org.streamrune.core.CommandBus commandBus = replayBus(commandBusProvider, commandBuses);
     CryptoEngine cryptoEngine = resolveCryptoEngine(cryptoEngineProvider, "the dead-letter queue");
     // Resolve the metrics bean once: it feeds BOTH retry-exhaustion counters AND the DLQ decrypt
     // mapper's CryptoShreddingModule (subject_redacted); NOOP when no metrics bean exists.
@@ -1749,16 +1752,28 @@ public class StreamRuneAutoConfiguration {
     return runner;
   }
 
-  /** The command bus dead letters are replayed on: the one an injected {@code CommandBus} is. */
+  /**
+   * The command bus dead letters are replayed on: the one an injected {@code CommandBus} is, or the
+   * auto-configured one it wraps when it hides that the replay can be deduplicated.
+   */
   private static org.streamrune.core.CommandBus replayBus(
-      ObjectProvider<org.streamrune.core.CommandBus> commandBus) {
+      ObjectProvider<org.streamrune.core.CommandBus> commandBus,
+      ObjectProvider<VirtualThreadCommandBus> built) {
     try {
-      return commandBus.getObject();
+      org.streamrune.core.CommandBus preferred = commandBus.getObject();
+      List<VirtualThreadCommandBus> buses = built.stream().toList();
+      if (!org.streamrune.integration.ReplayBus.hidesDeduplication(preferred, buses)) {
+        return preferred;
+      }
+      LOG.warn(org.streamrune.integration.ReplayBus.passedBy(preferred.getClass()));
+      return buses.getFirst();
     } catch (org.springframework.beans.factory.NoUniqueBeanDefinitionException e) {
       throw new IllegalStateException(
           "Several CommandBus beans exist and none is marked @Primary, so the dead-letter retry"
-              + " runner cannot choose the one to replay dead-lettered commands on. Mark one"
-              + " CommandBus bean as @Primary, or set streamrune.dead-letter.enabled=false.",
+              + " runner cannot choose the one to replay dead-lettered commands on. Mark the"
+              + " CommandBus bean to replay on as @Primary; or, where another one is @Primary for"
+              + " the application, declare a DeadLetterRetryRunner bean built with the bus of your"
+              + " choice; or set streamrune.dead-letter.enabled=false.",
           e);
     }
   }

@@ -127,6 +127,7 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
    * providers Quarkus REST registers ({@link #REST_PROVIDERS}). The {@link SseController} resource
    * is a bean of an application whose build-time configuration enables SSE.
    */
+  @SuppressWarnings("removal") // StreamRuneDevServicesConfig
   static final List<Class<?>> FRAMEWORK_BEANS =
       List.of(
           SseController.class,
@@ -144,7 +145,6 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
           ProjectionKeysValidator.class,
           StreamRuneAuthorizationValidator.class,
           CommandValidationStartupCheck.class,
-          InProcessLockerCheck.class,
           StreamRuneCommandNamesValidator.class,
           StreamRuneRequestIdentityValidator.class,
           ProjectionIndexDeclarer.class,
@@ -157,6 +157,7 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
           SseEventFeedLifecycle.class,
           StreamRuneHealthCheck.class,
           StreamRuneStartupLogger.class,
+          StreamRuneDevServicesConfig.class,
           StreamRuneRequestContextHolder.class);
 
   /**

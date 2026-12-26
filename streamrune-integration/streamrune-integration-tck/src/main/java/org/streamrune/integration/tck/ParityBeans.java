@@ -2,11 +2,16 @@ package org.streamrune.integration.tck;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import org.streamrune.core.Command;
+import org.streamrune.core.CommandBus;
 import org.streamrune.core.CommandInbox;
 import org.streamrune.core.ForwardingCommandBus;
 import org.streamrune.core.SnapshotPolicy;
@@ -18,7 +23,6 @@ import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.integration.tck.ContractBeans.ContractSagaState;
-import org.streamrune.runtime.SagaCompensationRetrySweeper;
 import org.streamrune.runtime.SagaRunner;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.test.FaultInjectingSagaStore;
@@ -113,14 +117,48 @@ public final class ParityBeans {
   }
 
   /**
-   * The application's saga store, which counts the sweeps for compensating sagas that read it. One
-   * application runs at a time: {@link #reset(boolean)} before each.
+   * The application's command bus around the integration's, the preferred {@code CommandBus}, which
+   * forwards {@code execute(command)} and none of the wiring probes.
+   */
+  public static final class HidingCommandBus implements CommandBus, ContractBeans.Preferred {
+
+    private final CommandBus delegate;
+    private final List<Command> seen = new CopyOnWriteArrayList<>();
+
+    /**
+     * A bus in front of the integration's.
+     *
+     * @param delegate the integration's command bus
+     */
+    public HidingCommandBus(VirtualThreadCommandBus delegate) {
+      this.delegate = delegate;
+    }
+
+    /** The commands handed to this bus, in order. */
+    public List<Command> seen() {
+      return List.copyOf(seen);
+    }
+
+    @Override
+    public <C extends Command> CommandResult execute(C command) {
+      seen.add(command);
+      return delegate.execute(command);
+    }
+  }
+
+  /** How long a bean of a saga waits for what the test expects, before it gives up. */
+  private static final Duration BOUND = Duration.ofSeconds(30);
+
+  /**
+   * The application's saga store, which shows the test the sweeps that read it. One application
+   * runs at a time: {@link #reset()} before each.
    */
   public static final class SweptSagaStore implements Supplier<SagaStore> {
 
-    private static final AtomicLong SWEEPS = new AtomicLong();
-    private static final AtomicInteger BUILT = new AtomicInteger();
-    private static volatile boolean refusing;
+    private static volatile CompletableFuture<Thread> sweeper = new CompletableFuture<>();
+    private static volatile SubscriptionLeadership observed;
+    private static volatile CompletableFuture<SagaType> underWay = new CompletableFuture<>();
+    private static volatile CompletableFuture<Boolean> ledAtTheEnd = new CompletableFuture<>();
 
     @Override
     public SagaStore get() {
@@ -128,99 +166,77 @@ public final class ParityBeans {
         @Override
         public List<CompensatingSaga> findCompensating(
             SagaType sagaType, java.time.Instant updatedBefore, int limit) {
-          SWEEPS.incrementAndGet();
-          whileLeading(sagaType);
+          sweeper.complete(Thread.currentThread());
+          untilStopped(sagaType);
           return super.findCompensating(sagaType, updatedBefore, limit);
         }
 
         @Override
         public long countByStatus(SagaType sagaType, SagaStatus status) {
-          SWEEPS.incrementAndGet();
+          sweeper.complete(Thread.currentThread());
           return super.countByStatus(sagaType, status);
-        }
-
-        // The builder of a sweeper compares the store with its runner's, once.
-        @Override
-        public Object storageIdentity() {
-          if (refusing && calledByASweepersBuilder() && BUILT.incrementAndGet() > 1) {
-            throw new IllegalStateException(REFUSAL);
-          }
-          return super.storageIdentity();
         }
       };
     }
 
-    /** The message with which the store refuses to serve a second sweeper. */
-    public static final String REFUSAL = "the store serves one sweeper";
-
-    private static boolean calledByASweepersBuilder() {
-      String builder = SagaCompensationRetrySweeper.class.getName() + "$Builder";
-      return StackWalker.getInstance()
-          .walk(frames -> frames.anyMatch(frame -> frame.getClassName().equals(builder)));
-    }
-
-    /** Takes {@link #SWEEP} under an observed leadership, and notes when the lease went away. */
-    private static void whileLeading(SagaType sagaType) {
+    /**
+     * The first sweep under an observed leadership lasts until its sweeper is stopped, which
+     * interrupts it, and then looks whether the lease it runs under is still there.
+     */
+    private static void untilStopped(SagaType sagaType) {
       SubscriptionLeadership leadership = observed;
-      if (leadership == null) {
+      if (leadership == null || !underWay.complete(sagaType)) {
         return;
       }
-      sweeping = true;
+      boolean interrupted = false;
       try {
-        Thread.sleep(SWEEP);
+        Thread.sleep(BOUND);
       } catch (InterruptedException _) {
-        Thread.currentThread().interrupt();
+        interrupted = true;
       }
       var lease = SubscriptionName.of("saga-compensation-retry:" + sagaType.value());
-      if (leadership.current(lease).isEmpty()) {
-        leaseLost = true;
+      ledAtTheEnd.complete(leadership.current(lease).isPresent());
+      if (interrupted) {
+        Thread.currentThread().interrupt();
       }
-      sweeping = false;
     }
 
-    /** How long a sweep takes under an observed leadership. */
-    private static final Duration SWEEP = Duration.ofMillis(500);
-
-    private static volatile SubscriptionLeadership observed;
-    private static volatile boolean sweeping;
-    private static volatile boolean leaseLost;
-
-    /**
-     * From now on every sweep takes half a second and looks at its lease when it ends.
-     *
-     * @param leadership the application's leadership
-     */
-    public static void observe(SubscriptionLeadership leadership) {
-      observed = leadership;
-    }
-
-    /** Whether a sweep is under way. */
-    public static boolean sweeping() {
-      return sweeping;
-    }
-
-    /** Whether a sweep has ended without the lease it runs under. */
-    public static boolean leaseLost() {
-      return leaseLost;
-    }
-
-    /** How often a sweeper has read the store since {@link #reset(boolean)}. */
-    public static long sweeps() {
-      return SWEEPS.get();
-    }
-
-    /**
-     * Begins a new count.
-     *
-     * @param refuseASecondSweeper whether the store fails the construction of a second sweeper
-     */
-    public static void reset(boolean refuseASecondSweeper) {
-      SWEEPS.set(0);
-      BUILT.set(0);
+    /** Forgets the sweeps of the application before. */
+    public static void reset() {
+      sweeper = new CompletableFuture<>();
       observed = null;
-      sweeping = false;
-      leaseLost = false;
-      refusing = refuseASecondSweeper;
+      underWay = new CompletableFuture<>();
+      ledAtTheEnd = new CompletableFuture<>();
+    }
+
+    /**
+     * The thread of the first sweeper that read the store since {@link #reset()}.
+     *
+     * @return the thread, once a sweeper has read the store
+     */
+    public static CompletableFuture<Thread> sweeper() {
+      return sweeper;
+    }
+
+    /**
+     * From now on a sweep lasts until its sweeper is stopped.
+     *
+     * @param leadership the application's leadership, which the sweep asks for its lease when it
+     *     ends
+     * @return the saga type of the sweep, once it is under way
+     */
+    public static CompletableFuture<SagaType> observe(SubscriptionLeadership leadership) {
+      observed = leadership;
+      return underWay;
+    }
+
+    /**
+     * Whether the observed sweep ended with its lease.
+     *
+     * @return the answer, once the sweep has ended
+     */
+    public static CompletableFuture<Boolean> ledAtTheEnd() {
+      return ledAtTheEnd;
     }
   }
 
@@ -228,20 +244,88 @@ public final class ParityBeans {
   public static final class FirstSweptSaga implements Supplier<SagaRunner<ContractSagaState>> {
     @Override
     public SagaRunner<ContractSagaState> get() {
-      return sagaRunner("parity-saga-1");
+      return sagaRunner("parity-saga-1", new InMemorySagaStore());
     }
   }
 
-  /** As {@link FirstSweptSaga}, for the saga type {@code parity-saga-2}. */
-  public static final class SecondSweptSaga implements Supplier<SagaRunner<ContractSagaState>> {
-    @Override
-    public SagaRunner<ContractSagaState> get() {
-      return sagaRunner("parity-saga-2");
+  /**
+   * Two saga runners of which one sweeper can be built. The builder of a sweeper asks the store of
+   * its runner for its storage identity, and so do checks of the start; a start without sweepers
+   * counts the questions of the checks. After {@link #refuseTheSecondSweeper()} a store refuses the
+   * first question above that count once the sweeper of the other runner runs.
+   */
+  public static final class OneSweeperOnly {
+
+    /** The message with which the second sweeper is refused. */
+    public static final String REFUSAL = "one sweeper only";
+
+    private static final Map<String, Integer> ASKED = new ConcurrentHashMap<>();
+    private static volatile Map<String, Integer> askedByTheChecks;
+    private static final AtomicReference<String> FIRST = new AtomicReference<>();
+
+    private OneSweeperOnly() {}
+
+    /** From now on the questions are counted: start an application without sweepers. */
+    public static void reset() {
+      ASKED.clear();
+      askedByTheChecks = null;
+      FIRST.set(null);
+    }
+
+    /** From now on a second sweeper is refused: start the same application with sweepers. */
+    public static void refuseTheSecondSweeper() {
+      askedByTheChecks = Map.copyOf(ASKED);
+      ASKED.clear();
+    }
+
+    private static void asked(String type) {
+      int questions = ASKED.merge(type, 1, Integer::sum);
+      Map<String, Integer> checks = askedByTheChecks;
+      if (checks == null
+          || questions <= checks.getOrDefault(type, 0)
+          || type.equals(FIRST.updateAndGet(first -> first == null ? type : first))) {
+        return;
+      }
+      // The refusal is to meet a sweeper that runs.
+      SweptSagaStore.sweeper().orTimeout(BOUND.toMillis(), TimeUnit.MILLISECONDS).join();
+      throw new IllegalStateException(REFUSAL);
+    }
+
+    private static SagaRunner<ContractSagaState> runner(String type) {
+      var built = new AtomicBoolean();
+      var store =
+          new FaultInjectingSagaStore(new InMemorySagaStore()) {
+            @Override
+            public Object storageIdentity() {
+              if (built.get()) {
+                asked(type);
+              }
+              return super.storageIdentity();
+            }
+          };
+      SagaRunner<ContractSagaState> runner = sagaRunner(type, store);
+      built.set(true);
+      return runner;
+    }
+
+    /** The runner of the saga type {@code parity-saga-2}. */
+    public static final class One implements Supplier<SagaRunner<ContractSagaState>> {
+      @Override
+      public SagaRunner<ContractSagaState> get() {
+        return runner("parity-saga-2");
+      }
+    }
+
+    /** The runner of the saga type {@code parity-saga-3}. */
+    public static final class Other implements Supplier<SagaRunner<ContractSagaState>> {
+      @Override
+      public SagaRunner<ContractSagaState> get() {
+        return runner("parity-saga-3");
+      }
     }
   }
 
-  private static SagaRunner<ContractSagaState> sagaRunner(String sagaType) {
-    var store = new InMemorySagaStore();
+  private static SagaRunner<ContractSagaState> sagaRunner(String sagaType, SagaStore store) {
     return SagaRunner.<ContractSagaState>builder()
         .orchestrator(
             new ContractBeans.ContractSagaOrchestrator() {

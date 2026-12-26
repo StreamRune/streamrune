@@ -72,6 +72,6 @@ class TwoCommandInboxesTest {
       exitCode = 1)
   void theStartIsRefused(LaunchResult result) {
     assertThat(result.getOutput() + result.getErrorOutput())
-        .contains("AmbiguousResolutionException", "CommandInbox");
+        .contains("Several CommandInbox beans are @Default");
   }
 }

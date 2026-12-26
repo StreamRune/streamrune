@@ -11,9 +11,9 @@ import io.micronaut.context.condition.Condition;
 import io.micronaut.context.condition.ConditionContext;
 import io.micronaut.context.env.Environment;
 import io.micronaut.context.env.PropertySource;
+import io.micronaut.context.env.PropertySourcePropertyResolver;
 import io.micronaut.context.exceptions.DisabledBeanException;
 import io.micronaut.core.annotation.Nullable;
-import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.order.OrderUtil;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.qualifiers.Qualifiers;
@@ -906,29 +906,31 @@ public class ProjectionFactory {
     if (!discovers(context)) {
       return;
     }
-    Map<String, String> named = new TreeMap<>();
+    Map<String, PropertySource.PropertyConvention> keys = new TreeMap<>();
     for (PropertySource source : context.getEnvironment().getPropertySources()) {
       if (source.getConvention() == PropertySource.PropertyConvention.ENVIRONMENT_VARIABLE) {
         continue;
       }
       for (String key : source) {
-        if (key.startsWith(ProjectionNameCheck.PREFIX)) {
-          String name =
-              ProjectionNameCheck.nameOf(
-                  key.substring(ProjectionNameCheck.PREFIX.length()),
-                  ProjectionNameCheck.CHECKED_SUFFIXES);
-          if (name != null) {
-            named.put(key, name);
-          }
+        if (ProjectionNameCheck.resembles(key)) {
+          keys.put(key, source.getConvention());
         }
       }
     }
-    if (!named.isEmpty()) {
+    if (!keys.isEmpty()) {
       ProjectionNameCheck.require(
-          named,
+          keys.keySet(),
           declared(context).stream().map(ProjectionConfig::name).toList(),
-          (written, projection) ->
-              NameUtils.hyphenate(written, true).equals(NameUtils.hyphenate(projection, true)));
+          key -> {
+            var alone =
+                new PropertySourcePropertyResolver(
+                    PropertySource.of(
+                        "key",
+                        Map.of(key, "set"),
+                        keys.get(key),
+                        PropertySource.Origin.of("streamrune")));
+            return asked -> alone.getProperty(asked, String.class).isPresent();
+          });
     }
   }
 
@@ -1177,7 +1179,7 @@ public class ProjectionFactory {
    *
    * @return the store, or {@code null} when none is present
    */
-  private ProjectionDeadLetterStore resolveSingleDlq(List<ProjectionDeadLetterStore> dlqs) {
+  ProjectionDeadLetterStore resolveSingleDlq(List<ProjectionDeadLetterStore> dlqs) {
     return PrimaryBean.of(
         dlqs,
         beanContext,

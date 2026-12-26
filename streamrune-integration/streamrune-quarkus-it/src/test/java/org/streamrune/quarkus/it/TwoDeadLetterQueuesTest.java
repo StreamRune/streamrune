@@ -55,6 +55,6 @@ class TwoDeadLetterQueuesTest {
       exitCode = 1)
   void theStartIsRefused(LaunchResult result) {
     assertThat(result.getOutput() + result.getErrorOutput())
-        .contains("AmbiguousResolutionException", "DeadLetterQueue");
+        .contains("Several DeadLetterQueue beans are @Default");
   }
 }

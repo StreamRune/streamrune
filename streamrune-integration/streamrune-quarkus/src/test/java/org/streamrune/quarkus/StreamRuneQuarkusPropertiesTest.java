@@ -40,7 +40,7 @@ class StreamRuneQuarkusPropertiesTest {
     assertEquals(Duration.ofDays(7), p.saga().deadLetterRetentionMaxAge());
     assertFalse(p.outbox().enabled());
     assertEquals(100, p.outbox().batchSize());
-    assertEquals(Duration.ofSeconds(1), p.outbox().flushInterval());
+    assertEquals(Duration.ofSeconds(5), p.outbox().flushInterval());
     assertEquals(Duration.ofSeconds(1), p.outbox().retryInitialDelay());
     assertEquals(2.0, p.outbox().retryBackoffMultiplier());
     assertEquals(Duration.ofDays(7), p.outbox().retentionMaxAge());
