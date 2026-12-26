@@ -423,6 +423,35 @@ public abstract class IntegrationWiringContract {
   }
 
   /**
+   * The integration hands the {@code EventUpcaster} beans to the event store it builds, which
+   * refuses one that never runs, for an event type the registry does not know, and one whose schema
+   * versions start below 1: the start is refused and names the event type.
+   */
+  @Test
+  public void anUpcasterTheEventStoreRefusesRefusesStart() {
+    try (Application application =
+        start(
+            database(),
+            Map.of(),
+            Set.of(ContractEventTypes.class, ContractBeans.UpcasterOfAnUnknownType.class))) {
+      assertRefused(
+          application,
+          "An upcaster is registered for event type " + ContractBeans.UpcasterOfAnUnknownType.TYPE,
+          "does not know");
+    }
+    try (Application application =
+        start(
+            database(),
+            Map.of(),
+            Set.of(ContractEventTypes.class, ContractBeans.UpcasterBelowVersionOne.class))) {
+      assertRefused(
+          application,
+          new ContractEventTypes().get().eventTypeOf(ContractCommandExecuted.class).value(),
+          "currentVersion() 0");
+    }
+  }
+
+  /**
    * A {@code CommandNames} bean beside a {@code CommandTypeRegistry} bean: the names apply to the
    * registry the bus derives, an explicit registry names every command itself, so the start is
    * refused with the message of {@code CommandNamesWiring.bothDeclared}.

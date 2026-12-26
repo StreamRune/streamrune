@@ -107,6 +107,8 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
 
   static final String SAGA_STORE_NOBODY_DRIVES = "contract.saga-store-nobody-drives";
   static final String UNREADABLE_SAGA_STORE = "contract.unreadable-saga-store";
+  static final String UPCASTER_OF_AN_UNKNOWN_TYPE = "contract.upcaster-of-an-unknown-type";
+  static final String UPCASTER_BELOW_VERSION_ONE = "contract.upcaster-below-version-one";
   static final String TIMEOUT_RUNNER_NOBODY_DRIVES = "contract.timeout-runner-nobody-drives";
 
   /** The property that declares the {@link ApplicationBeans#sagaWithSubscription()} of a start. */
@@ -278,6 +280,18 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
     @Requires(property = UNREADABLE_SAGA_STORE, value = "true")
     org.streamrune.core.saga.SagaStore unreadableSagaStore() {
       return new ContractBeans.UnreadableSagaStore().get();
+    }
+
+    @Singleton
+    @Requires(property = UPCASTER_OF_AN_UNKNOWN_TYPE, value = "true")
+    org.streamrune.core.upcasting.EventUpcaster upcasterOfAnUnknownType() {
+      return new ContractBeans.UpcasterOfAnUnknownType().get();
+    }
+
+    @Singleton
+    @Requires(property = UPCASTER_BELOW_VERSION_ONE, value = "true")
+    org.streamrune.core.upcasting.EventUpcaster upcasterBelowVersionOne() {
+      return new ContractBeans.UpcasterBelowVersionOne().get();
     }
 
     @Singleton
@@ -522,6 +536,10 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
         configuration.put(SAGA_STORE_NOBODY_DRIVES, "true");
       } else if (beanClass == ContractBeans.UnreadableSagaStore.class) {
         configuration.put(UNREADABLE_SAGA_STORE, "true");
+      } else if (beanClass == ContractBeans.UpcasterOfAnUnknownType.class) {
+        configuration.put(UPCASTER_OF_AN_UNKNOWN_TYPE, "true");
+      } else if (beanClass == ContractBeans.UpcasterBelowVersionOne.class) {
+        configuration.put(UPCASTER_BELOW_VERSION_ONE, "true");
       } else if (beanClass == ContractBeans.TimeoutRunnerOfASagaNobodyDrives.class) {
         configuration.put(TIMEOUT_RUNNER_NOBODY_DRIVES, "true");
       } else if (beanClass == SagaWithSubscription.class) {

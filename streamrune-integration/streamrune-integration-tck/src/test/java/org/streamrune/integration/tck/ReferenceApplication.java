@@ -74,6 +74,7 @@ import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.core.types.Version;
+import org.streamrune.core.upcasting.EventUpcaster;
 import org.streamrune.integration.AuthorizationExceptionMapping;
 import org.streamrune.integration.BackendSelection;
 import org.streamrune.integration.CommandDeadLetterRetentionValidator;
@@ -227,6 +228,7 @@ final class ReferenceApplication implements Application {
     APPENDS_WAKE_SUBSCRIPTIONS,
     APPENDS_WAKE_THE_RELAY,
     APPLICATION_APPEND_SIGNAL_WINS,
+    UPCASTERS_CHECKED,
     EVENT_TYPE_REGISTRY_DECLARED,
     COMMAND_BUS_BUILT_AT_START,
     COMMAND_NAMES_APPLIED,
@@ -955,6 +957,9 @@ final class ReferenceApplication implements Application {
     }
     var store =
         kept(dataSource, "events", () -> new InMemoryEventStore(declaredEventTypes(), null));
+    if (keeps(Rule.UPCASTERS_CHECKED)) {
+      store.withUpcasters(beansOf(EventUpcaster.class));
+    }
     if (!keeps(Rule.STORE_TRACED)) {
       return signalling(withOutbox(store));
     }
