@@ -165,8 +165,9 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     files or Vault keys by hand, or restored a key store without them, run
     `ForgetSubjectService.forget` for those subjects before you deploy, also for one you have
     forgotten and reinstated since. Otherwise the projections and sagas that read their events wait,
-    and a command on such an aggregate is dead-lettered: each replay counts as a failed attempt, and
-    five such failures in a row open the circuit breaker of the command bus for every aggregate.
+    and a command on such an aggregate is dead-lettered: its replays count no attempt, only in
+    `streamrune.dlq.not_counted`. Five such failures in a row open the circuit
+    breaker of the command bus for every aggregate.
     The same holds for Vault or AWS KMS with a `ForgottenSubjectStore` that does not survive a
     restart, and for a Vault key whose deletion landed after a `reinstate`. While keys are missing
     that you can bring back, stop the application: it creates new keys in their place. A test with

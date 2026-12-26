@@ -117,9 +117,10 @@ Readers then wait, and nothing is stored in place of the value:
 - **A saga** retries its event. Its state stays as it is, no command is sent and nothing is
   quarantined.
 - **A read of a stream** or the load of an aggregate throws `EventStoreException`, with the
-  `CryptoOperationException` as a cause. A command on that aggregate is dead-lettered, a replay
-  counts as a failed attempt, and five such failures in a row open the circuit breaker of the
-  command bus.
+  `CryptoOperationException` as a cause. A command on that aggregate is dead-lettered. Its
+  replays count no attempt
+  ([What counts as an attempt](retry-and-resilience.md#what-counts-as-an-attempt)). Five such
+  failures in a row open the circuit breaker of the command bus.
 
 **Stop the application until the keys are back.** `encrypt` for a subject whose key is missing
 creates a new key (on PostgreSQL, SQLite, Vault and in memory; on the filesystem when only some of
