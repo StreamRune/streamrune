@@ -49,8 +49,8 @@ public final class ProjectionOptions {
    *
    * <p>A projection that states nothing begins at the first event. Except an {@link
    * ProjectionDeliveryMode#EXTERNAL_EFFECT} one: when it has never begun and the oldest stored
-   * event was recorded more than an hour before the process started, its runner refuses it, because
-   * it would repeat its effects for all of history.
+   * event was recorded more than an hour before its runner was built, that runner refuses it,
+   * because it would repeat its effects for all of history.
    *
    * <p>A read model that begins at the head does not contain the events before it. Its runner logs
    * one {@code WARN} that says so.
