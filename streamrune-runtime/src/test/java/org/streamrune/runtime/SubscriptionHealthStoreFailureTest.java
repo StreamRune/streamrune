@@ -13,6 +13,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
@@ -20,6 +21,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -54,6 +57,7 @@ class SubscriptionHealthStoreFailureTest {
   private static final SubscriptionName ORDERS = SubscriptionName.of("orders");
   private static final SubscriptionName REPORTING = SubscriptionName.of("reporting");
   private static final Duration READ_LIMIT = Duration.ofMillis(300);
+  private static final Duration STUCK_AFTER = Duration.ofSeconds(30);
 
   private final Logger logger =
       (Logger) LoggerFactory.getLogger(SubscriptionHealthContributor.class);
@@ -211,6 +215,137 @@ class SubscriptionHealthStoreFailureTest {
         .until(() -> contributor.health().stream().allMatch(h -> h.status() == Status.UP));
   }
 
+  /**
+   * The peers of the first connections are gone, so their reads never return. The entry recovers
+   * once the database answers new ones, and the threads left behind stay few.
+   */
+  @Test
+  void aStoreIsAskedAgainBesideReadsThatNeverReturn() {
+    var back = new AtomicBoolean();
+    var parked = new AtomicInteger();
+    var mostParked = new AtomicInteger();
+    var offsets = mock(OffsetStore.class);
+    when(offsets.getLastOffset(any()))
+        .thenAnswer(
+            _ -> {
+              if (!back.get()) {
+                mostParked.accumulateAndGet(parked.incrementAndGet(), Math::max);
+                try {
+                  new CountDownLatch(1).await();
+                } finally {
+                  parked.decrementAndGet();
+                }
+              }
+              return GlobalOffset.of(0);
+            });
+    var contributor =
+        new SubscriptionHealthContributor(
+            emptyStore(),
+            offsets,
+            100,
+            NOOP,
+            new HealthReads(Duration.ofMillis(30), Duration.ofMillis(40)),
+            System::nanoTime);
+    contributor.register(ORDERS, running());
+
+    for (int i = 0; i < 20; i++) {
+      assertThat(contributor.health().getFirst().status()).isEqualTo(Status.DEGRADED);
+    }
+    assertThat(mostParked).hasValue(HealthReads.MAX_OUTSTANDING);
+
+    back.set(true);
+    await()
+        .atMost(Duration.ofSeconds(5))
+        .until(() -> contributor.health().getFirst().status() == Status.UP);
+    assertThat(parked.get()).isLessThanOrEqualTo(HealthReads.MAX_OUTSTANDING);
+  }
+
+  /** One WARN at once, then one every few minutes with the calls in between. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aLongOutageIsLoggedAgain(boolean ofTheHead) {
+    var clock = new AtomicLong();
+    var events = mock(EventStore.class);
+    var offsets = mock(OffsetStore.class);
+    when(events.lastGlobalOffset()).thenAnswer(_ -> answer(ofTheHead, 42));
+    when(offsets.getLastOffset(any())).thenAnswer(_ -> answer(!ofTheHead, 2));
+    var contributor = contributor(events, offsets, NOOP, clock::get);
+    contributor.register(ORDERS, running());
+
+    for (int i = 0; i < 4; i++) {
+      contributor.health();
+    }
+    assertThat(warnings()).hasSize(1);
+    clock.addAndGet(Duration.ofMinutes(FailureLogLimiter.INTERVAL_MINUTES).toNanos());
+    contributor.health();
+
+    assertThat(warnings()).hasSize(2).last().asString().contains("4 health call(s)");
+  }
+
+  @Test
+  void aDegradedEntrySaysWhy() {
+    var events = mock(EventStore.class);
+    var offsets = mock(OffsetStore.class);
+    var answers = new AtomicInteger();
+    when(events.lastGlobalOffset()).thenAnswer(_ -> answer(answers.get() == 1, 500));
+    when(offsets.getLastOffset(any())).thenAnswer(_ -> answer(answers.get() == 0, 2));
+    var contributor = contributor(events, offsets, NOOP);
+    contributor.register(ORDERS, running());
+
+    assertThat(contributor.health().getFirst().reason())
+        .isEqualTo("the checkpoint cannot be read (org.streamrune.core.EventStoreException)");
+    answers.set(1);
+    assertThat(contributor.health().getFirst().reason())
+        .isEqualTo(
+            "the head of the event store cannot be read"
+                + " (org.streamrune.core.EventStoreException)");
+    answers.set(2);
+    contributor.recordError(ORDERS);
+    assertThat(contributor.health().getFirst().reason())
+        .isEqualTo("1 failed deliveries or reads in a row; the lag is at or above 100");
+  }
+
+  @Test
+  void anEntryThatIsUpHasNoReason() {
+    var contributor = contributor(emptyStore(), new InMemoryOffsetStore(), NOOP);
+    contributor.register(ORDERS, running());
+
+    assertThat(contributor.health().getFirst().reason()).isNull();
+  }
+
+  /** The store is a component of the application too: none of its methods may end the call. */
+  @Test
+  void anEventStoreWithoutAHashCodeIsRead() {
+    var events =
+        (EventStore)
+            Proxy.newProxyInstance(
+                getClass().getClassLoader(),
+                new Class<?>[] {EventStore.class},
+                (_, method, _) -> {
+                  if (method.getName().equals("lastGlobalOffset")) {
+                    return GlobalOffset.of(5);
+                  }
+                  throw new UnsupportedOperationException(method.getName());
+                });
+    var contributor = contributor(events, new InMemoryOffsetStore(), NOOP);
+    contributor.register(ORDERS, running());
+
+    assertThat(contributor.health().getFirst().lag()).isEqualTo(5);
+  }
+
+  @Test
+  void aCountOfFailedReadsAtItsLimitDoesNotOverflow() {
+    SubscriptionLifecycle failing =
+        mock(SubscriptionLifecycle.class, withSettings().extraInterfaces(ReadFailureAware.class));
+    when(failing.state()).thenReturn(SubscriptionLifecycleState.RUNNING);
+    when(((ReadFailureAware) failing).consecutiveReadFailures()).thenReturn(Integer.MAX_VALUE);
+    var contributor = contributor(emptyStore(), new InMemoryOffsetStore(), NOOP);
+    contributor.register(ORDERS, failing);
+    contributor.recordError(ORDERS);
+
+    assertThat(contributor.health().getFirst().errorCount()).isEqualTo(Integer.MAX_VALUE);
+  }
+
   /** An answer that comes after the head was read may be ahead of it; it is not used. */
   @Test
   void aCheckpointThatComesTooLateIsNotComparedWithTheHead() {
@@ -291,7 +426,13 @@ class SubscriptionHealthStoreFailureTest {
 
   private static SubscriptionHealthContributor contributor(
       EventStore events, OffsetStore offsets, StreamRuneMetrics metrics) {
-    return new SubscriptionHealthContributor(events, offsets, 100, metrics, READ_LIMIT);
+    return contributor(events, offsets, metrics, System::nanoTime);
+  }
+
+  private static SubscriptionHealthContributor contributor(
+      EventStore events, OffsetStore offsets, StreamRuneMetrics metrics, LongSupplier nanoTime) {
+    return new SubscriptionHealthContributor(
+        events, offsets, 100, metrics, new HealthReads(READ_LIMIT, STUCK_AFTER), nanoTime);
   }
 
   private static EventStore emptyStore() {

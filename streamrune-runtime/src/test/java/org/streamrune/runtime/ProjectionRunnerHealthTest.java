@@ -751,6 +751,7 @@ class ProjectionRunnerHealthTest {
   void continuousRunner_closingItsLiveSubscription_isNeverDown() throws Exception {
     var contributor = new SubscriptionHealthContributor(eventStore, offsetStore, 100);
     var onceClosed = new CopyOnWriteArrayList<SubscriptionHealth>();
+    var asked = new AtomicBoolean();
     var runner =
         ContinuousProjectionRunner.builder()
             .eventStore(eventStore)
@@ -765,10 +766,12 @@ class ProjectionRunnerHealthTest {
                   when(live.isRunning()).thenReturn(true);
                   when(live.state())
                       .thenAnswer(
-                          _ ->
-                              closed.get()
-                                  ? SubscriptionLifecycleState.STOPPED
-                                  : SubscriptionLifecycleState.RUNNING);
+                          _ -> {
+                            asked.set(true);
+                            return closed.get()
+                                ? SubscriptionLifecycleState.STOPPED
+                                : SubscriptionLifecycleState.RUNNING;
+                          });
                   doAnswer(
                           _ -> {
                             closed.set(true);
@@ -784,8 +787,12 @@ class ProjectionRunnerHealthTest {
         Thread.ofVirtual()
             .start(
                 () -> runner.run(ProjectionName.of("orders"), _ -> {}, AT_LEAST_ONCE_IDEMPOTENT));
-    Awaitility.await().until(() -> runner.state() == ProjectionState.LIVE);
-    Thread.sleep(200);
+    Awaitility.await()
+        .until(
+            () -> {
+              contributor.health();
+              return asked.get(); // the entry reports the live subscription
+            });
 
     runner.close();
     t.join(TimeUnit.SECONDS.toMillis(3));
