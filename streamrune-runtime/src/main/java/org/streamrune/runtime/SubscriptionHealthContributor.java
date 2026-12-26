@@ -1,11 +1,19 @@
 package org.streamrune.runtime;
 
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.projection.OffsetStore;
@@ -33,8 +41,8 @@ import org.streamrune.core.types.SubscriptionName;
  *       stream ({@link ReadFailureAware}), {@code PAUSED}, a dead LISTEN/NOTIFY push path, or a
  *       checkpoint ahead of the event stream head (a database whose event table was restored to an
  *       earlier point than the checkpoint; logged once per episode at {@code WARN}, with lag
- *       reported as 0). It shows in the subscription's own health detail and never changes the
- *       overall check.
+ *       reported as 0), or a checkpoint or a head that cannot be read. It shows in the
+ *       subscription's own health detail and never changes the overall check.
  *   <li>{@code UP} — otherwise.
  * </ul>
  *
@@ -74,6 +82,15 @@ import org.streamrune.core.types.SubscriptionName;
  * replica that leads the subscription in turn: a {@code DOWN} for it would take the whole fleet out
  * of service.
  *
+ * <p><b>A store that does not answer.</b> {@link #health()} reads each checkpoint and then the head
+ * of the event store, once for all subscriptions, and it never throws because of what a store, a
+ * lease or a component of the application does. A subscription whose checkpoint cannot be read, and
+ * every subscription while the head cannot be, reads {@code DEGRADED} with its last known lag (0
+ * when there is none), and one {@code WARN} per episode names the cause. A database outage is no
+ * {@code DOWN} here, for the reason lag is none: every replica would leave service at once. The
+ * call waits for at most 2 seconds for the checkpoints and 2 seconds for the head, and sends a
+ * store one statement at a time. The recorded start of a subscription is read again after a minute.
+ *
  * <p>When a {@link StreamRuneMetrics} is supplied, every {@link #health()} sample also reports each
  * subscription's lag via {@link StreamRuneMetrics#recordSubscriptionLag(SubscriptionName, long)} so
  * the lag is graphable/alertable as a meter, not just observable through the health status. With
@@ -89,12 +106,26 @@ public final class SubscriptionHealthContributor {
       org.slf4j.LoggerFactory.getLogger(SubscriptionHealthContributor.class);
 
   // Names whose lease-role probe threw and was logged; guards the WARN to once per episode.
-  private final java.util.Set<SubscriptionName> roleProbeFailedWarned =
-      ConcurrentHashMap.newKeySet();
+  private final Set<SubscriptionName> roleProbeFailedWarned = ConcurrentHashMap.newKeySet();
 
   // Names whose read-failure probe threw and was logged; guards the WARN to once per episode.
-  private final java.util.Set<SubscriptionName> readProbeFailedWarned =
-      ConcurrentHashMap.newKeySet();
+  private final Set<SubscriptionName> readProbeFailedWarned = ConcurrentHashMap.newKeySet();
+
+  // Names whose state could not be asked, and names whose checkpoint could not be read; the same.
+  private final Set<SubscriptionName> stateProbeFailedWarned = ConcurrentHashMap.newKeySet();
+  private final Set<SubscriptionName> checkpointUnreadWarned = ConcurrentHashMap.newKeySet();
+  private final AtomicBoolean headUnreadWarned = new AtomicBoolean();
+
+  /**
+   * How long a recorded start is reported without reading it again. It changes only when a
+   * projection is reset or its checkpoint discarded, possibly by another instance.
+   */
+  private static final Duration START_KEPT = Duration.ofMinutes(1);
+
+  private final ConcurrentHashMap<SubscriptionName, KnownStart> knownStarts =
+      new ConcurrentHashMap<>();
+
+  private final HealthReads reads;
 
   /** The default {@link #lagThreshold()}: 1000 events. */
   public static final long DEFAULT_LAG_THRESHOLD = 1000;
@@ -144,6 +175,7 @@ public final class SubscriptionHealthContributor {
     this.offsetStore = null;
     this.lagThreshold = DEFAULT_LAG_THRESHOLD;
     this.metrics = StreamRuneMetrics.NOOP;
+    this.reads = new HealthReads(HealthReads.LIMIT);
   }
 
   /** A contributor with the {@link #DEFAULT_LAG_THRESHOLD} and no metrics. */
@@ -181,6 +213,16 @@ public final class SubscriptionHealthContributor {
       OffsetStore offsetStore,
       long lagThreshold,
       StreamRuneMetrics metrics) {
+    this(eventStore, offsetStore, lagThreshold, metrics, HealthReads.LIMIT);
+  }
+
+  /** With the time a health call waits for its checkpoints, and again for the head. */
+  SubscriptionHealthContributor(
+      EventStore eventStore,
+      OffsetStore offsetStore,
+      long lagThreshold,
+      StreamRuneMetrics metrics,
+      Duration readLimit) {
     if (lagThreshold < 1) {
       throw new IllegalArgumentException(
           "lagThreshold must be at least 1 event, was " + lagThreshold);
@@ -192,6 +234,7 @@ public final class SubscriptionHealthContributor {
         GuardedMetrics.of(
             Objects.requireNonNull(metrics, "metrics is required"),
             "SubscriptionHealthContributor");
+    this.reads = new HealthReads(readLimit);
   }
 
   /**
@@ -269,6 +312,7 @@ public final class SubscriptionHealthContributor {
     // never inherits the previous incarnation's last known value. Cleared before the gauge is
     // registered, since registration may sample the supplier immediately.
     lastKnownLag.remove(name);
+    knownStarts.remove(name);
     // Register the live supplier lag gauge BEFORE publishing the map entry. If the
     // map entry went in first, a concurrent health scrape could observe it and call
     // metrics.recordSubscriptionLag(name, ...) — registering a competing PUSH gauge with the same
@@ -407,7 +451,10 @@ public final class SubscriptionHealthContributor {
     subscriptions.remove(name);
     roleProbeFailedWarned.remove(name);
     readProbeFailedWarned.remove(name);
+    stateProbeFailedWarned.remove(name);
+    checkpointUnreadWarned.remove(name);
     lastKnownLag.remove(name);
+    knownStarts.remove(name);
   }
 
   /**
@@ -460,10 +507,119 @@ public final class SubscriptionHealthContributor {
     }
   }
 
+  /**
+   * A sample of every registered subscription. It does not throw because a store or a component of
+   * the application fails, and it waits for the stores for 4 seconds at most: see the class
+   * documentation.
+   */
   public List<SubscriptionHealth> health() {
-    return subscriptions.entrySet().stream()
-        .map(e -> computeHealth(e.getKey(), e.getValue()))
+    var entries = new ArrayList<>(subscriptions.entrySet());
+    if (entries.isEmpty()) {
+      return List.of();
+    }
+    // The checkpoints are read BEFORE the head. The head only grows and a checkpoint never passes
+    // the head it was read against, so in this order a checkpoint above the head cannot come from
+    // a batch committing between the reads (read the other way round, an old head and a newer
+    // checkpoint can pair up): see lagOf.
+    Map<SubscriptionName, Checkpoint> checkpoints =
+        readCheckpoints(entries.stream().map(Map.Entry::getKey).toList());
+    // Without a checkpoint there is nothing to compare the head with.
+    Optional<Head> head = checkpoints.isEmpty() ? Optional.empty() : readHead();
+    return entries.stream()
+        .map(
+            e ->
+                computeHealth(
+                    e.getKey(),
+                    e.getValue(),
+                    Optional.ofNullable(checkpoints.get(e.getKey())),
+                    head))
         .toList();
+  }
+
+  /** The checkpoints that could be read in time; one WARN per episode and store for the others. */
+  private Map<SubscriptionName, Checkpoint> readCheckpoints(List<SubscriptionName> names) {
+    var namesByStore = new IdentityHashMap<OffsetStore, List<SubscriptionName>>();
+    names.forEach(
+        name -> namesByStore.computeIfAbsent(storeOf(name), _ -> new ArrayList<>()).add(name));
+    var answers = new ConcurrentHashMap<SubscriptionName, HealthReads.Answer<Checkpoint>>();
+    var readsByStore = new IdentityHashMap<Object, List<Runnable>>();
+    namesByStore.forEach(
+        (store, itsNames) ->
+            readsByStore.put(
+                store,
+                itsNames.stream()
+                    .<Runnable>map(
+                        name ->
+                            () ->
+                                answers.put(
+                                    name, HealthReads.ask(() -> readCheckpoint(store, name))))
+                    .toList()));
+    reads.run(readsByStore);
+    // A copy: an answer that comes later is newer than the head and must not meet it.
+    var inTime = Map.copyOf(answers);
+    var checkpoints = new HashMap<SubscriptionName, Checkpoint>();
+    for (List<SubscriptionName> itsNames : namesByStore.values()) {
+      var unread = new ArrayList<String>();
+      String cause = null;
+      for (SubscriptionName name : itsNames) {
+        HealthReads.Answer<Checkpoint> answer = inTime.get(name);
+        if (answer != null && !answer.failed()) {
+          checkpoints.put(name, answer.value());
+          checkpointUnreadWarned.remove(name);
+        } else if (checkpointUnreadWarned.add(name)) {
+          unread.add(name.value());
+          cause = cause == null ? causeOf(answer) : cause;
+        }
+      }
+      if (!unread.isEmpty()) {
+        log.warn(
+            "The checkpoints of {} could not be read for the health check: {}. They read DEGRADED"
+                + " with their last known lag until the store answers",
+            unread,
+            cause);
+      }
+    }
+    return checkpoints;
+  }
+
+  private Checkpoint readCheckpoint(OffsetStore store, SubscriptionName name) {
+    ProjectionName row = ProjectionName.of(name.value());
+    GlobalOffset offset =
+        Objects.requireNonNull(store.getLastOffset(row), "the store returned no offset");
+    KnownStart known = knownStarts.get(name);
+    if (known != null && System.nanoTime() - known.readAt() < START_KEPT.toNanos()) {
+      return new Checkpoint(offset, known.start());
+    }
+    GlobalOffset start = store.startOffset(row).orElse(null);
+    if (start == null) {
+      knownStarts.remove(name);
+    } else {
+      knownStarts.put(name, new KnownStart(start, System.nanoTime()));
+    }
+    return new Checkpoint(offset, start);
+  }
+
+  /** The head of the event store, or empty when it could not be read in time. */
+  private Optional<Head> readHead() {
+    var answer = new ConcurrentHashMap<EventStore, HealthReads.Answer<Head>>();
+    Runnable read = () -> answer.put(eventStore, HealthReads.ask(this::headOfTheStream));
+    reads.run(Map.of(eventStore, List.of(read)));
+    HealthReads.Answer<Head> head = answer.get(eventStore);
+    if (head != null && !head.failed()) {
+      headUnreadWarned.set(false);
+      return Optional.of(head.value());
+    }
+    if (headUnreadWarned.compareAndSet(false, true)) {
+      log.warn(
+          "The head of the event store could not be read for the health check: {}. Every"
+              + " subscription reads DEGRADED with its last known lag until the store answers",
+          causeOf(head));
+    }
+    return Optional.empty();
+  }
+
+  private static String causeOf(HealthReads.Answer<?> answer) {
+    return answer == null ? "no answer in time" : answer.failure().toString();
   }
 
   /**
@@ -493,7 +649,11 @@ public final class SubscriptionHealthContributor {
     return SubscriptionHealth.Status.UP;
   }
 
-  private SubscriptionHealth computeHealth(SubscriptionName name, SubscriptionEntry entry) {
+  private SubscriptionHealth computeHealth(
+      SubscriptionName name,
+      SubscriptionEntry entry,
+      Optional<Checkpoint> checkpoint,
+      Optional<Head> head) {
     LeaseRole role = roleOf(name, entry.subscription());
     // A standby delivers no page, so no delivered page can end the run of errors it had when it
     // lost its lease: the run ended with the lease. It reports none, and the count starts afresh
@@ -507,79 +667,117 @@ public final class SubscriptionHealthContributor {
             + (role == LeaseRole.STANDBY ? 0 : failedReadsOf(name, entry.subscription()));
     CheckpointSource source = checkpointSources.get(name);
     String store = source == null ? null : source.store();
-    LagSample sample = computeLag(name);
+    GlobalOffset startOffset = checkpoint.map(Checkpoint::start).orElse(null);
+    boolean lagRead = checkpoint.isPresent() && head.isPresent();
+    LagSample sample =
+        lagRead
+            ? lagOf(name, checkpoint.get().offset(), head.get())
+            : new LagSample(heldLagOf(name), false);
     long lag = sample.lag();
-    GlobalOffset startOffset = startOffsetOf(name);
     // The metrics are guarded (GuardedMetrics): computeHealth() runs once per subscription for
     // EVERY health() call, and a metrics-backend hiccup must not fail the whole /health scrape.
     // The guard logs the first failure and then at most once per interval, so a persistently
     // throwing sink does not flood the log at scrape cadence.
-    metrics.recordSubscriptionLag(name, lag);
+    // A lag that was not read is not recorded: the meter holds its last value.
+    if (lagRead) {
+      lastKnownLag.computeIfAbsent(name, _ -> new AtomicLong()).set(lag);
+      metrics.recordSubscriptionLag(name, lag);
+    }
     if (entry.terminalError().get()) {
       // Definitively halted projection: report DOWN regardless of lag/error-count, and do not
       // require a live subscription — it may already be gone after the runner thread exited.
       SubscriptionLifecycleState state =
-          entry.subscription() != null
-              ? entry.subscription().state()
-              : SubscriptionLifecycleState.STOPPED;
+          stateOf(name, entry.subscription()).orElse(SubscriptionLifecycleState.STOPPED);
       return new SubscriptionHealth(
           name, state, lag, errors, SubscriptionHealth.Status.DOWN, role, store, startOffset);
     }
-    SubscriptionLifecycleState state = entry.subscription().state();
+    Optional<SubscriptionLifecycleState> known = stateOf(name, entry.subscription());
+    SubscriptionLifecycleState state = known.orElse(SubscriptionLifecycleState.RUNNING);
     SubscriptionHealth.Status status = determineStatus(state, sample, errors);
     status = applyPushPathHealth(name, entry, state, status);
+    if (status == SubscriptionHealth.Status.UP && (known.isEmpty() || !lagRead)) {
+      status = SubscriptionHealth.Status.DEGRADED;
+    }
     return new SubscriptionHealth(name, state, lag, errors, status, role, store, startOffset);
   }
 
   /**
+   * The state a registration reports; empty for one without a subscription, and for one that throws
+   * or returns {@code null}, which logs one WARN per episode.
+   */
+  private Optional<SubscriptionLifecycleState> stateOf(
+      SubscriptionName name, SubscriptionLifecycle subscription) {
+    if (subscription == null) {
+      return Optional.empty();
+    }
+    return Optional.ofNullable(
+        probe(
+            name,
+            subscription::state,
+            null,
+            stateProbeFailedWarned,
+            "State probe failed for subscription '{}' — it reads DEGRADED until the probe answers"
+                + " again"));
+  }
+
+  /**
    * The role a registration reports; {@code NOT_REPORTED} for one that is not role-aware, and for
-   * one whose probe throws — a custom {@link LeaseRoleAware} must not take the whole health scrape
-   * down. A throwing probe logs one WARN per episode (it re-arms when the probe answers again).
+   * one whose probe fails — a custom {@link LeaseRoleAware} must not take the whole health scrape
+   * down.
    */
   private LeaseRole roleOf(SubscriptionName name, SubscriptionLifecycle subscription) {
     if (!(subscription instanceof LeaseRoleAware aware)) {
       return LeaseRole.NOT_REPORTED;
     }
-    try {
-      LeaseRole role = aware.leaseRole();
-      roleProbeFailedWarned.remove(name);
-      return role;
-    } catch (RuntimeException e) {
-      if (roleProbeFailedWarned.add(name)) {
-        log.warn(
-            "Lease-role probe failed for subscription '{}' — it reports NOT_REPORTED until the"
-                + " probe answers again",
-            name,
-            e);
-      }
-      return LeaseRole.NOT_REPORTED;
-    }
+    return probe(
+        name,
+        aware::leaseRole,
+        LeaseRole.NOT_REPORTED,
+        roleProbeFailedWarned,
+        "Lease-role probe failed for subscription '{}' — it reports NOT_REPORTED until the probe"
+            + " answers again");
   }
 
   /**
    * The reads of the event stream that failed in a row for a registration that is {@link
-   * ReadFailureAware}; {@code 0} for any other, and for one whose probe throws — a custom
-   * implementation must not take the whole health scrape down. A throwing probe logs one WARN per
-   * episode (it re-arms when the probe answers again).
+   * ReadFailureAware}; {@code 0} for any other, and for one whose probe fails — a custom
+   * implementation must not take the whole health scrape down.
    */
   private int failedReadsOf(SubscriptionName name, SubscriptionLifecycle subscription) {
     if (!(subscription instanceof ReadFailureAware aware)) {
       return 0;
     }
-    try {
-      int failures = Math.max(0, aware.consecutiveReadFailures());
-      readProbeFailedWarned.remove(name);
-      return failures;
-    } catch (RuntimeException e) {
-      if (readProbeFailedWarned.add(name)) {
-        log.warn(
-            "Read-failure probe failed for subscription '{}' — its failed reads are not counted"
-                + " until the probe answers again",
+    return Math.max(
+        0,
+        probe(
             name,
-            e);
-      }
-      return 0;
+            aware::consecutiveReadFailures,
+            0,
+            readProbeFailedWarned,
+            "Read-failure probe failed for subscription '{}' — its failed reads are not counted"
+                + " until the probe answers again"));
+  }
+
+  /**
+   * What {@code question} answers, or {@code fallback} when it throws or answers {@code null}. A
+   * failing probe logs {@code warning} once per episode: it is armed again when the probe answers.
+   */
+  private static <T> T probe(
+      SubscriptionName name,
+      Supplier<T> question,
+      T fallback,
+      Set<SubscriptionName> warned,
+      String warning) {
+    HealthReads.Answer<T> answer =
+        HealthReads.ask(() -> Objects.requireNonNull(question.get(), "the probe returned null"));
+    if (!answer.failed()) {
+      warned.remove(name);
+      return answer.value();
     }
+    if (warned.add(name)) {
+      log.warn(warning, name, answer.failure());
+    }
+    return fallback;
   }
 
   /**
@@ -609,15 +807,14 @@ public final class SubscriptionHealthContributor {
     if (!(entry.subscription() instanceof PushHealthAware pushAware)) {
       return status;
     }
-    PushHealthAware.PushPathStatus pushStatus;
-    try {
-      pushStatus = pushAware.pushPathStatus();
-    } catch (RuntimeException e) {
+    HealthReads.Answer<PushHealthAware.PushPathStatus> pushStatus =
+        HealthReads.ask(pushAware::pushPathStatus);
+    if (pushStatus.failed()) {
       // Health reporting must never be taken out by a subscription's own probe.
-      log.warn("Push-path health probe failed for subscription '{}'", name, e);
+      log.warn("Push-path health probe failed for subscription '{}'", name, pushStatus.failure());
       return status;
     }
-    if (pushStatus != PushHealthAware.PushPathStatus.DEAD) {
+    if (pushStatus.value() != PushHealthAware.PushPathStatus.DEAD) {
       // LIVE, or NOT_CONFIGURED (a pollingOnly subscription — expected, never a fault).
       entry.pushPathDeadWarned().set(false);
       return status;
@@ -647,33 +844,62 @@ public final class SubscriptionHealthContributor {
     static final LagSample UNKNOWN = new LagSample(0, false);
   }
 
-  /** The start recorded in the checkpoint the lag is measured against; {@code null} for none. */
-  private GlobalOffset startOffsetOf(SubscriptionName name) {
+  /**
+   * A checkpoint as a health call read it.
+   *
+   * @param start the recorded start, or {@code null} for none
+   */
+  private record Checkpoint(GlobalOffset offset, GlobalOffset start) {}
+
+  /**
+   * @param readAt when it was read, in {@link System#nanoTime()}
+   */
+  private record KnownStart(GlobalOffset start, long readAt) {}
+
+  /**
+   * @param offset the head of the event stream, or {@code null} for a store that cannot report it
+   */
+  private record Head(GlobalOffset offset) {}
+
+  private OffsetStore storeOf(SubscriptionName name) {
     CheckpointSource source = checkpointSources.get(name);
-    OffsetStore checkpoints = source == null ? offsetStore : source.checkpoints();
-    return checkpoints.startOffset(ProjectionName.of(name.value())).orElse(null);
+    return source == null ? offsetStore : source.checkpoints();
+  }
+
+  private long heldLagOf(SubscriptionName name) {
+    AtomicLong held = lastKnownLag.get(name);
+    return held == null ? 0 : held.get();
   }
 
   private LagSample computeLag(SubscriptionName name) {
-    // The checkpoint is read BEFORE the head. The head only grows and a checkpoint never passes
-    // the head it was read against, so in this order a checkpoint above the head cannot come from
-    // a batch committing between the two reads (read the other way round, an old head and a newer
-    // checkpoint can pair up). It means the database is inconsistent: the event table was
-    // restored to an earlier point than the checkpoint, or rows were deleted, and the events later
-    // appended at the offsets in between are never delivered to this subscription.
-    CheckpointSource source = checkpointSources.get(name);
-    OffsetStore checkpoints = source == null ? offsetStore : source.checkpoints();
-    GlobalOffset checkpoint = checkpoints.getLastOffset(ProjectionName.of(name.value()));
+    // The checkpoint before the head, as in health().
+    GlobalOffset checkpoint = storeOf(name).getLastOffset(ProjectionName.of(name.value()));
+    return lagOf(name, checkpoint, headOfTheStream());
+  }
+
+  private Head headOfTheStream() {
     // EventStore.lastGlobalOffset() reports the head of the global stream. Reading it with
     // readGlobalStream(Long.MAX_VALUE - 1, 1) would not do: that returns events with an offset
     // STRICTLY GREATER than the argument, always empty against a real store, so the head would
     // be 0 and no lag would ever be reported.
-    GlobalOffset globalHead;
     try {
-      globalHead = eventStore.lastGlobalOffset();
+      return new Head(eventStore.lastGlobalOffset());
     } catch (UnsupportedOperationException _) {
-      // Store cannot report its head — lag is unknown; report 0 rather than failing the health
-      // endpoint. Lifecycle- and error-based checks still apply.
+      return new Head(null);
+    }
+  }
+
+  /**
+   * The lag of a checkpoint that was read before {@code head}. A checkpoint above such a head means
+   * that the database is inconsistent: the event table was restored to an earlier point than the
+   * checkpoint, or rows were deleted, and the events later appended at the offsets in between are
+   * never delivered to this subscription.
+   */
+  private LagSample lagOf(SubscriptionName name, GlobalOffset checkpoint, Head head) {
+    GlobalOffset globalHead = head.offset();
+    if (globalHead == null) {
+      // Lag is unknown; report 0 rather than failing the health endpoint. Lifecycle- and
+      // error-based checks still apply.
       return LagSample.UNKNOWN;
     }
     SubscriptionEntry entry = subscriptions.get(name);
