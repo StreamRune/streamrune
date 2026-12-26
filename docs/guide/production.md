@@ -389,9 +389,10 @@ store one statement at a time, however many probes ask. The connection test befo
 seconds once the pool has given a connection. **Give the readiness probe a `timeoutSeconds` of 10:**
 with the default of 1 second a database that hangs takes every instance out of service by the
 timeout of the probe. Two waits are not in these 7 seconds: the one for a connection from the pool,
-and, with sagas, the read behind the relay component `saga-types`, once a minute at most, which the
-statement timeout of the saga stores ends. A store with more checkpoints than it can read in 2 seconds, about 200 at 10 ms each,
-reports the last ones as `DEGRADED`.
+and, with sagas, the read behind the relay component `saga-types`, once a minute at most, for which
+StreamRune sets no timeout: a lock on `saga_state` holds one probe until it is released, and the
+other probes go on without that read. A store with more checkpoints than it can read in 2 seconds,
+about 200 at 10 ms each, reports the last ones as `DEGRADED`.
 
 A read on a connection whose peer is gone may never return. After 30 seconds the check sends the
 next one beside it, three for one store at most, and then ends the oldest by closing its connection.

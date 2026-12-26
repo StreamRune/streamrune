@@ -215,12 +215,14 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     keep every replay on the auto-configured bus, declare a `DeadLetterRetryRunner` bean of your own
     built with it.
 
-34. **A projection with a dot in its name is switched off when the configuration says so.** On
-    Quarkus `1.0.0` accepts `streamrune.projections."orders.v2".enabled=false`, the form a YAML file
-    gives the key, and on Spring Boot `streamrune.projections[orders.v2].enabled=false`, and reads
-    neither: the projection runs. It stops with this version, and an `error-strategy` written in
-    this form takes effect. Look for such keys before you upgrade, and remove those you do not
-    mean.
+34. **A projection whose name the configuration puts in quotes or brackets is switched off when
+    the configuration says so.** On Quarkus `1.0.0` accepts
+    `streamrune.projections."orders.v2".enabled=false`, the form a YAML file gives the key, and on
+    Spring Boot `streamrune.projections[orders.v2].enabled=false`, and reads neither: the projection
+    runs. The same holds for a name without a dot, `"order-totals"` or `[order_totals]`. Such a
+    projection stops with this version, and an `error-strategy` written in this form takes effect.
+    Look for every key under `streamrune.projections` with a name in quotes or brackets before you
+    upgrade, and remove those you do not mean.
 
 **If you implement an interface of the framework**
 
@@ -758,9 +760,9 @@ with `-Xlint:deprecation -Werror` stops at each use.
   the auto-configured bus, past the decorator. It still does so, with a `WARN`, where that bus
   deduplicates and the decorator does not forward `supportsIdempotentExecution()`. Several
   `CommandBus` beans with none `@Primary` refuse the start.
-- **The settings of a projection whose name has a dot are read in the framework's own form**, in
-  double quotes on Quarkus (`streamrune.projections."orders.v2".enabled`) and in brackets on Spring
-  Boot (`streamrune.projections[orders.v2].enabled`), as they are with the name as it is. In `1.0.0`
+- **The settings of a projection whose name is in quotes or brackets are read**, as they
+  are with the name as it is: quotes on Quarkus (`streamrune.projections."orders.v2".enabled`),
+  brackets on Spring Boot (`streamrune.projections[orders.v2].enabled`). In `1.0.0`
   such a key is accepted and not read. Two different values for one projection with the same
   precedence refuse the start. See
   [Configuration](docs/guide/configuration.md#event-store-projections-and-subscriptions).
