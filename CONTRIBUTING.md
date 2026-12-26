@@ -101,6 +101,21 @@ micronaut-core 5.3. To run them on another version locally (Docker required):
 The property raises the runtime classpath of the module's tests and nothing else: neither the
 compile classpath nor the published POM changes.
 
+### Library versions of the frameworks
+
+The core, the runtime and the stores are tested on the Jackson and Flyway of the version catalog, the
+versions their POMs ask for. An application that imports the BOM of Spring Boot, Quarkus or
+Micronaut runs them on the versions that BOM manages. The `framework-libraries` job
+(`.github/workflows/framework-libraries.yml`) runs their suites once per BOM. To run one locally
+(Docker required):
+
+    ./gradlew frameworkLibrariesTest -PlibrariesOf=quarkus
+
+`-PlibrariesOf` takes `spring-boot`, `quarkus` or `micronaut`. It reads Jackson and Flyway, and the
+connection pool, the JDBC drivers and Caffeine where the BOM manages them, from the BOM at its
+version in the catalog, and pins them on the runtime classpath of the tests: neither the compile
+classpath nor a published POM changes.
+
 ### Benchmarks
 
 Three modules have JMH benchmarks in `src/jmh`: `streamrune-runtime`, `streamrune-postgres` and
