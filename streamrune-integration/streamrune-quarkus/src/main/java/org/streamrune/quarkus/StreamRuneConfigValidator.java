@@ -178,6 +178,13 @@ public class StreamRuneConfigValidator {
         () ->
             org.streamrune.core.AggregateLocker.requireValidTimeout(
                 lockTimeout, "streamrune.lock-timeout"));
+    // The contributor that reads the threshold is built only when something injects it.
+    org.streamrune.integration.StartupSettings.requireLagThreshold(
+        properties.subscription().health().lagThreshold());
+    if (properties.sse().enabled()) {
+      org.streamrune.integration.StartupSettings.requireSseKeepAliveInterval(
+          properties.sse().keepAliveInterval());
+    }
     // streamrune.subscription.single-active-consumer.enabled is bound as text and parsed where it
     // is read — the leadership producer, which runs only when something injects the leadership,
     // and the saga forward fence. Parsing it here makes an unknown spelling fail every startup,

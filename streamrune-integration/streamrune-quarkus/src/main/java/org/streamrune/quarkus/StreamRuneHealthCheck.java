@@ -110,10 +110,7 @@ public class StreamRuneHealthCheck implements HealthCheck {
     } catch (SQLException | RuntimeException e) {
       // RuntimeException covers client-proxy failures such as an Agroal datasource
       // that exists as a bean but was not activated by configuration.
-      return HealthCheckResponse.named("streamrune")
-          .down()
-          .withData("error", e.getMessage())
-          .build();
+      return HealthCheckResponse.named("streamrune").down().withData("error", messageOf(e)).build();
     }
     return null;
   }
@@ -125,7 +122,7 @@ public class StreamRuneHealthCheck implements HealthCheck {
     } catch (UnsupportedOperationException _) {
       builder.withData("eventStore.lastGlobalOffset", 0L);
     } catch (Exception e) {
-      builder.withData("eventStore.error", e.getMessage());
+      builder.withData("eventStore.error", messageOf(e));
     }
   }
 
@@ -198,5 +195,10 @@ public class StreamRuneHealthCheck implements HealthCheck {
               (key, value) ->
                   builder.withData(RELAY_DATA_PREFIX + component.name() + "." + key, value));
     }
+  }
+
+  /** The exception's message, or its class name when it has none. */
+  private static String messageOf(Exception e) {
+    return e.getMessage() != null ? e.getMessage() : e.getClass().getName();
   }
 }

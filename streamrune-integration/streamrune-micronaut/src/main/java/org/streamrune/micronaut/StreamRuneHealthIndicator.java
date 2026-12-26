@@ -103,10 +103,11 @@ public class StreamRuneHealthIndicator implements HealthIndicator {
             .details(Map.of("error", "Connection validation timed out"))
             .build();
       }
-    } catch (SQLException e) {
+    } catch (SQLException | RuntimeException e) {
+      // A pool can refuse a connection with an unchecked exception, when it is closed for example.
       return HealthResult.builder("streamrune")
           .status(HealthStatus.DOWN)
-          .details(Map.of("error", e.getMessage()))
+          .details(Map.of("error", messageOf(e)))
           .build();
     }
 
@@ -118,7 +119,7 @@ public class StreamRuneHealthIndicator implements HealthIndicator {
       } catch (UnsupportedOperationException _) {
         details.put("eventStore.lastGlobalOffset", 0L);
       } catch (Exception e) {
-        details.put("eventStore.error", e.getMessage());
+        details.put("eventStore.error", messageOf(e));
       }
     }
 
@@ -174,5 +175,10 @@ public class StreamRuneHealthIndicator implements HealthIndicator {
         .status(down ? HealthStatus.DOWN : HealthStatus.UP)
         .details(details.isEmpty() ? null : details)
         .build();
+  }
+
+  /** The exception's message, or its class name when it has none. */
+  private static String messageOf(Exception e) {
+    return e.getMessage() != null ? e.getMessage() : e.getClass().getName();
   }
 }

@@ -86,6 +86,14 @@ public final class InMemorySagaDeadLetterStore implements SagaDeadLetterStore {
         entry.eventOffset().value());
   }
 
+  /** The order of {@link #all()}: total, because it compares the three parts of the key. */
+  private static final Comparator<SagaDeadLetterEntry> BY_OFFSET =
+      Comparator.comparing(
+          InMemorySagaDeadLetterStore::keyOf,
+          Comparator.comparingLong(Key::offset)
+              .thenComparing(Key::sagaTypeValue)
+              .thenComparing(Key::sagaIdValue, Comparator.nullsFirst(Comparator.naturalOrder())));
+
   private final ConcurrentHashMap<Key, SagaDeadLetterEntry> store = new ConcurrentHashMap<>();
   private final SagaStore sagaStore;
 
@@ -520,8 +528,11 @@ public final class InMemorySagaDeadLetterStore implements SagaDeadLetterStore {
     return e.sagaId() == null && e.targetSagaId() != null;
   }
 
-  /** Returns all stored entries. For test assertions. */
+  /**
+   * Returns all stored entries by event offset, those at one offset by saga type and then by saga
+   * id, a null-saga entry first. For test assertions.
+   */
   public List<SagaDeadLetterEntry> all() {
-    return List.copyOf(store.values());
+    return store.values().stream().sorted(BY_OFFSET).toList();
   }
 }

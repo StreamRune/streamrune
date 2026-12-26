@@ -129,7 +129,7 @@ public static class org.streamrune.quarkus.StreamRuneCryptoProducers$VaultCrypto
   public void closeVaultHttpClient(org.streamrune.quarkus.StreamRuneCryptoProducers$StreamRuneVaultHttpClient)
   public void disposeCryptoEngine(org.streamrune.core.crypto.CryptoEngine)
 
-public class org.streamrune.quarkus.StreamRuneDevServicesConfig
+@Deprecated public class org.streamrune.quarkus.StreamRuneDevServicesConfig
   public <init>()
   public void onStartup(io.quarkus.runtime.StartupEvent)
 

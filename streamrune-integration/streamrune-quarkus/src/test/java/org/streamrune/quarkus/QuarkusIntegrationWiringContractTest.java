@@ -127,6 +127,7 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
    * providers Quarkus REST registers ({@link #REST_PROVIDERS}). The {@link SseController} resource
    * is a bean of an application whose build-time configuration enables SSE.
    */
+  @SuppressWarnings("removal") // StreamRuneDevServicesConfig
   static final List<Class<?>> FRAMEWORK_BEANS =
       List.of(
           SseController.class,
@@ -330,6 +331,11 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
     public EventStore eventStore() {
       return new InMemoryEventStore(TYPES);
     }
+  }
+
+  /** Declared beside {@link InMemoryStores} unless the start lists {@code NoOffsetStore}. */
+  @ApplicationScoped
+  public static class InMemoryOffsets {
 
     @Produces
     @Singleton
@@ -399,6 +405,9 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
     beans.add(ConfigPropertyValues.class);
     if (dataSource == null) {
       beans.add(InMemoryStores.class);
+      if (!extraBeans.contains(ContractBeans.NoOffsetStore.class)) {
+        beans.add(InMemoryOffsets.class);
+      }
       if (!extraBeans.contains(ContractBeans.NoEventTypeRegistry.class)) {
         beans.add(InMemoryEventTypes.class);
       }
@@ -408,7 +417,8 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
     boolean dispatchingRoute = false;
     List<Class<?>> applicationMappers = new ArrayList<>();
     for (Class<?> beanClass : extraBeans) {
-      if (beanClass == ContractBeans.NoEventTypeRegistry.class) {
+      if (beanClass == ContractBeans.NoEventTypeRegistry.class
+          || beanClass == ContractBeans.NoOffsetStore.class) {
         continue;
       }
       if (beanClass == ContractBeans.DispatchingRoute.class) {
@@ -425,7 +435,8 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
                 ContractBeans.beanType(beanClass),
                 ContractBeans.beanClassOf(beanClass),
                 SuppliedBean.class,
-                Map.of("bean", beanClass.getName())));
+                Map.of("bean", beanClass.getName()),
+                ContractBeans.preferred(beanClass)));
       } else {
         classes.add(beanClass);
       }

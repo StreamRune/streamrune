@@ -21,13 +21,17 @@ import org.streamrune.core.Internal;
 import org.streamrune.core.ProjectionConfig;
 import org.streamrune.core.projection.Projection;
 import org.streamrune.core.types.LogSanitizer;
+import org.streamrune.integration.ProjectionNameCheck;
 
 /**
  * Refuses the start when a key under {@code streamrune.projections.} is not one the projection
  * discovery reads: {@code auto-discovery.enabled}, or {@code <name>.enabled}, {@code
  * <name>.error-strategy}, {@code <name>.batch-size}, {@code <name>.fetch-size} or {@code
- * <name>.start-at} where {@code <name>} is the name of a {@link ProjectionConfig} projection bean
- * (a quoted name, {@code "orders.v2".enabled}, names {@code orders.v2}).
+ * <name>.start-at} where {@code <name>} is the name of a {@link ProjectionConfig} projection bean,
+ * written as the projection declares it. A key of the last three in another spelling of the prefix,
+ * {@code StreamRune.projections.orders.start-at}, is refused with them: the configuration is
+ * case-sensitive, and nothing reads it. A quoted name, {@code "orders.v2".enabled}, passes with
+ * {@code enabled} and {@code error-strategy} for a projection {@code orders.v2}.
  *
  * <p>The configuration mapping declares every key under {@code streamrune.projections.} as one map
  * ({@link StreamRuneQuarkusProperties#projections()}), so that SmallRye accepts the keys the
@@ -56,6 +60,9 @@ public class ProjectionKeysValidator {
 
   private static final List<String> SUFFIXES =
       List.of(".enabled", ".error-strategy", ".batch-size", ".fetch-size", ".start-at");
+
+  /** The keys whose name may stand in double quotes. */
+  private static final List<String> QUOTED_NAME_SUFFIXES = List.of(".enabled", ".error-strategy");
 
   /** The switches of SmallRye's own refusal of an unknown key, as Quarkus and SmallRye name it. */
   private static final List<String> VALIDATE_UNKNOWN =
@@ -96,7 +103,7 @@ public class ProjectionKeysValidator {
   public void validate(
       @Observes @Priority(Interceptor.Priority.LIBRARY_BEFORE) StartupEvent event) {
     Config applicationConfig = SagaParallelismProperties.applicationConfig(config);
-    if (properties.projections().isEmpty() || !validatesUnknownKeys(applicationConfig)) {
+    if (!validatesUnknownKeys(applicationConfig)) {
       return;
     }
     check(
@@ -120,14 +127,23 @@ public class ProjectionKeysValidator {
     List<String> notRead = new ArrayList<>();
     Map<String, String> named = new TreeMap<>();
     for (String key : new TreeSet<>(keys)) {
-      if (AUTO_DISCOVERY.equals(key) || fromTheEnvironment(config, key)) {
+      if (AUTO_DISCOVERY.equals(key) || fromTheEnvironment(config, PREFIX + key)) {
         continue;
       }
       String name = nameOf(key);
       if (name == null) {
         notRead.add(PREFIX + LogSanitizer.sanitizeForLog(key));
       } else {
-        named.put(key, name);
+        named.put(PREFIX + key, name);
+      }
+    }
+    if (projectionNames != null) {
+      for (String key : config.getPropertyNames()) {
+        if (!key.startsWith(PREFIX)
+            && ProjectionNameCheck.resembles(key)
+            && !fromTheEnvironment(config, key)) {
+          named.put(key, key);
+        }
       }
     }
     Set<String> names =
@@ -137,7 +153,7 @@ public class ProjectionKeysValidator {
       named.forEach(
           (key, name) -> {
             if (!names.contains(name)) {
-              unknownName.add(PREFIX + LogSanitizer.sanitizeForLog(key));
+              unknownName.add(key);
             }
           });
     }
@@ -152,15 +168,7 @@ public class ProjectionKeysValidator {
               + " <name>.batch-size, <name>.fetch-size and <name>.start-at");
     }
     if (!unknownName.isEmpty()) {
-      problems.add(
-          String.join(", ", unknownName)
-              + (unknownName.size() == 1 ? " names" : " name")
-              + " no @ProjectionConfig projection; the projections are "
-              + (names.isEmpty()
-                  ? "none"
-                  : String.join(
-                      ", ",
-                      new TreeSet<>(names.stream().map(LogSanitizer::sanitizeForLog).toList()))));
+      problems.add(ProjectionNameCheck.unknown(unknownName, names));
     }
     if (!problems.isEmpty()) {
       throw new IllegalStateException(String.join(". ", problems) + ".");
@@ -169,13 +177,17 @@ public class ProjectionKeysValidator {
 
   /**
    * The projection name in a key that ends with one of {@link #SUFFIXES}, without the double quotes
-   * of a quoted name; {@code null} for any other key.
+   * of a quoted name where {@link #QUOTED_NAME_SUFFIXES} allows them; {@code null} for any other
+   * key.
    */
   private static String nameOf(String key) {
     for (String suffix : SUFFIXES) {
       if (key.endsWith(suffix) && key.length() > suffix.length()) {
         String name = key.substring(0, key.length() - suffix.length());
-        return name.length() > 1 && name.startsWith("\"") && name.endsWith("\"")
+        return QUOTED_NAME_SUFFIXES.contains(suffix)
+                && name.length() > 1
+                && name.startsWith("\"")
+                && name.endsWith("\"")
             ? name.substring(1, name.length() - 1)
             : name;
       }
@@ -185,7 +197,7 @@ public class ProjectionKeysValidator {
 
   /** The source SmallRye exempts from its own refusal: the environment, a {@code .env} file. */
   private static boolean fromTheEnvironment(Config config, String key) {
-    ConfigValue value = config.getConfigValue(PREFIX + key);
+    ConfigValue value = config.getConfigValue(key);
     String source = value.getSourceName();
     return source != null && source.startsWith(EnvConfigSource.NAME);
   }

@@ -132,8 +132,25 @@ public class StreamRuneMicronautModule {
    */
   static final String SUBSCRIPTION_CHECKPOINT = "streamRuneSubscriptionCheckpoint";
 
-  /** Creates a {@link StreamRuneMicronautModule}. */
-  public StreamRuneMicronautModule() {}
+  private final io.micronaut.context.BeanContext beanContext;
+
+  /**
+   * Creates a {@link StreamRuneMicronautModule} without a container: of several beans of a type it
+   * takes one of, none is chosen.
+   */
+  public StreamRuneMicronautModule() {
+    this(null);
+  }
+
+  /**
+   * Creates a {@link StreamRuneMicronautModule}.
+   *
+   * @param beanContext the container, which chooses the {@code @Primary} one of several beans
+   */
+  @jakarta.inject.Inject
+  StreamRuneMicronautModule(io.micronaut.context.BeanContext beanContext) {
+    this.beanContext = beanContext;
+  }
 
   /**
    * The storage backend {@code streamrune.backend} names ({@code postgres} by default), resolved
@@ -164,12 +181,12 @@ public class StreamRuneMicronautModule {
    * org.streamrune.integration.BackendStartup#requireSqlitePoolSize}); the maximum is read from a
    * HikariCP pool, and any other {@code DataSource} starts with one INFO line.
    *
-   * <p>The {@link CryptoEngine} bean (if exactly one is present) is the engine the event store, the
-   * saga store and the default read-model store encrypt {@code @Encrypted} fields with. Micronaut
+   * <p>The {@link CryptoEngine} bean (if there is one) is the engine the event store, the saga
+   * store and the default read-model store encrypt {@code @Encrypted} fields with. Micronaut
    * injects all beans of the interface type as a {@link List}: an empty list means no crypto, a
-   * single-element list means the engine is wired, and a list with more than one element is
-   * refused, since skipping encryption would persist {@code @Encrypted} fields as PLAINTEXT —
-   * matching the Spring integration ({@code ObjectProvider.getIfAvailable}) and the Quarkus
+   * single engine is wired, and so is the one of several that is {@code @Primary}. Several without
+   * one are refused, since skipping encryption would persist {@code @Encrypted} fields as PLAINTEXT
+   * — matching the Spring integration ({@code ObjectProvider.getIfAvailable}) and the Quarkus
    * integration ({@code Instance.isAmbiguous()}). The schema switches are {@code
    * streamrune.event-store.schema.auto-initialize} for the event store and {@link
    * StreamRuneMicronautProperties#readModelAutoInitialize()} for the default read-model store; both
@@ -178,12 +195,12 @@ public class StreamRuneMicronautModule {
    * @param backend the selected backend
    * @param dataSource the JDBC data source
    * @param properties the StreamRune configuration properties
-   * @param cryptoEngines all registered {@link CryptoEngine} beans (empty if none, one if present,
-   *     more than one triggers an {@link IllegalStateException})
+   * @param cryptoEngines all registered {@link CryptoEngine} beans (empty if none; of several, the
+   *     one marked {@code @Primary})
    * @param metrics optional metrics collector; {@code StreamRuneMetrics.NOOP} when absent
    * @param tracing the tracing the stores start their spans through
    * @return the backend's stores
-   * @throws IllegalStateException if multiple CryptoEngine beans exist
+   * @throws IllegalStateException if several CryptoEngine beans exist and none is {@code @Primary}
    */
   @Singleton
   @Requires(beans = DataSource.class)
@@ -196,14 +213,12 @@ public class StreamRuneMicronautModule {
       @jakarta.annotation.Nullable org.streamrune.core.StreamRuneMetrics metrics,
       StreamRuneTracing tracing) {
     // Checked before the database is touched.
-    if (cryptoEngines.size() > 1) {
-      throw new IllegalStateException(
-          "Multiple CryptoEngine beans found ("
-              + cryptoEngines.size()
-              + "); register exactly one or qualify them, so StreamRune can wire it into the event"
-              + " store, the saga store and the default read-model store. Found: "
-              + cryptoEngines);
-    }
+    CryptoEngine cryptoEngine =
+        PrimaryBean.cryptoEngine(
+            cryptoEngines,
+            beanContext,
+            ", so StreamRune can wire it into the event store, the saga store and the default"
+                + " read-model store");
     // On SQLite a pool below two connections is refused before the store bundle opens.
     org.streamrune.integration.BackendStartup.requireSqlitePoolSize(
         backend.name(),
@@ -218,7 +233,7 @@ public class StreamRuneMicronautModule {
         backend,
         new BackendContext(
             dataSource,
-            cryptoEngines.isEmpty() ? null : cryptoEngines.getFirst(),
+            cryptoEngine,
             java.time.Clock.systemUTC(),
             metricsOrNoop(metrics),
             tracing,
@@ -795,8 +810,8 @@ public class StreamRuneMicronautModule {
    * time via {@code CryptoConfigValidator}; if a registered command carries an {@code @Encrypted}
    * field but no {@link CryptoEngine} bean is configured, startup fails instead of silently
    * dead-lettering that PII as plaintext. Micronaut injects all {@link CryptoEngine} beans as a
-   * {@link List}; an empty list means no engine, more than one triggers the same ambiguity guard
-   * used by {@link #postgresEventStoreFactory}/{@link #sagaStore}/{@link #deadLetterRetryRunner}.
+   * {@link List}; an empty list means no engine, and several are resolved or refused as in {@link
+   * #postgresEventStoreFactory}/{@link #sagaStore}/{@link #deadLetterRetryRunner}.
    *
    * <p><b>Dead-letter queue &amp; metrics (parity with Spring):</b> when an optional {@link
    * org.streamrune.core.DeadLetterQueue} bean is present it is wired into the bus so commands that
@@ -840,8 +855,8 @@ public class StreamRuneMicronautModule {
    *     {@code everyNEvents(properties.snapshotEveryNEvents())} at schema version 1 is used
    * @param interceptors the list of command interceptors
    * @param registrations the list of decider registrations
-   * @param cryptoEngines all registered {@link CryptoEngine} beans (empty if none, one if present,
-   *     more than one triggers an {@link IllegalStateException})
+   * @param cryptoEngines all registered {@link CryptoEngine} beans (empty if none; of several, the
+   *     one marked {@code @Primary})
    * @param commandInbox optional command inbox
    * @param deadLetterQueue optional dead-letter queue; when present, failed commands are published
    *     to it through a crypto-aware mapper
@@ -906,14 +921,7 @@ public class StreamRuneMicronautModule {
 
     // Fail fast when a registered command type carries an @Encrypted field but no
     // CryptoEngine is configured — otherwise that PII would be dead-lettered as PLAINTEXT.
-    if (cryptoEngines.size() > 1) {
-      throw new IllegalStateException(
-          "Multiple CryptoEngine beans found ("
-              + cryptoEngines.size()
-              + "); register exactly one or qualify them. Found: "
-              + cryptoEngines);
-    }
-    CryptoEngine cryptoEngine = cryptoEngines.isEmpty() ? null : cryptoEngines.getFirst();
+    CryptoEngine cryptoEngine = PrimaryBean.cryptoEngine(cryptoEngines, beanContext, "");
     java.util.List<Class<?>> commandTypes =
         registrations.stream()
             .map(org.streamrune.runtime.DeciderRegistration::commandType)
@@ -1039,10 +1047,7 @@ public class StreamRuneMicronautModule {
       @jakarta.annotation.Nullable org.streamrune.core.StreamRuneMetrics metrics,
       @Property(name = SUBSCRIPTION_HEALTH_LAG_THRESHOLD_PROPERTY, defaultValue = "1000")
           long lagThreshold) {
-    if (lagThreshold < 1) {
-      throw new IllegalStateException(
-          SUBSCRIPTION_HEALTH_LAG_THRESHOLD_PROPERTY + " must be at least 1, got: " + lagThreshold);
-    }
+    org.streamrune.integration.StartupSettings.requireLagThreshold(lagThreshold);
     return new org.streamrune.runtime.SubscriptionHealthContributor(
         eventStore,
         offsetStore,
@@ -1216,8 +1221,8 @@ public class StreamRuneMicronautModule {
   // the user's bean cleanly REPLACES the default. @Secondary only de-prioritizes single-bean
   // injection; it does NOT filter the List<ProjectionDeadLetterStore> collection injection that
   // ProjectionFactory uses, so without this guard a user store + the default both register and
-  // resolveSingleDlq hard-fails boot with "Multiple ProjectionDeadLetterStore" (its
-  // @Primary remediation cannot reduce a collection). Parity with Spring's
+  // resolveSingleDlq hard-fails boot with "Multiple ProjectionDeadLetterStore". Parity with
+  // Spring's
   // @ConditionalOnMissingBean and Quarkus's @DefaultBean.
   @Requires(missingBeans = org.streamrune.core.projection.ProjectionDeadLetterStore.class)
   public org.streamrune.core.projection.ProjectionDeadLetterStore postgresProjectionDeadLetterStore(
@@ -1228,11 +1233,10 @@ public class StreamRuneMicronautModule {
   /**
    * The backend's {@link SagaStore} as the default saga store.
    *
-   * <p>Its ObjectMapper wires the {@link CryptoEngine} bean (if exactly one is present) through
-   * {@code CryptoShreddingModule}, the same engine {@link #postgresEventStoreFactory} wires into
-   * the event store ({@link #streamRuneBackendStores} refuses more than one) — so
-   * {@code @Encrypted} saga-state fields are persisted as ciphertext instead of plaintext PII, and
-   * fall within GDPR forget scope.
+   * <p>Its ObjectMapper wires the {@link CryptoEngine} bean (if there is one) through {@code
+   * CryptoShreddingModule}, the same engine {@link #postgresEventStoreFactory} wires into the event
+   * store ({@link #streamRuneBackendStores} resolves it) — so {@code @Encrypted} saga-state fields
+   * are persisted as ciphertext instead of plaintext PII, and fall within GDPR forget scope.
    *
    * @param stores the backend's stores
    * @return the backend's saga store
@@ -1372,8 +1376,8 @@ public class StreamRuneMicronautModule {
    * {@code BaseProjection} that injects the {@link #projectionRepository ProjectionRepository}, and
    * the {@link ProjectionIndexDeclarer} when index beans exist).
    *
-   * <p>Its repository's ObjectMapper wires the {@link CryptoEngine} bean (if exactly one is
-   * present) through {@code CryptoShreddingModule}, the same engine as the saga store's ({@link
+   * <p>Its repository's ObjectMapper wires the {@link CryptoEngine} bean (if there is one) through
+   * {@code CryptoShreddingModule}, the same engine as the saga store's ({@link
    * #streamRuneBackendStores}) — so {@code @Encrypted} read-model fields are ciphertext at rest and
    * within GDPR forget scope.
    *
@@ -1625,13 +1629,13 @@ public class StreamRuneMicronautModule {
    *
    * <p>Dead-letter payloads are serialized/deserialized with a DEDICATED mapper built via {@link
    * org.streamrune.runtime.DeadLetterRetryRunner#createObjectMapper(CryptoEngine)} — wired with the
-   * {@link CryptoEngine} bean (if exactly one is present), the same way {@link #sagaStore} wires
-   * {@code PostgresSagaStore}'s mapper — so {@code @Encrypted} command fields round-trip as
-   * ciphertext instead of plaintext PII. This mapper is deliberately NOT the application's shared
-   * {@code com.fasterxml.jackson.databind.ObjectMapper} bean (Micronaut's own Jackson
-   * auto-configuration): registering {@code CryptoShreddingModule} on that shared instance would
-   * silently make crypto-shredding apply to unrelated app-wide JSON handling (e.g. REST responses)
-   * for any record that happens to reuse a command type with an {@code @Encrypted} field.
+   * {@link CryptoEngine} bean (if there is one), the same way {@link #sagaStore} wires {@code
+   * PostgresSagaStore}'s mapper — so {@code @Encrypted} command fields round-trip as ciphertext
+   * instead of plaintext PII. This mapper is deliberately NOT the application's shared {@code
+   * com.fasterxml.jackson.databind.ObjectMapper} bean (Micronaut's own Jackson auto-configuration):
+   * registering {@code CryptoShreddingModule} on that shared instance would silently make
+   * crypto-shredding apply to unrelated app-wide JSON handling (e.g. REST responses) for any record
+   * that happens to reuse a command type with an {@code @Encrypted} field.
    *
    * <p><b>Command-type registry:</b> the runner resolves a stored DLQ entry's command type through
    * the registry the command bus names every command with. It reads it from a {@code
@@ -1640,17 +1644,21 @@ public class StreamRuneMicronautModule {
    * bean, and the start is refused when there is neither or several buses ({@link
    * #replayRegistry}).
    *
+   * <p>A runner under a lease needs a command bus that deduplicates. A decorator that hides whether
+   * the bus it wraps does is refused, with a message that names its class ({@link
+   * org.streamrune.integration.ReplayBus}).
+   *
    * @param deadLetterQueue the dead letter queue
    * @param commandBus the command bus
-   * @param cryptoEngines all registered {@link CryptoEngine} beans (empty if none, one if present,
-   *     more than one triggers an {@link IllegalStateException})
+   * @param cryptoEngines all registered {@link CryptoEngine} beans (empty if none; of several, the
+   *     one marked {@code @Primary})
    * @param commandBuses the {@link VirtualThreadCommandBus} beans
    * @param commandTypeRegistries the application's {@link org.streamrune.core.CommandTypeRegistry}
    *     beans
    * @param properties the StreamRune configuration properties
    * @return a new {@link DeadLetterRetryRunner}
-   * @throws IllegalStateException if multiple CryptoEngine beans exist — silently skipping
-   *     encryption would persist {@code @Encrypted} DLQ payloads as PLAINTEXT
+   * @throws IllegalStateException if several CryptoEngine beans exist and none is {@code @Primary}
+   *     — silently skipping encryption would persist {@code @Encrypted} DLQ payloads as PLAINTEXT
    */
   @Singleton
   @Secondary
@@ -1673,14 +1681,13 @@ public class StreamRuneMicronautModule {
       @jakarta.annotation.Nullable
           org.streamrune.runtime.BackgroundRelayHealthContributor relayHealth,
       StreamRuneMicronautProperties properties) {
-    if (cryptoEngines.size() > 1) {
+    CryptoEngine cryptoEngine = PrimaryBean.cryptoEngine(cryptoEngines, beanContext, "");
+    if (leadership != null
+        && leadership != org.streamrune.core.subscription.SubscriptionLeadership.NOOP
+        && org.streamrune.integration.ReplayBus.hidesDeduplication(commandBus, commandBuses)) {
       throw new IllegalStateException(
-          "Multiple CryptoEngine beans found ("
-              + cryptoEngines.size()
-              + "); register exactly one or qualify them. Found: "
-              + cryptoEngines);
+          org.streamrune.integration.ReplayBus.refused(commandBus.getClass()));
     }
-    CryptoEngine cryptoEngine = cryptoEngines.isEmpty() ? null : cryptoEngines.getFirst();
     var builder =
         DeadLetterRetryRunner.builder()
             .deadLetterQueue(deadLetterQueue)

@@ -14,6 +14,10 @@ import org.springframework.context.ApplicationContext;
  * projection registered on the integration's interceptor, also where the application builds its own
  * command bus, which runs it only with that interceptor.
  *
+ * <p>{@code Locker: <class>} names the {@link org.streamrune.core.AggregateLocker} the command bus
+ * takes: {@code LocalStripedLocker}, the default, locks inside one instance, {@code
+ * PgAdvisoryLocker} across instances; {@code none} without a decider.
+ *
  * <p>{@code EventStore: <backend>} names the backend of {@code streamrune.backend} ({@code
  * postgres} or {@code sqlite}) when the event store and its factory are the beans {@link
  * StreamRuneAutoConfiguration} declares, read from their bean definitions; {@code present} for any
@@ -57,11 +61,19 @@ public class StreamRuneStartupLogger implements SmartInitializingSingleton {
             : "none";
 
     LOG.info(
-        "StreamRune v{} | EventStore: {} | Crypto: {} | Projections: {} active",
+        "StreamRune v{} | EventStore: {} | Crypto: {} | Locker: {} | Projections: {} active",
         version,
         eventStoreType,
         crypto,
+        org.streamrune.integration.StartupSummary.locker(locker(ctx)),
         ProjectionAutoConfig.runningProjectionCount(ctx));
+  }
+
+  /** The locker the command bus takes; {@code null} without a decider or without one locker. */
+  private static org.streamrune.core.AggregateLocker locker(ApplicationContext ctx) {
+    return ctx.getBeanNamesForType(org.streamrune.runtime.DeciderRegistration.class).length == 0
+        ? null
+        : ctx.getBeanProvider(org.streamrune.core.AggregateLocker.class).getIfUnique();
   }
 
   /**

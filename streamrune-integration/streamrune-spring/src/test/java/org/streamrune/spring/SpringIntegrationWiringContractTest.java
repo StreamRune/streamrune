@@ -203,12 +203,15 @@ class SpringIntegrationWiringContractTest extends IntegrationWiringContract {
         // The registry the in-memory store reads with names the events the bus appends.
         context.registerBean(EventTypeRegistry.class, () -> TYPES);
       }
-      context.registerBean(OffsetStore.class, InMemoryOffsetStore::new);
+      if (!extraBeans.contains(ContractBeans.NoOffsetStore.class)) {
+        context.registerBean(OffsetStore.class, InMemoryOffsetStore::new);
+      }
     } else {
       context.registerBean("dataSource", DataSource.class, () -> dataSource);
     }
     for (Class<?> beanClass : extraBeans) {
-      if (beanClass == ContractBeans.NoEventTypeRegistry.class) {
+      if (beanClass == ContractBeans.NoEventTypeRegistry.class
+          || beanClass == ContractBeans.NoOffsetStore.class) {
         continue;
       }
       if (beanClass == ContractBeans.DispatchingRoute.class) {
@@ -233,7 +236,10 @@ class SpringIntegrationWiringContractTest extends IntegrationWiringContract {
         // A constructor-injected bean: Spring autowires its constructor, as for a @Component.
         @SuppressWarnings("unchecked")
         Class<Object> injected = (Class<Object>) beanClass;
-        context.registerBean(beanClass.getName(), injected);
+        context.registerBean(
+            beanClass.getName(),
+            injected,
+            definition -> definition.setPrimary(ContractBeans.preferred(beanClass)));
         continue;
       }
       @SuppressWarnings("unchecked")
@@ -242,9 +248,11 @@ class SpringIntegrationWiringContractTest extends IntegrationWiringContract {
           beanClass.getName(),
           type,
           () -> ContractBeans.create(beanClass),
-          definition ->
-              ((RootBeanDefinition) definition)
-                  .setTargetType(ResolvableType.forType(ContractBeans.beanType(beanClass))));
+          definition -> {
+            definition.setPrimary(ContractBeans.preferred(beanClass));
+            ((RootBeanDefinition) definition)
+                .setTargetType(ResolvableType.forType(ContractBeans.beanType(beanClass)));
+          });
     }
   }
 

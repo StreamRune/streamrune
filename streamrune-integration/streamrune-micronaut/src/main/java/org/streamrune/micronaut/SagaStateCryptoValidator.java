@@ -1,5 +1,6 @@
 package org.streamrune.micronaut;
 
+import io.micronaut.context.BeanContext;
 import io.micronaut.context.event.ApplicationEventListener;
 import io.micronaut.context.event.StartupEvent;
 import io.micronaut.core.order.Ordered;
@@ -21,11 +22,20 @@ public class SagaStateCryptoValidator implements ApplicationEventListener<Startu
 
   private final List<SagaRunner<?>> sagaRunners;
   private final List<CryptoEngine> cryptoEngines;
+  private final BeanContext beanContext;
 
+  /** A validator without a container: several engines are refused, none is chosen. */
   public SagaStateCryptoValidator(
       List<SagaRunner<?>> sagaRunners, List<CryptoEngine> cryptoEngines) {
+    this(sagaRunners, cryptoEngines, null);
+  }
+
+  @jakarta.inject.Inject
+  SagaStateCryptoValidator(
+      List<SagaRunner<?>> sagaRunners, List<CryptoEngine> cryptoEngines, BeanContext beanContext) {
     this.sagaRunners = sagaRunners;
     this.cryptoEngines = cryptoEngines;
+    this.beanContext = beanContext;
   }
 
   // Without Ordered, Micronaut's ordering among the several
@@ -42,15 +52,11 @@ public class SagaStateCryptoValidator implements ApplicationEventListener<Startu
 
   @Override
   public void onApplicationEvent(StartupEvent event) {
-    if (cryptoEngines.size() > 1) {
-      throw new IllegalStateException(
-          "Multiple CryptoEngine beans found ("
-              + cryptoEngines.size()
-              + "); register exactly one or qualify them, otherwise @Encrypted saga-state fields "
-              + "could be persisted as PLAINTEXT. Found: "
-              + cryptoEngines);
-    }
-    CryptoEngine engine = cryptoEngines.isEmpty() ? null : cryptoEngines.getFirst();
+    CryptoEngine engine =
+        PrimaryBean.cryptoEngine(
+            cryptoEngines,
+            beanContext,
+            ", otherwise @Encrypted saga-state fields could be persisted as PLAINTEXT");
     SagaStateCryptoValidation.validate(sagaRunners, engine);
   }
 }

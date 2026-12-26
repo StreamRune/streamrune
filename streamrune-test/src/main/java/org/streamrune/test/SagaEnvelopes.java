@@ -45,6 +45,11 @@ public final class SagaEnvelopes {
    * @return metadata naming the saga as the origin
    */
   public static EventMetadata metadataCausedBy(SagaType sagaType, SagaId sagaId) {
+    return metadataCausedBy(sagaType, sagaId, Instant.now());
+  }
+
+  private static EventMetadata metadataCausedBy(
+      SagaType sagaType, SagaId sagaId, Instant timestamp) {
     SagaOrigin origin = SagaOrigin.dispatchedBy(sagaType, sagaId);
     return new EventMetadata(
         IdGenerator.generateEventId(),
@@ -53,7 +58,7 @@ public final class SagaEnvelopes {
         origin.correlationId(),
         null,
         null,
-        Instant.now(),
+        timestamp,
         Map.of(),
         origin);
   }
@@ -79,13 +84,21 @@ public final class SagaEnvelopes {
    */
   public static EventEnvelope causedBy(
       SagaType sagaType, SagaId sagaId, StreamId streamId, DomainEvent event) {
+    return causedBy(sagaType, sagaId, streamId, event, Instant.now());
+  }
+
+  /**
+   * {@link #causedBy(SagaType, SagaId, StreamId, DomainEvent)} at the instant of a test's clock.
+   */
+  static EventEnvelope causedBy(
+      SagaType sagaType, SagaId sagaId, StreamId streamId, DomainEvent event, Instant timestamp) {
     return new EventEnvelope(
         GlobalOffset.initial(),
         streamId,
         Version.initial(),
         TestEventTypes.simpleName(event.getClass()),
         event,
-        metadataCausedBy(sagaType, sagaId));
+        metadataCausedBy(sagaType, sagaId, timestamp));
   }
 
   /**

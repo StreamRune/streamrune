@@ -751,15 +751,19 @@ command with `UnregisteredEventClassException` before the store is called.
 import org.streamrune.core.StreamRuneContext;
 import org.streamrune.core.subscription.EventListener;
 import org.streamrune.test.InMemoryCommandBus;
+import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.SagaEnvelopes;
 
 AggregateType PAYMENT = AggregateType.of("payment");
 StreamId payment = StreamId.of(PAYMENT, AggregateId.of("pay-1"));
 
-var eventStore = new InMemoryEventStore(paymentTypes);   // registers the payment events
+var inbox = new InMemoryCommandInbox();                  // the store writes it, the bus reads it
+var eventStore = new InMemoryEventStore(paymentTypes)    // registers the payment events
+    .withCommandInbox(inbox);
 CommandBus commandBus = InMemoryCommandBus.builder()
     .eventStore(eventStore)
+    .commandInbox(inbox)
     .register(new InMemoryCommandBus.DeciderRegistration<>(
         PAYMENT, CapturePayment.class, c -> AggregateId.of(c.paymentId()), new PaymentDecider()))
     .build();
@@ -781,12 +785,23 @@ EventEnvelope initiated = SagaEnvelopes.causedBy(
     OrderSaga.TYPE, SagaId.of("order-saga-42"), payment, new PaymentInitiated("pay-1"));
 
 processManager.onEvents(List.of(initiated));
+processManager.onEvents(List.of(initiated));             // delivered again: answered from the inbox
 
+assertEquals(1, eventStore.load(payment).events().size());
 EventMetadata captured = eventStore.load(payment).events().getLast().metadata();
 assertEquals(SagaId.of("order-saga-42"), captured.sagaOrigin().sagaId());
 assertEquals(1, captured.sagaOrigin().hop());
 assertEquals(CausationId.of(initiated.metadata().eventId().value()), captured.causationId());
 ```
+
+The listener sends its command under an idempotency key, so the bus needs a command inbox, as in
+production: the same `InMemoryCommandInbox` goes to the event store with `withCommandInbox(inbox)`,
+which records the key together with the events, and to the bus with `commandInbox(inbox)`, which
+looks the key up. A repeated key returns the recorded outcome (`idempotentReplay()`) without running
+the decider, and a key recorded for another command or stream is refused with
+`IdempotencyKeyConflictException`. A bus built without an inbox answers
+`supportsIdempotentExecution()` with `false` and refuses the keyed call with
+`UnsupportedOperationException`.
 
 `InMemoryEventSubscription` drives such a listener from the store instead of by hand: every
 append notifies it and it delivers the new events on the thread that appended. An append made by a
@@ -911,7 +926,7 @@ saga.when(order, new OrderPlaced("1"))                 // an event a request sto
 | Call | What it does |
 |---|---|
 | `given(events...)`, `when(event)`, `when(streamId, event)` | Steps: deliver stored events. `event(streamId, payload)` builds one as a request stores it (no saga origin, the fixture clock's instant) |
-| `replyingTo(sagaId, event)`, `replyingTo(sagaId, streamId, event)` | A step: delivers the reply to a command the saga dispatched (`reply(...)`, from `SagaEnvelopes`) |
+| `replyingTo(sagaId, event)`, `replyingTo(sagaId, streamId, event)` | A step: delivers the reply to a command the saga dispatched (`reply(...)`, from `SagaEnvelopes`, at the fixture clock's instant) |
 | `advance(duration)`, `runTimeouts()` | Moves the clock; one poll of the timeout runner `withTimeouts(...)` built over the same stores and clock |
 | `redeliver()` | A step: the events of the last delivery again, at the same offsets — what a subscription delivers after a crash before its checkpoint |
 | `failing(commandType, failure)` | Every later dispatch of that command type throws: a rejected command, or a compensation that cannot be dispatched |
@@ -1246,7 +1261,7 @@ Every public type of `streamrune-test` (package `org.streamrune.test`):
 | `InMemoryEventStore` | An `EventStore` with the semantics of `PostgresEventStore`: optimistic locking, one global order, snapshots, JSON payloads read back through an `EventTypeRegistry`, upcasting and crypto-shredding. |
 | `InMemoryEventStoreFactory` | An `EventStoreFactory` that creates `InMemoryEventStore`s over a given `EventTypeRegistry` and optional `CryptoEngine`, for wiring that asks for a factory. |
 
-| `InMemoryCommandBus` | A `CommandBus` without locks, retries or interceptors that runs each decider's `guard` before `decide`; it names events through `eventTypeRegistry(...)`, by their simple name without one. |
+| `InMemoryCommandBus` | A `CommandBus` without locks, retries or interceptors that runs each decider's `guard` before `decide`; it names events through `eventTypeRegistry(...)`, by their simple name without one, and executes keyed commands with a `commandInbox(...)`. |
 | `InMemoryQueryBus` | A `QueryBus` that dispatches by the exact query class. |
 | `InMemoryEventSubscription` | An `EventSubscription` with the at-most-once notification semantics of PostgreSQL `LISTEN`/`NOTIFY`, to test push-driven wiring without Docker. |
 | `InMemoryOffsetStore` | An `OffsetStore` with the monotonic guard of the PostgreSQL one. |
@@ -1254,7 +1269,7 @@ Every public type of `streamrune-test` (package `org.streamrune.test`):
 | `InMemoryProjectionDeadLetterStore` | A `ProjectionDeadLetterStore`; `all()` returns every entry for an assertion. |
 | `InMemoryCommandInbox` | A `CommandInbox`; the in-memory event store appends and claims under one lock. |
 | `InMemoryDeadLetterQueue` | A `DeadLetterQueue` that stamps `publishedAt` from the `Clock` it is given and refuses JSON the databases cannot store: U+0000, a number `numeric` cannot hold, half of a surrogate pair written as an escape. The PostgreSQL and SQLite queues also refuse text that is not JSON; this one stores it. |
-| `InMemoryOutboxStore` | An `OutboxStore` with the claim, lease and ordering rules of `PostgresOutboxStore`, its retry times taken from the `Clock` it is given. |
+| `InMemoryOutboxStore` | An `OutboxStore` with the claim, lease and ordering rules of `PostgresOutboxStore`, its retry times taken from the `Clock` it is given. A saved entry starts as a new one, `PENDING` without attempts, whatever state it carries: for a `FAILED` or `DELIVERED` one, claim it with `loadPending` and mark it. It keeps the `createdAt` it is given, where the databases stamp their own time. `all()` returns the entries in the order they were saved. |
 | `FaultInjectingOutboxStore` | An `OutboxStore` that forwards every call to a delegate and injects the faults of a `FaultSchedule`; or override one method to make that call fail, block or record. |
 | `FaultInjectingEventStore`, `FaultInjectingSagaStore`, `FaultInjectingSagaDeadLetterStore`, `FaultInjectingDeadLetterQueue`, `FaultInjectingOffsetStore`, `FaultInjectingProjectionDeadLetterStore` | The same for the other store ports: every method forwarded, the default methods included, each call consulting the `FaultSchedule`. |
 | `FaultInjectingCommandBus` | A `CommandBus` that forwards both `execute` methods and the wiring probes `supportsIdempotentExecution()` and `sagaFenceStorageIdentity()` to a delegate on the calling thread, each call consulting the `FaultSchedule`; the base class of a bus decorator in a test. It extends `ForwardingCommandBus` of `streamrune-core`, the base class of a bus decorator in an application. |
@@ -1263,7 +1278,7 @@ Every public type of `streamrune-test` (package `org.streamrune.test`):
 | `RecordingStreamRuneMetrics` | A `StreamRuneMetrics` that records every call under its `MetricNames` meter and tags; `assertIncremented`, `count`, `total`, `lastGauge`. |
 | `ScriptedSubscriptionLeadership` | A `SubscriptionLeadership` the test grants, denies and revokes, counting attempts, acquisitions and resignations; `granting()` starts granting, the constructor denying. |
 | `InMemorySagaStore` | A `SagaStore` that keeps the state objects themselves and stamps their times from the `Clock` it is given. It writes no JSON, so it also keeps state the PostgreSQL and SQLite stores refuse, where the runner quarantines the event: U+0000 in a string (a `char` component left at its default is one), a number `numeric` cannot hold, half of a surrogate pair written as an escape. Test a saga whose state can hold such a value on the store it runs on. |
-| `InMemorySagaDeadLetterStore` | A `SagaDeadLetterStore` whose `publish` is an upsert per saga, saga type and event offset, as in PostgreSQL. |
+| `InMemorySagaDeadLetterStore` | A `SagaDeadLetterStore` whose `publish` is an upsert per saga, saga type and event offset, as in PostgreSQL. `all()` returns the entries by event offset. |
 | `InMemoryCryptoEngine` | An AES-256-GCM `CryptoEngine` with its keys in memory and the terminal erasure of the production engines. |
 | `MutableClock` | A `Clock` the test sets and advances: retry backoff, timeouts and timestamps without sleeping. |
 | `DeciderFixture` | Given events, when a command, then events or a domain exception, for a decider. |
@@ -1281,7 +1296,7 @@ Every public type of `streamrune-test` (package `org.streamrune.test`):
 | `ProjectionRepositoryBulkContract` | The contract suite of a `ProjectionRepository`'s bulk methods `findAllById`, `saveAll` and `deleteAllById`: result order, versions, refused arguments, and the commit and rollback of a batch. |
 | `CommandBusProvenanceContract` | The contract suite of where a `CommandBus` takes an event's saga origin and causation id from; extend it for a custom bus. |
 | `OutboxStoreContract` | The contract suite of every `OutboxStore`: status transitions, both ordering modes, retention and replay. |
-| `OutboxStoreValueContract` | The contract suite beside `OutboxStoreContract`: that an `OutboxStore` refuses a payload with half of a surrogate pair written as an escape, and stores nothing. |
+| `OutboxStoreValueContract` | The contract suite beside `OutboxStoreContract`: that an `OutboxStore` stores a saved entry as a new one, whatever delivery state it carries, and refuses a payload with half of a surrogate pair written as an escape. |
 | `SagaStoreContract` | The contract suite of every `SagaStore`: the recovery state a saga runner, step executor and replayer depend on. |
 | `SagaDeadLetterStoreContract` | The contract suite of every `SagaDeadLetterStore`: stored facts win, and the shield decides what retention removes. |
 | `SagaForwardFenceContract` | The contract suite of an `EventStore` that fences a saga's forward command against the rows of a `SagaStore`. |
@@ -1310,9 +1325,16 @@ A test that controls time passes a `MutableClock` to the store it exercises and 
 ```java
 var clock = MutableClock.startingAt(Instant.parse("2026-01-01T00:00:00Z"));
 var outbox = new InMemoryOutboxStore(clock);
-// ... an entry marked for retry 5 s from now is not pending yet ...
+outbox.save(OutboxEntry.pending(
+    OutboxEntryId.of("entry-1"), "{\"orderId\":\"1\"}", "OrderPlaced",
+    StreamId.of(AggregateType.of("order"), AggregateId.of("1"))));
+
+OutboxEntry claimed = outbox.loadPending(10).getFirst();
+outbox.markRetry(claimed.id(), 1, "timeout", Duration.ofSeconds(5), outbox.claimedBy());
+assertTrue(outbox.loadPending(10).isEmpty());            // its retry time is 5 s away
+
 clock.advance(Duration.ofSeconds(5));
-// ... and is pending now
+assertEquals(1, outbox.loadPending(10).size());          // and has come
 ```
 
 The runners, the outbox poller, the subscriptions and `StreamRune` take a clock as well:

@@ -91,7 +91,7 @@ import org.streamrune.runtime.jdbc.StorableJson;
  * sleeping. The no-arg constructor uses {@link Clock#systemUTC()} and the {@linkplain
  * #DEFAULT_CLAIM_LEASE default lease}.
  *
- * <p>Use {@link #all()} in assertions to inspect entries regardless of status.
+ * <p>Use {@link #all()} in assertions to inspect entries regardless of status, in saved order.
  */
 public final class InMemoryOutboxStore implements OutboxStore {
 
@@ -225,6 +225,12 @@ public final class InMemoryOutboxStore implements OutboxStore {
    * before anything is written. The entry's {@link OutboxEntry#traceLink() traceLink} is kept when
    * its ids are valid W3C ids and stored as {@link SpanLink#NONE} otherwise, as {@code
    * PostgresOutboxStore} stores it.
+   *
+   * <p>A saved entry starts its delivery: it is stored {@code PENDING} with no attempts, error,
+   * processed time, retry time or skip record, whatever the entry carries, as the PostgreSQL and
+   * SQLite stores store it. For an entry in a later state, claim it with {@link #loadPending} and
+   * mark it. {@link OutboxEntry#createdAt()} is the one difference: this store keeps the caller's,
+   * the databases stamp their own clock's.
    */
   @Override
   public void save(OutboxEntry entry) {
@@ -236,9 +242,19 @@ public final class InMemoryOutboxStore implements OutboxStore {
     StorableJson.requireStorable(List.of(entry));
     // A link a tracing library would ignore is dropped; PostgresOutboxStore does not store one.
     OutboxEntry stored =
-        !entry.traceLink().isPresent() || entry.traceLink().isW3c()
-            ? entry
-            : entry.withTraceLink(SpanLink.NONE);
+        new OutboxEntry(
+            entry.id(),
+            entry.payload(),
+            entry.payloadType(),
+            entry.streamId(),
+            OutboxStatus.PENDING,
+            0,
+            null,
+            entry.createdAt(),
+            null,
+            null,
+            null,
+            entry.traceLink().isW3c() ? entry.traceLink() : SpanLink.NONE);
     synchronized (lock) {
       if (store.putIfAbsent(entry.id(), stored) == null) {
         seqs.put(entry.id(), seqCounter.incrementAndGet());
@@ -738,9 +754,14 @@ public final class InMemoryOutboxStore implements OutboxStore {
     }
   }
 
-  /** Returns all entries regardless of status. Use in test assertions. */
+  /**
+   * Returns all entries regardless of status, in the order they were saved ({@code seq}). Use in
+   * test assertions.
+   */
   public List<OutboxEntry> all() {
-    return List.copyOf(store.values());
+    synchronized (lock) {
+      return store.values().stream().sorted(Comparator.comparingLong(this::seqOf)).toList();
+    }
   }
 
   /** Returns a copy of the entry with only its status changed; all other fields are preserved. */

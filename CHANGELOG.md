@@ -106,64 +106,77 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     `delivery.timeout.ms` whose `linger.ms + request.timeout.ms` is above 120 seconds. The default
     lease of 4 minutes fits every shipped publisher at its defaults.
 
+15. **Beans and settings the integrations cannot use refuse the start**, where `1.0.0` starts and
+    ignores them. Look for: on Quarkus, two beans of `CommandInbox`, `SnapshotPolicy`,
+    `DeadLetterQueue` or `StreamRuneMetrics` with none a selected `@Alternative`; on Spring Boot
+    with a `DeadLetterQueue`, several `CommandBus` beans with none `@Primary`; on Micronaut, a
+    `CONTINUOUS` or `SCHEDULED` projection and an `EventStore` without an `OffsetStore`; on all
+    three, `streamrune.subscription.health.lag-threshold` below 1 where nothing reads the
+    subscription health, and `streamrune.sse.keep-alive-interval` above zero and below `1ms` while
+    `streamrune.sse.enabled` is `true`. See *Two beans of one type* and
+    the entries after it under Fixed.
+
 **What behaves differently once it runs**
 
-15. **Projections follow within milliseconds** on PostgreSQL, woken by `NOTIFY`; the polling
+16. **Projections follow within milliseconds** on PostgreSQL, woken by `NOTIFY`; the polling
     interval is the fallback.
-16. **`DLQ` dead-letters a batch at once when the database refuses a row** (a violated constraint, a
+17. **`DLQ` dead-letters a batch at once when the database refuses a row** (a violated constraint, a
     value too long) **or JSON does not bind,** where `1.0.0` retries 50 times. A unique or
     foreign-key violation caused by a race is dead-lettered too: replay it, or answer `TRANSIENT`
     for `23505` and `23503` in a `ProjectionErrorClassifier`.
-17. **`SKIP` retries a transient failure**, up to 50 times and about 45 minutes, before it skips.
+18. **`SKIP` retries a transient failure**, up to 50 times and about 45 minutes, before it skips.
     During an outage of the database or the key store `SKIP` and `DLQ` retry without a limit, so an
     outage shows as lag and a `DEGRADED` entry, not as skipped or dead-lettered batches. Alert on
     the new counter `streamrune.projections.skipped`, and on a rate of
     `streamrune.projections.failed`, which counts attempts, that stays above zero.
-18. **Alerts on log text.** The retry WARN of `DLQ` reads "not advancing, retrying from checkpoint"
+19. **Alerts on log text.** The retry WARN of `DLQ` reads "not advancing, retrying from checkpoint"
     or "not advancing, retrying the tick" where `1.0.0` logs "not dead-lettering". During an outage
     it says how many of the attempts are not counted.
     **Alerts on `streamrune.dlq.exhausted`.** An outage, a veto and an open circuit exhaust no
     dead-lettered command: alert on a rate of the new counter `streamrune.dlq.not_counted` that
     stays above zero too, and read *A dead-letter replay counts when the command itself failed*
     under Changed.
-19. **A denied request is answered with `403`**, not the web framework's `500`, unless a handler of
+20. **A denied request is answered with `403`**, not the web framework's `500`, unless a handler of
     the application matches. `streamrune.web.authorization-exception-mapping.enabled=false` keeps
     the old answer.
-20. **The health check answers during an outage,** where `1.0.0` can throw and answer `500`: a
+21. **The health check answers during an outage,** where `1.0.0` can throw and answer `500`: a
     subscription whose store does not answer reads `DEGRADED`. The output also has more in it: the
     block `relay.event-notify-listen`, and `begun` and `startOffset` in each subscription's and
     projection's details. Adapt a check or a dashboard that compares the whole output.
-21. **Micronaut stops on `ShutdownEvent`.** An application that closes its own subscriptions in a
+22. **Micronaut stops on `ShutdownEvent`.** An application that closes its own subscriptions in a
     `@PreDestroy` method or with `@Bean(preDestroy = "close")` moves that to an
     `ApplicationEventListener<ShutdownEvent>`: both now run after the command bus and the leadership
     are closed.
-22. **A saga subscription that was stuck on state no store can hold goes on** after the upgrade and
+23. **A saga subscription that was stuck on state no store can hold goes on** after the upgrade and
     quarantines the event. Read *Saga state no store can hold* under Fixed before you replay it: the
     command inbox's retention decides whether its commands can run twice.
-23. **Tests on the in-memory stores are stricter.** `InMemoryEventStore`,
+24. **Tests on the in-memory stores are stricter.** `InMemoryEventStore`,
     `InMemoryDeadLetterQueue` and `InMemoryProjectionRepository` refuse or change what PostgreSQL
     refuses or changes, so a test that passed on a value production does not store fails now.
-24. **An `EventUpcaster` receives a decimal number as a `BigDecimal`**, where `1.0.0` hands it a
+    `InMemoryOutboxStore.save` stores every entry `PENDING` without attempts, as the databases do: a
+    test that relies on an entry saved in another state, or with a retry time, fails now. Claim the
+    entry with `loadPending` and mark it with `markFailed`, `markDelivered` or `markRetry`.
+25. **An `EventUpcaster` receives a decimal number as a `BigDecimal`**, where `1.0.0` hands it a
     `Double`. Before you deploy, search every upcaster for `(Double)`, `(double)`,
     `instanceof Double`, `case Double` and `equals` with a `double`. A cast fails when an old event is
     read; the others turn false **without an error**. The entry *An event read through an upcaster
     keeps its values* under Fixed shows what to write instead.
-25. **RabbitMQ outbox entries wait for a missing binding.** `1.0.0` marks an unroutable message
+26. **RabbitMQ outbox entries wait for a missing binding.** `1.0.0` marks an unroutable message
     `FAILED` after 10 attempts. An alert on `FAILED` entries does not see it, and it cannot be
     skipped; the health component `outbox-relay` reads `DEGRADED`. If you publish to a headers
     exchange and some event types have no queue, give the exchange an alternate exchange before you
     upgrade, or the entries of these types wait and block their streams.
-26. **A RabbitMQ outbox payload above 16 MiB counts toward `FAILED`.** If your broker accepts more
+27. **A RabbitMQ outbox payload above 16 MiB counts toward `FAILED`.** If your broker accepts more
     (RabbitMQ 3.13 and earlier do by default), set `maxMessageSize(...)`. To have the publisher open
     a new channel after the broker closed one, build it with `connection(...)` in place of
     `channel(...)`.
-27. **An HTTP receiver has 12 seconds for its whole response.** `1.0.0` waits 10 seconds for the
+28. **An HTTP receiver has 12 seconds for its whole response.** `1.0.0` waits 10 seconds for the
     headers and any time for the body. An entry whose response takes longer is not marked delivered:
     it is sent again after every claim lease. Let the receiver answer first and work afterwards.
-28. **An outage behind a gateway shows elsewhere.** An entry answered with `502` or `504` keeps its
+29. **An outage behind a gateway shows elsewhere.** An entry answered with `502` or `504` keeps its
     claim until the lease ends, 4 minutes by default, where `1.0.0` retries within a minute. It
     counts in `streamrune.outbox.in_flight`, not in `streamrune.outbox.pending`: alert on both.
-29. **An encryption key that is missing without a record of its erasure stops the reader**, where
+30. **An encryption key that is missing without a record of its erasure stops the reader**, where
     `1.0.0` reads the value as `[REDACTED]`. Every subject erased through `deleteKey` or
     `ForgetSubjectService` has that record and reads `[REDACTED]`. If you ever deleted key rows, key
     files or Vault keys by hand, or restored a key store without them, run
@@ -177,20 +190,30 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     that you can bring back, stop the application: it creates new keys in their place. A test with
     an `InMemoryCryptoEngine` per application context over one database needs one engine for all of
     them. See *A lost key is not an erased one* under Fixed.
-30. **Two more things refuse the start.** A Vault address that is not an absolute `http://` or
+31. **Two more things refuse the start.** A Vault address that is not an absolute `http://` or
     `https://` one with a host; `1.0.0` fails at the first request. An address with user info
     (`http://user:password@vault:8200`) is refused too: `1.0.0` accepts it and ignores the user
     info, so remove it. A Vault token with a space or a character outside ASCII inside it fails
     every operation. And, without a crypto engine, an
     event, command or state type that reaches an `@Encrypted` component only through a wildcard, a
     type variable or an array of a generic type; `1.0.0` stores that component in the clear.
-31. **`isKeyAvailable` of the AWS KMS engine throws** `CryptoOperationException` while the shared
+32. **`isKeyAvailable` of the AWS KMS engine throws** `CryptoOperationException` while the shared
     key is disabled or pending deletion, where `1.0.0` answers `false`. `CachedCryptoEngine` asks
     the engine on every call and never answers from its cached values.
+33. **On Spring Boot a replayed dead letter passes through the application's `@Primary`
+    `CommandBus`.** A decorator that checks a tenant or counts commands sees it. The replay runs on
+    the runner's thread, without the web request: a decorator that reads the request or the
+    `SecurityContextHolder` fails it, and a failure of the decorator counts as an attempt (see *A
+    dead-letter replay counts when the command itself failed* under Changed). A decorator whose
+    `supportsIdempotentExecution()` answers `false`, the default, is passed by, as in `1.0.0`, and
+    the start logs a `WARN` that names it: extend `ForwardingCommandBus`, or forward
+    `supportsIdempotentExecution()`, `sagaFenceStorageIdentity()` and `execute(command, key)`. To
+    keep every replay on the auto-configured bus, declare a `DeadLetterRetryRunner` bean of your own
+    built with it.
 
 **If you implement an interface of the framework**
 
-32. An `OffsetStore` that wraps another one forwards `beginAt`, `startOffset` and `discard`. A
+34. An `OffsetStore` that wraps another one forwards `beginAt`, `startOffset` and `discard`. A
     `StreamRuneMetrics` of your own overrides `recordProjectionSkipped` to keep that count. The
     contract suites of `1.0.0` ask nothing new of a store of your own; the new cases are in suites
     of their own (*Contract suites for values and failures* under Added). A
@@ -204,7 +227,7 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 
 **After every instance runs `1.1.0`**
 
-33. Only then deploy a new saga, a new `EXTERNAL_EFFECT` projection or a stated `HEAD`, and do not
+35. Only then deploy a new saga, a new `EXTERNAL_EFFECT` projection or a stated `HEAD`, and do not
     reset a checkpoint from a `1.0.0` instance in between: `1.0.0` knows no start, and an instance
     of it that takes the lease handles the whole history. See
     [Upgrading from 1.0.0](docs/guide/advanced/start-positions.md#upgrading-from-100).
@@ -342,13 +365,22 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   from its checkpoint, so one that began at the head reports no lag for the events before it.
 - **Contract suites for values and failures.** `streamrune-test` has six new suites beside those of
   `1.0.0`, which ask what they asked: `EventStoreValueContract` (what a stored text and id read back
-  as, and which are refused), `OutboxStoreValueContract` (a payload no store can hold is refused),
-  `DeadLetterQueueValueContract` (the same for a dead-lettered command),
+  as, and which are refused), `OutboxStoreValueContract` (a saved entry starts as a new
+  one whatever delivery state it carries, and a payload no store can hold is refused),
+  `DeadLetterQueueValueContract` (such a payload of a dead-lettered command is refused),
   `AtomicBatchProcessorFailureContract` (a batch whose updater caught a write failure commits
   nothing, and is classified by that failure), `CryptoKeyStoreSubjectContract` (two subjects
   never share a key) and `CryptoKeyStoreMissingKeyContract` (a key missing without a record of its
   erasure is not an erasure, and one that was forgotten stays erased after a reinstate). A store that passes the suites of `1.0.0` still does. Extend the new ones to
   check the rest. See [Testing](docs/guide/testing.md).
+- **Keyed commands on the test kit's `InMemoryCommandBus`.** Its builder takes
+  `commandInbox(inbox)`, the `InMemoryCommandInbox` the event store has through
+  `withCommandInbox(inbox)`. `execute(command, key)` then answers a repeated key with the recorded
+  outcome and refuses a key of another command or stream, as `VirtualThreadCommandBus` does, and a
+  `SagaRunner` accepts the bus (its forward fence needs `withSagaStore(sagaStore)` on the event
+  store too). The bus is not thread-safe, so build the runner with `parallelism(1)`. Without an inbox the call throws `UnsupportedOperationException`, as in `1.0.0`. The
+  listener example of the testing guide, which failed with that exception, passes the inbox. See
+  [Testing a listener that dispatches commands](docs/guide/testing.md#testing-a-listener-that-dispatches-commands).
 - **A guide for migrating from Axon Framework:**
   [Migrating from Axon](docs/guide/migrating-from-axon.md).
 - **`VaultCryptoEngine.Builder.tokenSupplier(Supplier<String>)`** takes the Vault token from a
@@ -392,6 +424,12 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 
 ### Changed
 
+- **The startup line of the integrations names the aggregate locker**, as
+  `Locker: LocalStripedLocker`. The default one locks inside one instance; a `PgAdvisoryLocker` bean
+  locks across instances. See
+  [The aggregate lock across replicas](docs/guide/production.md#the-aggregate-lock-across-replicas).
+- **The bean method `StreamRuneAutoConfiguration.asyncCommandBus` (Spring Boot) is gone.** It is
+  never called: the command bus bean is the `AsyncCommandBus` bean.
 - **A dead-letter replay counts when the command itself failed.** A replay ended by an open circuit
   breaker, an interceptor's veto, an outage of the store or the key store, or a payload with a field
   or type this release does not know counts no attempt and ends with the new
@@ -600,6 +638,8 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 These types and methods work in all of 1.x and are marked `@Deprecated(since = "1.1.0")`. A build
 with `-Xlint:deprecation -Werror` stops at each use.
 
+- **`StreamRuneDevServicesConfig` (Quarkus).** It does nothing. In `1.0.0` it logs in dev mode that
+  the schema needs `quarkus-flyway`, which it does not: StreamRune applies its migrations itself.
 - **`HybridEventSubscription` and `PostgresNotificationSubscription`.** Use `PollingEventSubscription`
   with a `PostgresAppendSignal`: one `LISTEN` connection wakes every subscription of the
   application. `PostgresNotificationSubscription` delivers nothing while it has no `LISTEN`
@@ -693,6 +733,38 @@ with `-Xlint:deprecation -Werror` stops at each use.
 - **The check for `@Encrypted` types without an engine** follows wildcards, type variables and arrays
   of generic types, so a component such as `List<? extends Contact>` refuses the start instead of
   being stored in the clear.
+- **Spring Boot replays dead letters on the application's `CommandBus`.** The dead-letter retry
+  runner takes the `CommandBus` bean an injection takes, as on Quarkus and Micronaut, so a
+  `@Primary` decorator that checks a tenant sees a replayed command too. In `1.0.0` it replays on
+  the auto-configured bus, past the decorator. It still does so, with a `WARN`, for a decorator
+  that does not forward `supportsIdempotentExecution()`. Several `CommandBus` beans with none
+  `@Primary` refuse the start.
+- **Two beans of one type on Quarkus refuse the start.** With two `CommandInbox`, `SnapshotPolicy`,
+  `DeadLetterQueue` or `StreamRuneMetrics` beans the command bus of `1.0.0` runs without the
+  component and without a word: no deduplication, no snapshot policy of the application. The start
+  fails with a message that names the beans and what to do. Two `UserRoleResolver` beans fail the
+  request in the same way.
+- **Micronaut takes the `@Primary` one of several `CryptoEngine` or `ProjectionDeadLetterStore`
+  beans.** `1.0.0` refuses the start with several, even when one is marked. Several with none
+  marked still refuse it.
+- **A projection without an `OffsetStore` refuses the start on Micronaut.** With an `EventStore` and
+  no `OffsetStore`, `1.0.0` starts and never runs the `CONTINUOUS` and `SCHEDULED` projections.
+- **`streamrune.sse.keep-alive-interval` above zero and below `1ms` refuses the start** while
+  `streamrune.sse.enabled` is `true`. `1.0.0` rounds it to no milliseconds: on Quarkus every stream
+  fails, on Micronaut the frames are written without a pause, and Spring Boot fails without naming
+  the property.
+- **`streamrune.subscription.health.lag-threshold` below 1 refuses the start** whether or
+  not something reads the subscription health. `1.0.0` checks it only where something does.
+- **`streamrune.projections.<name>.error-strategy` is read the same under every default locale.** In
+  `1.0.0` `skip` fails under a Turkish one.
+- **The health check reports `DOWN` when a connection pool fails with an unchecked exception** on
+  Spring Boot and Micronaut, where the check itself fails in `1.0.0`. An exception without a message
+  is reported by its class name.
+- **Spring Boot gives the leases up last.** The leadership closes after the retention sweepers and
+  the saga compensation sweepers have stopped, so a compensation in flight ends under its lease. A
+  start that fails while the compensation sweepers start stops those already running.
+- **Spring Boot's failure analysis speaks up for StreamRune's own beans only.** A missing bean of
+  another type whose name contains `DataSource` or `CryptoEngine` keeps Spring Boot's own message.
 - **An event read through an upcaster keeps its values.** In `1.0.0` every event an `EventUpcaster`
   applies to changes on the way: a `BigDecimal` of `12345678901234567.89` reads as
   `12345678901234568`, `10.50` as `10.5`, and an `Instant` with nanoseconds loses the last digits. No
@@ -895,6 +967,19 @@ with `-Xlint:deprecation -Werror` stops at each use.
   `UnstorableValueException`: U+0000, a number `numeric` cannot hold, half of a surrogate pair
   written as an escape. In `1.0.0` it keeps them, so a test can pass on a payload the PostgreSQL
   queue refuses. `InMemorySagaStore` keeps the state objects and refuses none of these values.
+- **`InMemoryDeadLetterQueue` loses no entry when it is used by several threads.** In `1.0.0`
+  `updateAttempts` beside a `discard` or a retention sweep can overwrite the neighbouring entry,
+  bring back the discarded one or throw `ArrayIndexOutOfBoundsException`.
+- **`InMemoryOutboxStore.save` stores an entry as a new one,** `PENDING` without attempts, error,
+  processed time, retry time or skip record, whatever delivery state the entry carries, as
+  PostgreSQL and SQLite do. In `1.0.0` it keeps the state, so an entry built with a retry time waits
+  in a test and is published at once in production. `OutboxEntry.pending(...)` builds the entry that
+  is stored as given. To test a later state, claim the entry with `loadPending` and mark it.
+- **`all()` of `InMemoryOutboxStore` and `InMemorySagaDeadLetterStore` has an order:** the order of
+  the saves, and the event offset. In `1.0.0` the order is arbitrary.
+- **`SagaFixture` stamps a reply with its clock's instant,** as it stamps an event. In `1.0.0`
+  `reply(...)` and `replyingTo(...)` take the system time, so a saga that compares the two times
+  sees a gap that depends on the day of the test.
 - **`InMemoryEventStore` stores half of a surrogate pair in a text as `?`,** as PostgreSQL and
   SQLite do. In `1.0.0` it keeps the half, so a test can pass on text production does not store. Do
   not compare, hash or sign such text before it is stored; the guide says
@@ -1047,6 +1132,11 @@ with `-Xlint:deprecation -Werror` stops at each use.
   - The new properties `streamrune.projections.<name>.batch-size` and `.fetch-size` win over the
     annotation. A batch size given alone raises the fetch size with it (`max(100, batchSize)`); a
     fetch size given alone below 50 lowers the batch size to it.
+  - One of these two or `streamrune.projections.<name>.start-at` for a projection the application
+    does not have, or in a spelling that is not read, refuses the start on Spring Boot, Quarkus and
+    Micronaut, with a message that lists the projections there are. Keys given as environment
+    variables are not checked. See
+    [Configuration](docs/guide/configuration.md#event-store-projections-and-subscriptions).
   - `MultiProjectionRunner.Builder.register` and `ScheduledProjectionRunner.Builder.register` take
     the sizes of one registration, as `ProjectionOptions.DEFAULT.batching(...)`. A projection runner
     logs one `WARN` when it is built with a batch size above the fetch size.

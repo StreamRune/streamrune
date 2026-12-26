@@ -208,6 +208,7 @@ public class SseController implements SmartLifecycle, AutoCloseable {
     if (identityPolicy == null) {
       throw new IllegalArgumentException("identityPolicy is required");
     }
+    org.streamrune.integration.StartupSettings.requireSseKeepAliveInterval(keepAliveInterval);
     this.publisher = publisher;
     this.authorizer = authorizer;
     this.identityPolicy = identityPolicy;

@@ -374,7 +374,7 @@ public class StreamRuneProducers {
             outboxPaired ? outboxEventMapperInstance.get() : null,
             // The bus resolves this same CommandInbox bean, so the bus and the store share one
             // inbox; one the backend cannot write in the append's transaction fails here.
-            commandInboxInstance.isResolvable() ? commandInboxInstance.get() : null,
+            OneBean.orNull(commandInboxInstance, CommandInbox.class),
             // null when event audit is off: the framework's producer then declines.
             eventAuditStoreInstance.isUnsatisfied() ? null : eventAuditStoreInstance.get(),
             // The store borrows from the Agroal DataSource as given and bounds its own statements
@@ -711,11 +711,12 @@ public class StreamRuneProducers {
    * {@link #micrometerStreamRuneMetrics} producer is {@code @Singleton} and never yields {@code
    * null} (it hands out {@code StreamRuneMetrics.NOOP} when metrics are disabled or no registry
    * exists), but an application-supplied dependent-scoped producer may still hand back a null
-   * product, so the value obtained from {@link Instance#get()} is null-checked regardless.
+   * product, so the value obtained from {@link Instance#get()} is null-checked regardless. Several
+   * beans are refused ({@link OneBean}).
    */
   private static org.streamrune.core.StreamRuneMetrics resolveMetricsOrNull(
       Instance<org.streamrune.core.StreamRuneMetrics> metrics) {
-    return metrics.isResolvable() ? metrics.get() : null;
+    return OneBean.orNull(metrics, org.streamrune.core.StreamRuneMetrics.class);
   }
 
   /**
@@ -736,15 +737,13 @@ public class StreamRuneProducers {
 
   /**
    * The effective {@link SnapshotPolicy} for the command bus: an application-supplied bean when one
-   * resolves, otherwise the shipped default derived from {@code streamrune.snapshot-every-n-events}
-   * at snapshot schema version 1. Resolve-then-null-check rather than trusting {@code
-   * isResolvable()} alone, because a dependent-scoped producer in this class may hand back a null
-   * product.
+   * exists, otherwise the shipped default derived from {@code streamrune.snapshot-every-n-events}
+   * at snapshot schema version 1. Several beans are refused ({@link OneBean}). The product is
+   * null-checked, because a dependent-scoped producer may hand back none.
    */
   private static SnapshotPolicy resolveSnapshotPolicy(
       Instance<SnapshotPolicy> snapshotPolicyInstance, StreamRuneQuarkusProperties properties) {
-    SnapshotPolicy supplied =
-        snapshotPolicyInstance.isResolvable() ? snapshotPolicyInstance.get() : null;
+    SnapshotPolicy supplied = OneBean.orNull(snapshotPolicyInstance, SnapshotPolicy.class);
     return supplied != null
         ? supplied
         : SnapshotPolicy.everyNEvents(properties.snapshotEveryNEvents());
@@ -994,10 +993,7 @@ public class StreamRuneProducers {
       Instance<org.streamrune.core.StreamRuneMetrics> metricsInstance,
       StreamRuneQuarkusProperties properties) {
     long lagThreshold = properties.subscription().health().lagThreshold();
-    if (lagThreshold < 1) {
-      throw new IllegalStateException(
-          "streamrune.subscription.health.lag-threshold must be at least 1, got: " + lagThreshold);
-    }
+    org.streamrune.integration.StartupSettings.requireLagThreshold(lagThreshold);
     OffsetStore offsetStore =
         offsetStoreInstance.isUnsatisfied() ? null : offsetStoreInstance.get();
     if (offsetStore == null) {
@@ -1677,26 +1673,25 @@ public class StreamRuneProducers {
     // Wire the optional DeadLetterQueue bean so commands that exhaust retries are dead-lettered,
     // mirroring Spring. The DLQ publish mapper is ALWAYS the crypto-aware default — never an
     // application ObjectMapper bean — so @Encrypted command fields are persisted as ciphertext.
-    if (deadLetterQueueInstance.isResolvable()) {
-      org.streamrune.core.DeadLetterQueue deadLetterQueue = deadLetterQueueInstance.get();
-      if (deadLetterQueue != null) {
-        // The retry runner's policy and inbox window tell a keyed command that fails again under
-        // its key whether the entry stored for it is still replayed on the schedule.
-        builder
-            .deadLetterQueue(deadLetterQueue)
-            .objectMapper(
-                org.streamrune.runtime.DeadLetterRetryRunner.createObjectMapper(
-                    cryptoEngine, metrics))
-            .deadLetterRetryPolicy(deadLetterRetryPolicy(properties))
-            .inboxRetentionMaxAge(properties.inbox().retentionMaxAge());
-      }
+    // Two beans of a type the bus takes one of are refused, instead of leaving the bus without the
+    // component.
+    org.streamrune.core.DeadLetterQueue deadLetterQueue =
+        OneBean.orNull(deadLetterQueueInstance, org.streamrune.core.DeadLetterQueue.class);
+    if (deadLetterQueue != null) {
+      // The retry runner's policy and inbox window tell a keyed command that fails again under
+      // its key whether the entry stored for it is still replayed on the schedule.
+      builder
+          .deadLetterQueue(deadLetterQueue)
+          .objectMapper(
+              org.streamrune.runtime.DeadLetterRetryRunner.createObjectMapper(
+                  cryptoEngine, metrics))
+          .deadLetterRetryPolicy(deadLetterRetryPolicy(properties))
+          .inboxRetentionMaxAge(properties.inbox().retentionMaxAge());
     }
 
-    if (commandInboxInstance.isResolvable()) {
-      CommandInbox inbox = commandInboxInstance.get();
-      if (inbox != null) {
-        builder.commandInbox(inbox);
-      }
+    CommandInbox inbox = OneBean.orNull(commandInboxInstance, CommandInbox.class);
+    if (inbox != null) {
+      builder.commandInbox(inbox);
     }
 
     for (DeciderRegistration<?, ?, ?> reg : registrations) {
@@ -1780,10 +1775,21 @@ public class StreamRuneProducers {
     org.streamrune.core.StreamRuneMetrics metrics = resolveMetricsOrDefault(metricsInstance);
     com.fasterxml.jackson.databind.ObjectMapper resolvedMapper =
         org.streamrune.runtime.DeadLetterRetryRunner.createObjectMapper(cryptoEngine, metrics);
+    org.streamrune.core.CommandBus replayBus = commandBus.get();
+    // Two leadership beans with none the default fail here, as the projection runners and the
+    // saga sweepers do, instead of leaving this runner on NOOP.
+    org.streamrune.core.subscription.SubscriptionLeadership leadership =
+        LeadershipInstances.resolve(leadershipInstance);
+    if (leadership != org.streamrune.core.subscription.SubscriptionLeadership.NOOP
+        && org.streamrune.integration.ReplayBus.hidesDeduplication(
+            replayBus, commandBuses.stream().toList())) {
+      throw new IllegalStateException(
+          org.streamrune.integration.ReplayBus.refused(replayBus.getClass()));
+    }
     var builder =
         DeadLetterRetryRunner.builder()
             .deadLetterQueue(dlq.get())
-            .commandBus(commandBus.get())
+            .commandBus(replayBus)
             .objectMapper(resolvedMapper)
             .policy(deadLetterRetryPolicy(properties))
             // The window the inbox retention sweeper prunes with: a keyed entry older than it is
@@ -1792,7 +1798,7 @@ public class StreamRuneProducers {
             .pollInterval(properties.deadLetter().retryInterval());
 
     org.streamrune.core.CommandTypeRegistry commandTypes =
-        replayRegistry(commandBus.get(), commandBuses, commandTypeRegistries);
+        replayRegistry(replayBus, commandBuses, commandTypeRegistries);
     if (commandTypes != null) {
       builder.commandTypeRegistry(commandTypes);
     }
@@ -1802,9 +1808,7 @@ public class StreamRuneProducers {
     // replica polls/retries; NOOP (always leader) when absent. Without it, two replicas' staggered
     // polls both re-execute the same DLQ command (duplicate domain events) with no CommandInbox to
     // de-dup.
-    // Two leadership beans with none the default fail here, as the projection runners and the
-    // saga sweepers do, instead of leaving this runner on NOOP.
-    builder.leadership(LeadershipInstances.resolve(leadershipInstance));
+    builder.leadership(leadership);
 
     // Wire the optional StreamRuneMetrics bean (resolved above) so retry-exhaustion emits
     // streamrune.dlq.exhausted + a terminal ERROR log under the default policy; NOOP when absent.
