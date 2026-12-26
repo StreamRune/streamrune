@@ -365,6 +365,34 @@ class DeadLetterRetryNotCountedTest {
   }
 
   @Test
+  void aVetoTakesNoSlotOfTheBatch_andAnOutageTakesOne() {
+    for (boolean outage : new boolean[] {false, true}) {
+      var bus =
+          new ScriptedBus(
+              command -> {
+                if (command.item().equals("other")) {
+                  return success(command);
+                }
+                if (outage) {
+                  throw storeOutage();
+                }
+                return veto(command);
+              });
+      CommandId stuck = entry("stuck");
+      clock.advance(Duration.ofSeconds(1));
+      CommandId other = entry("other");
+
+      poll(runner(bus).batchSize(1).build(), 1);
+
+      assertThat(bus.items)
+          .as("one poll, outage=%s", outage)
+          .isEqualTo(outage ? List.of("stuck") : List.of("stuck", "other"));
+      queue.discard(stuck);
+      queue.discard(other);
+    }
+  }
+
+  @Test
   void theInboxWindowEndsTheReplaysOfAnEntryThatIsNeverCounted_andAnOperatorIsTold() {
     var bus = failing(storeOutage());
     CommandId id = entry("S");
