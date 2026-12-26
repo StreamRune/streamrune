@@ -79,11 +79,25 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     runner is started. Remove the `start()` call; call `stop()` before a `reset` and `start()`
     after.
 11. **`MultiProjectionRunner` and `ScheduledProjectionRunner` refuse a batch or fetch size below 1
-    in `build()`.** So does `SagaDeadLetterReplayer` with another `SagaStore` than its runner's:
-    two stores built over two `DataSource` objects of one database count as two. Pass it the store
-    object its `SagaRunner` was built with.
+    in `build()`.** So does `PostgresEventStore.Builder` an outbox store, a command inbox or an event
+    audit store over another database or schema than its own; and `SagaDeadLetterReplayer` another
+    `SagaStore` than its runner's: two stores built over two `DataSource` objects of one database
+    count as two. Pass it the store object its `SagaRunner` was built with.
 12. **An id with half of a surrogate pair is refused** by the id types and by the read-model
     repositories. Data `1.0.0` stored under such an id is found under the id with `?` in its place.
+    **A command with two different `@RequireRole`, or two different `@RequirePermission`, at the
+    same distance** (from two interfaces it implements) refuses the start when an
+    `AnnotationAuthorizationInterceptor` enforces them: declare the annotation on the command
+    itself. **A backoff multiplier of `NaN` or infinity** is refused by `RetryPolicy` and
+    `DeadLetterRetryPolicy`. **`StreamRune.startProjections()`** throws when the projections run
+    already or the facade is closed. **A `switch` over `RetryOutcome`** needs a `default` branch, as
+    over every public enum that may gain constants (README, *API stability*); the new
+    constant is `NOT_COUNTED`. **A command with `@RequireRole` or `@RequirePermission` that
+    implements a registered interface which is not sealed** refuses the start when no
+    `AnnotationAuthorizationInterceptor` is among the bus's interceptors. `1.0.0` executes it for
+    every caller. Provide a `UserRoleResolver` bean, register the interceptor, or remove the
+    annotations. If your own `CommandTypeRegistry` names such a command and does not list it in
+    `registeredTypes()`, the application starts and each dispatch of the command is refused.
 13. **An `EventUpcaster` for an event type the registry does not know, or with a `currentVersion()`
     below 1**, refuses the start.
 14. **The outbox relay asks for a claim lease at least 1 second above the publisher's in-flight
@@ -105,6 +119,10 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     counts attempts.
 18. **Alerts on log text.** The retry WARN of `DLQ` reads "not advancing, retrying from checkpoint"
     or "not advancing, retrying the tick" where `1.0.0` logs "not dead-lettering".
+    **Alerts on `streamrune.dlq.exhausted`.** An outage, a veto and an open circuit exhaust no
+    dead-lettered command: alert on a rate of the new counter `streamrune.dlq.not_counted` that
+    stays above zero too, and read *A dead-letter replay counts when the command itself failed*
+    under Changed.
 19. **A denied request is answered with `403`**, not the web framework's `500`, unless a handler of
     the application matches. `streamrune.web.authorization-exception-mapping.enabled=false` keeps
     the old answer.
@@ -317,9 +335,10 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   `SubscriptionHealth.startOffset()`. The constructors of `1.0.0` stay; a record pattern over
   `SubscriptionHealth` needs the new component. An entry's `lag` counts from its checkpoint, so one
   that began at the head reports no lag for the events before it.
-- **Contract suites for values and failures.** `streamrune-test` has five new suites beside those of
+- **Contract suites for values and failures.** `streamrune-test` has six new suites beside those of
   `1.0.0`, which ask what they asked: `EventStoreValueContract` (what a stored text and id read back
   as, and which are refused), `OutboxStoreValueContract` (a payload no store can hold is refused),
+  `DeadLetterQueueValueContract` (the same for a dead-lettered command),
   `AtomicBatchProcessorFailureContract` (a batch whose updater caught a write failure commits
   nothing, and is classified by that failure), `CryptoKeyStoreSubjectContract` (two subjects
   never share a key) and `CryptoKeyStoreMissingKeyContract` (a key missing without a record of its
@@ -351,7 +370,10 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   `db/readmodel-migration/V002__readmodel_start_offset.sql` on PostgreSQL,
   `db/sqlite-migration/V002__subscription_start_offset.sql` and
   `db/sqlite-readmodel-migration/V002__readmodel_start_offset.sql` on SQLite. `1.0.0` starts and
-  runs on a migrated database, with a warning that the schema is ahead of it. See
+  runs on a migrated database, with a warning that the schema is ahead of it. The PostgreSQL scripts
+  need no privilege that `V001` did not. The validation on PostgreSQL refuses a `start_offset`
+  somebody added by hand with another type, a default or `NOT NULL`, and names the statement that
+  repairs it. See
   [Flyway in production](docs/guide/production.md#flyway-in-production).
 - **`RabbitMqOutboxPublisher.builder().connection(...)`** takes a connection in place of a channel. The
   publisher opens its own channel and opens a new one when the broker closed it, over an exchange
@@ -365,6 +387,44 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 
 ### Changed
 
+- **A dead-letter replay counts when the command itself failed.** A replay ended by an open circuit
+  breaker, an interceptor's veto, an outage of the store or the key store, or a payload with a field
+  or type this release does not know counts no attempt and ends with the new
+  `RetryOutcome.NOT_COUNTED`. In `1.0.0` each of them counts, so an outage of about half an hour
+  exhausts every entry it meets, and `discardAfterMaxRetries` discards the commands. What you see:
+  - Such an entry keeps its attempt count, moves behind the entries that wait and is replayed again
+    after its backoff. One `WARN` line per poll names the causes and the command types.
+  - Its replays end when the cause is over, when a keyed entry passes
+    `streamrune.inbox.retention-max-age` (`streamrune.dlq.awaiting_operator` counts it then), when
+    `streamrune.dead-letter.retention-max-age` deletes it, or when an operator discards it. It never
+    appears in `streamrune.dlq.exhausted`: alert on a rate of the new counter
+    `streamrune.dlq.not_counted` (`command.type`, `reason`) that stays above zero.
+  - A failure of the command itself counts, also after an outage, and so does a statement the
+    database refuses: a syntax error, a missing table, a trigger's `RAISE`.
+  - A `DeadLetterRetryRunner` you build yourself without `inboxRetentionMaxAge` takes the window of
+    its bus. When neither has one and the bus has an inbox, the runner logs one `WARN` at its start:
+    it can replay a keyed entry after the inbox pruned its key.
+
+  See
+  [What counts as an attempt](docs/guide/advanced/retry-and-resilience.md#what-counts-as-an-attempt).
+- **An annotated command that nothing enforces is refused behind an open interface too.** When an
+  implementation of a registered interface that is not sealed declares `@RequireRole` or
+  `@RequirePermission` and no `AnnotationAuthorizationInterceptor` is in the chain, the build of the
+  bus throws the `IllegalStateException` that refuses the start for a sealed or directly registered
+  type. A command that your own `CommandTypeRegistry` names without listing it is refused at its
+  dispatch: no interceptor and no decider runs, and nothing is stored. `1.0.0` executes the command
+  for every caller.
+- **A command with two different roles at the same distance refuses the start.** When a command
+  inherits two different `@RequireRole`, or two different `@RequirePermission`, from two types at the
+  same distance and the interceptor enforces them, the build of the bus names the command and both
+  types. In `1.0.0` the order of the `implements` clause decides. Declare the annotation on the
+  command itself.
+- **`InlineProjectionInterceptor` calls no projection for a command without events.** In `1.0.0` it
+  hands each projection an empty batch.
+- **`StreamRune.startProjections()` starts the projections once.** A second call while one of them
+  runs, and a call after `close()`, throw an `IllegalStateException`. In `1.0.0` the second call runs
+  each projection twice in the same instance. A start after `stopProjections()` is allowed.
+- **`RetryPolicy` and `DeadLetterRetryPolicy` refuse a backoff multiplier of `NaN` or infinity.**
 - **A new `EXTERNAL_EFFECT` projection states where it begins.** One that has no recorded start, no
   checkpoint above 0 and no `startAt(...)` is refused on history, by the rule of the entry *A new
   saga states where it begins*. With the Spring Boot, Quarkus and Micronaut integrations the
@@ -633,6 +693,34 @@ with `-Xlint:deprecation -Werror` stops at each use.
   fixture file as `10.5`, and one of 19 digits as another number. A file recorded again can differ
   from the checked-in one in trailing zeros, once. `StoredEvent.payload()` holds decimals as
   `DecimalNode`. A `double` of `-0.0` replays as `0.0`.
+- **A command interrupted while it runs is dead-lettered, and its caller is told so.** On a virtual
+  thread a pending interrupt fails every JDBC call. In `1.0.0` a command interrupted while it waits
+  for its next attempt loses its dead-letter entry on a pool in manual commit; with auto-commit the
+  entry is stored, and the caller gets the original failure instead of
+  `CommandDeadLetteredException`, beside an `ERROR` line about a failed publish. The bus finishes the
+  work of a decided command without the interrupt: the dead-letter entry, every interceptor's
+  `after()` and `onError()` (the audit row, an inline projection), the snapshot, the release of the
+  aggregate's lock and the inbox lookup after a rejection. The interrupt is set again before the
+  caller gets its answer. What you see: an interrupted command, and a `close()` of the bus (30
+  seconds at most), wait for this work, each database call as long as the pool's and the driver's
+  timeouts allow. An `after()` or `onError()` of your own that waits without a bound is not woken by
+  an interrupt that was pending when it started: give the wait a timeout. An interrupt that arrives
+  while the entry is being inserted can still leave a stored entry whose caller gets the original
+  failure.
+- **A dead-letter runner that stops records what it did.** The outcome of a replay is written
+  without the interrupt of `close()`, so a command that committed leaves the queue. A replay the stop
+  cut short changes nothing on its entry. In `1.0.0` it counts as a failed attempt wherever the write
+  succeeds; on PostgreSQL the interrupt fails the write.
+- **A dead-letter runner whose thread dies gives its lease back.** An `Error` from a replayed command
+  ends the poll thread. In `1.0.0` the instance goes on renewing the lease, and no other instance
+  replays dead letters until it stops.
+- **A refused `StreamRune.Builder.build()` closes what it created:** the projection runners, the
+  event store, and the factory an `eventStoreFactoryProvider` returned. In `1.0.0` the runners and
+  that factory stay open. A factory or a runner you hand in stays yours to close.
+- **An idempotency key found to belong to another command after a rejection is logged as that,** not
+  as a failed inbox lookup.
+- **`OptimisticLockException`, `SagaTimeoutException` and `UnknownEventTypeException` escape control
+  characters** of the stream id, saga id or type name in their messages.
 - **A Micronaut application gives its leases back when it stops.** In `1.0.0` the connection pool of
   Micronaut's JDBC module closes before the runners and the subscription leadership do. Every lease
   then stays until its TTL (default `15s`), with a `resign('...') failed` line in the log for each,
@@ -717,9 +805,12 @@ with `-Xlint:deprecation -Werror` stops at each use.
     the value is quarantined, and a timeout or a resumed compensation marks the saga `FAULTED`. The
     SQLite guide has
     [the statement that finds such rows, and the repair](docs/guide/sqlite.md#saga-state-no-store-holds).
-- **`SqliteDeadLetterQueue.publish` refuses a payload PostgreSQL's `jsonb` refuses** (U+0000, a
-  number `numeric` cannot hold, text that is not JSON) with `UnstorableValueException`, and stores
-  nothing. `1.0.0` stores the first two, and throws `EventStoreException` for text that is not JSON.
+- **The dead-letter queues refuse a payload PostgreSQL's `jsonb` refuses alike** (U+0000, a number
+  `numeric` cannot hold, half of a surrogate pair written as an escape): `publish` throws
+  `UnstorableValueException` and stores nothing. The PostgreSQL and the SQLite queue refuse text that
+  is not JSON the same way; `InMemoryDeadLetterQueue` stores it. In `1.0.0` `PostgresDeadLetterQueue`
+  throws a plain `EventStoreException`, which reads as a failure of the database, and
+  `SqliteDeadLetterQueue` stores the value, or throws `EventStoreException` for text that is not JSON.
   The command bus checks the payload first and records an entry without it, so this reaches only
   code that calls the queue itself.
 - **The timeout runner and the compensation-retry sweeper fault a saga whose state cannot be
@@ -795,6 +886,45 @@ with `-Xlint:deprecation -Werror` stops at each use.
   network timeout of a returned connection; HikariCP pools and plain data sources do not hang.
   There, give the builder a `DataSource` of its own, such as a `PGSimpleDataSource`, or let the
   `HybridEventSubscription` only poll (`SubscriptionConfig.pollingOnly`).
+- **A projection whose checkpoint row is held says so and keeps trying (PostgreSQL).** An instance
+  that freezes or loses its network inside a batch leaves a transaction on the server that holds the
+  projection's checkpoint row. In `1.0.0` the instance that takes the lease over waits for that row
+  without a limit and without a word, for more than two hours on default TCP settings. The takeover
+  stamp and the start of a batch wait for at most 10 s, or for the session's shorter `lock_timeout`
+  or `statement_timeout`;
+  then the runner logs a `WARN` that names the projection, the table and what may hold the row, and
+  tries again until the row is free. No error strategy skips, dead-letters or halts because of it.
+  **A driver `socketTimeout` has to be above those 10 s:** a shorter one cuts the connection first,
+  and that failure goes to the error strategy, as an outage of the database does. A batch that has the row runs for as long as it needs. **Set the server's TCP keepalives:** they, not
+  the lease TTL, bound the takeover from an instance that vanished inside a batch. The guide has the
+  values, a query that finds the holder and what to do about each kind:
+  [When a projection waits for its checkpoint row](docs/guide/production.md#when-a-projection-waits-for-its-checkpoint-row).
+- **A write past the batch fails instead of hanging (PostgreSQL).** An updater that writes through the
+  application's `JdbcProjectionRepository` instead of the repository it is handed, to a row the batch
+  has already changed, waits for a lock of its own batch. In `1.0.0` it waits forever and holds the
+  projection. It fails after the same 10 s with an `EventStoreException` that names the cause, and the
+  batch rolls back. That holds for a write on the updater's own thread and through the same
+  `DataSource` object. An `AT_LEAST_ONCE_IDEMPOTENT` projection, which is handed no repository, writes
+  as in `1.0.0`.
+- **`PostgresEventStore.Builder.build()` refuses a companion store over another database.** An append
+  writes the outbox entries, the command inbox and the event audit log on the event store's own
+  connection. With an outbox store built over another database or schema the relay finds no entry and
+  delivers nothing, without an error; with such a command inbox a repeated command is not recognized.
+  `build()`, and with it `PostgresEventStoreFactory.create()`, throws an `IllegalStateException` that
+  names the store. A second pool or a proxy over the same database is fine: where the `DataSource`
+  objects differ, both databases are asked for the table. The integrations build all of them over one
+  `DataSource`.
+- **A deadlock ends an append the same way with and without group commit.** PostgreSQL rolls one of
+  the transactions back (`40P01`). `PostgresEventStore` throws `OptimisticLockException` for it, which
+  the command bus retries. In `1.0.0` it throws an `EventStoreException`, and the command is
+  dead-lettered.
+- **A lease acquired while `LeaseBasedLeadership` closes is given back.** In `1.0.0` it can stay in the
+  table for its TTL with nobody to renew it, so every other instance waits that long after a clean
+  stop.
+- **A callback of `PgNotificationListener` that throws costs no connection.** Its `RuntimeException`
+  is logged as a failure of the callback, and the listener goes on. In `1.0.0` it counts as a lost
+  connection: the listener reconnects after a backoff, and with a `maxReconnectAttempts` it stops for
+  good.
 - **A pool gets a borrowed `LISTEN` connection back without its registration.** The listener runs
   `UNLISTEN` before it returns the connection, and closes a connection that cannot run it.
 - **A `LISTEN/NOTIFY` listener that waits to reconnect holds no connection and says so.**

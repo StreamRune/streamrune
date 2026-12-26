@@ -103,7 +103,7 @@ class InlineProjectionInterceptorTest {
   }
 
   @Test
-  void emptyEvents_stillCallsProcess() {
+  void aCommandWithoutEvents_callsNoProjection() {
     var calls = new ArrayList<Integer>();
     Projection p = batch -> calls.add(batch.size());
 
@@ -112,7 +112,7 @@ class InlineProjectionInterceptorTest {
 
     interceptor.after(ctxWith(List.of()));
 
-    assertThat(calls).containsExactly(0);
+    assertThat(calls).isEmpty();
   }
 
   @Test

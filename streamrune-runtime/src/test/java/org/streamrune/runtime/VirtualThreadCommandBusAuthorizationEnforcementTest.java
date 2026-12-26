@@ -171,4 +171,59 @@ class VirtualThreadCommandBusAuthorizationEnforcementTest {
     assertTrue(refused.getMessage().contains(ShipOrder.class.getName()), refused.getMessage());
     assertEquals(0, storesCreated.get(), "a refused configuration must not create an event store");
   }
+
+  @RequireRole("ADMIN")
+  interface AdminOnly extends Command {}
+
+  @RequireRole("USER")
+  interface UserOnly extends Command {}
+
+  @RequireRole({"ADMIN"})
+  interface AlsoAdminOnly extends Command {}
+
+  record Tied(String id) implements AdminOnly, UserOnly {}
+
+  record SameTwice(String id) implements AdminOnly, AlsoAdminOnly {}
+
+  @RequireRole("USER")
+  record DeclaresItsOwn(String id) implements AdminOnly, UserOnly {}
+
+  interface OpenCommand extends Command {}
+
+  record TiedImplementation(String id) implements OpenCommand, UserOnly, AdminOnly {}
+
+  @Test
+  void aCommandThatInheritsTwoDifferentRolesFromOneDistance_isRefusedWithTheWayOut() {
+    var builder = busWith(Tied.class).interceptors(ENFORCEMENT);
+
+    IllegalStateException refused = assertThrows(IllegalStateException.class, builder::build);
+
+    String message = refused.getMessage();
+    assertTrue(message.contains(Tied.class.getName()), message);
+    assertTrue(message.contains(AdminOnly.class.getName()), message);
+    assertTrue(message.contains(UserOnly.class.getName()), message);
+    assertTrue(message.contains("Declare the annotation on the command itself"), message);
+  }
+
+  @Test
+  void aNamedImplementationWithTwoDifferentRoles_isRefused() {
+    var builder =
+        busWith(OpenCommand.class)
+            .interceptors(ENFORCEMENT)
+            .commandNames(
+                org.streamrune.core.CommandNames.builder()
+                    .name("Tied", TiedImplementation.class)
+                    .build());
+
+    IllegalStateException refused = assertThrows(IllegalStateException.class, builder::build);
+
+    assertTrue(
+        refused.getMessage().contains(TiedImplementation.class.getName()), refused.getMessage());
+  }
+
+  @Test
+  void equalRolesFromOneDistance_andAnOwnDeclaration_areNotAmbiguous() {
+    assertDoesNotThrow(() -> busWith(SameTwice.class).interceptors(ENFORCEMENT).build());
+    assertDoesNotThrow(() -> busWith(DeclaresItsOwn.class).interceptors(ENFORCEMENT).build());
+  }
 }

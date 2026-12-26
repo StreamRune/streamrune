@@ -429,6 +429,17 @@ public class RecordingStreamRuneMetrics implements StreamRuneMetrics {
   }
 
   @Override
+  public void recordDeadLetterNotCounted(String commandType, String reason) {
+    record(
+        MetricNames.DLQ_NOT_COUNTED,
+        1,
+        MetricNames.TAG_COMMAND_TYPE,
+        commandType,
+        MetricNames.TAG_REASON,
+        reason);
+  }
+
+  @Override
   public void recordLockWait(long durationNanos) {
     record(MetricNames.LOCKS_WAIT, durationNanos);
   }

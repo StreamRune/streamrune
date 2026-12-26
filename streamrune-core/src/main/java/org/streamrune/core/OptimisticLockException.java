@@ -1,5 +1,7 @@
 package org.streamrune.core;
 
+import org.streamrune.core.types.LogSanitizer;
+
 /**
  * Thrown when a concurrent modification is detected via optimistic locking: a stream version
  * mismatch on {@link EventStore#append}, or a read-model version mismatch on {@link
@@ -23,7 +25,7 @@ public class OptimisticLockException extends RuntimeException {
   public OptimisticLockException(String streamId, long expectedVersion, long actualVersion) {
     super(
         "Optimistic lock conflict on stream '%s': expected version %d but was %d"
-            .formatted(streamId, expectedVersion, actualVersion));
+            .formatted(LogSanitizer.sanitizeForLog(streamId), expectedVersion, actualVersion));
   }
 
   /**

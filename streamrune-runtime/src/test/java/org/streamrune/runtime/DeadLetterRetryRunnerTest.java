@@ -466,12 +466,11 @@ class DeadLetterRetryRunnerTest {
   }
 
   @Test
-  void vetoedReplayIsNotDiscardedAndBumpsAttempts() {
+  void vetoedReplayIsNotDiscardedAndCountsNoAttempt() {
     // A veto interceptor (maintenance mode / tenant-suspended / kill-switch) returns a VETOED
     // CommandResult WITHOUT throwing: executeCounted returns it. The runner must treat that as a
-    // NON-success — the command never ran and produced no events — so the entry stays queued and
-    // its
-    // attempt counter is bumped, instead of being silently discarded as "DLQ retry succeeded".
+    // NON-success — the command never ran and produced no events — so the entry stays queued with
+    // its attempt count, instead of being silently discarded as "DLQ retry succeeded".
     publishTestEntry("cmd-1");
     when(commandBus.supportsIdempotentExecution()).thenReturn(true);
     when(commandBus.execute(any(Command.class), any(IdempotencyKey.class)))
@@ -481,8 +480,7 @@ class DeadLetterRetryRunnerTest {
 
     assertEquals(
         1, dlq.all().size(), "a vetoed replay must NOT be discarded — the command never ran");
-    assertEquals(
-        1, dlq.all().getFirst().dlqAttempts(), "a vetoed replay must bump the attempt count");
+    assertEquals(0, dlq.all().getFirst().dlqAttempts(), "a veto says nothing about the command");
     assertNotNull(dlq.all().getFirst().lastAttemptAt());
   }
 
@@ -512,7 +510,7 @@ class DeadLetterRetryRunnerTest {
     runner().pollCycle();
 
     assertEquals(1, dlq.all().size(), "a vetoed unkeyed replay must NOT be discarded");
-    assertEquals(1, dlq.all().getFirst().dlqAttempts());
+    assertEquals(0, dlq.all().getFirst().dlqAttempts());
   }
 
   @Test

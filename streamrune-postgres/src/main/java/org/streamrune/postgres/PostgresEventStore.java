@@ -288,6 +288,8 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
    */
   private static final String SQLSTATE_SERIALIZATION_FAILURE = "40001";
 
+  private static final String SQLSTATE_DEADLOCK = "40P01";
+
   private static final String LOAD_SNAPSHOT =
       "SELECT version, state_type, state_payload, snapshot_version, purge_generation"
           + " FROM snapshot_store WHERE aggregate_type = ? AND aggregate_id = ?";
@@ -1205,11 +1207,14 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
    *       REPEATABLE READ/SERIALIZABLE (see {@link #append}). Retryable so the bus retries rather
    *       than dead-letters it. The append transaction pins READ COMMITTED, so this is
    *       defense-in-depth for any residual serialization failure.
+   *   <li>{@code 40P01} deadlock_detected: PostgreSQL rolled this transaction back to let another
+   *       one go on, so nothing is stored. Group commit decides such a batch again too.
    * </ul>
    */
   static boolean isRetryableConflict(SQLException e) {
     if (PostgresAppendFailures.hasSqlState(e, AppendFlight.VERSION_CONFLICT)
-        || PostgresAppendFailures.hasSqlState(e, SQLSTATE_SERIALIZATION_FAILURE)) {
+        || PostgresAppendFailures.hasSqlState(e, SQLSTATE_SERIALIZATION_FAILURE)
+        || PostgresAppendFailures.hasSqlState(e, SQLSTATE_DEADLOCK)) {
       return true;
     }
     if (!PostgresAppendFailures.hasSqlState(e, PostgresAppendFailures.UNIQUE_VIOLATION)) {
@@ -1674,7 +1679,10 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
     /**
      * Builds the {@link PostgresEventStore}. Requires {@code dataSource} and {@code typeRegistry}.
      * {@code outboxStore} and {@code outboxEventMapper} must be configured together or not at all.
-     * Does not touch the database.
+     * Does not touch the database, except when the outbox store, the command inbox or the event
+     * audit store is built over another {@link DataSource} object than this store: then it asks
+     * both databases, with one read each, whether they hold the same table. A second pool or a
+     * proxy over one database passes.
      *
      * <p>Without a {@link #cryptoEngine(CryptoEngine) crypto engine}, refuses a registered event or
      * state type that carries {@code @Encrypted} (nested records included), because the store would
@@ -1686,7 +1694,9 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
      * @throws IllegalStateException if exactly one of {@code outboxStore} / {@code
      *     outboxEventMapper} is set, if no crypto engine is set and a registered event or state
      *     type carries {@code @Encrypted}, or if two upcasters are for one event type, one is for a
-     *     type the registry does not know or one reports a current version below 1
+     *     type the registry does not know or one reports a current version below 1, or if the
+     *     outbox store, the command inbox or the event audit store is over another database or
+     *     schema than this store, which writes their tables inside its append transaction
      * @throws IllegalArgumentException if {@code typeRegistry} or {@code dataSource} is missing
      * @throws UnsupportedOperationException if no crypto engine is set and the registry does not
      *     implement {@link EventTypeRegistry#registeredTypes()}
@@ -1727,7 +1737,25 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
       if (checkCrypto) {
         EventAppendSupport.validateCryptoConfig(typeRegistry, cryptoEngine);
       }
+      if (dataSource != null) { // a missing one is the constructor's to refuse
+        requireCompanionsOnTheSameDatabase();
+      }
       return new PostgresEventStore(this);
+    }
+
+    private void requireCompanionsOnTheSameDatabase() {
+      if (outboxStore != null) {
+        CompanionStores.requireSameTable(
+            "outboxStore", outboxStore.dataSource(), "outbox_events", dataSource);
+      }
+      if (commandInbox != null) {
+        CompanionStores.requireSameTable(
+            "commandInbox", commandInbox.dataSource(), "command_inbox", dataSource);
+      }
+      if (eventAuditStore != null) {
+        CompanionStores.requireSameTable(
+            "eventAuditStore", eventAuditStore.dataSource(), "event_audit_log", dataSource);
+      }
     }
   }
 }

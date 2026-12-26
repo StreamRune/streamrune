@@ -837,6 +837,7 @@ class PostgresEventStorePlainAppendIT {
   void anErrorWhileTheFlightIsBound() throws SQLException {
     PostgresEventStore store =
         wired(Borrowing.forAppends(recorder, source -> failingArrays(source.getConnection())));
+    recorder.clear(); // the build read whether the two data sources lead to one database
 
     assertThatThrownBy(() -> append(store, X, 0))
         .isExactlyInstanceOf(AssertionError.class)

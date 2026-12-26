@@ -536,6 +536,7 @@ class MicrometerStreamRuneMetricsTest {
     metrics.recordDeadLetterStaleReplayBlocked("PlaceOrder");
     metrics.recordDeadLetterReaderBehind("PlaceOrder");
     metrics.recordDeadLetterUnknownCommandType("PlaceOrder");
+    metrics.recordDeadLetterNotCounted("PlaceOrder", "outage");
     metrics.recordDlqAwaitingOperator(3);
     metrics.recordLockWait(1_000L);
     metrics.recordEventAppended("OrderPlaced");
@@ -1069,6 +1070,36 @@ class MicrometerStreamRuneMetricsTest {
             registry,
             MetricNames.DLQ_READER_BEHIND,
             MicrometerStreamRuneMetrics.UNKNOWN_TAG_VALUE));
+  }
+
+  @Test
+  void notCountedIsCountedPerCommandTypeAndReason() {
+    var registry = new SimpleMeterRegistry();
+    var metrics = MicrometerStreamRuneMetrics.builder().registry(registry).build();
+
+    metrics.recordDeadLetterNotCounted("ReserveStock", "outage");
+    metrics.recordDeadLetterNotCounted("ReserveStock", "outage");
+    metrics.recordDeadLetterNotCounted("ReserveStock", "vetoed");
+    metrics.recordDeadLetterNotCounted(null, null);
+
+    assertEquals(2.0, notCounted(registry, "ReserveStock", "outage"));
+    assertEquals(1.0, notCounted(registry, "ReserveStock", "vetoed"));
+    assertEquals(
+        1.0,
+        notCounted(
+            registry,
+            MicrometerStreamRuneMetrics.UNKNOWN_TAG_VALUE,
+            MicrometerStreamRuneMetrics.UNKNOWN_TAG_VALUE));
+  }
+
+  private static double notCounted(
+      SimpleMeterRegistry registry, String commandType, String reason) {
+    return registry
+        .get(MetricNames.DLQ_NOT_COUNTED)
+        .tag(MetricNames.TAG_COMMAND_TYPE, commandType)
+        .tag(MetricNames.TAG_REASON, reason)
+        .counter()
+        .count();
   }
 
   @Test

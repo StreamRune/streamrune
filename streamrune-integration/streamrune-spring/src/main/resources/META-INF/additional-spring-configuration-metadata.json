@@ -107,6 +107,6 @@
     { "name": "streamrune.sse.keep-alive-interval", "type": "java.time.Duration", "defaultValue": "30s", "description": "Interval of the keepalive comment frame; 0s or negative writes none." },
     { "name": "streamrune.sse.polling-interval", "type": "java.time.Duration", "defaultValue": "1s", "description": "How often the feed reads the global stream; at least 1ms." },
     { "name": "streamrune.sse.timeout", "type": "java.time.Duration", "defaultValue": "5m", "description": "How long a stream stays open; 0s or negative sets no timeout." },
-    { "name": "streamrune.subscription.single-active-consumer.lease-ttl", "type": "java.time.Duration", "defaultValue": "15s", "description": "How long a lease outlives its last renewal: the bound on failover." }
+    { "name": "streamrune.subscription.single-active-consumer.lease-ttl", "type": "java.time.Duration", "defaultValue": "15s", "description": "How long a lease outlives its last renewal: how soon a standby can take it over." }
   ]
 }

@@ -8,12 +8,14 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.UnstorableValueException;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.test.DeadLetterQueueContract;
+import org.streamrune.test.DeadLetterQueueValueContract;
 import org.streamrune.test.EventStoreContract;
 import org.streamrune.test.StorageFailure;
 
@@ -117,5 +119,14 @@ class SqliteDeadLetterQueueContractTest extends DeadLetterQueueContract {
         null,
         null,
         null);
+  }
+
+  /** {@link DeadLetterQueueValueContract} on the same queue. */
+  @Nested
+  class StoredValues extends DeadLetterQueueValueContract {
+    @Override
+    protected DeadLetterQueue newQueue() {
+      return SqliteDeadLetterQueueContractTest.this.newQueue();
+    }
   }
 }

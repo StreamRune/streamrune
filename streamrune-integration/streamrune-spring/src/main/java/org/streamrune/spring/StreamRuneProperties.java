@@ -191,8 +191,9 @@ public record StreamRuneProperties(
      *     follows {@code streamrune.backend}, {@code true} on {@code postgres} and {@code false} on
      *     {@code sqlite} (single-instance), where an explicit {@code true} fails startup
      * @param leaseTtl how long a granted lease stays live before another replica may take it over.
-     *     This is the upper bound on failover latency: when a leader stops renewing (crash, pause,
-     *     graceful close) a standby wins the name at most {@code leaseTtl} later. The renew
+     *     It bounds when a standby becomes the leader: when a leader stops renewing (crash, pause,
+     *     graceful close) a standby wins the name at most {@code leaseTtl} later. A leader that
+     *     vanished inside a batch can hold the projection's checkpoint row longer. The renew
      *     heartbeat runs at {@code leaseTtl/3}. Default 15s.
      */
     public record SingleActiveConsumer(String enabled, @DefaultValue("15s") Duration leaseTtl) {

@@ -70,8 +70,10 @@ public record DeadLetterRetryPolicy(
     if (initialDelay.isNegative()) {
       throw new IllegalArgumentException("initialDelay must not be negative: " + initialDelay);
     }
-    if (backoffMultiplier < 1.0) {
-      throw new IllegalArgumentException("backoffMultiplier must be >= 1.0");
+    // Negated, so that NaN is refused too: every comparison with it is false.
+    if (!(backoffMultiplier >= 1.0) || Double.isInfinite(backoffMultiplier)) {
+      throw new IllegalArgumentException(
+          "backoffMultiplier must be >= 1.0 and finite: " + backoffMultiplier);
     }
     if (unkeyedReplay == null) {
       throw new IllegalArgumentException("unkeyedReplay is required (OPERATOR_ONLY or AUTOMATIC)");

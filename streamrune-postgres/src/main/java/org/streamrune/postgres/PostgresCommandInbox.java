@@ -71,6 +71,11 @@ public final class PostgresCommandInbox implements CommandInbox {
     this.dataSource = dataSource;
   }
 
+  /** The data source this store reads through, for {@link CompanionStores}. */
+  DataSource dataSource() {
+    return dataSource;
+  }
+
   /**
    * {@inheritDoc}
    *
