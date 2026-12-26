@@ -34,10 +34,10 @@ here. Read them in this order.
    under Added has the details. `1.0.0` runs on the migrated database, so a rolling deployment needs
    no downtime. On PostgreSQL the migration waits for the open projection batches and pauses the
    projections of all instances until it is done, for 10 s at most, or for the `lock_timeout` of the
-   role when that is shorter: start the first instance of
-   `1.1.0` when no long batch is open. A start that does not get the table in that time fails with
-   SQLSTATE `55P03`, changes nothing and can be repeated. A run that stops after the script and
-   before Flyway records it is repeated the same way.
+   role when that is shorter: start the first instance of `1.1.0` when no long batch is open. A
+   start that does not get the table in that time fails with SQLSTATE `55P03`, changes nothing and
+   can be repeated. A run that stops after the script and before Flyway records it is repeated the
+   same way.
 3. **One more connection per instance on PostgreSQL.** Each instance opens a `LISTEN` connection
    (`streamrune-events-listen`): count it in `max_connections`. Behind a pooler in transaction or
    statement mode set `streamrune.subscription.listen-notify.enabled=false`.
@@ -70,8 +70,8 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
    `beginning` or `head`; that needs no new build.
 8. **A saga whose subscription has no row in `subscription_checkpoint`**, on such a database, or on
    one whose first event this application cannot read: the subscription delivers nothing and reads
-   `DOWN`. State `startAt(StartPosition.BEGINNING)` or
-   `HEAD` on its builder. A saga with a row is not affected.
+   `DOWN`. State `startAt(StartPosition.BEGINNING)` or `HEAD` on its builder. A saga with a row is
+   not affected.
 9. **`@ProjectionConfig.batchSize()` and `fetchSize()` take effect.** `1.0.0` ignores them. If your
    annotations set one, check the value: the batch is the unit of a commit and of `SKIP` and `DLQ`.
    A size below 1, or a batch size above a stated fetch size, refuses the start.
@@ -228,11 +228,12 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   delivers only events appended from then on, `BEGINNING` every stored event. The start is recorded
   once, before the first read, and holds across restarts and instances; `awaitBegun(Duration)` waits
   for it and returns an `AwaitedStart`: begun, with the offset; running without a recorded start;
-  not yet begun; or ended. A subscription that has begun goes on from its checkpoint, and one configured with `HEAD`
-  whose checkpoint has no recorded start logs a `WARN` at each start. `InMemoryEventSubscription`
-  takes the position as a constructor argument. Finish the rollout from `1.0.0` on every instance
-  before you configure `HEAD`, and do not reset a checkpoint from a `1.0.0` instance in between. See
-  [Where a saga, a subscription or a projection starts](docs/guide/advanced/start-positions.md).
+  not yet begun; or ended. A subscription that has begun goes on from its checkpoint, and one
+  configured with `HEAD` whose checkpoint has no recorded start logs a `WARN` at each start.
+  `InMemoryEventSubscription` takes the position as a constructor argument. Finish the rollout from
+  `1.0.0` on every instance before you configure `HEAD`, and do not reset a checkpoint from a
+  `1.0.0` instance in between. See [Where a saga, a subscription or a projection
+  starts](docs/guide/advanced/start-positions.md).
 - **`startAt(StartPosition)` for projections, and `ProjectionOptions`.** A registration takes its
   optional settings as one immutable `ProjectionOptions`: `startAt(StartPosition)` and
   `batching(ProjectionBatching)`. `MultiProjectionRunner.Builder.register`,
@@ -266,23 +267,22 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   [Migrating from Axon](docs/guide/migrating-from-axon.md).
 - **`streamrune.saga.event_dropped`**, tagged `saga.type`, counts the correlated events a
   `SagaRunner` drops because their saga has no state (`StreamRuneMetrics.recordSagaEventDropped`).
-- **The migration `V002`.** The event-store and read-model series of PostgreSQL and
-  SQLite add the column `start_offset`, `0` on every row the table holds. Schema auto-initialization
-  applies it at the first start. With it off, apply `V002` before you start this version, through
-  the same Flyway run that applied `V001`: the location of the series and its history table,
+- **The migration `V002`.** The event-store and read-model series of PostgreSQL and SQLite add the
+  column `start_offset`, `0` on every row the table holds. Schema auto-initialization applies it at
+  the first start. With it off, apply `V002` before you start this version, through the same Flyway
+  run that applied `V001`: the location of the series and its history table,
   `flyway_schema_history_streamrune` or `flyway_schema_history_readmodel`. Do not run the script by
   hand on a schema that has the history table: the history stays at version 1, so the startup
-  validation refuses the schema (on PostgreSQL the event-store series only), until the next Flyway run
-  records it. That run fails on SQLite because the column exists; the guide linked below has the way
-  out. Running it by hand is
-  enough only for a schema without the history table. The scripts are in this version's jars, which
-  must be on the class path of the Flyway run:
+  validation refuses the schema (on PostgreSQL the event-store series only), until the next Flyway
+  run records it. That run fails on SQLite because the column exists; the guide linked below has the
+  way out. Running it by hand is enough only for a schema without the history table. The scripts are
+  in this version's jars, which must be on the class path of the Flyway run:
   `db/streamrune-migration/V002__subscription_start_offset.sql` and
   `db/readmodel-migration/V002__readmodel_start_offset.sql` on PostgreSQL,
   `db/sqlite-migration/V002__subscription_start_offset.sql` and
   `db/sqlite-readmodel-migration/V002__readmodel_start_offset.sql` on SQLite. `1.0.0` starts and
-  runs on a migrated database, with a warning that the schema is ahead of it. See
-  [Flyway in production](docs/guide/production.md#flyway-in-production).
+  runs on a migrated database, with a warning that the schema is ahead of it. See [Flyway in
+  production](docs/guide/production.md#flyway-in-production).
 
 ### Changed
 
@@ -302,15 +302,16 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   [Upgrading from 1.0.0](docs/guide/advanced/start-positions.md#upgrading-from-100).
 - **A new saga states where it begins.** A subscription of a `SagaRunner` that has no recorded
   start, no checkpoint above 0 and no `startAt(...)` is refused on history: when the oldest stored
-  event was recorded more than one hour before the subscription was built, or cannot be
-  read five times in a row. It delivers nothing, logs one `ERROR` that names the two positions, stops with a `SubscriptionStartRefusedException` in
-  `startRefusal()` and reads `DOWN` in the health check. In `1.0.0` it handles the whole history and
-  sends its commands for every past event. Add `startAt(StartPosition.HEAD)` or
-  `startAt(StartPosition.BEGINNING)` to a saga that is new. A saga that has run before starts as it
-  did, and so does one whose events the application appends while it starts, with one `WARN`. Deploy
-  a new saga only when no `1.0.0` instance runs: one that takes the lease handles the whole history.
-  A database restored without its checkpoints is refused as well; the guide says how to go on
-  ([Restarting after a restore](docs/guide/production.md#backup-restore-and-disaster-recovery)).
+  event was recorded more than one hour before the subscription was built, or cannot be read five
+  times in a row. It delivers nothing, logs one `ERROR` that names the two positions, stops with a
+  `SubscriptionStartRefusedException` in `startRefusal()` and reads `DOWN` in the health check. In
+  `1.0.0` it handles the whole history and sends its commands for every past event. Add
+  `startAt(StartPosition.HEAD)` or `startAt(StartPosition.BEGINNING)` to a saga that is new. A saga
+  that has run before starts as it did, and so does one whose events the application appends while
+  it starts, with one `WARN`. Deploy a new saga only when no `1.0.0` instance runs: one that takes
+  the lease handles the whole history. A database restored without its checkpoints is refused as
+  well; the guide says how to go on ([Restarting after a
+  restore](docs/guide/production.md#backup-restore-and-disaster-recovery)).
 - **`DLQ` dead-letters a batch at once when the database refuses one of its rows.** The default
   `ProjectionErrorClassifier` calls an `SQLException` of SQLSTATE class `22` (a value too long, out
   of range or malformed), `23` (a violated constraint) or `44` (a view's `WITH CHECK OPTION`)

@@ -724,7 +724,7 @@ class StreamRuneBuilderTest {
 
     var ex = assertThrows(IllegalStateException.class, builder::build);
     assertTrue(ex.getMessage().contains("registerProjection"), ex.getMessage());
-    assertTrue(ex.getMessage().contains("projectionRunner"), ex.getMessage());
+    assertTrue(ex.getMessage().contains("MultiProjectionRunner"), ex.getMessage());
   }
 
   // ==================== Projection thread lifecycle ====================
