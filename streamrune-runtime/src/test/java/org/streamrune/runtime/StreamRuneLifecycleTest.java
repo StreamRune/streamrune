@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.streamrune.core.EventStore;
@@ -129,6 +130,55 @@ class StreamRuneLifecycleTest {
       facade.stopProjections();
       facade.startProjections();
       awaitRuns(runner, 2);
+    }
+  }
+
+  /**
+   * The stop gives up on a projection that does not end, here because its caller is interrupted.
+   */
+  @Test
+  void aStartAfterAStopThatLeftAProjectionRunningIsRefusedUntilItEnds() throws Exception {
+    var release = new CountDownLatch(1);
+    var runs = new AtomicInteger();
+    ProjectionRunner stuck =
+        new ProjectionRunner() {
+          @Override
+          public void run(ProjectionName name, Projection projection, ProjectionDeliveryMode mode) {
+            runs.incrementAndGet();
+            while (release.getCount() > 0) {
+              LockSupport.parkNanos(1_000_000);
+            }
+          }
+
+          @Override
+          public void reset(ProjectionName name) {}
+        };
+    var facade =
+        builder()
+            .eventStore(new Store())
+            .projectionRunner(stuck)
+            .registerProjection(
+                ProjectionName.of("p"), NOTHING, ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT)
+            .build();
+    try (facade) {
+      facade.startProjections();
+      while (runs.get() < 1) {
+        Thread.sleep(5);
+      }
+      Thread.currentThread().interrupt();
+      facade.stopProjections();
+      assertThat(Thread.interrupted()).isTrue();
+
+      assertThatThrownBy(facade::startProjections)
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining("already started");
+      assertThat(runs).hasValue(1);
+
+      release.countDown();
+      facade.stopProjections();
+      facade.startProjections();
+    } finally {
+      release.countDown();
     }
   }
 

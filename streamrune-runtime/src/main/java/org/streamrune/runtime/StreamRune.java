@@ -283,20 +283,26 @@ public final class StreamRune implements CommandBus, AutoCloseable {
    * #startProjections()} spawned — up to {@link MultiProjectionRunner#DEFAULT_STOP_TIMEOUT} per
    * thread — so this method does not return while a projection thread it started is still alive on
    * a cooperative runner. A thread that does not exit within the timeout (e.g. a stuck projection)
-   * is logged and left running; this method still returns. Closing is exception-isolated (a failure
-   * closing one runner does not skip the others, and threads are still joined afterward even if a
-   * close failed) — the first failure is thrown, every later one attached to it as a suppressed
-   * exception.
+   * is logged and left running; this method still returns, and {@link #startProjections()} is
+   * refused until that thread has ended. A start and a stop called at the same time run one after
+   * the other. Closing is exception-isolated (a failure closing one runner does not skip the
+   * others, and threads are still joined afterward even if a close failed) — the first failure is
+   * thrown, every later one attached to it as a suppressed exception.
    *
    * @deprecated build a {@link MultiProjectionRunner} beside the facade and call its {@link
    *     MultiProjectionRunner#stop()} before {@link #close()}.
    */
   @Deprecated(since = "1.1.0")
   public void stopProjections() {
-    RuntimeException failure = closeProjectionRunners();
-    joinProjectionThreads();
-    if (failure != null) {
-      throw failure;
+    startLock.lock();
+    try {
+      RuntimeException failure = closeProjectionRunners();
+      joinProjectionThreads();
+      if (failure != null) {
+        throw failure;
+      }
+    } finally {
+      startLock.unlock();
     }
   }
 
@@ -349,7 +355,7 @@ public final class StreamRune implements CommandBus, AutoCloseable {
             timeoutMillis);
       }
     }
-    projectionThreads.clear();
+    projectionThreads.removeIf(thread -> !thread.isAlive());
   }
 
   /**
