@@ -10,6 +10,9 @@ import org.streamrune.core.subscription.AppendSignal;
  */
 final class ManualAppendSignal implements AppendSignal {
 
+  /** The minimum idle wait of a signal that names none, in milliseconds. */
+  static final long MIN_IDLE_MS = 10;
+
   private long value;
   private int waiting;
   private int waits;

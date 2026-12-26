@@ -23,6 +23,24 @@ public final class org.streamrune.runtime.AuthorizationCommandInterceptor implem
   public <init>(org.streamrune.core.CommandAuthorizationPolicy, boolean)
   public boolean before(org.streamrune.core.CommandInterceptor$CommandContext)
 
+public final record org.streamrune.runtime.AwaitedStart
+  public <init>(org.streamrune.runtime.AwaitedStart$Status, java.util.Optional<org.streamrune.core.types.GlobalOffset>)
+  public final boolean equals(java.lang.Object)
+  public final int hashCode()
+  public final java.lang.String toString()
+  public java.util.Optional<org.streamrune.core.types.GlobalOffset> offset()
+  public org.streamrune.runtime.AwaitedStart orElseThrow()
+  public org.streamrune.runtime.AwaitedStart$Status status()
+
+public static enum org.streamrune.runtime.AwaitedStart$Status
+  constants BEGUN, RUNS_WITHOUT_RECORD, TIMED_OUT, ENDED
+  public static final org.streamrune.runtime.AwaitedStart$Status BEGUN
+  public static final org.streamrune.runtime.AwaitedStart$Status ENDED
+  public static final org.streamrune.runtime.AwaitedStart$Status RUNS_WITHOUT_RECORD
+  public static final org.streamrune.runtime.AwaitedStart$Status TIMED_OUT
+  public static org.streamrune.runtime.AwaitedStart$Status valueOf(java.lang.String)
+  public static org.streamrune.runtime.AwaitedStart$Status[] values()
+
 public class org.streamrune.runtime.BackgroundRelayHealthContributor
   public <init>()
   public java.util.List<org.streamrune.runtime.BackgroundRelayHealthContributor$ComponentHealth> components()
@@ -145,7 +163,7 @@ public final class org.streamrune.runtime.CommandInterceptorOrdering
 
 public final class org.streamrune.runtime.ContinuousProjectionRunner implements org.streamrune.core.projection.ProjectionRunner, java.lang.AutoCloseable
   public java.lang.String lastError()
-  public java.util.Optional<org.streamrune.core.types.GlobalOffset> awaitBegun(org.streamrune.core.types.ProjectionName, java.time.Duration)
+  public org.streamrune.runtime.AwaitedStart awaitBegun(org.streamrune.core.types.ProjectionName, java.time.Duration)
   public org.streamrune.runtime.ProjectionState state()
   public static org.streamrune.runtime.ContinuousProjectionRunner$Builder builder()
   public void close()
@@ -305,7 +323,7 @@ public class org.streamrune.runtime.LockAcquisitionException extends org.streamr
 
 public final class org.streamrune.runtime.MultiProjectionRunner implements java.lang.AutoCloseable
   public java.util.Map<org.streamrune.core.types.ProjectionName, org.streamrune.runtime.ProjectionStatus> status()
-  public java.util.Optional<org.streamrune.core.types.GlobalOffset> awaitBegun(org.streamrune.core.types.ProjectionName, java.time.Duration)
+  public org.streamrune.runtime.AwaitedStart awaitBegun(org.streamrune.core.types.ProjectionName, java.time.Duration)
   public static org.streamrune.runtime.MultiProjectionRunner$Builder builder()
   public void close()
   public void reset(org.streamrune.core.types.ProjectionName)
@@ -398,17 +416,14 @@ public final class org.streamrune.runtime.OutboxRetentionSweeper implements org.
   public void close()
   public void start()
 
-public interface org.streamrune.runtime.PacedWakeSignal extends org.streamrune.core.subscription.AppendSignal
-  public abstract java.time.Duration minWakeInterval()
-
 public final class org.streamrune.runtime.PollingEventSubscription implements org.streamrune.core.subscription.SubscriptionLifecycle, org.streamrune.runtime.ReadPoisonAware, org.streamrune.runtime.LeaseRoleAware, org.streamrune.runtime.ReadFailureAware
   public boolean isRunning()
   public int consecutiveFailures()
   public int consecutiveReadFailures()
-  public java.util.Optional<org.streamrune.core.types.GlobalOffset> awaitBegun(java.time.Duration)
   public java.util.Optional<org.streamrune.runtime.SubscriptionStartRefusedException> startRefusal()
   public org.streamrune.core.subscription.LeaseRole leaseRole()
   public org.streamrune.core.subscription.SubscriptionLifecycleState state()
+  public org.streamrune.runtime.AwaitedStart awaitBegun(java.time.Duration)
   public org.streamrune.runtime.ProjectionReadPoisonException readPoisonError()
   public static org.streamrune.runtime.PollingEventSubscription$Builder builder()
   public void close()
@@ -717,7 +732,7 @@ public final class org.streamrune.runtime.SagaTypeWatch
 
 public final class org.streamrune.runtime.ScheduledProjectionRunner implements java.lang.AutoCloseable
   public java.util.Map<org.streamrune.core.types.ProjectionName, org.streamrune.runtime.ScheduledProjectionStatus> status()
-  public java.util.Optional<org.streamrune.core.types.GlobalOffset> awaitBegun(org.streamrune.core.types.ProjectionName, java.time.Duration)
+  public org.streamrune.runtime.AwaitedStart awaitBegun(org.streamrune.core.types.ProjectionName, java.time.Duration)
   public static org.streamrune.runtime.ScheduledProjectionRunner$Builder builder()
   public void close()
   public void reset(org.streamrune.core.types.ProjectionName)
@@ -804,9 +819,9 @@ public static interface org.streamrune.runtime.SseEventPublisher$SseSubscriber
 public final class org.streamrune.runtime.StreamEventSubscription implements org.streamrune.core.subscription.StreamSubscription, org.streamrune.runtime.ReadPoisonAware
   public boolean isRunning()
   public int consecutiveFailures()
-  public java.util.Optional<org.streamrune.core.types.GlobalOffset> awaitBegun(java.time.Duration)
   public java.util.Optional<org.streamrune.runtime.SubscriptionStartRefusedException> startRefusal()
   public org.streamrune.core.types.StreamId streamId()
+  public org.streamrune.runtime.AwaitedStart awaitBegun(java.time.Duration)
   public org.streamrune.runtime.ProjectionReadPoisonException readPoisonError()
   public static final int DEFAULT_READ_POISON_BOUND = 5
   public static org.streamrune.runtime.StreamEventSubscription$Builder builder()
@@ -932,7 +947,7 @@ public final class org.streamrune.runtime.SubscriptionLease$Anchor implements ja
   public boolean stillLeads()
   public void close()
 
-public final class org.streamrune.runtime.SubscriptionStartRefusedException extends java.lang.RuntimeException
+public final class org.streamrune.runtime.SubscriptionStartRefusedException extends java.lang.IllegalStateException
 
 public final class org.streamrune.runtime.TracingCommandInterceptor implements org.streamrune.core.CommandInterceptor
   public <init>(org.streamrune.core.tracing.StreamRuneTracing)
