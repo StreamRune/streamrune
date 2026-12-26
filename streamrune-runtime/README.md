@@ -69,9 +69,13 @@ CommandBus.CommandResult result = streamRune.execute(new PlaceOrderCommand(order
 | `VirtualThreadCommandBus` | Command bus using Java virtual threads for concurrent command processing; names every event it appends through its `EventTypeRegistry` and refuses an event class the registry has no name for before anything is written; names every command once, at dispatch, through its command registry (`commandTypes()`: derived from its registrations with the `CommandNames` given to `commandNames(...)`, or the one given to `commandTypeRegistry(...)`), and stores that name in the inbox, the dead-letter queue and the audit log |
 | `DerivedCommandTypes` | The command registry a bus derives from its decider registrations: every concrete class of a registered sealed root and every registered concrete root under its simple name, with the `CommandNames` overrides applied. A bus walks its sealed command roots every time it is built, so in a native image each sealed root must be registered for reflection |
 | `LocalStripedLocker` | Per-aggregate-ID locking with configurable stripe count (default: 1024) |
-| `ContinuousProjectionRunner` | Runs projections continuously using event subscriptions |
+| `ContinuousProjectionRunner` | Runs one projection continuously |
 | `MultiProjectionRunner` / `ScheduledProjectionRunner` | Run one registration or many, continuously or on a cron schedule |
 | `PollingProjectionRunner` | Deprecated: use `MultiProjectionRunner` |
+| `DeadLetterRetryRunner` | Replays dead-lettered commands on a schedule or on an operator's request |
+| `ProjectionDeadLetterReplayer` | Applies the batches a `DLQ` projection gave up |
+| `SagaRunner`, `SagaTimeoutRunner`, `SagaCompensationRetrySweeper`, `SagaDeadLetterReplayer` | Step the sagas, enforce their deadlines, retry their compensations, replay their dead letters |
+| `OutboxPoller` | Relays the outbox to an `OutboxPublisher` |
 | `SseEventPublisher` | In-process fan-out behind the Server-Sent Events endpoint: `publish(EventEnvelope)` routes an event to the subscribers of its own stream |
 | `SseEventFeed` | Publishes every event stored after its start to an `SseEventPublisher` — a polling subscription that begins at the head of the global stream; live, best-effort, at-most-once |
 

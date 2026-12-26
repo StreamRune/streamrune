@@ -19,7 +19,7 @@ plain constructors, and the integrations use the same builders. It is one Gradle
 | `streamrune-test` | The test kit: in-memory stores and buses, fixtures, contract suites | no |
 | `streamrune-postgres` | The PostgreSQL event store and stores, the schema migrations | yes |
 | `streamrune-sqlite` | The SQLite backend: the database handle with its instance guard, every store, the schema series | no |
-| `streamrune-crypto/streamrune-crypto-api` | Encryption at rest for event payloads: the crypto-shredding Jackson module and the caching engine | no |
+| `streamrune-crypto/streamrune-crypto-api` | Encryption at rest for `@Encrypted` components in events, snapshots, saga state, read models and dead-lettered commands: the crypto-shredding Jackson module and the caching engine | no |
 | `streamrune-crypto/streamrune-filesystem-crypto` | The crypto engine with keys in a directory | no |
 | `streamrune-crypto/streamrune-postgres-crypto`, `streamrune-vault-crypto`, `streamrune-aws-kms-crypto` | Crypto engines with keys in PostgreSQL, HashiCorp Vault and AWS KMS | yes |
 | `streamrune-crypto/streamrune-sqlite-crypto` | The crypto engine with keys in a SQLite file, and the SQLite forgotten-subject store | no |
@@ -224,9 +224,9 @@ Gradle provisions the Java 25 toolchain; running Gradle itself needs JDK 17 or n
   - `EventPayloadAssertions` for payload round trips and `SagaEnvelopes` for the envelopes of a
     saga's replies.
 - **Contract suites.** A new implementation of a store interface extends the matching abstract
-  suite in its test sources (`OutboxStoreContract`, `SagaStoreContract`,
-  `SagaDeadLetterStoreContract`, `SagaForwardFenceContract`, `AtomicBatchProcessorContract`,
-  `CommandBusProvenanceContract`) and so passes the tests every implementation passes.
+  suite of `streamrune-test` in its test sources (`OutboxStoreContract`, `SagaStoreContract` and the
+  others that [docs/guide/testing.md](docs/guide/testing.md) lists) and so passes the tests every
+  implementation passes.
 - **The wiring contract.** `IntegrationWiringContract` (`streamrune-integration-tck`) holds the
   rules the Spring, Quarkus and Micronaut integrations keep alike: the startup refusals, the
   fail-closed request identity, the health check's name and details, the warning for a saga runner
