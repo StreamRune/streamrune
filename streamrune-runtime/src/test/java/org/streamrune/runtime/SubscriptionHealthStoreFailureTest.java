@@ -217,7 +217,7 @@ class SubscriptionHealthStoreFailureTest {
 
   /**
    * The peers of the first connections are gone, so their reads never return. The entry recovers
-   * once the database answers new ones, and the threads left behind stay few.
+   * once the database answers new ones, few of them wait at any time, and the answer ends the rest.
    */
   @Test
   void aStoreIsAskedAgainBesideReadsThatNeverReturn() {
@@ -257,7 +257,7 @@ class SubscriptionHealthStoreFailureTest {
     await()
         .atMost(Duration.ofSeconds(5))
         .until(() -> contributor.health().getFirst().status() == Status.UP);
-    assertThat(parked.get()).isLessThanOrEqualTo(HealthReads.MAX_OUTSTANDING);
+    await().atMost(Duration.ofSeconds(5)).until(() -> parked.get() == 0);
   }
 
   /** One WARN at once, then one every few minutes with the calls in between. */

@@ -19,7 +19,8 @@ import java.util.concurrent.TimeUnit;
  * <p>A statement on a connection whose peer is gone may never return. It keeps the next one back
  * for {@link #STUCK_AFTER}; then a new one is sent beside it, up to {@link #MAX_OUTSTANDING} for
  * one store. Beyond that the oldest is interrupted, which closes its connection, and the next is
- * sent when it has ended.
+ * sent when it has ended. Once a read has ended, those that began before it are interrupted too:
+ * they are stuck, and each holds a connection of the pool.
  */
 final class HealthReads {
 
@@ -152,7 +153,14 @@ final class HealthReads {
       }
     }
 
+    /** Ends this thread's turn, and the reads that were stuck when it began. */
     synchronized void end() {
+      for (Thread reader : running.keySet()) {
+        if (reader == Thread.currentThread()) {
+          break;
+        }
+        reader.interrupt();
+      }
       running.remove(Thread.currentThread());
       notifyAll();
     }
