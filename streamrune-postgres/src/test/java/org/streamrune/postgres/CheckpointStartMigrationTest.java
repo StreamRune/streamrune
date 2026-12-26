@@ -8,7 +8,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -19,6 +22,7 @@ import org.flywaydb.core.api.FlywayException;
 import org.flywaydb.core.api.configuration.FluentConfiguration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -137,22 +141,97 @@ class CheckpointStartMigrationTest {
     assertEquals(Optional.of(GlobalOffset.initial()), fence.startOffset(dataSource, running));
   }
 
-  /** The bound ends with the script's transaction: the connection goes back to a pool. */
+  /**
+   * A bound of the session that is stricter than the script's holds for the script, and the scripts
+   * after it run under the session's bound, in one transaction too ({@code group}).
+   */
+  @ParameterizedTest
+  @MethodSource("groupedSeriesAndBounds")
+  @Timeout(60)
+  void aScriptThatFollowsInTheTransactionHasTheSessionsBound(
+      String directory, String table, String bound, String boundOfTheScript, @TempDir Path scripts)
+      throws Exception {
+    var dataSource = schema("bound_" + table + "_" + bound);
+    dataSource.setOptions("-c lock_timeout=" + bound);
+    Files.writeString(
+        scripts.resolve("V003__later.sql"),
+        "CREATE TABLE later AS SELECT current_setting('lock_timeout') AS bound;");
+    var flyway =
+        ownFlyway(dataSource, directory, "grouped")
+            .locations("classpath:db/" + directory, "filesystem:" + scripts)
+            .group(true);
+    flyway.target("1").load().migrate();
+    flyway.target("latest");
+
+    try (var batch = dataSource.getConnection();
+        var statement = batch.createStatement()) {
+      batch.setAutoCommit(false);
+      statement.execute("LOCK TABLE " + table + " IN ROW EXCLUSIVE MODE");
+      var refused = assertThrows(FlywayException.class, () -> flyway.load().migrate());
+      assertTrue(
+          refused
+              .getMessage()
+              .contains("V002 got no lock on " + table + " within " + boundOfTheScript + " and"),
+          refused::getMessage);
+    }
+
+    assertEquals(2, flyway.load().migrate().migrationsExecuted);
+    assertEquals(bound, value(dataSource, "SELECT bound FROM later"));
+  }
+
+  static Stream<Arguments> groupedSeriesAndBounds() {
+    return Stream.of(
+        Arguments.of("streamrune-migration", "subscription_checkpoint", "1500ms", "1500ms"),
+        Arguments.of("streamrune-migration", "subscription_checkpoint", "0", "10s"),
+        Arguments.of("readmodel-migration", "readmodel_checkpoint", "1500ms", "1500ms"),
+        Arguments.of("readmodel-migration", "readmodel_checkpoint", "0", "10s"));
+  }
+
+  /**
+   * Flyway commits the script on one connection and its history row on another. An application that
+   * stops in between has the column without the row, and its next start runs the script again,
+   * after consumers have recorded starts.
+   */
+  @ParameterizedTest
+  @MethodSource("series")
+  void aCrashBeforeTheHistoryRowIsHealedByTheNextRun_andKeepsTheStartsRecordedSince(
+      ShippedMigrationSeries series, CheckpointTable table) throws Exception {
+    var dataSource = schema("crash_" + table.name().toLowerCase(Locale.ROOT));
+    boolean eventStore = series == ShippedMigrationSeries.EVENT_STORE;
+    var flyway =
+        ownFlyway(
+            dataSource, eventStore ? "streamrune-migration" : "readmodel-migration", "crashed");
+    flyway.target("1").load().migrate();
+    var fence = new PostgresCheckpointFence(table);
+    var old = ProjectionName.of("old");
+    fence.stampEpoch(dataSource, old, 1L);
+    execute(dataSource, script(series, 1));
+    var atTheHead = ProjectionName.of("at-the-head");
+    var notBegun = ProjectionName.of("not-begun");
+    assertTrue(fence.begin(dataSource, atTheHead, GlobalOffset.of(7)));
+    fence.stampEpoch(dataSource, notBegun, 1L);
+
+    assertEquals(1, flyway.target("latest").load().migrate().migrationsExecuted);
+
+    assertEquals(Optional.of(GlobalOffset.initial()), fence.startOffset(dataSource, old));
+    assertEquals(Optional.of(GlobalOffset.of(7)), fence.startOffset(dataSource, atTheHead));
+    assertEquals(Optional.empty(), fence.startOffset(dataSource, notBegun));
+    assertEquals(0, flyway.load().migrate().migrationsExecuted);
+  }
+
+  /** The bound ends with the script: the connection goes back to a pool. */
   @ParameterizedTest
   @MethodSource("series")
   void theBoundDoesNotStayOnTheConnection(ShippedMigrationSeries series, CheckpointTable table)
       throws Exception {
-    var dataSource = schema("bound_" + table.name().toLowerCase(Locale.ROOT));
+    var dataSource = schema("reused_" + table.name().toLowerCase(Locale.ROOT));
     try (var conn = dataSource.getConnection();
         var stmt = conn.createStatement()) {
       stmt.execute(script(series, 0));
       stmt.execute("SET lock_timeout = '3s'");
-
-      stmt.execute(script(series, 1));
-
-      try (var rows = stmt.executeQuery("SHOW lock_timeout")) {
-        assertTrue(rows.next());
-        assertEquals("3s", rows.getString(1));
+      for (int run = 1; run <= 2; run++) {
+        stmt.execute(script(series, 1));
+        assertEquals("3s", value(stmt, "SHOW lock_timeout"));
       }
     }
   }
@@ -175,9 +254,9 @@ class CheckpointStartMigrationTest {
     assertEquals(List.of(), SchemaValidator.validateReadModel(dataSource).issues());
   }
 
-  /** The bare script adds the column and leaves the history at 1. */
+  /** The bare script adds the column and leaves the history at 1, until Flyway runs. */
   @Test
-  void theBareScriptDoesNotUpgradeASchemaThatFlywayManages() throws Exception {
+  void theBareScriptLeavesTheHistoryOfASchemaThatFlywayManagesToTheNextRun() throws Exception {
     var dataSource = schema("self_managed_script");
     var eventStore = ownFlyway(dataSource, "streamrune-migration", "streamrune");
     eventStore.target("1").load().migrate();
@@ -191,9 +270,10 @@ class CheckpointStartMigrationTest {
                 "flyway_schema_history_streamrune",
                 "Database schema version (1) is behind expected version (2) — run migrations")),
         SchemaValidator.validate(dataSource).issues());
-    var refused =
-        assertThrows(FlywayException.class, () -> eventStore.target("latest").load().migrate());
-    assertTrue(refused.getMessage().contains("already exists"), refused::getMessage);
+
+    eventStore.target("latest").load().migrate();
+
+    assertEquals(List.of(), SchemaValidator.validate(dataSource).issues());
   }
 
   @Test
@@ -224,6 +304,20 @@ class CheckpointStartMigrationTest {
     var path = "/" + series.scriptPaths().get(index);
     try (var in = CheckpointStartMigrationTest.class.getResourceAsStream(path)) {
       return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+    }
+  }
+
+  private static String value(PGSimpleDataSource dataSource, String query) throws SQLException {
+    try (var conn = dataSource.getConnection();
+        var stmt = conn.createStatement()) {
+      return value(stmt, query);
+    }
+  }
+
+  private static String value(Statement statement, String query) throws SQLException {
+    try (var rows = statement.executeQuery(query)) {
+      assertTrue(rows.next());
+      return rows.getString(1);
     }
   }
 
