@@ -186,21 +186,30 @@ public final class OutboxPoller implements AutoCloseable {
 
   /**
    * Head-room added to a publisher's {@link OutboxPublisher#inFlightHorizon() in-flight horizon}
-   * when the in-flight wiring guard reports the minimum safe claim lease. The hard guard only
-   * requires {@code lease > horizon}; this margin is added to the horizon in the recommended-lease
-   * hint so that a lease configured at the recommendation still clears the transport's horizon
-   * after allowing for relay-vs-store clock skew (the horizon is measured on the relay/producer
-   * clock, the reclaim cutoff on the store clock) and the scheduling latency between a claim being
-   * stamped and its first {@link OutboxPublisher#publish}. It is deliberately NOT sized to cover
-   * multi-entry batch accumulation — that head-room is provided <em>structurally</em> by the
-   * publish deadline, which {@link #publishDeadlineFor} caps at {@code lease - maxInFlightHorizon}:
-   * any entry a batch is allowed to START before the deadline still has at least the publisher's
-   * in-flight horizon of lease remaining, enough for its worst-case in-flight duration to resolve
-   * before the lease could expire and a reclaim fire. Sizing {@code batchSize} so a batch confirms
-   * well inside the deadline keeps throughput up (see docs/guide/advanced/outbox.md "Sizing the
-   * claim lease").
+   * when the in-flight wiring guard reports the recommended claim lease. The hard guard requires
+   * only {@link #MIN_PUBLISH_BUDGET} above the horizon; this margin is added to the horizon in the
+   * recommended-lease hint so that a lease configured at the recommendation still clears the
+   * transport's horizon after allowing for relay-vs-store clock skew (the horizon is measured on
+   * the relay/producer clock, the reclaim cutoff on the store clock) and the scheduling latency
+   * between a claim being stamped and its first {@link OutboxPublisher#publish}. It is deliberately
+   * NOT sized to cover multi-entry batch accumulation — that head-room is provided
+   * <em>structurally</em> by the publish deadline, which {@link #publishDeadlineFor} caps at {@code
+   * lease - maxInFlightHorizon}: any entry a batch is allowed to START before the deadline still
+   * has at least the publisher's in-flight horizon of lease remaining, enough for its worst-case
+   * in-flight duration to resolve before the lease could expire and a reclaim fire. Sizing {@code
+   * batchSize} so a batch confirms well inside the deadline keeps throughput up (see
+   * docs/guide/advanced/outbox.md "Sizing the claim lease").
    */
   private static final Duration CLAIM_LEASE_INFLIGHT_MARGIN = Duration.ofSeconds(30);
+
+  /**
+   * The least the claim lease must exceed the publisher's in-flight horizon by. What is left of the
+   * lease after the horizon is the time a batch has to start its publishes (see {@link
+   * #publishDeadlineFor}), and the claim statement runs inside it: with a few milliseconds the
+   * deadline has passed before the first publish, and the relay claims and releases the same
+   * entries for ever.
+   */
+  private static final Duration MIN_PUBLISH_BUDGET = Duration.ofSeconds(1);
 
   /**
    * Upper bound {@link #close()} waits to join the poll thread before proceeding. The interrupted
@@ -226,6 +235,15 @@ public final class OutboxPoller implements AutoCloseable {
    * saturation at INFO: on the first such cycle and on every tenth after it; DEBUG otherwise.
    */
   private static final int BUDGET_YIELD_LOG_EVERY = 10;
+
+  /**
+   * From how many consecutive transport failures of one entry on {@link #waitingEntries()} counts
+   * it: about half a minute at the default retry policy, so a nack or two do not.
+   */
+  private static final int WAITING_ENTRY_FAILURES = 5;
+
+  /** Keeps the sums of {@link #isAwaited} inside a {@code long} for any configuration. */
+  private static final long YEAR_NANOS = TimeUnit.DAYS.toNanos(365);
 
   /** The outcome of a batch the relay stopped before handing anything off. */
   private static final OutboxPublisher.BatchResult NOTHING_ATTEMPTED =
@@ -264,6 +282,10 @@ public final class OutboxPoller implements AutoCloseable {
   // Whether the last cycle that claimed something, or failed with a batch in hand, ended on a
   // failure.
   private volatile boolean deliveryTroubled;
+  // When the publish that is running began, on the drain ticker; null while none runs.
+  private volatile Long publishStartedNanos;
+  // The last batch that delivered nothing because of the transport; null once a batch delivers.
+  private volatile DeliveryTrouble deliveryTrouble;
   // Whether an append ended the last idle wait.
   private volatile boolean wokenByAppend;
   // When the gauges were last sampled, on the drain ticker.
@@ -276,7 +298,7 @@ public final class OutboxPoller implements AutoCloseable {
   // The running poll thread and the interrupt deferral it shares with close(); null when stopped.
   private volatile PollThread pollThread;
 
-  /** Serializes {@link #close()}. */
+  /** Serializes {@link #start()} and {@link #close()}. */
   private final ReentrantLock closeLock = new ReentrantLock();
 
   private final AtomicBoolean started = new AtomicBoolean(false);
@@ -358,11 +380,11 @@ public final class OutboxPoller implements AutoCloseable {
    * since the self-close race is rare and merely risks one entry's rung being off by a step, never
    * map corruption.
    */
-  private final Map<OutboxEntryId, Integer> entryTransportStreaks =
+  private final Map<OutboxEntryId, TransportRung> entryTransportStreaks =
       Collections.synchronizedMap(
           new LinkedHashMap<>(16, 0.75f, true) {
             @Override
-            protected boolean removeEldestEntry(Map.Entry<OutboxEntryId, Integer> eldest) {
+            protected boolean removeEldestEntry(Map.Entry<OutboxEntryId, TransportRung> eldest) {
               return size() > MAX_TRACKED_TRANSPORT_ENTRIES;
             }
           });
@@ -459,11 +481,21 @@ public final class OutboxPoller implements AutoCloseable {
 
   /**
    * Starts the background virtual thread. start()/close() pairs are repeatable; may be restarted
-   * after close().
+   * after close(). A start() that runs while a close() waits for the poll thread waits for that
+   * close() first, so a close() never finds a relay that is started and has no thread yet.
    *
    * @throws IllegalStateException if already started
    */
   public void start() {
+    closeLock.lock();
+    try {
+      startSerially();
+    } finally {
+      closeLock.unlock();
+    }
+  }
+
+  private void startSerially() {
     if (!started.compareAndSet(false, true)) {
       throw new IllegalStateException("OutboxPoller already started — call start() exactly once");
     }
@@ -473,6 +505,7 @@ public final class OutboxPoller implements AutoCloseable {
         batchSize,
         pollInterval,
         claimLease);
+    deliveryTrouble = null;
     var interrupts = new InterruptDeferral();
     Thread t = Thread.ofVirtual().name("outbox-poller").unstarted(() -> loop(interrupts));
     pollThread = new PollThread(t, interrupts);
@@ -847,12 +880,12 @@ public final class OutboxPoller implements AutoCloseable {
    * when at least one entry was confirmed and marked delivered, every other claimed entry failed
    * for itself alone (an ENTRY rejection, a terminal {@code FAILED}, a lease lost to another
    * relay), and no stop was requested while it ran. A batch that delivered nothing has not
-   * resolved: rejections with no delivery beside them are no evidence of a healthy transport (an
-   * exchange missing after a deploy, a receiver answering 404 to everything), and draining would
-   * walk the whole backlog up its retry ladders. Nor has a batch with an entry the deadline or a
-   * stop left unattempted, a TRANSPORT failure, an IN_FLIGHT hand-off or an interrupted publish:
-   * claiming the next batch at once would hammer a degraded transport or outrun a stop, so the
-   * cycle ends and the relay waits its poll interval.
+   * resolved: rejections with no delivery beside them are no evidence of a healthy transport (a
+   * receiver answering 404 to everything after a deploy), and draining would walk the whole backlog
+   * up its retry ladders. Nor has a batch with an entry the deadline or a stop left unattempted, a
+   * TRANSPORT failure, an IN_FLIGHT hand-off or an interrupted publish: claiming the next batch at
+   * once would hammer a degraded transport or outrun a stop, so the cycle ends and the relay waits
+   * its poll interval.
    */
   private record BatchOutcome(
       int confirmed, CycleEnd end, Set<OutboxEntryId> failed, Set<StreamId> deliveredStreams) {}
@@ -868,7 +901,7 @@ public final class OutboxPoller implements AutoCloseable {
     var result =
         Thread.currentThread().isInterrupted()
             ? NOTHING_ATTEMPTED
-            : publisher.publishBatch(pending, publishDeadline, entrySpans);
+            : publish(pending, publishDeadline);
     // Record the outcome with close()'s interrupt held back: on a virtual thread every JDBC call
     // made with the flag set fails at the socket, which would lose the deliveries the transport
     // has already confirmed. A stop requested meanwhile is delivered once the outcome is stored.
@@ -877,6 +910,16 @@ public final class OutboxPoller implements AutoCloseable {
       return recordOutcome(pending, result, claimBase, publishDeadline, lease, stopping);
     } finally {
       interrupts.resume();
+    }
+  }
+
+  /** Hands the batch to the publisher, and says since when for {@link #publishOverdue()}. */
+  private OutboxPublisher.BatchResult publish(List<OutboxEntry> pending, Instant deadline) {
+    publishStartedNanos = drainTicker.getAsLong();
+    try {
+      return publisher.publishBatch(pending, deadline, entrySpans);
+    } finally {
+      publishStartedNanos = null;
     }
   }
 
@@ -937,6 +980,16 @@ public final class OutboxPoller implements AutoCloseable {
     int delivered = markDelivered(confirmed);
     BatchTally tally = resolveEntries(pending, result, confirmed);
     updateTransportStreak(confirmed, tally.transportFailures);
+    if (!confirmed.isEmpty()) {
+      deliveryTrouble = null;
+    } else if (tally.transportFailures + tally.inFlightFailures > 0) {
+      // An unconfirmed entry is due once its claim runs out, a refused one after its backoff.
+      Duration dueIn = tally.inFlightFailures > 0 ? claimLease : Duration.ZERO;
+      if (tally.maxTransportBackoff != null && tally.maxTransportBackoff.compareTo(dueIn) > 0) {
+        dueIn = tally.maxTransportBackoff;
+      }
+      deliveryTrouble = new DeliveryTrouble(nanosFromNow(dueIn));
+    }
     if (tally.transportFailures > 0) {
       warnTransportFailures(pending, confirmed, tally);
     }
@@ -1001,12 +1054,15 @@ public final class OutboxPoller implements AutoCloseable {
     private final Set<StreamId> deliveredStreams = new HashSet<>();
 
     // Per-batch transport tally: how many entries this batch deferred on a TRANSPORT
-    // failure, the longest backoff stamped for them, and one representative entry + cause
-    // — the inputs to the consecutive-transport streak and to the single aggregated WARN.
+    // failure, the longest backoff stamped for them, and one representative entry + cause (the
+    // entry with the most transport failures in a row, so one that waits while others are
+    // delivered is named) — the inputs to the consecutive-transport streak and to the single
+    // aggregated WARN.
     private int transportFailures;
     private Duration maxTransportBackoff;
-    private String lastTransportError;
-    private OutboxEntryId lastTransportEntryId;
+    private String representativeError;
+    private OutboxEntryId representativeEntryId;
+    private int representativeStreak;
 
     /**
      * Count of resolved-but-non-transport, non-in-flight failures this batch (an ENTRY ladder
@@ -1027,23 +1083,30 @@ public final class OutboxPoller implements AutoCloseable {
     /** Entries whose publish was cut short by an interrupt: held like IN_FLIGHT, logged apart. */
     private int interruptedPublishes;
 
-    /** Counts the failure of {@code id}, which recordFailure binned as {@code outcome}. */
-    void countFailure(OutboxEntryId id, Exception failure, FailureOutcome outcome) {
+    /**
+     * Counts the failure of {@code id}, which recordFailure binned as {@code outcome}; {@code
+     * transportStreak} is how often the transport failed it in a row.
+     */
+    void countFailure(
+        OutboxEntryId id, Exception failure, FailureOutcome outcome, int transportStreak) {
       if (outcome.interrupted()) {
         interruptedPublishes++;
       } else if (outcome.transportBackoff() != null) {
         transportFailures++;
-        // A null-error failure is binned TRANSPORT, so transport does not imply a
-        // non-null exception — mirror recordFailure's placeholder message for the aggregation.
-        lastTransportError = failure != null ? failure.getMessage() : "not confirmed by broker";
-        lastTransportEntryId = id; // representative entry for the aggregated WARN
+        if (representativeEntryId == null || transportStreak >= representativeStreak) {
+          // A null-error failure is binned TRANSPORT, so transport does not imply a
+          // non-null exception — mirror recordFailure's placeholder message for the aggregation.
+          representativeError = failure != null ? messageOf(failure) : "not confirmed by broker";
+          representativeEntryId = id;
+          representativeStreak = transportStreak;
+        }
         if (maxTransportBackoff == null
             || outcome.transportBackoff().compareTo(maxTransportBackoff) > 0) {
           maxTransportBackoff = outcome.transportBackoff();
         }
       } else if (outcome.inFlight()) {
         inFlightFailures++;
-        lastInFlightError = failure.getMessage(); // in-flight implies a non-null exception
+        lastInFlightError = messageOf(failure); // in-flight implies a non-null exception
       } else {
         // An ENTRY-ladder rejection, a terminal FAILED, or a lost-lease no-op — this entry
         // RESOLVED this batch but not as transport evidence.
@@ -1108,7 +1171,7 @@ public final class OutboxPoller implements AutoCloseable {
       Exception failure = result.failed().get(entry.id());
       tally.failedIds.add(entry.id());
       FailureOutcome outcome = recordFailure(entry, failure);
-      tally.countFailure(entry.id(), failure, outcome);
+      tally.countFailure(entry.id(), failure, outcome, transportStreakOf(entry.id()));
     }
     return tally;
   }
@@ -1176,16 +1239,15 @@ public final class OutboxPoller implements AutoCloseable {
             && tally.interruptedPublishes == 0;
     // Non-null here: set from entry.id() (never null) in the same branch that counts
     // transportFailures.
-    int representativeEntryStreak =
-        entryTransportStreaks.getOrDefault(tally.lastTransportEntryId, 0);
+    int representativeEntryStreak = transportStreakOf(tally.representativeEntryId);
     int relayStreak = transportStreak.get();
     boolean brokerWide =
         everyResolvedEntryFailedTransport
             && resolvedEntries > 1
             && representativeEntryStreak <= relayStreak;
     LOG.warn(
-        "Outbox delivery hit {} for {} of {} claimed entries (e.g. entry {}; consecutive"
-            + " all-transport cycles: {}; NOT counted against the {}-attempt per-entry ladder, so"
+        "Outbox delivery hit {} for {} of {} claimed entries (e.g. entry {}, failed {}"
+            + " times in a row; consecutive all-transport cycles: {}; NOT counted against the {}-attempt per-entry ladder, so"
             + " these failures never terminal-FAIL entries); retry deferred by up to {} —"
             + " escalating toward the {}s cap while the failures last: {}",
         brokerWide
@@ -1197,12 +1259,13 @@ public final class OutboxPoller implements AutoCloseable {
                 + " cadence)",
         tally.transportFailures,
         pending.size(),
-        LogSanitizer.sanitizeForLog(tally.lastTransportEntryId.value()),
+        LogSanitizer.sanitizeForLog(tally.representativeEntryId.value()),
+        representativeEntryStreak,
         relayStreak,
         retryPolicy.maxAttempts(),
         tally.maxTransportBackoff,
         MAX_RETRY_BACKOFF.toSeconds(),
-        tally.lastTransportError);
+        tally.representativeError);
   }
 
   /**
@@ -1300,15 +1363,14 @@ public final class OutboxPoller implements AutoCloseable {
    * least the publisher's in-flight horizon of lease left for its worst-case in-flight duration to
    * resolve before the lease could expire and a second relay reclaim it — closing the batch-tail
    * duplicate/reorder residual. The cap reuses the SAME {@link #maxInFlightHorizon} the {@code
-   * build()} guard enforces ({@code lease > horizon}), so the two mechanisms uphold one invariant.
-   * With a zero horizon it reduces to the fraction of the lease (the unchanged common/no-Kafka
-   * case). Returns {@code null} (no deadline) when the store reports a non-positive lease, opting
-   * that store out of deadline-bounding.
+   * build()} guard enforces ({@code lease >= horizon + 1s}), so the two mechanisms uphold one
+   * invariant. With a zero horizon it reduces to the fraction of the lease (the unchanged
+   * common/no-Kafka case). Returns {@code null} (no deadline) when the store reports a non-positive
+   * lease, opting that store out of deadline-bounding.
    *
-   * <p>The {@code build()} guard already ensures {@code lease > maxInFlightHorizon}, so the capped
-   * budget is non-negative; a razor-thin lease (one barely above the horizon, against the guard's
-   * recommended margin) merely yields a near-zero budget that defers the whole batch to the next
-   * cycle — a fail-safe stall with no duplicate risk, surfaced by the deadline WARN.
+   * <p>The {@code build()} guard ensures that a publisher with a horizon leaves at least {@link
+   * #MIN_PUBLISH_BUDGET} of the lease, so the capped budget is positive. A claim that takes longer
+   * than the budget defers the whole batch to the next cycle, surfaced by the deadline WARN.
    */
   private Instant publishDeadlineFor(Instant base, Duration lease) {
     if (lease.isZero() || lease.isNegative()) {
@@ -1394,7 +1456,7 @@ public final class OutboxPoller implements AutoCloseable {
             "OutboxStore {} does not support countByStatus; outbox backlog gauges disabled",
             store.getClass().getSimpleName());
       } catch (RuntimeException e) {
-        LOG.warn("Failed to sample outbox backlog this cycle: {}", e.getMessage());
+        LOG.warn("Failed to sample outbox backlog this cycle: {}", messageOf(e));
       }
     }
     if (!blockageSamplingSupported) {
@@ -1416,7 +1478,7 @@ public final class OutboxPoller implements AutoCloseable {
           store.getClass().getSimpleName(),
           orderingMode);
     } catch (RuntimeException e) {
-      LOG.warn("Failed to sample outbox blockage this cycle: {}", e.getMessage());
+      LOG.warn("Failed to sample outbox blockage this cycle: {}", messageOf(e));
     }
   }
 
@@ -1450,7 +1512,7 @@ public final class OutboxPoller implements AutoCloseable {
       LOG.warn(
           "Could not check for legacy null-aggregate FAILED outbox entries this cycle; retrying"
               + " next cycle: {}",
-          e.getMessage());
+          messageOf(e));
     }
   }
 
@@ -1472,6 +1534,82 @@ public final class OutboxPoller implements AutoCloseable {
   public boolean isAlive() {
     PollThread running = pollThread;
     return running != null && running.thread().isAlive();
+  }
+
+  /**
+   * A batch that delivered nothing and had at least one failure of the transport: a {@code
+   * TRANSPORT} failure or an unconfirmed hand-off.
+   *
+   * @param dueNanos when the last of its entries is due again, on the drain ticker
+   */
+  private record DeliveryTrouble(long dueNanos) {}
+
+  /**
+   * One entry's transport failures in a row on this relay.
+   *
+   * @param failures how many
+   * @param dueNanos when the entry is due again, on the drain ticker
+   */
+  private record TransportRung(int failures, long dueNanos) {}
+
+  private int transportStreakOf(OutboxEntryId id) {
+    TransportRung rung = entryTransportStreaks.get(id);
+    return rung == null ? 0 : rung.failures();
+  }
+
+  private long nanosFromNow(Duration delay) {
+    return drainTicker.getAsLong()
+        + Math.clamp(TimeUnit.NANOSECONDS.convert(delay), 0L, YEAR_NANOS);
+  }
+
+  /**
+   * Whether an entry due at {@code dueNanos} may still come back to this relay. It is claimed
+   * within a poll interval or two of being due; without a word of it by then, another relay has it.
+   * While a publish runs, the entry may be part of it, so the time stands still.
+   */
+  private boolean isAwaited(long dueNanos) {
+    Long publishing = publishStartedNanos;
+    long now = publishing != null ? publishing : drainTicker.getAsLong();
+    return now - dueNanos <= 2 * Math.min(pollIntervalNanos, YEAR_NANOS);
+  }
+
+  /**
+   * Whether the publish that is running has taken longer than the claim lease, so the publisher
+   * broke its bound: the entries it holds may be claimed by another relay, and this one delivers
+   * nothing until the publish returns. Always {@code false} for a store without a lease.
+   */
+  boolean publishOverdue() {
+    Long since = publishStartedNanos;
+    return since != null
+        && claimLease.isPositive()
+        && drainTicker.getAsLong() - since > TimeUnit.NANOSECONDS.convert(claimLease);
+  }
+
+  /**
+   * Whether the last batch that says something about the transport delivered nothing because of it:
+   * the broker is down, an exchange or a topic is missing, no queue is bound. A batch that delivers
+   * an entry ends it. So does time: once the entries were due again and this relay did not get them
+   * back, another relay took them.
+   */
+  boolean deliveriesFailing() {
+    DeliveryTrouble trouble = deliveryTrouble;
+    return trouble != null && isAwaited(trouble.dueNanos());
+  }
+
+  /**
+   * How many entries the transport keeps refusing, each at least {@value #WAITING_ENTRY_FAILURES}
+   * times in a row on this relay: with other entries delivered, a message the broker cannot route
+   * while it routes the rest. Counts at most the entries this relay remembers. An entry leaves the
+   * count when it is delivered, or when it was due again and another relay took it.
+   */
+  int waitingEntries() {
+    synchronized (entryTransportStreaks) {
+      return (int)
+          entryTransportStreaks.values().stream()
+              .filter(rung -> rung.failures() >= WAITING_ENTRY_FAILURES)
+              .filter(rung -> isAwaited(rung.dueNanos()))
+              .count();
+    }
   }
 
   /**
@@ -1535,7 +1673,7 @@ public final class OutboxPoller implements AutoCloseable {
           "Outbox entry {} publish was interrupted after it started; leaving it claimed for"
               + " lease-reclaim: {}",
           LogSanitizer.sanitizeForLog(entry.id().value()),
-          error.getMessage());
+          messageOf(error));
       return FailureOutcome.STOP_INTERRUPTED;
     }
     // A failure whose delivery outcome is genuinely UNKNOWN — the message was
@@ -1570,7 +1708,7 @@ public final class OutboxPoller implements AutoCloseable {
               + " delivered); leaving it claimed for lease-reclaim rather than releasing it (avoids a"
               + " duplicate + same-aggregate reorder): {}",
           LogSanitizer.sanitizeForLog(entry.id().value()),
-          error.getMessage());
+          messageOf(error));
       return FailureOutcome.IN_FLIGHT;
     }
     // The message is persisted (outbox_events.last_error), so it is sanitized at this sink.
@@ -1611,19 +1749,25 @@ public final class OutboxPoller implements AutoCloseable {
       // history: an entry that already burned ENTRY attempts starts its transport escalation from
       // that rung, and the cap bounds the sum.
       int backoffAttempt = attempts;
+      int entryStreak = 0;
       if (transport) {
-        int entryStreak = entryTransportStreaks.getOrDefault(entry.id(), 0);
+        entryStreak = transportStreakOf(entry.id());
         backoffAttempt = attempts + Math.max(transportStreak.get(), entryStreak);
-        // Advance the entry's rung on the failure itself — transport evidence for THIS entry even
-        // if markRetry below then loses its lease (matching the relay-wide streak's evidence
-        // rule: a transport failure is outage evidence regardless of the lease outcome).
-        entryTransportStreaks.put(entry.id(), Math.min(entryStreak + 1, MAX_TRANSPORT_STREAK));
       }
       // Pass the backoff as a Duration; the store DB-stamps next_retry_at = storeNow + backoff on
       // the same clock the claim gate reads, so a skewed relay wall clock cannot collapse the
       // backoff. Cap it so a long outage cannot push next_retry_at arbitrarily far
       // out. Never compute an absolute instant off Instant.now() here.
       Duration backoff = cappedBackoff(retryPolicy.delayForAttempt(backoffAttempt));
+      if (transport) {
+        // Advance the entry's rung on the failure itself — transport evidence for THIS entry even
+        // if markRetry below then loses its lease (matching the relay-wide streak's evidence
+        // rule: a transport failure is outage evidence regardless of the lease outcome).
+        entryTransportStreaks.put(
+            entry.id(),
+            new TransportRung(
+                Math.min(entryStreak + 1, MAX_TRANSPORT_STREAK), nanosFromNow(backoff)));
+      }
       transitioned = store.markRetry(entry.id(), persistedAttempts, message, backoff, claimedBy);
       if (transport) {
         // No per-entry WARN: transport failures are broker-wide, so the whole claimed batch fails
@@ -1716,7 +1860,7 @@ public final class OutboxPoller implements AutoCloseable {
               + " without repeating this log. Failure was: {}",
           publisher.getClass().getName(),
           LogSanitizer.sanitizeForLog(entry.id().value()),
-          error.getMessage());
+          messageOf(error));
     }
   }
 
@@ -1757,6 +1901,11 @@ public final class OutboxPoller implements AutoCloseable {
       t = cause;
     }
     return false;
+  }
+
+  /** The message of {@code failure} for a log line; a transport writes what it likes into it. */
+  private static String messageOf(Throwable failure) {
+    return LogSanitizer.sanitizeFreeText(failure.getMessage());
   }
 
   /** Clamps a retry backoff to {@link #MAX_RETRY_BACKOFF}. */
@@ -2001,8 +2150,8 @@ public final class OutboxPoller implements AutoCloseable {
     }
 
     /**
-     * Refuse to build when the store's claim lease does not STRICTLY EXCEED the publisher's {@link
-     * OutboxPublisher#inFlightHorizon() in-flight horizon}.
+     * Refuse to build when the store's claim lease does not exceed the publisher's {@link
+     * OutboxPublisher#inFlightHorizon() in-flight horizon} by at least {@link #MIN_PUBLISH_BUDGET}.
      *
      * <p>The claim lease is the point at which another relay may reclaim a still-{@code
      * IN_PROGRESS} entry (see {@link OutboxStore#claimLease()}) and re-publish it. The in-flight
@@ -2017,6 +2166,9 @@ public final class OutboxPoller implements AutoCloseable {
      * same-aggregate reorder — the one thing the ordering contract forbids. Fail loudly at wiring
      * rather than run the unsafe combination ("Zero Magic, Full Control"), matching the framework's
      * other refuse-to- boot config validators.
+     *
+     * <p>A lease above the horizon by less than {@link #MIN_PUBLISH_BUDGET} duplicates nothing and
+     * delivers nothing either: the publish deadline is over before the first publish starts.
      *
      * <p>A store that returns a non-positive lease has opted out of deadline-bounding (see {@link
      * OutboxStore#claimLease()}) — it has no reclaim window to protect — so it is skipped, as is a
@@ -2037,25 +2189,29 @@ public final class OutboxPoller implements AutoCloseable {
         // full lease.
         return;
       }
-      if (lease.compareTo(horizon) <= 0) {
+      if (lease.minus(horizon).compareTo(MIN_PUBLISH_BUDGET) < 0) {
         Duration recommended = horizon.plus(CLAIM_LEASE_INFLIGHT_MARGIN);
         throw new IllegalStateException(
             "Outbox claim lease ("
                 + lease.toMillis()
-                + "ms) does not exceed the in-flight horizon ("
+                + "ms) does not exceed by at least "
+                + MIN_PUBLISH_BUDGET.toMillis()
+                + "ms the in-flight horizon ("
                 + horizon.toMillis()
                 + "ms) of publisher "
                 + publisher.getClass().getName()
                 + ". A lease at or below the horizon lets a second relay reclaim and"
                 + " re-publish an entry whose delivery is still in flight, causing a duplicate and a"
-                + " same-aggregate reorder. Configure the outbox claim lease to at least "
+                + " same-aggregate reorder; a lease barely above it leaves no time to publish a batch."
+                + " Configure the outbox claim lease to at least "
                 + recommended.toMillis()
                 + "ms (in-flight horizon + "
                 + CLAIM_LEASE_INFLIGHT_MARGIN.toMillis()
                 + "ms margin), or lower the publisher's transport timeouts so the horizon itself"
                 + " shrinks below the lease (Kafka's horizon is max.block.ms + delivery.timeout.ms,"
-                + " and max.block.ms is usually the cheapest lever; RabbitMQ's is"
-                + " publishBlockBudget + confirmTimeout, HTTP's is the request timeout).");
+                + " and an unset delivery.timeout.ms is at least linger.ms + request.timeout.ms;"
+                + " max.block.ms is usually the cheapest lever; RabbitMQ's is"
+                + " publishBlockBudget + confirmTimeout, HTTP's is 12s and fixed).");
       }
     }
   }

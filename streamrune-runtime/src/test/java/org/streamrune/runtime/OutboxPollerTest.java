@@ -1736,7 +1736,7 @@ class OutboxPollerTest {
         afterOutage.attempts(),
         "transport failures must NOT persist an incremented attempt counter");
 
-    // Broker returns but the entry is now rejected per-ENTRY (e.g. unroutable). The FIRST such
+    // Broker returns but the entry is now rejected per-ENTRY (e.g. too large). The FIRST such
     // failure must NOT terminal-FAIL — the outage did not pre-burn the ladder.
     publisher.kind = org.streamrune.core.outbox.OutboxPublisher.FailureKind.ENTRY;
     poller.pollCycle();
@@ -1761,7 +1761,7 @@ class OutboxPollerTest {
 
   @Test
   void entryRejection_stillTerminalFailsAtMaxAttempts() {
-    // The contrast to the transport case: a per-ENTRY rejection (unroutable/nack/serialization)
+    // The contrast to the transport case: a per-ENTRY rejection (too large/serialization)
     // still burns the attempts ladder and terminal-FAILs at maxAttempts, so a genuinely poison
     // entry
     // is not retried forever.
@@ -2115,7 +2115,7 @@ class OutboxPollerTest {
       clock.advance(stampedBackoff(store, clock, "mixed-1").plusMillis(1));
     }
 
-    // The broker is reachable again but rejects THIS entry on its own merits (unroutable/nack).
+    // The broker is reachable again but rejects THIS entry on its own merits (too large).
     publisher.kind = org.streamrune.core.outbox.OutboxPublisher.FailureKind.ENTRY;
     poller.pollCycle();
 
