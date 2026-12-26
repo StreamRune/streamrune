@@ -3,9 +3,11 @@ package org.streamrune.crypto.postgres;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Nested;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.test.CryptoKeyStoreContract;
+import org.streamrune.test.CryptoKeyStoreSubjectContract;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -43,5 +45,14 @@ class PostgresCryptoEngineContractTest extends CryptoKeyStoreContract {
   @Override
   protected CryptoEngine sameKeysNewInstance(CryptoEngine engine) {
     return PostgresCryptoEngine.builder().dataSource(dataSource).build();
+  }
+
+  /** {@link CryptoKeyStoreSubjectContract} on the same engine. */
+  @Nested
+  class Subjects extends CryptoKeyStoreSubjectContract {
+    @Override
+    protected CryptoEngine newEngine() {
+      return PostgresCryptoEngineContractTest.this.newEngine();
+    }
   }
 }

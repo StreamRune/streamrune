@@ -668,6 +668,9 @@ updater's exception reaches the caller as the same instance, after-commit action
 commit and one that throws leaves the batch committed, and `writesTo` holds through a forwarding
 proxy.
 `InMemoryProjectionRepository` and `JdbcProjectionRepository` both pass it.
+`AtomicBatchProcessorFailureContract` has the cases of a write the store refuses while the updater
+catches the exception: the batch and the replay fail, commit nothing, and are classified as the
+refusal is. It takes four of the same hooks.
 
 The paged reads of `InMemoryProjectionRepository` return what `JdbcProjectionRepository` returns:
 `findAll(name, type, pageRequest)` honours the sort and `findAllBy(name, type, filter, pageRequest)`
@@ -1142,6 +1145,11 @@ class MyEventStoreContractTest extends EventStoreContract {
   again.
   `PostgresEventStoreContractTest` kills the backend from a row trigger for the points before the
   commit, and from a connection wrapper right after it.
+- `EventStoreValueContract` — for the values and ids a backend may not store as they are, beside
+  `EventStoreContract`, with the same `newStore(setup)`, `reopen(store, setup)` and `supports…()`
+  hooks: half of a surrogate pair is stored as `?` in a text and refused as an escape or in the
+  subject of an `@Encrypted` field, and ids and idempotency keys that differ in one
+  supplementary-plane character are streams and keys of their own.
 - `CommandInboxContract` — `newStore()` returns an `Inboxed` pair: an empty `CommandInbox` and the
   event store whose `appendWithKey` writes its rows (the inbox has no write method of its own).
   `setProcessedAt(inboxed, key, processedAt)` moves a recorded row's processed time, so the
@@ -1178,6 +1186,14 @@ data source throws. The cases then check that each read and write throws `EventS
 subtype) with an `SQLException` in its cause chain, the shape the retry classifiers of the framework
 read as a failure a retry may heal. The PostgreSQL and SQLite suites implement it; the in-memory
 stores have no storage to fail and skip it.
+
+A released suite gets no new case in a minor release, so a backend that passes the suites of one
+version passes the same suites of the next. What a release adds is a suite of its own:
+`EventStoreValueContract`, `OutboxStoreValueContract`, `CryptoKeyStoreSubjectContract`,
+`AtomicBatchProcessorFailureContract`, `ProjectionRepositoryBulkContract` and
+`OffsetStoreStartContract` in `1.1.0`. Add a test class for each that applies to your backend. A
+`@Nested` class inside the test of the first suite can call its factory hooks, as the shipped
+stores' tests do.
 
 `InMemoryEventStoreContractTest`, `InMemoryCommandInboxContractTest` and
 `InMemoryOffsetStoreContractTest` in `streamrune-test`, and their `Postgres…ContractTest`
@@ -1225,20 +1241,24 @@ Every public type of `streamrune-test` (package `org.streamrune.test`):
 | `SagaEnvelopes` | The metadata and envelopes of the events a saga's commands, and the commands of a continuation, produce. |
 | `EventPayloadAssertions` | `assertRoundTrips(event)` and `assertUpcastBinds(...)`: an event that writes what it cannot read, or an upcaster that writes a misspelled key, fails the test instead of a read in production. |
 | `AtomicBatchProcessorContract` | The contract suite of a transactional, fencing `AtomicBatchProcessor` (`transactional()`, `fencesCheckpoint()`); extend it to prove a custom processor. |
+| `AtomicBatchProcessorFailureContract` | The contract suite beside `AtomicBatchProcessorContract`: that a batch or a replay whose updater catches a refused write fails, commits nothing and is classified as the refusal is. |
 | `ProjectionRepositoryQueryContract` | The contract suite of a `ProjectionRepository`'s paged reads and index declaration: filter, numbers, code-point order with the id tiebreak, paging, totals, the field rule, `@Encrypted` components. |
 | `ProjectionRepositoryBulkContract` | The contract suite of a `ProjectionRepository`'s bulk methods `findAllById`, `saveAll` and `deleteAllById`: result order, versions, refused arguments, and the commit and rollback of a batch. |
 | `CommandBusProvenanceContract` | The contract suite of where a `CommandBus` takes an event's saga origin and causation id from; extend it for a custom bus. |
 | `OutboxStoreContract` | The contract suite of every `OutboxStore`: status transitions, both ordering modes, retention and replay. |
+| `OutboxStoreValueContract` | The contract suite beside `OutboxStoreContract`: that an `OutboxStore` refuses a payload with half of a surrogate pair written as an escape, and stores nothing. |
 | `SagaStoreContract` | The contract suite of every `SagaStore`: the recovery state a saga runner, step executor and replayer depend on. |
 | `SagaDeadLetterStoreContract` | The contract suite of every `SagaDeadLetterStore`: stored facts win, and the shield decides what retention removes. |
 | `SagaForwardFenceContract` | The contract suite of an `EventStore` that fences a saga's forward command against the rows of a `SagaStore`. |
 | `EventStoreContract` | The contract suite of every `EventStore`: versions, conflicts, atomicity, reads, the global head, snapshots and the idempotent append; extend it to prove a custom store. |
+| `EventStoreValueContract` | The contract suite beside `EventStoreContract`: what an `EventStore` does with half of a surrogate pair in a text or a subject, and with ids and idempotency keys that differ in one supplementary-plane character. |
 | `CommandInboxContract` | The contract suite of every `CommandInbox`, written through the keyed append of its event store: the recorded result and retention. |
 | `DeadLetterQueueContract` | The contract suite of every `DeadLetterQueue`: newest-first read, retry bookkeeping, counts, lookup by idempotency key and retention. |
 | `CommandNamesContract` | The contract suite of the names a `VirtualThreadCommandBus` stores its commands under, over one backend's event store, command inbox and dead letter queue: inbox rows, dead-letter entries, a keyed re-send after a class rename, a replay through an alias. |
 | `StoredNamesAssertion` | Compares the command, event, state and saga names an application writes with a names file it commits, and names the pin or alias that fixes a mismatch. |
 | `AuditStoreContract`, `EventAuditStoreContract` | The contract suites of the audit sinks: what `save` accepts, the one-entry-per-`eventId` rule and the atomic `saveAll`. |
 | `CryptoKeyStoreContract`, `ForgottenSubjectStoreContract` | The contract suites of a crypto engine that keeps per-subject keys and tombstones itself (per-subject keys, terminal erasure, `reinstate`, the ciphertext bound `maxCiphertextLength`; a heap-only engine skips the restart cases) and of a `ForgottenSubjectStore` (idempotent tombstones, first-write-wins evidence, durability across a restart). |
+| `CryptoKeyStoreSubjectContract` | The contract suite beside `CryptoKeyStoreContract`: that subjects whose ids differ in one supplementary-plane character have keys of their own. |
 | `CommandAuditQueryContract`, `EventAuditQueryContract`, `ComplianceReportQueryContract` | The contract suites of the audit reads: filters, inclusive time windows, order, paging, the causal chain and the compliance totals. |
 | `ProjectionDeadLetterStoreContract` | The contract suite of every `ProjectionDeadLetterStore`: oldest-first reads, per-projection isolation, discard and the backlog count. |
 | `OffsetStoreContract` | The contract suite of every `OffsetStore`: reads, saves, `reset` and the monotonic guard. |

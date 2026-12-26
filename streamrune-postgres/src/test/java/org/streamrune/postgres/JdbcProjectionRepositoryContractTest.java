@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.SQLException;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Nested;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.OffsetStore;
@@ -11,6 +12,7 @@ import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.test.AtomicBatchProcessorContract;
+import org.streamrune.test.AtomicBatchProcessorFailureContract;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -101,6 +103,30 @@ class JdbcProjectionRepositoryContractTest extends AtomicBatchProcessorContract 
       throw new IllegalStateException(e);
     } catch (java.io.IOException e) {
       throw new IllegalStateException(e);
+    }
+  }
+
+  /** {@link AtomicBatchProcessorFailureContract} on the same processor. */
+  @Nested
+  class CaughtFailures extends AtomicBatchProcessorFailureContract {
+    @Override
+    protected AtomicBatchProcessor processor() {
+      return JdbcProjectionRepositoryContractTest.this.processor();
+    }
+
+    @Override
+    protected OffsetStore offsetStore() {
+      return JdbcProjectionRepositoryContractTest.this.offsetStore();
+    }
+
+    @Override
+    protected GlobalOffset committedOffset(ProjectionName name) {
+      return JdbcProjectionRepositoryContractTest.this.committedOffset(name);
+    }
+
+    @Override
+    protected Optional<ContractView> readFromOutside(ProjectionName name, String id) {
+      return JdbcProjectionRepositoryContractTest.this.readFromOutside(name, id);
     }
   }
 }
