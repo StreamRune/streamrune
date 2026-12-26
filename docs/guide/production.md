@@ -394,8 +394,12 @@ store ends. A store with more checkpoints than it can read in 2 seconds, about 2
 reports the last ones as `DEGRADED`.
 
 A read on a connection whose peer is gone may never return. After 30 seconds the check sends the
-next one beside it, three for one store at most, and then ends the oldest by closing its connection.
-So the entry recovers within about 30 seconds after the database is back. Set the driver's
+next one beside it. When three of one store are stuck and a fourth is due, it ends the oldest by
+closing its connection, and once a read has ended, it ends all that began before it. So the entry
+recovers within about 30 seconds after the database is back, and the connections return to the pool.
+Until then this part of the check holds at most 3 connections for each store: for the event store's
+database 6, 3 for the checkpoints and 3 for the head, and 3 more for each read-model store. HikariCP
+logs a `WARN` with a stack trace for each connection closed this way. Set the driver's
 `socketTimeout` or TCP keepalives to end such reads sooner.
 
 **Lag never makes the check `DOWN`.** Lag is measured against the checkpoint every replica shares:

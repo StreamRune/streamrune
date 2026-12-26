@@ -577,25 +577,26 @@ range is never skipped and never dead-lettered.
 from the checkpoint and stops the runner with an error once the same batch keeps failing: after 50
 failures in a row, about 45 minutes. It counts an outage of the database as well, so an outage of
 that length halts the projection, its health entry reads `DOWN`, and it goes on after a restart,
-with nothing lost. `DLQ`
-records the batch's offset range in the dead-letter store and moves the checkpoint past it; the
-[replayer](advanced/retry-and-resilience.md#projection-dead-letter-replay) applies the range later.
-`SKIP` moves the checkpoint past the batch and records nothing: one WARN names the batch's first and
-last offset and its number of events, and `streamrune.projections.skipped` counts it.
+with nothing lost. `DLQ` records the batch's offset range in the dead-letter store and moves the
+checkpoint past it; the [replayer](advanced/retry-and-resilience.md#projection-dead-letter-replay)
+applies the range later. `SKIP` moves the checkpoint past the batch and records nothing: one WARN
+names the batch's first and last offset and its number of events, and
+`streamrune.projections.skipped` counts it.
 
 `SKIP` and `DLQ` first ask the runner's `ProjectionErrorClassifier`. A `TRANSIENT` failure (a
-deadlock, a serialization failure, a lock timeout, an optimistic-lock conflict, an outage)
-is retried from the checkpoint with capped exponential backoff, and the batch is given up only when
-it has failed 50 times in a row; a `POISON` failure gives it up at once. The waits add up to about 45
-minutes at most (more with a polling interval above one minute), and the projection processes
-nothing else meanwhile: its lag grows, its health entry reads `DEGRADED` and every attempt counts in
+deadlock, a serialization failure, a lock timeout, an optimistic-lock conflict) is retried from the
+checkpoint with capped exponential backoff, and the batch is given up only when it has failed 50
+times in a row; a `POISON` failure gives it up at once. The waits add up to about 45 minutes at most
+(more with a polling interval above one minute), and the projection processes nothing else
+meanwhile: its lag grows, its health entry reads `DEGRADED` and every attempt counts in
 `streamrune.projections.failed`.
 
 **An outage never gives a batch up.** A `TRANSIENT` failure that says that the database or the key
 store serves nobody does not count towards the 50, and the batch is retried for as long as the outage
 lasts, without a limit. For the database that is:
 
-- SQLSTATE class `08` without `08P01` (a refused, lost or reset connection), `28` (a refused login),
+- SQLSTATE class `08` (a refused, lost or reset connection, and the `08P01` with which PgBouncer
+  reports that the server behind it is down), `28` (a refused login),
   `53` without `53200` and `53400` (no disk space, too many connections), `57` without `57014` (the
   server shuts down, recovers or ends the session), `58` (a system error) and `25006` (a primary that
   became a replica);
@@ -606,13 +607,13 @@ lasts, without a limit. For the database that is:
 For the key store it is a connection that is refused, reset or times out, or an unknown host, below
 the `CryptoOperationException`. **A connection of the projection's own counts:** a refused call to
 another service says nothing about the next batch, so it is given up after 50 failures. A statement
-or lock timeout, a deadlock, `08P01`, `53200` and `53400` count as well, because a projection can
+or lock timeout, a deadlock, `53200` and `53400` count as well, because a projection can
 cause them itself on every attempt.
 
 A batch can also cause what looks like an outage, on every attempt: one statement that runs longer
-than the driver's `socketTimeout` (`08006`), or a transaction that a watchdog or a pooler ends
-(`57P01`, `08006`). Such a batch is retried without a limit. You recognise it by the WARN of the
-retry: the same projection and SQLSTATE each time, while other projections on the same database go
+than the driver's `socketTimeout` (`08006`) or PgBouncer's `query_timeout` (`08P01`, off by default),
+or a transaction that a watchdog or a pooler ends (`57P01`, `08006`). Such a batch is retried
+without a limit. You recognise it by the WARN of the retry: the same projection and SQLSTATE each time, while other projections on the same database go
 on. Raise the limit above the longest statement, or give the projection a smaller `batchSize`. To
 give the batch up instead, answer `POISON` for the code in a `ProjectionErrorClassifier`, until the
 batch is through.
