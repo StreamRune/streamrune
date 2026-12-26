@@ -735,12 +735,14 @@ The request identities — `event_stream.metadata.userId`, `audit_log.user_id`,
 
 ## Copies an erasure does not reach
 
-Two places keep a copy in the clear. `forget` does not touch them, and `ForgetResult.fullyErased()`
-can be `true` while they still hold personal data:
+Besides a dead-lettered command without `@Encrypted` and the request identities (see the section
+above), two places keep a copy in the clear. `forget` does not touch them, and
+`ForgetResult.fullyErased()` can be `true` while they still hold personal data:
 
 - **The payload of an outbox entry.** Your `OutboxEventMapper` writes it, and it is stored as it is,
-  without encryption. A delivered row stays 7 days and a skipped one 30 days by default; a `FAILED`
-  one stays until an operator replays or skips it. Send the subject's id and let the consumer ask
+  without encryption. With an integration a delivered row stays 7 days and a skipped one 30 days by
+  default; an application you wire yourself runs its own `OutboxRetentionSweeper`. A `FAILED` one
+  stays until an operator replays or skips it. Send the subject's id and let the consumer ask
   for the data. A consumer that must get the data has a copy of its own: publish an event of the
   erasure, so that it can delete it.
 - **The text of an exception.** The dead-letter tables, the audit table and the outbox store the

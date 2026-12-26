@@ -71,6 +71,13 @@ here. Read them in this order.
    missing that you can bring back, stop the application: it creates new keys in their place. A test
    with an `InMemoryCryptoEngine` per application context over one database needs one engine for all
    of them. See *A lost key is not an erased one* under Fixed.
+   **Change your alerts for a lost key store:** with the engines of StreamRune,
+   `streamrune.crypto.keystore_systemic_failure` and a spike of `streamrune.crypto.subject_redacted`
+   do not report one, as they do in `1.0.0`; they report erased subjects only. Alert on
+   `streamrune.subscriptions.lag`, on projections and subscriptions that stay `DEGRADED`, and on
+   `streamrune.dlq.not_counted` with the reason `outage` or `circuit_open`.
+   `streamrune.projections.failed` is not enough: the read of an event fails before its projection
+   runs, and is not counted there.
 8. **RabbitMQ outbox entries wait for a missing binding.** `1.0.0` marks an unroutable message
    `FAILED` after 10 attempts. An alert on `FAILED` entries does not see it, and it cannot be
    skipped; the health component `outbox-relay` reads `DEGRADED`. With several replicas only the one
@@ -129,7 +136,8 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
       every caller. Provide a `UserRoleResolver` bean, register the interceptor, or remove the
       annotations. If your own `CommandTypeRegistry` names such a command and does not list it in
       `registeredTypes()`, the application starts and each dispatch of the command is refused.
-18. **Three smaller refusals.** A `switch` over `RetryOutcome` needs a `default` branch, as over
+18. **Smaller refusals.** A record pattern over `SubscriptionHealth` needs the two new components,
+    `startOffset` and `reason`. A `switch` over `RetryOutcome` needs a `default` branch, as over
     every public enum that may gain constants (README, *API stability*): the new constant is
     `NOT_COUNTED`. `RetryPolicy` and `DeadLetterRetryPolicy` refuse a backoff multiplier of `NaN` or
     infinity. `StreamRune.startProjections()` throws when the projections run already or the facade
@@ -160,6 +168,9 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 
 **What behaves differently once it runs**
 
+Read items 28, 29, 32, 33 and 36 before you deploy: each can need a change of your application or
+its configuration.
+
 23. **Projections follow within milliseconds** on PostgreSQL, woken by `NOTIFY`; the polling
     interval is the fallback.
 24. **`DLQ` dead-letters a batch at once when the database refuses a row** (a violated constraint, a
@@ -184,7 +195,8 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     subscription whose store does not answer reads `DEGRADED`. The output also has more in it: the
     block `relay.event-notify-listen`, and `begun`, `startOffset` and, for a degraded one, `reason`
     in each subscription's and projection's details. Adapt a check or a dashboard that compares the
-    whole output.
+    whole output. Give a readiness probe that reads it a timeout of 10 seconds: the guide of `1.0.0`
+    sets none, and the default of Kubernetes is 1 second.
 29. **Micronaut stops on `ShutdownEvent`.** An application that closes its own subscriptions in a
     `@PreDestroy` method or with `@Bean(preDestroy = "close")` moves that to an
     `ApplicationEventListener<ShutdownEvent>`: both now run after the command bus and the leadership
@@ -1198,9 +1210,12 @@ with `-Xlint:deprecation -Werror` stops at each use.
 
 ### Known limitations
 
-The list of `1.0.0` below still holds, with these changes.
+The list of `1.0.0` below still holds. Two of its lines read differently: behind PgBouncer in
+transaction or statement mode an application with an integration sets
+`streamrune.subscription.listen-notify.enabled=false`, and on PostgreSQL the wait of a batch for its
+projection's checkpoint row ends after 10 s at most.
 
-**Lifted:**
+**Limits of `1.0.0` that are gone, which its list does not name:**
 
 - The Spring Boot, Quarkus and Micronaut integrations use `LISTEN/NOTIFY` on PostgreSQL.
 - An instance that vanished inside a batch does not block the next one without a word: the wait for
@@ -1208,7 +1223,7 @@ The list of `1.0.0` below still holds, with these changes.
 - A saga whose state this release cannot read does not hold up the others of its type, up to 1,000
   such sagas.
 
-**Not in that list:**
+**Limits of `1.1.0` that its list does not name:**
 
 - **`HALT`, the default error strategy, counts an outage of the database.** After 50 failed attempts
   in a row, about 45 minutes, the projection stops and reads `DOWN`; restart the application. `SKIP`

@@ -15,10 +15,9 @@ documentation. Notes marked **Axon 5** describe version 5.4.
 - The code: the [concept map](#concept-map) and [the code, side by side](#the-code-side-by-side)
 - The data: [Moving the event history](#moving-the-event-history)
 
-> **The dangerous step.** If you import the event history, state that your sagas start at the head,
-> and save the checkpoints of external effects, before StreamRune starts for the first time.
-> Otherwise a saga that starts at the first event runs again for every old order, and every old mail
-> is sent again. See [Say where sagas start](#say-where-sagas-start).
+> **The dangerous step.** If you import the event history, state that your sagas and your external
+> effects start at the head before StreamRune starts for the first time. One that starts at the first
+> event runs again for every old order, or sends every old mail again. See [Say where sagas start](#say-where-sagas-start).
 
 ## Before you start
 
@@ -885,9 +884,9 @@ Rules for running it:
   for the same position stops the importer with "another event is stored".
 - **Rehearse.** Run it on a copy of the production data and measure the time. The import reads and
   appends one event at a time, so it is slow on a large store.
-- **Starts and checkpoints.** Before the first start of the application,
-  [state the start](#say-where-sagas-start) of every saga, and save the checkpoints of external
-  effects after the import.
+- **Starts.** Before the first start of the application,
+  [state the start](#say-where-sagas-start) of every saga and every `EXTERNAL_EFFECT` projection at
+  the head.
 
 ### Reading old events on Java 25
 
@@ -949,11 +948,12 @@ commandBus.execute(
 
 ### Say where sagas start
 
-A new consumer in StreamRune has no checkpoint and starts at the first event. Axon's tokens do not
-carry over, because the offsets in StreamRune are new.
+A new consumer in StreamRune has no checkpoint. A read model starts at the first event. A saga and an
+`EXTERNAL_EFFECT` projection must state their start, and on the imported history they do not begin
+without it. Axon's tokens do not carry over, because the offsets in StreamRune are new.
 
-For **sagas** this is dangerous after an import. A saga that starts at the first event reads the history, starts again for every
-order ever placed and dispatches commands for each. A decider that refuses the repeated command does
+For **sagas** the first event is the wrong start after an import. A saga that starts there reads the
+history, starts again for every order ever placed and dispatches commands for each. A decider that refuses the repeated command does
 not save you, because a refused command makes the saga compensate. In the gift card example the card
 rejects the second payment of an old order. The saga then refunds the card and cancels an order that
 was confirmed long ago.
@@ -1027,8 +1027,9 @@ For an import and switch, in this order:
    [sagas](#sagas-in-flight) finish.
 3. Wait until the import has copied the last event and ends because the source is idle.
 4. Verify, as described below.
-5. **Check that every saga [states its start](#say-where-sagas-start) at the head, and save the
-   checkpoints of external effects there.** Do not start StreamRune before this is done.
+5. **Check that every saga and every `EXTERNAL_EFFECT` projection
+   [states its start](#say-where-sagas-start) at the head.** Do not start StreamRune before this is
+   done.
 6. Start StreamRune without accepting commands, and wait until the sagas have begun and the
    projections have caught up. Compare
    the read models.

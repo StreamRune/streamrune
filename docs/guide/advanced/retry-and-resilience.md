@@ -63,7 +63,7 @@ are the defaults:
 | Part | Retries a passing failure | Then |
 |---|---|---|
 | Command bus | a conflict or a lock timeout: 3 attempts, about 150 ms; anything else: not at all | dead-letters the command and throws |
-| Circuit breaker | 5 failed commands in a row | refuses every command for 30 s, then lets one try |
+| Circuit breaker | 5 commands in a row that fail on the infrastructure | refuses every command for 30 s, then lets one try |
 | Dead-letter replay | keyed commands: 5 replays that fail for the command's own sake; an outage does not count | keeps the entry for an operator |
 | Projection, `HALT` | 50 failures in a row, about 45 minutes; an outage counts | stops until a restart, health `DOWN` |
 | Projection, `SKIP` or `DLQ` | 50 failures in a row, about 45 minutes; an outage does not count | skips or dead-letters the batch |
