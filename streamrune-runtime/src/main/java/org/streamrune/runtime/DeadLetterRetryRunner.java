@@ -1,19 +1,24 @@
 package org.streamrune.runtime;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.fasterxml.jackson.databind.exc.InvalidTypeIdException;
+import com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.RecordComponent;
 import java.lang.reflect.Type;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -21,6 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.event.Level;
@@ -37,6 +43,10 @@ import org.streamrune.core.StreamRuneContext;
 import org.streamrune.core.StreamRuneContext.RequestContext;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.crypto.CryptoEngine;
+import org.streamrune.core.crypto.CryptoMappingException;
+import org.streamrune.core.crypto.CryptoOperationException;
+import org.streamrune.core.projection.ProjectionErrorClass;
+import org.streamrune.core.projection.ProjectionErrorClassifier;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.IdempotencyKey;
@@ -44,6 +54,7 @@ import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.crypto.CryptoConfigValidator;
 import org.streamrune.crypto.CryptoShreddingModule;
+import org.streamrune.runtime.jdbc.StoreObjectMappers;
 
 /**
  * Virtual-thread-based poller that retries dead letter queue entries by re-dispatching them through
@@ -123,10 +134,18 @@ import org.streamrune.crypto.CryptoShreddingModule;
  * operator who has checked that the command's effect is absent passes {@code force} ({@link
  * #retry(CommandId, boolean)}); an operator who finds it present discards the entry.
  *
- * <p>An unresolvable command type (no class registered for the entry's {@code commandType}) is
- * treated as a failed attempt like any other failure — it bumps {@code dlqAttempts} and ages toward
- * discard-per-policy — so it can never permanently occupy the oldest-first, batch-bounded retry
- * window and starve resolvable entries behind it. Nothing is executed for it.
+ * <p><b>What counts as an attempt.</b> A replay counts when the command itself failed. It does not
+ * count when the cause lies outside the command: an open circuit breaker, an interceptor's veto, a
+ * store or key store that is not available, a payload a newer release stored ({@link
+ * RetryOutcome#NOT_COUNTED}), and the cases {@link RetryOutcome#READER_BEHIND}, {@link
+ * RetryOutcome#UNKNOWN_COMMAND_TYPE}, {@link RetryOutcome#NOT_ROUTED} and {@link
+ * RetryOutcome#ADMISSION_REFUSED} name. An outage therefore exhausts no entry. Each such replay
+ * except a refused admission writes its time to the entry, which moves it behind the entries that
+ * wait and makes it due again after its backoff, so it holds none of them back for good. Such an
+ * entry is replayed until its cause is over, a replay counts, an operator discards it, a keyed one
+ * is older than the inbox window (below), or the dead-letter retention deletes it. With both
+ * windows disabled only the first three end it. {@code streamrune.dlq.pending} counts it all the
+ * while.
  *
  * <p><b>A cycle drains while batches come back full.</b> After a batch that replayed {@code
  * batchSize} entries, or whose page came back full with an entry queued after it, and in which at
@@ -219,12 +238,27 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
      */
     REPLAYED,
     /**
-     * The replay failed or could not be attempted (the command failed again, an interceptor vetoed
-     * it, it targets another stream than the entry, its payload cannot be read or was not recorded,
-     * or it carries crypto-shredded data). The entry's attempt count was bumped; under {@code
+     * The replay failed or could not be attempted (the command failed again, it targets another
+     * stream than the entry, its payload cannot be read or was not recorded, or it carries
+     * crypto-shredded data). The entry's attempt count was bumped; under {@code
      * discardAfterMaxRetries} an entry that crossed {@code maxRetries} was discarded.
      */
     FAILED,
+    /**
+     * The replay ended for a cause outside the command, so no attempt is counted: the circuit
+     * breaker is open; an interceptor vetoed the command; the store or the key store was not
+     * available (an {@link java.sql.SQLException} that is not about the data of the statement, or a
+     * {@link org.streamrune.core.crypto.CryptoOperationException} that is no verdict on the stored
+     * value); the stored payload has a field or a type id this release's command class does not
+     * know, which a newer release stored; or the runner was stopped while the replay ran.
+     *
+     * <p>The entry keeps its attempt count. Its last attempt time becomes the replay's, so it moves
+     * behind the entries that wait and is replayed again after the backoff of its next attempt; a
+     * replay cut short by a stop leaves the entry unchanged. On the schedule only a replay that met
+     * an outage takes a slot of the poll's batch, because it can last as long as a timeout. A poll
+     * names the causes in one {@code WARN} line.
+     */
+    NOT_COUNTED,
     /**
      * The command bus refused admission (it is shutting down, or its async budget is exhausted).
      * Nothing was attempted and the entry is unchanged.
@@ -340,7 +374,10 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
   private final AtomicBoolean keyedReplayUnsupportedWarned = new AtomicBoolean(false);
   private final AtomicBoolean nothingAutomaticWarned = new AtomicBoolean(false);
   private volatile boolean running;
-  private volatile Thread pollThread;
+  private volatile PollThread poll;
+
+  /** The poll thread and what holds a stop's interrupt back while the thread writes. */
+  private record PollThread(Thread thread, InterruptDeferral interrupts) {}
 
   /** Serializes {@link #close()}. */
   private final ReentrantLock closeLock = new ReentrantLock();
@@ -454,14 +491,9 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     // The start-up check of the stored names is the poll thread's first step: start() does no
     // storage I/O on the caller's thread, and nothing the check meets can leave the runner started
     // without its poll thread.
-    pollThread =
-        Thread.ofVirtual()
-            .name("streamrune-dlq-retry")
-            .start(
-                () -> {
-                  reportUnansweredStoredNames();
-                  runPollLoop();
-                });
+    Thread thread = Thread.ofVirtual().name("streamrune-dlq-retry").unstarted(this::runPollThread);
+    poll = new PollThread(thread, new InterruptDeferral());
+    thread.start();
   }
 
   /**
@@ -541,10 +573,11 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
    */
   private void closeSerially() {
     running = false;
-    Thread t = pollThread;
+    PollThread current = poll;
+    Thread t = current != null ? current.thread() : null;
     boolean stuck = false;
     if (t != null) {
-      t.interrupt();
+      current.interrupts().interrupt(t);
       // Join the poll thread before resetting `started`, so its
       // finally { running = false } cannot run AFTER a subsequent start() set running = true —
       // which would silently kill the restarted runner. Self-join guard: a thread cannot join
@@ -590,7 +623,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     } else {
       // Reset the started guard so start() can be called again on the same instance after
       // close() — matches the restartable lifecycle contract (actuator restart, context refresh).
-      pollThread = null;
+      poll = null;
       started.set(false);
     }
   }
@@ -655,15 +688,67 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     return pollLoop.consecutiveFailures();
   }
 
-  private void runPollLoop() {
+  /**
+   * The body of the poll thread. When it ends without a {@link #close()} — an {@link Error} of a
+   * replayed command, an interrupt of another owner — it gives the lease back: the leadership
+   * renews a held lease for as long as it lives, so no other replica would replay dead letters
+   * while this one replays none.
+   */
+  private void runPollThread() {
     try {
+      reportUnansweredStoredNames();
       // ResilientPollLoop logs cycle failures and retries with capped exponential backoff; it
       // exits only on close()/interrupt — a transient DLQ error never silently kills the runner.
       pollLoop.run(this::pollCycle);
     } finally {
-      // Keep isRunning() truthful even if the thread exits for any reason other than close().
-      running = false;
+      try {
+        if (running) {
+          resignAfterPollThreadEnded();
+        }
+      } finally {
+        // Keep isRunning() truthful even if the thread exits for any reason other than close().
+        // Set last, so that a start() cannot take a lease which this thread then resigns.
+        running = false;
+      }
     }
+  }
+
+  private void resignAfterPollThreadEnded() {
+    try (var _ = HeldInterrupt.hold()) {
+      leadership.resign(CONSUMER_NAME);
+    } catch (RuntimeException resignFailure) {
+      LOG.warn(
+          "DeadLetterRetryRunner could not resign leadership when its poll thread ended; the lease"
+              + " stays held until the leadership is closed",
+          resignFailure);
+    }
+  }
+
+  /**
+   * Runs one write that records a replay's outcome with the interrupt of a stop held back: on a
+   * virtual thread the interrupt fails the write, and an entry whose command committed would stay
+   * in the queue.
+   */
+  private void recording(Runnable write) {
+    PollThread current = poll;
+    InterruptDeferral interrupts =
+        current != null && current.thread() == Thread.currentThread()
+            ? current.interrupts()
+            : new InterruptDeferral();
+    interrupts.defer();
+    try {
+      write.run();
+    } finally {
+      interrupts.resume();
+    }
+  }
+
+  private void updateAttempts(DeadLetterQueue.DeadLetterEntry entry, int attempts) {
+    recording(() -> deadLetterQueue.updateAttempts(entry.commandId(), attempts, clock.instant()));
+  }
+
+  private void discard(DeadLetterQueue.DeadLetterEntry entry) {
+    recording(() -> deadLetterQueue.discard(entry.commandId()));
   }
 
   /**
@@ -889,6 +974,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     reportReaderBehind(readerBehind, tally, queuedAfterThePage, fetchLimit);
     reportUnknownCommandTypes(readerBehind);
     reportNotRoutedCommandTypes(readerBehind);
+    reportNotCounted(readerBehind);
     reportStaleSkipped(tally.staleSkipped);
     boolean full = (tally.stoppedEarly && tally.processed >= batchSize) || queuedAfterThePage;
     return full && tally.replayed > 0;
@@ -906,7 +992,8 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     private int staleSkipped;
 
     /**
-     * Whether the walk stopped before the end of the page: the batch is full, or leadership moved.
+     * Whether the walk stopped before the end of the page: the batch is full, leadership moved, or
+     * the runner is stopping.
      */
     private boolean stoppedEarly;
   }
@@ -924,7 +1011,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
       ReaderBehindTally readerBehind) {
     var tally = new BatchTally();
     for (var entry : entries) {
-      if (tally.processed >= batchSize || lostLeadershipMidBatch()) {
+      if (tally.processed >= batchSize || stopRequested() || lostLeadershipMidBatch()) {
         tally.stoppedEarly = true;
         break;
       }
@@ -937,14 +1024,18 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
       }
       if (outcome == RetryOutcome.READER_BEHIND
           || outcome == RetryOutcome.UNKNOWN_COMMAND_TYPE
-          || outcome == RetryOutcome.NOT_ROUTED) {
+          || outcome == RetryOutcome.NOT_ROUTED
+          || (outcome == RetryOutcome.NOT_COUNTED && !readerBehind.lastMetAnOutage())) {
         // A replay that answers READER_BEHIND takes no slot of the batch: nothing was attempted
         // against the command, and counted, a batch's worth of such entries at the head of the
         // page would hold back the entries behind them in it. The page is over-fetched, so the
         // poll reaches those entries in the same cycle; the entry itself moves behind the entries
         // queued after the page (processEntry records the replay's time). An admission refusal
         // keeps its slot: the bus is closing or saturated, and the next entry would meet the same
-        // refusal. Summarized once below, with what the replica lacks.
+        // refusal. A veto, an open circuit and a payload of a newer release cost no more than
+        // that. An outage keeps its slot: each such replay can last a connection timeout, and a
+        // batch bounds how many of them one poll waits for. Summarized once below, with what the
+        // replica lacks.
         continue;
       }
       tally.processed++;
@@ -1088,6 +1179,25 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
         notRouted == 1 ? "was" : "were",
         tally.notRoutedCommandTypeCount() == 1 ? "" : "s",
         tally.notRoutedCommandTypes());
+  }
+
+  /** Names, once per batch, why replays ended without counting an attempt. */
+  private void reportNotCounted(ReaderBehindTally tally) {
+    int notCounted = tally.notCountedReplays();
+    if (notCounted <= 0) {
+      return;
+    }
+    LOG.warn(
+        "{} DLQ replay{} of this cycle's page ended for a cause outside the command: {}. Command"
+            + " type{} {}. No attempt is counted; each entry is replayed again after its backoff"
+            + " until the cause is over (streamrune.dlq.pending counts the entries). Last cause:"
+            + " {}",
+        notCounted,
+        notCounted == 1 ? "" : "s",
+        tally.notCountedCauses(),
+        tally.notCountedCommandTypeCount() == 1 ? "" : "s",
+        tally.notCountedCommandTypes(),
+        tally.lastNotCountedDetail());
   }
 
   /** Summarizes, once per batch, the keyed entries skipped as past the inbox window. */
@@ -1288,8 +1398,18 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     if (refused != null) {
       return refused;
     }
-    Command command = replayableCommand(entry, commandClass.get());
-    if (command == null) {
+    Command command;
+    try {
+      command = readCommand(entry, commandClass.get());
+    } catch (Exception e) {
+      NotCounted outside = isOutage(e) ? NotCounted.OUTAGE : payloadOfANewerRelease(e);
+      if (outside != null) {
+        return notCountedOutcome(entry, outside, e.getMessage(), onDemand, readerBehind);
+      }
+      recordFailedAttempt(entry, e);
+      return RetryOutcome.FAILED;
+    }
+    if (!isReplayable(entry, command)) {
       return RetryOutcome.FAILED;
     }
     CommandBus.CommandResult result;
@@ -1305,26 +1425,18 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     // user CommandInterceptor's before() returns false (maintenance mode / tenant-suspended /
     // kill-switch / rate-limit — a supported feature). A veto is a REJECTION: the command never ran
     // and produced no events. Discarding the entry here (discardAfterSuccess) would silently drop a
-    // legitimate business operation and log "DLQ retry succeeded". Treat it as a failed attempt so
-    // the entry is retained and ages toward discard-per-policy exactly like any other failure. A
+    // legitimate business operation and log "DLQ retry succeeded". Counting it would exhaust the
+    // entry for a gate that says nothing about the command, so the entry is kept uncounted. A
     // NONE (the command actually executed) or IDEMPOTENT_REPLAY (a success whose events were
     // already persisted by the original keyed execution) result is a genuine success and still
     // falls through to discardAfterSuccess.
     if (result != null && result.vetoed()) {
-      LOG.warn(
-          "DLQ replay of {} ({}) was VETOED by interceptor '{}' — the command did not run and"
-              + " produced no events. Keeping the entry and bumping its attempt count instead of"
-              + " discarding it as a successful retry.",
-          LogSanitizer.sanitizeForLog(entry.commandId().value()),
-          entry.commandType(),
-          result.shortCircuitedBy());
-      recordFailedAttempt(
+      return notCountedOutcome(
           entry,
-          new IllegalStateException(
-              "DLQ replay vetoed by interceptor '"
-                  + result.shortCircuitedBy()
-                  + "' — command not executed"));
-      return RetryOutcome.FAILED;
+          NotCounted.VETOED,
+          "vetoed by interceptor '" + result.shortCircuitedBy() + "'",
+          onDemand,
+          readerBehind);
     }
     discardAfterSuccess(entry);
     return RetryOutcome.REPLAYED;
@@ -1418,19 +1530,17 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     return null;
   }
 
+  /** The command {@code entry} holds as {@code commandClass}; {@code null} for a JSON null. */
+  private Command readCommand(DeadLetterQueue.DeadLetterEntry entry, Class<?> commandClass)
+      throws JsonProcessingException {
+    return (Command) objectMapper.readValue(entry.commandPayload(), commandClass);
+  }
+
   /**
-   * The command {@code entry} replays as {@code commandClass}, or {@code null} when it cannot be
-   * replayed — its payload does not deserialize or was not recorded, or it carries a
-   * crypto-shredded field or cannot be checked for one — with that failed attempt recorded.
+   * Whether {@code command} can be handed to the bus: its payload was recorded, and it carries no
+   * crypto-shredded field and can be checked for one. Otherwise that failed attempt is recorded.
    */
-  private Command replayableCommand(DeadLetterQueue.DeadLetterEntry entry, Class<?> commandClass) {
-    Command command;
-    try {
-      command = (Command) objectMapper.readValue(entry.commandPayload(), commandClass);
-    } catch (Exception e) {
-      recordFailedAttempt(entry, e);
-      return null;
-    }
+  private boolean isReplayable(DeadLetterQueue.DeadLetterEntry entry, Command command) {
     if (command == null) {
       // The bus records a command it could not serialize, or whose JSON no queue can store, as
       // metadata only (a JSON null payload); its error message says which. There is nothing to
@@ -1443,9 +1553,9 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
           entry.commandType());
       recordFailedAttempt(
           entry, new IllegalStateException("No payload recorded (metadata-only entry)"));
-      return null;
+      return false;
     }
-    return carriesRedactedPii(entry, command) ? null : command;
+    return !carriesRedactedPii(entry, command);
   }
 
   /**
@@ -1555,7 +1665,90 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     return replayResult[0];
   }
 
-  /** What a replay that threw {@code e} comes to: refused, behind the stored schema, or failed. */
+  /** Why a replay that ended without an answer of the command counts no attempt. */
+  private enum NotCounted {
+    CIRCUIT_OPEN("the circuit breaker is open"),
+    VETOED("vetoed by an interceptor"),
+    OUTAGE("the store or the key store is not available"),
+    NEWER_PAYLOAD("the payload has a field or type this release does not know");
+
+    private final String description;
+
+    NotCounted(String description) {
+      this.description = description;
+    }
+  }
+
+  /** How deep a failure's cause chain is read for the evidence that counts no attempt. */
+  private static final int MAX_EVIDENCE_DEPTH = 50;
+
+  /**
+   * Whether {@code failure} proves that the store or the key store was not available, by the
+   * evidence that makes a projection's failure transient ({@link
+   * ProjectionErrorClassifier#DEFAULT}): an {@link SQLException} that is not about the data of the
+   * statement, or a {@link CryptoOperationException} that is no verdict on the value. The
+   * classifier's weaker evidence — a lock not acquired, a bare store or I/O exception — does not
+   * prove it, and neither does anything under a permanent rejection.
+   */
+  private static boolean isOutage(Throwable failure) {
+    if (CommandFailureClassification.isPermanentRejection(failure)
+        || ProjectionErrorClassifier.DEFAULT.classify(failure) != ProjectionErrorClass.TRANSIENT) {
+      return false;
+    }
+    Throwable c = failure;
+    for (int depth = 0; c != null && depth < MAX_EVIDENCE_DEPTH; depth++, c = c.getCause()) {
+      if (c instanceof SQLException
+          || (c instanceof CryptoOperationException && !(c instanceof CryptoMappingException))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * {@link NotCounted#NEWER_PAYLOAD} when the stored payload has a field, or a type id, the command
+   * class of this release does not know, which a newer release stores during a rolling deployment
+   * and leaves behind after a rollback; {@code null} for any other failure to read it.
+   */
+  private static NotCounted payloadOfANewerRelease(Throwable failure) {
+    Throwable c = failure;
+    for (int depth = 0; c != null && depth < MAX_EVIDENCE_DEPTH; depth++, c = c.getCause()) {
+      if (c instanceof UnrecognizedPropertyException || c instanceof InvalidTypeIdException) {
+        return NotCounted.NEWER_PAYLOAD;
+      }
+    }
+    return null;
+  }
+
+  /** Records a replay that ended for a cause outside the command, without counting an attempt. */
+  private RetryOutcome notCountedOutcome(
+      DeadLetterQueue.DeadLetterEntry entry,
+      NotCounted cause,
+      String detail,
+      boolean onDemand,
+      ReaderBehindTally tally) {
+    String sanitized = LogSanitizer.sanitizeFreeText(String.valueOf(detail));
+    if (tally != null) {
+      tally.addNotCounted(cause, entry.commandType(), sanitized);
+    }
+    LOG.atLevel(onDemand ? Level.WARN : Level.DEBUG)
+        .log(
+            "Not counting the DLQ replay of {} ({}) as a failed attempt: {}. The entry keeps its"
+                + " attempt count and is replayed again after its backoff. Cause: {}",
+            LogSanitizer.sanitizeForLog(entry.commandId().value()),
+            LogSanitizer.sanitizeForLog(entry.commandType()),
+            cause.description,
+            sanitized);
+    // One single-row write, the last step, as for a replica behind the stored schema: a crash
+    // before it leaves the entry as it was, met again on the next poll; a crash after it leaves
+    // the entry behind the others, met again after its backoff. Under an outage of the queue's own
+    // database the write fails too, and the failure ends the cycle, which the poll loop retries
+    // with backoff and reports as a failed cycle.
+    updateAttempts(entry, entry.dlqAttempts());
+    return RetryOutcome.NOT_COUNTED;
+  }
+
+  /** What a replay that threw {@code e} comes to: refused, not counted, or failed. */
   private RetryOutcome outcomeOfAFailedReplay(
       DeadLetterQueue.DeadLetterEntry entry,
       Exception e,
@@ -1580,6 +1773,26 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     }
     if (CommandFailureClassification.isReaderBehindStoredSchema(e)) {
       return readerBehindOutcome(entry, e, onDemand, readerBehind);
+    }
+    if (!onDemand && stopRequested()) {
+      // The stop interrupts the replay, and what the command throws then says nothing about it.
+      // Nothing is written: the next run replays the entry under the same key, and the inbox
+      // answers it when this replay committed.
+      LOG.info(
+          "The DLQ replay of {} ({}) ended while the runner was stopping; the entry stays untouched"
+              + " for the next run: {}",
+          LogSanitizer.sanitizeForLog(entry.commandId().value()),
+          entry.commandType(),
+          LogSanitizer.sanitizeFreeText(String.valueOf(e.getMessage())));
+      return RetryOutcome.NOT_COUNTED;
+    }
+    if (SagaCommandDispatch.isRefusedAdmission(e)) {
+      // Closed and overloaded are answered above; what is left is an open circuit.
+      return notCountedOutcome(
+          entry, NotCounted.CIRCUIT_OPEN, e.getMessage(), onDemand, readerBehind);
+    }
+    if (isOutage(e)) {
+      return notCountedOutcome(entry, NotCounted.OUTAGE, e.getMessage(), onDemand, readerBehind);
     }
     recordFailedAttempt(entry, e);
     return RetryOutcome.FAILED;
@@ -1639,7 +1852,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
                 + " attempt count and is replayed again after its backoff.",
             LogSanitizer.sanitizeForLog(entry.commandId().value()),
             LogSanitizer.sanitizeForLog(entry.commandType()));
-    deadLetterQueue.updateAttempts(entry.commandId(), entry.dlqAttempts(), clock.instant());
+    updateAttempts(entry, entry.dlqAttempts());
     return RetryOutcome.NOT_ROUTED;
   }
 
@@ -1671,7 +1884,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     // discardAfterMaxRetries is reachable through it. One single-row write, the last step: a crash
     // before it leaves the entry as it was, met again on the next poll; a crash after it leaves it
     // behind, met again after its backoff. Nothing was dispatched either way.
-    deadLetterQueue.updateAttempts(entry.commandId(), entry.dlqAttempts(), clock.instant());
+    updateAttempts(entry, entry.dlqAttempts());
     return RetryOutcome.UNKNOWN_COMMAND_TYPE;
   }
 
@@ -1719,7 +1932,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     // One single-row write, the last step: a crash before it leaves the entry as it was, at the
     // head, replayed again on the next poll; a crash after it leaves it behind, replayed after
     // its backoff. A failure of the write propagates like that of a counted attempt's.
-    deadLetterQueue.updateAttempts(entry.commandId(), entry.dlqAttempts(), clock.instant());
+    updateAttempts(entry, entry.dlqAttempts());
     return RetryOutcome.READER_BEHIND;
   }
 
@@ -2064,8 +2277,8 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
    *
    * @return the bus's {@link CommandBus.CommandResult}. The caller MUST inspect {@link
    *     CommandBus.CommandResult#vetoed()}: a VETOED result is a rejection (the command never ran),
-   *     NOT a successful retry, so it must route to {@code recordFailedAttempt} — see the veto
-   *     handling in {@link #processEntry}.
+   *     NOT a successful retry, so it must keep the entry — see the veto handling in {@link
+   *     #processEntry}.
    */
   private CommandBus.CommandResult executeReplay(Command command, IdempotencyKey key) {
     if (commandBus.supportsIdempotentExecution()) {
@@ -2158,14 +2371,14 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
 
   private void recordFailedAttempt(DeadLetterQueue.DeadLetterEntry entry, Exception e) {
     int newAttempts = entry.dlqAttempts() + 1;
-    deadLetterQueue.updateAttempts(entry.commandId(), newAttempts, clock.instant());
+    updateAttempts(entry, newAttempts);
     if (newAttempts >= policy.maxRetries()) {
       if (entry.dlqAttempts() >= policy.maxRetries()) {
         // An operator retry of an entry that had already exhausted its retries (retained under
         // the default policy): the loss was signalled when the entry crossed maxRetries, so a
         // failed click is not another lost command and must not page as one.
         if (policy.discardAfterMaxRetries()) {
-          deadLetterQueue.discard(entry.commandId());
+          discard(entry);
         }
         LOG.warn(
             "Operator retry of DLQ entry {} ({}) failed (attempt {}); the entry had already"
@@ -2194,7 +2407,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
       // and the terminal ERROR below (the only remaining signal of the loss).
       metrics.recordDeadLetterExhausted(entry.commandType());
       if (policy.discardAfterMaxRetries()) {
-        deadLetterQueue.discard(entry.commandId());
+        discard(entry);
         LOG.error(
             "DLQ entry {} ({}) exhausted all {} retries and was DISCARDED — the command is"
                 + " permanently dropped; its domain events were never produced. Last error: {}",
@@ -2230,7 +2443,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
    */
   private void discardAfterSuccess(DeadLetterQueue.DeadLetterEntry entry) {
     try {
-      deadLetterQueue.discard(entry.commandId());
+      discard(entry);
       LOG.info(
           "DLQ retry succeeded for {} ({})",
           LogSanitizer.sanitizeForLog(entry.commandId().value()),
@@ -2243,7 +2456,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
           entry.commandType(),
           discardFailure);
       try {
-        deadLetterQueue.updateAttempts(entry.commandId(), entry.dlqAttempts() + 1, clock.instant());
+        updateAttempts(entry, entry.dlqAttempts() + 1);
       } catch (Exception updateFailure) {
         LOG.error(
             "Could not record the failed discard for {} — the entry stays on its previous retry"
@@ -2272,6 +2485,48 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     private final Set<String> commandTypes = new LinkedHashSet<>();
     private int unknownReplays;
     private final Set<String> unknownCommandTypes = new LinkedHashSet<>();
+
+    private int notCountedReplays;
+    private NotCounted lastNotCounted;
+    private String lastNotCountedDetail;
+    private final Map<NotCounted, Integer> notCountedCauses = new EnumMap<>(NotCounted.class);
+    private final Set<String> notCountedCommandTypes = new LinkedHashSet<>();
+
+    void addNotCounted(NotCounted cause, String commandType, String detail) {
+      notCountedReplays++;
+      lastNotCounted = cause;
+      lastNotCountedDetail = detail;
+      notCountedCauses.merge(cause, 1, Integer::sum);
+      notCountedCommandTypes.add(LogSanitizer.sanitizeForLog(commandType));
+    }
+
+    int notCountedReplays() {
+      return notCountedReplays;
+    }
+
+    /** Whether the replay added last met an outage. */
+    boolean lastMetAnOutage() {
+      return lastNotCounted == NotCounted.OUTAGE;
+    }
+
+    String lastNotCountedDetail() {
+      return lastNotCountedDetail;
+    }
+
+    /** Each cause with how many replays it ended. */
+    String notCountedCauses() {
+      return notCountedCauses.entrySet().stream()
+          .map(cause -> cause.getKey().description + " (" + cause.getValue() + ")")
+          .collect(Collectors.joining(", "));
+    }
+
+    String notCountedCommandTypes() {
+      return named(notCountedCommandTypes, ", ");
+    }
+
+    int notCountedCommandTypeCount() {
+      return notCountedCommandTypes.size();
+    }
 
     private int notRoutedReplays;
     private final Set<String> notRoutedCommandTypes = new LinkedHashSet<>();
@@ -2355,7 +2610,8 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
   /**
    * Builds the {@link ObjectMapper} that both the command bus's dead-letter publish path (see
    * {@code VirtualThreadCommandBus.Builder#objectMapper}) and this runner's replay/deserialize path
-   * must share, so DLQ payloads round-trip: {@link JavaTimeModule} always registered, plus {@link
+   * must share, so DLQ payloads round-trip: {@link
+   * com.fasterxml.jackson.datatype.jsr310.JavaTimeModule} always registered, plus {@link
    * CryptoShreddingModule} when {@code cryptoEngine} is non-null so {@code @Encrypted} command
    * fields are persisted as ciphertext instead of plaintext PII, and fall within GDPR forget scope.
    * Mirrors {@code PostgresSagaStore.createObjectMapper} and {@code PostgresEventStoreFactory}'s
@@ -2386,13 +2642,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
    */
   public static ObjectMapper createObjectMapper(
       CryptoEngine cryptoEngine, StreamRuneMetrics metrics) {
-    Objects.requireNonNull(metrics, METRICS_REQUIRED);
-    var mapper = new ObjectMapper();
-    mapper.registerModule(new JavaTimeModule());
-    if (cryptoEngine != null) {
-      mapper.registerModule(new CryptoShreddingModule(cryptoEngine, metrics));
-    }
-    return mapper;
+    return StoreObjectMappers.eventsAndSagas(cryptoEngine, metrics);
   }
 
   public static final class Builder {
