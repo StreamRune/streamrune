@@ -66,7 +66,7 @@ class IntegrationParityContractTest extends IntegrationParityContract {
       case DOTTED_NAMES_READ -> this::theSettingsOfAProjectionWithADottedNameAreRead;
       case KEY_STORE_REQUIRED -> () -> aRequiredKeyStoreThatIsNotThereRefusesStart(keys);
       case DEGRADED_SAYS_WHY -> this::aDegradedSubscriptionSaysWhyInTheHealth;
-      case LOCKER_NAMED -> this::theStartupLineNamesTheLockerOfTheCommandBus;
+      case LOCKER_NAMED -> this::theStartupLineNamesTheLockerBean;
     };
   }
 

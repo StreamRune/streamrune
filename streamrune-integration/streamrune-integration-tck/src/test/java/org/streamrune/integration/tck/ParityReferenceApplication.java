@@ -339,9 +339,9 @@ final class ParityReferenceApplication implements Application {
     String locker =
         !keeps(Rule.LOCKER_NAMED)
             ? "unnamed"
-            : beanClasses.contains(ContractCommandRegistration.class)
-                ? "LocalStripedLocker"
-                : "none";
+            : beanClasses.contains(ParityBeans.ApplicationLocker.class)
+                ? "OwnLocker"
+                : "LocalStripedLocker";
     return List.of(
         "INFO org.streamrune.reference: StreamRune vdev | EventStore: present | Crypto: none"
             + " | Locker: "
