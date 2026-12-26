@@ -55,8 +55,10 @@ import org.streamrune.core.types.ProjectionName;
  * backs off (100 ms doubling to 60 s) and re-reads from the un-advanced checkpoint, so the
  * idempotent projection applies the batch again. It is never skipped and never dead-lettered.
  *
- * @deprecated use {@link MultiProjectionRunner}, which runs one registration or many. A test waits
- *     for the checkpoint in {@link MultiProjectionRunner#status()}.
+ * @deprecated use {@link MultiProjectionRunner} for a projection that keeps running; it takes one
+ *     registration or many. Nothing replaces a {@code run} that returns once the projection has
+ *     read the whole stream and throws its failure, as a one-time job or a test uses it. Keep this
+ *     class for that; it works in all of 1.x.
  */
 @Deprecated(since = "1.1.0")
 public final class PollingProjectionRunner implements ProjectionRunner {

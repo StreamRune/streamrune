@@ -63,8 +63,11 @@ import org.streamrune.core.types.SubscriptionName;
  * PgNotificationListener}, {@link OutboxPoller}, {@code SagaTimeoutRunner}, the projection
  * runners); see {@link #close()} and {@link #start()} for why each half is needed here.
  *
- * @deprecated it reads the whole global stream to deliver one stream. Use {@link SseEventFeed} to
- *     follow single streams live, or {@link EventStore#readStream} to read one.
+ * @deprecated it reads the whole global stream to deliver one stream. To handle every event of a
+ *     stream from a checkpoint, use a {@link PollingEventSubscription} whose listener skips the
+ *     events of other streams: it reads as much and serves every stream. {@link SseEventFeed}
+ *     follows single streams live, at most once and without a checkpoint, and {@link
+ *     EventStore#readStream} reads one once.
  */
 @Deprecated(since = "1.1.0")
 public final class StreamEventSubscription implements StreamSubscription, ReadPoisonAware {

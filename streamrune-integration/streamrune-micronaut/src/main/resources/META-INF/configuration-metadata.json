@@ -242,7 +242,7 @@
     {
       "name": "streamrune.subscription.listen-notify.enabled",
       "type": "java.lang.Boolean",
-      "description": "PostgreSQL only: whether the projection runners, the saga subscriptions, the outbox relay and the SSE feed are woken by the event store's NOTIFY, through one LISTEN connection per application opened from the DataSource's settings, instead of reading on their polling interval alone. The interval stays the safety net. Set false behind a transaction- or statement-pooling proxy (PgBouncer), where LISTEN receives nothing. true/false, on/off, yes/no, y/n, t/f and 1/0, case-insensitive; any other value fails startup.",
+      "description": "PostgreSQL only: whether the projection runners, the saga subscriptions, the outbox relay and the SSE feed are woken by the event store's NOTIFY, through one LISTEN connection per application opened from the DataSource's settings, instead of reading on their polling interval alone. The interval stays the safety net. Set false behind a transaction- or statement-pooling proxy (PgBouncer), where LISTEN receives nothing. true or false; any other value fails startup.",
       "defaultValue": true
     },
     {

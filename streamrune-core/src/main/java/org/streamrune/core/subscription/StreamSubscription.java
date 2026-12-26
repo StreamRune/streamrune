@@ -16,8 +16,10 @@ import org.streamrune.core.types.StreamId;
  * <p><b>Provided by StreamRune.</b> StreamRune implements it; applications call it and do not
  * implement it, and it may gain abstract methods in a minor release.
  *
- * @deprecated use {@code SseEventFeed} to follow single streams live, or {@link
- *     org.streamrune.core.EventStore#readStream} to read one.
+ * @deprecated to handle every event of a stream from a checkpoint, use a {@code
+ *     PollingEventSubscription} whose listener skips the events of other streams. {@code
+ *     SseEventFeed} follows single streams live, at most once and without a checkpoint, and {@link
+ *     org.streamrune.core.EventStore#readStream} reads one once.
  */
 @Deprecated(since = "1.1.0")
 public interface StreamSubscription extends AutoCloseable {

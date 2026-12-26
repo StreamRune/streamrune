@@ -499,12 +499,12 @@ class SubscriptionStartTest {
   // ---- waiting ---------------------------------------------------------------------------------
 
   @Test
-  void awaitBegun_tellsATimeoutFromASubscriptionThatRunsWithoutARecordedStart() {
+  void awaitBegun_tellsAStartNotYetRecordedFromASubscriptionThatRunsWithoutARecordedStart() {
     var notStarted = polling(events, offsets, b -> b.startAt(StartPosition.HEAD));
     assertThat(notStarted.awaitBegun(Duration.ZERO).status())
-        .isEqualTo(AwaitedStart.Status.TIMED_OUT);
+        .isEqualTo(AwaitedStart.Status.NOT_YET);
     assertThat(notStarted.awaitBegun(Duration.ofMillis(120)).status())
-        .isEqualTo(AwaitedStart.Status.TIMED_OUT);
+        .isEqualTo(AwaitedStart.Status.NOT_YET);
 
     append(1);
     offsets.saveOffset(KEY, GlobalOffset.of(1));
@@ -517,6 +517,15 @@ class SubscriptionStartTest {
   }
 
   @Test
+  void awaitBegun_onAnInstanceThatDoesNotLead_answersForACheckpointWithoutARecordedStart() {
+    offsets.saveOffset(KEY, GlobalOffset.of(1));
+    var undecided = polling(events, offsets, b -> b);
+
+    assertThat(undecided.awaitBegun(Duration.ofSeconds(60)).status())
+        .isEqualTo(AwaitedStart.Status.RUNS_WITHOUT_RECORD);
+  }
+
+  @Test
   void awaitBegun_readsAgainWhenTheStoreDoesNotAnswer() {
     polling(events, offsets, b -> b).pollOnce();
     var once = FaultSchedule.none().failOnce("startOffset");
@@ -526,12 +535,12 @@ class SubscriptionStartTest {
   }
 
   @Test
-  void awaitBegun_onAnInterruptedThread_answersTimedOut_andKeepsTheInterrupt() {
+  void awaitBegun_onAnInterruptedThread_answersNotYet_andKeepsTheInterrupt() {
     var subscription = polling(events, offsets, b -> b);
     Thread.currentThread().interrupt();
     try {
       assertThat(subscription.awaitBegun(Duration.ofSeconds(60)).status())
-          .isEqualTo(AwaitedStart.Status.TIMED_OUT);
+          .isEqualTo(AwaitedStart.Status.NOT_YET);
       assertThat(Thread.currentThread().isInterrupted()).isTrue();
     } finally {
       Thread.interrupted();

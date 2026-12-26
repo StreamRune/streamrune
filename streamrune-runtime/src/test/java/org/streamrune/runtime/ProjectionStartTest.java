@@ -190,7 +190,7 @@ class ProjectionStartTest {
             .build();
     opened.add(runner);
     assertThat(runner.awaitBegun(NAME, Duration.ZERO).status())
-        .isEqualTo(AwaitedStart.Status.TIMED_OUT);
+        .isEqualTo(AwaitedStart.Status.NOT_YET);
 
     runner.start();
 
@@ -211,7 +211,7 @@ class ProjectionStartTest {
     append(3);
     var runner = scheduled(offsets, ONCE_A_YEAR, EXTERNAL_EFFECT, null, HEAD, null);
     assertThat(runner.awaitBegun(NAME, Duration.ZERO).status())
-        .isEqualTo(AwaitedStart.Status.TIMED_OUT);
+        .isEqualTo(AwaitedStart.Status.NOT_YET);
 
     runner.start();
 

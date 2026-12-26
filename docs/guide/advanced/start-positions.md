@@ -90,12 +90,12 @@ recorded, by this instance or another one. They return an `AwaitedStart` with on
 |---|---|---|
 | `BEGUN` | The start is recorded; `offset()` holds it | Returns |
 | `RUNS_WITHOUT_RECORD` | The consumer runs from a checkpoint without a recorded start, for example one saved with `saveOffset` | Returns |
-| `TIMED_OUT` | Nothing is recorded yet: the time is up, or the waiting thread was interrupted | Throws `IllegalStateException` |
+| `NOT_YET` | Nothing is recorded yet: the time is up, the waiting thread was interrupted, or a `MultiProjectionRunner` or `ScheduledProjectionRunner` is not started or was stopped, which it answers at once | Throws `IllegalStateException` |
 | `ENDED` | The consumer has stopped without a start | Throws `IllegalStateException` |
 
 A runner records a stated
 start when it starts, on a standby too, and a scheduled one does not wait for its first fire.
-`PollingProjectionRunner` records it in its first `run`, which returns after that. With an
+`PollingProjectionRunner` (deprecated) records it in its first `run`, which returns after that. With an
 integration, the runners start before the web server on Spring Boot; to be sure that the head is
 recorded, inject the runner and wait for it.
 
@@ -136,7 +136,7 @@ one with a placeholder such as `1970-01-01` is.
 
 A consumer that the application builds later, for example when a saga is switched on in a process that
 has run for days, is measured from that moment: the events of those days are history for it. A saga is
-refused too when its replica cannot read the oldest event, because the type is not registered or the
+refused too when its replica cannot read the oldest event five times in a row, because the type is not registered or the
 payload does not fit its class: how old it is, is then not known. An event store that does not answer
 is asked again, and the subscription's health entry counts each attempt as a failed read.
 

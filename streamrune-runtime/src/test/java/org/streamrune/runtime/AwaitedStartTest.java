@@ -22,7 +22,7 @@ class AwaitedStartTest {
 
   @Test
   void aTimeoutAndAnEndedConsumer_throw() {
-    assertThatThrownBy(() -> AwaitedStart.timedOut().orElseThrow())
+    assertThatThrownBy(() -> AwaitedStart.notYet().orElseThrow())
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("No start is recorded yet");
     assertThatThrownBy(() -> AwaitedStart.ended().orElseThrow())

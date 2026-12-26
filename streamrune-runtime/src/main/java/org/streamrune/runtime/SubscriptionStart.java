@@ -57,6 +57,9 @@ public final class SubscriptionStart {
   /** How long the check of an application's start waits for the stores. */
   private static final Duration CHECK_TIMEOUT = Duration.ofSeconds(5);
 
+  /** Failed reads of the first event in a row that refuse a saga: one alone can be an outage. */
+  static final int UNREADABLE_FIRST_EVENT_BOUND = 5;
+
   /** What begins, as the lines about its start name it. */
   private enum Subject {
     SUBSCRIPTION("Subscription", null, null, null),
@@ -106,6 +109,8 @@ public final class SubscriptionStart {
   private boolean accepted;
   private boolean recordFailureLogged;
   private boolean quiet;
+  private final ReadPoisonStreak unreadableFirstEvent =
+      new ReadPoisonStreak(UNREADABLE_FIRST_EVENT_BOUND);
 
   /**
    * @param subscriptionName the subscription's name, the key of its checkpoint
@@ -364,11 +369,14 @@ public final class SubscriptionStart {
       boolean ended = stopped.getAsBoolean();
       boolean decided = settled;
       try {
+        // Read before the start: a store records no start for a checkpoint above 0, so without one
+        // now there will be none, on a standby too.
+        boolean advanced = offsetStore.getLastOffset(checkpoint).value() > 0;
         Optional<GlobalOffset> start = offsetStore.startOffset(checkpoint);
         if (start.isPresent()) {
           return AwaitedStart.begun(start.get());
         }
-        if (decided && !ended) {
+        if ((decided || advanced) && !ended) {
           return AwaitedStart.runsWithoutRecord();
         }
       } catch (RuntimeException unanswered) {
@@ -379,13 +387,13 @@ public final class SubscriptionStart {
         return AwaitedStart.ended();
       }
       if (leftMs <= 0) {
-        return AwaitedStart.timedOut();
+        return AwaitedStart.notYet();
       }
       try {
         Thread.sleep(Math.min(leftMs, AWAIT_INTERVAL_MS));
       } catch (InterruptedException _) {
         Thread.currentThread().interrupt();
-        return AwaitedStart.timedOut();
+        return AwaitedStart.notYet();
       }
     }
   }
@@ -519,7 +527,8 @@ public final class SubscriptionStart {
    * application's own start-up and are handled from the first one, whether the first poll comes
    * before or after them.
    *
-   * <p>A saga subscription is refused too when the oldest event cannot be read, now or later: its
+   * <p>A saga subscription is refused too when the oldest event cannot be read {@value
+   * #UNREADABLE_FIRST_EVENT_BOUND} times in a row, by a failure that is no outage of the store: its
    * age is not known, and the read would fail the same way on every poll. A projection runner
    * bounds such reads itself.
    */
@@ -528,7 +537,8 @@ public final class SubscriptionStart {
     try {
       oldest = oldestEvent();
     } catch (RuntimeException failed) {
-      if (subject != Subject.SAGA || !ReadPoisonClassifier.isDeterministicReadPoison(failed)) {
+      if (subject != Subject.SAGA
+          || unreadableFirstEvent.record(shown, GlobalOffset.initial(), failed) == null) {
         throw failed;
       }
       if (hasBegun()) {

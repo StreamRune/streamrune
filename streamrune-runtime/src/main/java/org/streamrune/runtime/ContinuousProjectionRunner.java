@@ -671,7 +671,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
         return current.start().awaitBegun(left, () -> runStart != current || !isRunning());
       }
       if (!left.isPositive() || !sleepQuietly(Math.min(left.toMillis() + 1, 50))) {
-        return AwaitedStart.timedOut();
+        return AwaitedStart.notYet();
       }
     }
   }
@@ -2551,7 +2551,8 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    * runner's batches a second time.
    *
    * @deprecated pass the signal of the event store's appends to {@link Builder#appendSignal}: it
-   *     wakes the subscription the runner builds itself.
+   *     wakes the subscription the runner builds itself. A subscription of another kind has no
+   *     replacement.
    */
   @FunctionalInterface
   @Deprecated(since = "1.1.0")
@@ -2707,7 +2708,8 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
      * @param factory the factory
      * @return this builder
      * @deprecated pass the signal of the event store's appends to {@link #appendSignal}: it wakes
-     *     the subscription the runner builds itself.
+     *     the subscription the runner builds itself. A subscription of another kind has no
+     *     replacement.
      */
     @Deprecated(since = "1.1.0")
     public Builder subscriptionFactory(SubscriptionFactory factory) {

@@ -369,7 +369,7 @@ public class CardSummaryProjection extends BaseProjection {
 ```
 
 The integrations read `@ProjectionConfig` and start the projection. In plain Java you name the same
-two values in `registerProjection(...)`, as [Getting Started](getting-started.md#add-a-projection)
+two values in `register(...)` of a `MultiProjectionRunner`, as [Getting Started](getting-started.md#add-a-projection)
 shows.
 
 Choose the delivery mode by what the handler does today:

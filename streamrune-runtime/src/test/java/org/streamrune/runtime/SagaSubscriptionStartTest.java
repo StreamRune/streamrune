@@ -356,6 +356,10 @@ class SagaSubscriptionStartTest {
         failingRead(new UnknownEventTypeException("event type", "order-opened", List.of()));
     var subscription = subscription(process, unreadable, offsets, b -> b);
 
+    for (int failure = 1; failure < SubscriptionStart.UNREADABLE_FIRST_EVENT_BOUND; failure++) {
+      assertThatThrownBy(subscription::pollOnce).isInstanceOf(UnknownEventTypeException.class);
+      assertThat(subscription.consecutiveReadFailures()).isEqualTo(failure);
+    }
     assertThatThrownBy(subscription::pollOnce)
         .isInstanceOf(SubscriptionStartRefusedException.class)
         .hasMessageContaining("cannot read the first stored event")

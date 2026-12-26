@@ -36,10 +36,18 @@ public record AwaitedStart(Status status, Optional<GlobalOffset> offset) {
     RUNS_WITHOUT_RECORD,
 
     /**
-     * No start is recorded yet: the time is up, or the waiting thread was interrupted, and its
-     * interrupt status is then set. The consumer may still begin.
+     * No start is recorded yet, and the consumer may still begin. The answer in these cases:
+     *
+     * <ul>
+     *   <li>The time is up. A timeout of zero looks once.
+     *   <li>The waiting thread was interrupted. Its interrupt status is set.
+     *   <li>The {@link MultiProjectionRunner} or {@link ScheduledProjectionRunner} is not started,
+     *       or was stopped. It answers at once, whatever the timeout.
+     *   <li>The consumer is a standby over a store that records no starts, and its checkpoint is at
+     *       0. The instance that leads answers {@link #RUNS_WITHOUT_RECORD}.
+     * </ul>
      */
-    TIMED_OUT,
+    NOT_YET,
 
     /** The consumer has stopped, and no start is recorded. {@code startRefusal()} may say why. */
     ENDED
@@ -47,8 +55,7 @@ public record AwaitedStart(Status status, Optional<GlobalOffset> offset) {
 
   private static final AwaitedStart RUNS_WITHOUT_RECORD =
       new AwaitedStart(Status.RUNS_WITHOUT_RECORD, Optional.empty());
-  private static final AwaitedStart TIMED_OUT =
-      new AwaitedStart(Status.TIMED_OUT, Optional.empty());
+  private static final AwaitedStart NOT_YET = new AwaitedStart(Status.NOT_YET, Optional.empty());
   private static final AwaitedStart ENDED = new AwaitedStart(Status.ENDED, Optional.empty());
 
   public AwaitedStart {
@@ -68,8 +75,8 @@ public record AwaitedStart(Status status, Optional<GlobalOffset> offset) {
     return RUNS_WITHOUT_RECORD;
   }
 
-  static AwaitedStart timedOut() {
-    return TIMED_OUT;
+  static AwaitedStart notYet() {
+    return NOT_YET;
   }
 
   static AwaitedStart ended() {
@@ -78,19 +85,19 @@ public record AwaitedStart(Status status, Optional<GlobalOffset> offset) {
 
   /** One look at a consumer that is not started: the start its store holds, or none yet. */
   static AwaitedStart recorded(Optional<GlobalOffset> start) {
-    return start.map(AwaitedStart::begun).orElse(TIMED_OUT);
+    return start.map(AwaitedStart::begun).orElse(NOT_YET);
   }
 
   /**
    * This answer, when the consumer handles every event appended from now on.
    *
    * @return this answer, {@link Status#BEGUN} or {@link Status#RUNS_WITHOUT_RECORD}
-   * @throws IllegalStateException for {@link Status#TIMED_OUT} and {@link Status#ENDED}
+   * @throws IllegalStateException for {@link Status#NOT_YET} and {@link Status#ENDED}
    */
   public AwaitedStart orElseThrow() {
     return switch (status) {
       case BEGUN, RUNS_WITHOUT_RECORD -> this;
-      case TIMED_OUT -> throw new IllegalStateException("No start is recorded yet");
+      case NOT_YET -> throw new IllegalStateException("No start is recorded yet");
       case ENDED -> throw new IllegalStateException("The consumer has stopped without a start");
     };
   }
