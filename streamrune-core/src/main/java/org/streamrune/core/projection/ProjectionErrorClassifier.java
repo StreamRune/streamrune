@@ -98,9 +98,10 @@ public interface ProjectionErrorClassifier {
    *       frame of the next rule <em>below</em> it takes the flag back, because Jackson then passes
    *       on a failure of the source it read from. A property, a type id or an enum constant the
    *       class does not know ({@code UnrecognizedPropertyException}, {@code
-   *       InvalidTypeIdException}, and for the constant Jackson's message) is weak transient
-   *       evidence instead: a newer release wrote it, during a rolling deployment or before a
-   *       rollback, and that release reads it.
+   *       InvalidTypeIdException}, and for the constant an {@code InvalidFormatException} whose
+   *       target type is an enum and whose value is a name) is weak transient evidence instead: a
+   *       newer release wrote it, during a rolling deployment or before a rollback, and that
+   *       release reads it.
    *   <li>a plain {@link org.streamrune.core.EventStoreException} / {@link
    *       org.streamrune.core.OptimisticLockException} / {@link org.streamrune.core.LockException}
    *       / {@link java.io.IOException} / {@link java.io.UncheckedIOException} ⇒ flag
@@ -161,8 +162,7 @@ public interface ProjectionErrorClassifier {
         return ProjectionErrorClass.TRANSIENT;
       } else if (isA(t, ProjectionFailureNames.JACKSON)) {
         if (isA(t, ProjectionFailureNames.UNKNOWN_IN_THIS_RELEASE)
-            || (t.getMessage() != null
-                && t.getMessage().contains(ProjectionFailureNames.UNKNOWN_ENUM_CONSTANT))) {
+            || ProjectionFailureNames.isUnknownEnumConstant(t)) {
           sawTransient = true;
         } else {
           sawJson = true;

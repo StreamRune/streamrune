@@ -35,11 +35,34 @@ final class ProjectionFailureNames {
    */
   static final Set<String> STATEMENT_LIMITS = Set.of("54001", "54011", "54023");
 
+  /** Jackson's failure on any value that does not fit its type. */
+  private static final Set<String> INVALID_FORMAT =
+      Set.of(
+          "com.fasterxml.jackson.databind.exc.InvalidFormatException",
+          "tools.jackson.databind.exc.InvalidFormatException");
+
   /**
-   * What Jackson 2 and 3 say of an enum constant the class does not have. The type of the exception
-   * is that of any value that does not fit.
+   * Whether {@code failure} is Jackson's on the name of an enum constant that the class does not
+   * have. Jackson has no type for it, so its public accessors are asked for the target type and the
+   * value; the module's native-image metadata names them.
    */
-  static final String UNKNOWN_ENUM_CONSTANT = "not one of the values accepted for Enum class";
+  static boolean isUnknownEnumConstant(Throwable failure) {
+    for (Class<?> c = failure.getClass(); c != Throwable.class; c = c.getSuperclass()) {
+      if (INVALID_FORMAT.contains(c.getName())) {
+        try {
+          Object target = c.getSuperclass().getMethod("getTargetType").invoke(failure);
+          Object value = c.getMethod("getValue").invoke(failure);
+          return target instanceof Class<?> type
+              && type.isEnum()
+              && value instanceof String name
+              && !name.isBlank();
+        } catch (ReflectiveOperationException _) {
+          return false;
+        }
+      }
+    }
+    return false;
+  }
 
   private ProjectionFailureNames() {}
 }

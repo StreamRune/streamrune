@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonMappingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.exc.InvalidTypeIdException;
 import com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException;
@@ -16,6 +17,7 @@ import java.sql.SQLDataException;
 import java.sql.SQLException;
 import java.sql.SQLIntegrityConstraintViolationException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -284,6 +286,53 @@ class ProjectionErrorClassifierTest {
         .isEqualTo(ProjectionErrorClass.TRANSIENT);
     assertThat(classifier.classify(new EventStoreException("Failed to find: 1", unknownKey)))
         .isEqualTo(ProjectionErrorClass.TRANSIENT);
+  }
+
+  /** The data may hold any text, also the words Jackson has for an unknown constant. */
+  @Test
+  void aValueThatReadsLikeJacksonsMessage_isPoison() {
+    JsonProcessingException failure =
+        jsonFailure("{\"id\":\"not one of the values accepted for Enum class\"}", Row.class);
+    assertThat(failure).hasMessageContaining("not one of the values accepted for Enum class");
+
+    assertThat(classifier.classify(new EventStoreException("Failed to find: 1", failure)))
+        .isEqualTo(ProjectionErrorClass.POISON);
+  }
+
+  /** Neither is a name that a newer release could have added. */
+  @Test
+  void anEnumFromANumberOrAnEmptyText_isPoison() {
+    for (String state : List.of("7", "\"\"")) {
+      assertThat(
+              classifier.classify(
+                  new EventStoreException(
+                      "Failed to find: 1", jsonFailure("{\"state\":" + state + "}", Order.class))))
+          .isEqualTo(ProjectionErrorClass.POISON);
+    }
+  }
+
+  /** In a native image the accessors are found through this file only. */
+  @Test
+  void theNativeImageMetadataNamesTheAccessors() throws Exception {
+    var accessors = new ArrayList<String>();
+    try (var file =
+        ProjectionErrorClassifier.class.getResourceAsStream(
+            "/META-INF/native-image/org.streamrune/streamrune-core/reachability-metadata.json")) {
+      for (JsonNode entry : new ObjectMapper().readTree(file).get("reflection")) {
+        String type = entry.get("type").asText();
+        String method = entry.get("methods").get(0).get("name").asText();
+        accessors.add(type + "." + method);
+        if (type.startsWith("com.fasterxml")) {
+          assertThat(Class.forName(type).getDeclaredMethod(method)).isNotNull();
+        }
+      }
+    }
+    assertThat(accessors)
+        .containsExactlyInAnyOrder(
+            "com.fasterxml.jackson.databind.exc.MismatchedInputException.getTargetType",
+            "com.fasterxml.jackson.databind.exc.InvalidFormatException.getValue",
+            "tools.jackson.databind.exc.MismatchedInputException.getTargetType",
+            "tools.jackson.databind.exc.InvalidFormatException.getValue");
   }
 
   /** Jackson passes on what its source or an accessor throws; that failure decides. */

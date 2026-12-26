@@ -1,0 +1,20 @@
+{
+  "reflection": [
+    {
+      "type": "com.fasterxml.jackson.databind.exc.MismatchedInputException",
+      "methods": [{"name": "getTargetType", "parameterTypes": []}]
+    },
+    {
+      "type": "com.fasterxml.jackson.databind.exc.InvalidFormatException",
+      "methods": [{"name": "getValue", "parameterTypes": []}]
+    },
+    {
+      "type": "tools.jackson.databind.exc.MismatchedInputException",
+      "methods": [{"name": "getTargetType", "parameterTypes": []}]
+    },
+    {
+      "type": "tools.jackson.databind.exc.InvalidFormatException",
+      "methods": [{"name": "getValue", "parameterTypes": []}]
+    }
+  ]
+}
