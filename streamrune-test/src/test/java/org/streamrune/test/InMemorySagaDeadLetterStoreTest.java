@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.LongStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.StopSignal;
@@ -49,6 +50,31 @@ class InMemorySagaDeadLetterStoreTest {
         "java.lang.RuntimeException",
         "msg",
         faultedAt);
+  }
+
+  @Test
+  void all_returnsTheEntriesByEventOffset_thenBySagaTypeAndSaga() {
+    var orders = SagaType.of("order-saga");
+    var refunds = SagaType.of("refund-saga");
+    for (long offset = 40; offset >= 1; offset--) {
+      store.publish(entry(SagaId.of("s-" + offset), orders, offset, Instant.EPOCH));
+    }
+    store.publish(entry(SagaId.of("b"), refunds, 41, Instant.EPOCH));
+    store.publish(entry(SagaId.of("b"), orders, 41, Instant.EPOCH));
+    store.publish(entry(SagaId.of("a"), orders, 41, Instant.EPOCH));
+    store.publish(entry(null, orders, 41, Instant.EPOCH));
+
+    var all = store.all();
+
+    assertEquals(
+        LongStream.rangeClosed(1, 40).boxed().toList(),
+        all.stream().limit(40).map(e -> e.eventOffset().value()).toList());
+    assertEquals(
+        List.of("order-saga null", "order-saga a", "order-saga b", "refund-saga b"),
+        all.stream()
+            .skip(40)
+            .map(e -> e.sagaType().value() + " " + (e.sagaId() == null ? null : e.sagaId().value()))
+            .toList());
   }
 
   /**
