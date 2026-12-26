@@ -19,6 +19,7 @@ import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 import org.streamrune.integration.AuthorizationExceptionMapping;
+import org.streamrune.integration.KeyStoreRequirement;
 import org.streamrune.integration.ListenNotifySetting;
 import org.streamrune.integration.tck.ConfigurationDocs;
 import org.streamrune.integration.tck.ConfigurationOracle;
@@ -51,10 +52,10 @@ class ConfigurationDocLintTest {
   /**
    * The keys looked up in the environment by name, neither bound nor a bean condition: the
    * projection keys {@code ProjectionAutoConfig} reads, the per-subscription saga parallelism
-   * {@code SagaParallelismProperties} reads, and the push switch the append signal bean reads. A
-   * projection's own keys have no default of their own beyond "enabled": an absent {@code
-   * error-strategy} keeps the one {@code @ProjectionConfig} names; a subscription without its own
-   * parallelism takes the runner's.
+   * {@code SagaParallelismProperties} reads, the push switch the append signal bean reads, and the
+   * required key store the file-system crypto engine's bean reads. A projection's own keys have no
+   * default of their own beyond "enabled": an absent {@code error-strategy} keeps the one
+   * {@code @ProjectionConfig} names; a subscription without its own parallelism takes the runner's.
    */
   private static final List<ReadElsewhere> LOOKUPS =
       List.of(
@@ -67,7 +68,8 @@ class ConfigurationDocLintTest {
           new ReadElsewhere("streamrune.saga.subscriptions.<name>.parallelism", null, "lookup"),
           new ReadElsewhere(ListenNotifySetting.PROPERTY, "true", "lookup"),
           new ReadElsewhere(AuthorizationExceptionMapping.PROPERTY, "true", "lookup"),
-          new ReadElsewhere(ListenNotifySetting.MIN_INTERVAL_PROPERTY, "250ms", "lookup"));
+          new ReadElsewhere(ListenNotifySetting.MIN_INTERVAL_PROPERTY, "250ms", "lookup"),
+          new ReadElsewhere(KeyStoreRequirement.PROPERTY, "false", "lookup"));
 
   private static Map<String, String> oracle;
   private static List<String> conflicts;

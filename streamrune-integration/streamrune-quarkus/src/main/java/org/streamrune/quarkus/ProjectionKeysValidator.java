@@ -9,10 +9,9 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.interceptor.Interceptor;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Supplier;
 import org.eclipse.microprofile.config.Config;
@@ -30,8 +29,8 @@ import org.streamrune.integration.ProjectionNameCheck;
  * <name>.start-at} where {@code <name>} is the name of a {@link ProjectionConfig} projection bean,
  * written as the projection declares it. A key of the last three in another spelling of the prefix,
  * {@code StreamRune.projections.orders.start-at}, is refused with them: the configuration is
- * case-sensitive, and nothing reads it. A quoted name, {@code "orders.v2".enabled}, passes with
- * {@code enabled} and {@code error-strategy} for a projection {@code orders.v2}.
+ * case-sensitive, and nothing reads it. The name may stand in double quotes, {@code
+ * "orders.v2".enabled}, as the discovery reads it ({@link ProjectionProperties}).
  *
  * <p>The configuration mapping declares every key under {@code streamrune.projections.} as one map
  * ({@link StreamRuneQuarkusProperties#projections()}), so that SmallRye accepts the keys the
@@ -60,9 +59,6 @@ public class ProjectionKeysValidator {
 
   private static final List<String> SUFFIXES =
       List.of(".enabled", ".error-strategy", ".batch-size", ".fetch-size", ".start-at");
-
-  /** The keys whose name may stand in double quotes. */
-  private static final List<String> QUOTED_NAME_SUFFIXES = List.of(".enabled", ".error-strategy");
 
   /** The switches of SmallRye's own refusal of an unknown key, as Quarkus and SmallRye name it. */
   private static final List<String> VALIDATE_UNKNOWN =
@@ -125,16 +121,15 @@ public class ProjectionKeysValidator {
    */
   static void check(Collection<String> keys, Config config, Supplier<Set<String>> projectionNames) {
     List<String> notRead = new ArrayList<>();
-    Map<String, String> named = new TreeMap<>();
+    Set<String> named = new TreeSet<>();
     for (String key : new TreeSet<>(keys)) {
       if (AUTO_DISCOVERY.equals(key) || fromTheEnvironment(config, PREFIX + key)) {
         continue;
       }
-      String name = nameOf(key);
-      if (name == null) {
+      if (SUFFIXES.stream().noneMatch(s -> key.endsWith(s) && key.length() > s.length())) {
         notRead.add(PREFIX + LogSanitizer.sanitizeForLog(key));
       } else {
-        named.put(PREFIX + key, name);
+        named.add(PREFIX + key);
       }
     }
     if (projectionNames != null) {
@@ -142,7 +137,7 @@ public class ProjectionKeysValidator {
         if (!key.startsWith(PREFIX)
             && ProjectionNameCheck.resembles(key)
             && !fromTheEnvironment(config, key)) {
-          named.put(key, key);
+          named.add(key);
         }
       }
     }
@@ -150,12 +145,11 @@ public class ProjectionKeysValidator {
         named.isEmpty() || projectionNames == null ? Set.of() : projectionNames.get();
     List<String> unknownName = new ArrayList<>();
     if (projectionNames != null) {
-      named.forEach(
-          (key, name) -> {
-            if (!names.contains(name)) {
-              unknownName.add(key);
-            }
-          });
+      Set<String> read = new HashSet<>();
+      for (String name : names) {
+        SUFFIXES.forEach(s -> read.addAll(ProjectionProperties.spellings(PREFIX + name + s)));
+      }
+      named.stream().filter(key -> !read.contains(key)).forEach(unknownName::add);
     }
     List<String> problems = new ArrayList<>();
     if (!notRead.isEmpty()) {
@@ -173,26 +167,6 @@ public class ProjectionKeysValidator {
     if (!problems.isEmpty()) {
       throw new IllegalStateException(String.join(". ", problems) + ".");
     }
-  }
-
-  /**
-   * The projection name in a key that ends with one of {@link #SUFFIXES}, without the double quotes
-   * of a quoted name where {@link #QUOTED_NAME_SUFFIXES} allows them; {@code null} for any other
-   * key.
-   */
-  private static String nameOf(String key) {
-    for (String suffix : SUFFIXES) {
-      if (key.endsWith(suffix) && key.length() > suffix.length()) {
-        String name = key.substring(0, key.length() - suffix.length());
-        return QUOTED_NAME_SUFFIXES.contains(suffix)
-                && name.length() > 1
-                && name.startsWith("\"")
-                && name.endsWith("\"")
-            ? name.substring(1, name.length() - 1)
-            : name;
-      }
-    }
-    return null;
   }
 
   /** The source SmallRye exempts from its own refusal: the environment, a {@code .env} file. */

@@ -14,10 +14,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.streamrune.core.EventStore;
+import org.streamrune.core.Internal;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.subscription.LeaseRole;
@@ -531,10 +531,20 @@ public final class SubscriptionHealthContributor {
    * documentation.
    */
   public List<SubscriptionHealth> health() {
+    return report(null).subscriptions();
+  }
+
+  /**
+   * {@link #health()} and the head of {@code shown}, for a health check that shows both. The head
+   * is read once for the two, within the same limits.
+   *
+   * @param shown the event store whose head the check shows, or {@code null} for none
+   * @return the subscriptions and the head
+   * @hidden
+   */
+  @Internal
+  public HealthReport report(EventStore shown) {
     var entries = new ArrayList<>(subscriptions.entrySet());
-    if (entries.isEmpty()) {
-      return List.of();
-    }
     // The checkpoints are read BEFORE the head. The head only grows and a checkpoint never passes
     // the head it was read against, so in this order a checkpoint above the head cannot come from
     // a batch committing between the reads (read the other way round, an old head and a newer
@@ -542,11 +552,31 @@ public final class SubscriptionHealthContributor {
     Map<SubscriptionName, Sample<Checkpoint>> checkpoints =
         readCheckpoints(entries.stream().map(Map.Entry::getKey).toList());
     // Without a checkpoint there is nothing to compare the head with.
-    Sample<Head> head =
-        checkpoints.values().stream().anyMatch(Sample::isRead) ? readHead() : Sample.notAsked();
-    return entries.stream()
-        .map(e -> computeHealth(e.getKey(), e.getValue(), checkpoints.get(e.getKey()), head))
-        .toList();
+    boolean compared = checkpoints.values().stream().anyMatch(Sample::isRead);
+    Map<EventStore, HealthReads.Answer<Head>> heads =
+        readHeads(compared ? eventStore : null, shown);
+    Sample<Head> head = compared ? headToCompare(heads.get(eventStore)) : Sample.notAsked();
+    List<SubscriptionHealth> healths =
+        entries.stream()
+            .map(e -> computeHealth(e.getKey(), e.getValue(), checkpoints.get(e.getKey()), head))
+            .toList();
+    if (shown == null) {
+      return new HealthReport(healths, 0, null);
+    }
+    HealthReads.Answer<Head> answer = heads.get(shown);
+    if (answer == null || answer.failed()) {
+      return new HealthReport(healths, 0, messageOf(answer));
+    }
+    GlobalOffset offset = answer.value().offset();
+    return new HealthReport(healths, offset == null ? 0 : offset.value(), null);
+  }
+
+  private static String messageOf(HealthReads.Answer<?> answer) {
+    if (answer == null) {
+      return "no answer in time";
+    }
+    String message = answer.failure().getMessage();
+    return message != null ? message : answer.failure().getClass().getName();
   }
 
   /** What came of reading each checkpoint; a store that does not answer all of them is logged. */
@@ -626,13 +656,27 @@ public final class SubscriptionHealthContributor {
     return new Checkpoint(offset, start);
   }
 
-  private Sample<Head> readHead() {
-    var answer = new AtomicReference<HealthReads.Answer<Head>>();
-    Runnable read = () -> answer.set(HealthReads.ask(this::headOfTheStream));
+  /** The heads of the given stores, read side by side; {@code null} stands for no store. */
+  private Map<EventStore, HealthReads.Answer<Head>> readHeads(EventStore... stores) {
+    Map<EventStore, HealthReads.Answer<Head>> answers =
+        Collections.synchronizedMap(new IdentityHashMap<>());
     var toRead = new IdentityHashMap<Object, List<Runnable>>();
-    toRead.put(eventStore, List.of(read));
+    for (EventStore store : stores) {
+      if (store != null) {
+        toRead.put(
+            store,
+            List.of(() -> answers.put(store, HealthReads.ask(() -> headOfTheStream(store)))));
+      }
+    }
     reads.run(toRead);
-    HealthReads.Answer<Head> head = answer.get();
+    synchronized (answers) {
+      // A copy: an answer that comes later must not change what this call reports.
+      return new IdentityHashMap<>(answers);
+    }
+  }
+
+  /** The head the checkpoints are compared with; one that could not be read is logged. */
+  private Sample<Head> headToCompare(HealthReads.Answer<Head> head) {
     if (head != null && !head.failed()) {
       unreadStores.remove(HEAD);
       return Sample.of(head);
@@ -967,10 +1011,10 @@ public final class SubscriptionHealthContributor {
   private LagSample computeLag(SubscriptionName name) {
     // The checkpoint before the head, as in health().
     GlobalOffset checkpoint = storeOf(name).getLastOffset(ProjectionName.of(name.value()));
-    return lagOf(name, checkpoint, headOfTheStream());
+    return lagOf(name, checkpoint, headOfTheStream(eventStore));
   }
 
-  private Head headOfTheStream() {
+  private static Head headOfTheStream(EventStore eventStore) {
     // EventStore.lastGlobalOffset() reports the head of the global stream. Reading it with
     // readGlobalStream(Long.MAX_VALUE - 1, 1) would not do: that returns events with an offset
     // STRICTLY GREATER than the argument, always empty against a real store, so the head would

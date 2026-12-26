@@ -141,8 +141,9 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     the old answer.
 21. **The health check answers during an outage,** where `1.0.0` can throw and answer `500`: a
     subscription whose store does not answer reads `DEGRADED`. The output also has more in it: the
-    block `relay.event-notify-listen`, and `begun` and `startOffset` in each subscription's and
-    projection's details. Adapt a check or a dashboard that compares the whole output.
+    block `relay.event-notify-listen`, and `begun`, `startOffset` and, for a degraded one, `reason`
+    in each subscription's and projection's details. Adapt a check or a dashboard that compares the
+    whole output.
 22. **Micronaut stops on `ShutdownEvent`.** An application that closes its own subscriptions in a
     `@PreDestroy` method or with `@Bean(preDestroy = "close")` moves that to an
     `ApplicationEventListener<ShutdownEvent>`: both now run after the command bus and the leadership
@@ -204,16 +205,28 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     `CommandBus`.** A decorator that checks a tenant or counts commands sees it. The replay runs on
     the runner's thread, without the web request: a decorator that reads the request or the
     `SecurityContextHolder` fails it, and a failure of the decorator counts as an attempt (see *A
-    dead-letter replay counts when the command itself failed* under Changed). A decorator whose
-    `supportsIdempotentExecution()` answers `false`, the default, is passed by, as in `1.0.0`, and
-    the start logs a `WARN` that names it: extend `ForwardingCommandBus`, or forward
+    dead-letter replay counts when the command itself failed* under Changed). A
+    decorator hands a replayed command on with the key it received: one that changes the key, to add
+    a tenant for example, has the command run a second time when a client's retry has completed it.
+    Where the auto-configured bus deduplicates and the decorator's `supportsIdempotentExecution()`
+    answers `false`, the default, the replay goes to the auto-configured bus, as in `1.0.0`, and the
+    start logs a `WARN` that names the decorator: extend `ForwardingCommandBus`, or forward
     `supportsIdempotentExecution()`, `sagaFenceStorageIdentity()` and `execute(command, key)`. To
     keep every replay on the auto-configured bus, declare a `DeadLetterRetryRunner` bean of your own
     built with it.
 
+34. **A projection whose name the configuration puts in quotes or brackets is switched off when
+    the configuration says so.** On Quarkus `1.0.0` accepts
+    `streamrune.projections."orders.v2".enabled=false`, the form a YAML file gives the key, and on
+    Spring Boot `streamrune.projections[orders.v2].enabled=false`, and reads neither: the projection
+    runs. The same holds for a name without a dot, `"order-totals"` or `[order_totals]`. Such a
+    projection stops with this version, and an `error-strategy` written in this form takes effect.
+    Look for every key under `streamrune.projections` with a name in quotes or brackets before you
+    upgrade, and remove those you do not mean.
+
 **If you implement an interface of the framework**
 
-34. An `OffsetStore` that wraps another one forwards `beginAt`, `startOffset` and `discard`. A
+35. An `OffsetStore` that wraps another one forwards `beginAt`, `startOffset` and `discard`. A
     `StreamRuneMetrics` of your own overrides `recordProjectionSkipped` to keep that count. The
     contract suites of `1.0.0` ask nothing new of a store of your own; the new cases are in suites
     of their own (*Contract suites for values and failures* under Added). A
@@ -227,7 +240,7 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 
 **After every instance runs `1.1.0`**
 
-35. Only then deploy a new saga, a new `EXTERNAL_EFFECT` projection or a stated `HEAD`, and do not
+36. Only then deploy a new saga, a new `EXTERNAL_EFFECT` projection or a stated `HEAD`, and do not
     reset a checkpoint from a `1.0.0` instance in between: `1.0.0` knows no start, and an instance
     of it that takes the lease handles the whole history. See
     [Upgrading from 1.0.0](docs/guide/advanced/start-positions.md#upgrading-from-100).
@@ -419,6 +432,11 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   that does not exist or a message it refuses. `channel(...)` stays and recovers from a lost
   connection only. `maxMessageSize(...)` (default 16 MiB) fails a larger entry alone, before it costs
   a channel. See [Message-broker publishers](docs/guide/advanced/outbox.md#message-broker-publishers).
+- **`streamrune.crypto.filesystem.require-existing-store`**, off by default, for Spring Boot, Quarkus
+  and Micronaut. With `true`, an application whose key directory is missing or holds no key store
+  refuses to start, so one whose key volume is not mounted does not begin a new key store in the
+  mount point. It is the engine's `requireExistingKeyStore`. See
+  [Configuration](docs/guide/configuration.md).
 - **The health component `outbox-relay` shows a relay that delivers nothing.** It reads `DEGRADED`
   while its last batch failed on the transport alone, while a publish runs for longer than the
   claim lease, and while the transport keeps refusing one entry and takes others; the detail
@@ -677,8 +695,10 @@ with `-Xlint:deprecation -Werror` stops at each use.
   with its last known lag, and a `WARN` names the cause, at once and every 5 minutes. A subscription
   that cannot report its state and a relay component that throws read `DEGRADED` too. A call reads
   the head once for all subscriptions, where `1.0.0` reads it once for each, waits at most 2 seconds
-  for the checkpoints and 2 for the head, and sends a store one statement at a time. Give the
-  readiness probe a timeout of 10 seconds.
+  for the checkpoints and 2 for the head, and sends a store one statement at a time. The detail
+  `reason` in the health output says why an entry is `DEGRADED`. The detail
+  `eventStore.lastGlobalOffset` comes from the same read; where the head does not answer in time,
+  `eventStore.error` says so. Give the readiness probe a timeout of 10 seconds.
   See [Health checks](docs/guide/production.md#health-checks).
 - **A stop does not cut a subscription's resign short.** A `pause()` or `close()` could interrupt
   the poll thread of a subscription with a lease while its resign was running. On PostgreSQL the
@@ -726,7 +746,8 @@ with `-Xlint:deprecation -Werror` stops at each use.
   generations.** On an I/O error or a missing permission the filesystem engine records the
   tombstone, throws `CryptoOperationException` and leaves the rest to the re-run. The subject reads
   as erased from the tombstone on. A re-run over a file that still cannot be read finishes the
-  erasure as `1.0.0` does, and the subject id cannot be registered again.
+  erasure as `1.0.0` does, and the subject id cannot be registered again. So does a re-run for a
+  subject without a key file whose erasure record cannot be read; in `1.0.0` it fails every time.
 - **`VaultCryptoEngine` keeps to its time limit.** The request timeout ends with the
   response headers in `1.0.0`, so a body that stalls holds the caller for good; the same time is
   allowed for the body. A forget with Vault down records its tombstone after 2 s, or 4 s when the
@@ -744,14 +765,22 @@ with `-Xlint:deprecation -Werror` stops at each use.
 - **Spring Boot replays dead letters on the application's `CommandBus`.** The dead-letter retry
   runner takes the `CommandBus` bean an injection takes, as on Quarkus and Micronaut, so a
   `@Primary` decorator that checks a tenant sees a replayed command too. In `1.0.0` it replays on
-  the auto-configured bus, past the decorator. It still does so, with a `WARN`, for a decorator
-  that does not forward `supportsIdempotentExecution()`. Several `CommandBus` beans with none
-  `@Primary` refuse the start.
+  the auto-configured bus, past the decorator. It still does so, with a `WARN`, where that bus
+  deduplicates and the decorator does not forward `supportsIdempotentExecution()`. Several
+  `CommandBus` beans with none `@Primary` refuse the start.
+- **The settings of a projection whose name is in quotes or brackets are read**, as they
+  are with the name as it is: quotes on Quarkus (`streamrune.projections."orders.v2".enabled`),
+  brackets on Spring Boot (`streamrune.projections[orders.v2].enabled`). In `1.0.0`
+  such a key is accepted and not read. Two different values for one projection with the same
+  precedence refuse the start. See
+  [Configuration](docs/guide/configuration.md#event-store-projections-and-subscriptions).
 - **Two beans of one type on Quarkus refuse the start.** With two `CommandInbox`, `SnapshotPolicy`,
   `DeadLetterQueue` or `StreamRuneMetrics` beans the command bus of `1.0.0` runs without the
   component and without a word: no deduplication, no snapshot policy of the application. The start
-  fails with a message that names the beans and what to do. Two `UserRoleResolver` beans fail the
-  request in the same way.
+  fails with a message that names the beans and what to do. Two `UserRoleResolver` beans,
+  which refuse the start in `1.0.0` too, get the same message; in an application with an
+  `AnnotationAuthorizationInterceptor` bean of its own they fail each request, where `1.0.0` serves
+  it without the user's roles.
 - **Micronaut takes the `@Primary` one of several `CryptoEngine` or `ProjectionDeadLetterStore`
   beans.** `1.0.0` refuses the start with several, even when one is marked. Several with none
   marked still refuse it.

@@ -58,6 +58,7 @@ final class StreamRunePropertyKeys {
           "streamrune.crypto.aws.enabled",
           "streamrune.crypto.cache.enabled",
           "streamrune.crypto.filesystem.enabled",
+          "streamrune.crypto.filesystem.require-existing-store",
           "streamrune.crypto.postgres.enabled",
           "streamrune.crypto.sqlite.enabled",
           "streamrune.crypto.vault.enabled",

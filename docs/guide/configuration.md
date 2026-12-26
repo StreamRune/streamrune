@@ -173,10 +173,22 @@ an unknown name.
 
 Write the name as the projection declares it. Spring Boot and Micronaut read some other spellings of
 a key too, `batchSize` for `batch-size` for example, and which ones depends on the name; Quarkus
-reads the key only as written here. A spelling that is not read fails the start like an unknown
+reads the key only as written here, with the name plain or in double quotes. A spelling that is not read fails the start like an unknown
 name. Three things are not checked: a key given as an environment variable, whose name cannot be
 mapped back; a key in a Spring property source that does not list its keys; and any key while
 `streamrune.projections.auto-discovery.enabled` is `false`.
+
+A name with a dot, `orders.v2`, is read as it is on all three, for every one of the five settings.
+The framework's own form is read too:
+
+- Spring Boot, in brackets: `streamrune.projections[orders.v2].enabled`, in YAML the key
+  `"[orders.v2]"`. Brackets also serve a name with another special character, `[orders/v2]`.
+- Quarkus, in double quotes: `streamrune.projections."orders.v2".enabled`, in YAML the key
+  `"orders.v2"`.
+- Micronaut has no other form; a quoted YAML key `"orders.v2"` is the name as it is.
+
+When both forms are set, the one from the source of higher precedence wins. Two different values of
+the same precedence fail the start with a message that names both keys.
 
 Projection indexes are beans, not properties: at startup, before the projection runners start,
 each `org.streamrune.core.projection.ProjectionIndex` bean in the context is declared on the
@@ -239,7 +251,7 @@ bean fail the start.
 |---|---|---|
 | `streamrune.metrics.enabled` | `true` | Whether the Micrometer `StreamRuneMetrics` bean is created. |
 | `streamrune.metrics.prefix` | `streamrune` | The prefix of every meter name. |
-| `streamrune.startup-log` | `true` | Whether the integration logs its banner at startup. Its `Locker: <class>` names the `AggregateLocker` of the command bus: `LocalStripedLocker`, the default, locks inside one instance only, see [The aggregate lock across replicas](production.md#the-aggregate-lock-across-replicas); `none` without a decider. Its `Projections: <n> active` counts the `@ProjectionConfig` projections the integration runs: not one that `streamrune.projections.<name>.enabled=false` disables, none while `streamrune.projections.auto-discovery.enabled` is `false`, none of a mode whose runner or inline interceptor the application declares itself, and on Micronaut no `CONTINUOUS` or `SCHEDULED` one while the runner lifecycle is [switched off](../../streamrune-integration/streamrune-micronaut/README.md#lifecycle). The line counts an `INLINE` projection registered on the integration's interceptor, also where the application builds its own command bus, which runs it only with that interceptor. |
+| `streamrune.startup-log` | `true` | Whether the integration logs its banner at startup. Its `Locker: <class>` names the `AggregateLocker` of the command bus: `LocalStripedLocker`, the default, locks inside one instance only, see [The aggregate lock across replicas](production.md#the-aggregate-lock-across-replicas); `none` without a decider; `several beans, none preferred` when the application declares several and marks none: the integration takes none of them, and only a command bus of the application's own can use one. The integration's command bus, which needs one, refuses that start. Quarkus and Micronaut refuse it without that bus too, so the text appears on Spring Boot only. Its `Projections: <n> active` counts the `@ProjectionConfig` projections the integration runs: not one that `streamrune.projections.<name>.enabled=false` disables, none while `streamrune.projections.auto-discovery.enabled` is `false`, none of a mode whose runner or inline interceptor the application declares itself, and on Micronaut no `CONTINUOUS` or `SCHEDULED` one while the runner lifecycle is [switched off](../../streamrune-integration/streamrune-micronaut/README.md#lifecycle). The line counts an `INLINE` projection registered on the integration's interceptor, also where the application builds its own command bus, which runs it only with that interceptor. |
 | `streamrune.jvm.allow-graal-jit` | `false` | `true` starts on a JVM the startup check refuses (one that runs the Graal JIT, or a GraalVM runtime whose options the check cannot read), with an `ERROR` line; see [Supported JVMs](production.md#supported-jvms). |
 
 ## Tracing
@@ -284,6 +296,7 @@ See [Tracing](production.md#tracing).
 | `streamrune.crypto.cache.expire-after-access` | — | How long a cached entry lives after its last access; unset, entries expire by write age only. |
 | `streamrune.crypto.filesystem.enabled` | `false` | Whether the file-system key engine is active. |
 | `streamrune.crypto.filesystem.key-directory` | `/var/lib/streamrune/keys` | Directory of the file-system engine's keys. |
+| `streamrune.crypto.filesystem.require-existing-store` | `false` | Whether the application starts only when the key directory holds a key store. On, a missing or empty directory, such as the mount point of a volume that is away, refuses the start. For a new store, create the directory with the subdirectory `00` in it, or switch the setting on once the first key is stored. |
 | `streamrune.crypto.postgres.enabled` | `false` | Whether the PostgreSQL key engine is active; needs `streamrune.backend=postgres`. |
 | `streamrune.crypto.sqlite.enabled` | `false` | Whether the SQLite key engine is active; needs `streamrune.backend=sqlite` and `org.streamrune:streamrune-sqlite-crypto`. Keys live in the default key table of the SQLite database. |
 | `streamrune.crypto.postgres.table-name` | `encryption_keys` | Table of the PostgreSQL engine's keys. |

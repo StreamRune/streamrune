@@ -7,9 +7,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.streamrune.integration.tck.IntegrationWiringContract.assertRefused;
 import static org.streamrune.integration.tck.IntegrationWiringContract.assertStarted;
 
+import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -17,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.subscription.SubscriptionLeadership;
@@ -25,6 +30,7 @@ import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.StreamId;
+import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.integration.StartupSettings;
 import org.streamrune.integration.tck.ContractBeans.CommandInboxBean;
 import org.streamrune.integration.tck.ContractBeans.ContractCommand;
@@ -36,6 +42,7 @@ import org.streamrune.integration.tck.ContractBeans.ContractScheduledProjection;
 import org.streamrune.integration.tck.ContractBeans.CryptoEngineBean;
 import org.streamrune.integration.tck.ContractBeans.DeadLetterQueueBean;
 import org.streamrune.integration.tck.ContractBeans.NoOffsetStore;
+import org.streamrune.integration.tck.ParityBeans.DottedProjection;
 import org.streamrune.integration.tck.ParityBeans.FirstSnapshotPolicy;
 import org.streamrune.integration.tck.ParityBeans.FirstSweptSaga;
 import org.streamrune.integration.tck.ParityBeans.HidingCommandBus;
@@ -47,6 +54,8 @@ import org.streamrune.integration.tck.ParityBeans.SecondCryptoEngine;
 import org.streamrune.integration.tck.ParityBeans.SecondSnapshotPolicy;
 import org.streamrune.integration.tck.ParityBeans.SweptSagaStore;
 import org.streamrune.runtime.DeadLetterRetryRunner;
+import org.streamrune.runtime.SubscriptionHealthContributor;
+import org.streamrune.test.InMemoryOffsetStore;
 
 /**
  * Further rules the Spring, Quarkus and Micronaut integrations keep alike, beside {@link
@@ -70,6 +79,17 @@ public abstract class IntegrationParityContract {
    * @return the contract whose {@link IntegrationWiringContract#start} starts the applications
    */
   protected abstract IntegrationWiringContract integration();
+
+  /**
+   * The ways the framework writes a projection name with a dot into a key, between {@code
+   * streamrune.projections} and the setting, dots included.
+   *
+   * @param name the projection's name
+   * @return the name as it is, {@code .name.}, and the framework's own form for it
+   */
+  protected List<String> spellingsOfADottedName(String name) {
+    return List.of("." + name + ".");
+  }
 
   private Application start(Map<String, String> properties, Class<?>... beans) {
     return integration().start(null, properties, Set.of(beans));
@@ -198,6 +218,50 @@ public abstract class IntegrationParityContract {
     }
   }
 
+  /**
+   * A key volume that is not mounted refuses the start of an application that requires its keys.
+   */
+  @Test
+  public void aRequiredKeyStoreThatIsNotThereRefusesStart(@TempDir Path keys) {
+    for (Path directory : List.of(keys, keys.resolve("away"))) {
+      try (Application application = startWithKeys(directory, "true")) {
+        assertRefused(application, "streamrune.crypto.filesystem.require-existing-store=true");
+      }
+    }
+  }
+
+  /** The application starts on the key store it requires. */
+  @Test
+  public void aRequiredKeyStoreThatIsThereStarts(@TempDir Path keys) throws IOException {
+    Files.createDirectory(keys.resolve("00"));
+    try (Application application = startWithKeys(keys, "true")) {
+      assertStarted(application);
+    }
+  }
+
+  /** Unless the application requires a key store, it starts a new one. */
+  @Test
+  public void aKeyStoreIsNotRequiredByDefault(@TempDir Path keys) {
+    try (Application application = startWithKeys(keys.resolve("new"), null)) {
+      assertStarted(application);
+    }
+  }
+
+  private Application startWithKeys(Path keyDirectory, String required) {
+    var configuration = new HashMap<String, String>();
+    configuration.put("streamrune.gdpr.snapshot-purge", "none");
+    configuration.put("streamrune.crypto.filesystem.enabled", "true");
+    configuration.put("streamrune.crypto.filesystem.key-directory", keyDirectory.toString());
+    if (required != null) {
+      configuration.put("streamrune.crypto.filesystem.require-existing-store", required);
+    }
+    return integration()
+        .start(
+            integration().database(),
+            configuration,
+            Set.of(ContractCommandRegistration.class, ContractEventTypes.class));
+  }
+
   /** Two crypto engines, none preferred, refuse the start. */
   @Test
   public void twoCryptoEnginesRefuseStart() {
@@ -259,6 +323,38 @@ public abstract class IntegrationParityContract {
                 throw e.getCause();
               }
             });
+  }
+
+  /**
+   * The health check says why a subscription is degraded, here one whose checkpoint cannot be read,
+   * and gives no reason for one that is well.
+   */
+  @Test
+  public void aDegradedSubscriptionSaysWhyInTheHealth() {
+    try (Application application =
+        integration().start(integration().database(), Map.of(), Set.of())) {
+      assertStarted(application);
+      var contributor = application.bean(SubscriptionHealthContributor.class);
+      contributor.register(
+          SubscriptionName.of("well"), ParityBeans.running(), new InMemoryOffsetStore(), "well-db");
+      contributor.register(
+          SubscriptionName.of("unread"),
+          ParityBeans.running(),
+          ParityBeans.unreadableCheckpoints(),
+          "unread-db");
+
+      Map<String, Object> health = application.health();
+      Map<String, Object> details = IntegrationWiringContract.details(health);
+      assertEquals("UP", String.valueOf(health.get("status")), health::toString);
+      assertEquals(
+          "DEGRADED", String.valueOf(details.get("subscription.unread.status")), health::toString);
+      assertTrue(
+          String.valueOf(details.get("subscription.unread.reason"))
+              .contains("the checkpoint cannot be read"),
+          health::toString);
+      assertEquals("UP", String.valueOf(details.get("subscription.well.status")), health::toString);
+      assertFalse(details.containsKey("subscription.well.reason"), health::toString);
+    }
   }
 
   /** A keepalive interval that rounds to no milliseconds refuses the start; zero writes none. */
@@ -455,6 +551,35 @@ public abstract class IntegrationParityContract {
     try (Application application = start(Map.of())) {
       assertStarted(application);
       assertEquals(List.of("none"), lockers(application));
+    }
+  }
+
+  /**
+   * Every setting of a projection whose name has a dot is read in the forms the framework has for
+   * such a name. A projection that is switched off is not built: a batch size it cannot have does
+   * not refuse the start.
+   */
+  @Test
+  public void theSettingsOfAProjectionWithADottedNameAreRead() {
+    for (String name : spellingsOfADottedName(DottedProjection.NAME)) {
+      String prefix = "streamrune.projections" + name;
+      Map<String, String> unusable =
+          Map.of(
+              "batch-size", "0", "fetch-size", "0", "start-at", "never", "error-strategy", "never");
+      unusable.forEach(
+          (setting, value) -> {
+            String key = prefix + setting;
+            try (Application application =
+                start(Map.of(LEASE, "false", key, value), DottedProjection.class)) {
+              assertFalse(application.started(), () -> key + " is not read");
+            }
+          });
+      try (Application application =
+          start(
+              Map.of(LEASE, "false", prefix + "enabled", "false", prefix + "batch-size", "0"),
+              DottedProjection.class)) {
+        assertStarted(application);
+      }
     }
   }
 

@@ -1,5 +1,6 @@
 package org.streamrune.spring;
 
+import java.util.List;
 import org.junit.jupiter.api.AfterAll;
 import org.streamrune.integration.tck.IntegrationParityContract;
 import org.streamrune.integration.tck.IntegrationWiringContract;
@@ -21,5 +22,10 @@ class SpringIntegrationParityContractTest extends IntegrationParityContract {
   @Override
   protected IntegrationWiringContract integration() {
     return contract;
+  }
+
+  @Override
+  protected List<String> spellingsOfADottedName(String name) {
+    return List.of("." + name + ".", "[" + name + "].", ".[" + name + "].");
   }
 }

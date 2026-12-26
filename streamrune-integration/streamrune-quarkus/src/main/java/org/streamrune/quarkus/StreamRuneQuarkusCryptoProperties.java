@@ -47,6 +47,14 @@ public interface StreamRuneQuarkusCryptoProperties {
      */
     @WithDefault("/var/lib/streamrune/keys")
     String keyDirectory();
+
+    /**
+     * Whether the application starts only when {@link #keyDirectory()} holds a key store. Key:
+     * {@code streamrune.crypto.filesystem.require-existing-store}.
+     */
+    @WithDefault("false")
+    @WithConverter(StrictBooleanConverter.class)
+    boolean requireExistingStore();
   }
 
   /** PostgreSQL engine configuration. */

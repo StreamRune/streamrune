@@ -5,6 +5,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.context.ApplicationContext;
+import org.streamrune.core.AggregateLocker;
+import org.streamrune.integration.StartupSummary;
+import org.streamrune.runtime.DeciderRegistration;
 
 /**
  * Logs a single startup summary line after all StreamRune beans have been initialized. {@code
@@ -65,15 +68,19 @@ public class StreamRuneStartupLogger implements SmartInitializingSingleton {
         version,
         eventStoreType,
         crypto,
-        org.streamrune.integration.StartupSummary.locker(locker(ctx)),
+        locker(ctx),
         ProjectionAutoConfig.runningProjectionCount(ctx));
   }
 
-  /** The locker the command bus takes; {@code null} without a decider or without one locker. */
-  private static org.streamrune.core.AggregateLocker locker(ApplicationContext ctx) {
-    return ctx.getBeanNamesForType(org.streamrune.runtime.DeciderRegistration.class).length == 0
-        ? null
-        : ctx.getBeanProvider(org.streamrune.core.AggregateLocker.class).getIfUnique();
+  /** The text for the locker the command bus takes: none without a decider. */
+  private static String locker(ApplicationContext ctx) {
+    if (ctx.getBeanNamesForType(DeciderRegistration.class).length == 0) {
+      return StartupSummary.locker(null);
+    }
+    AggregateLocker locker = ctx.getBeanProvider(AggregateLocker.class).getIfUnique();
+    return locker == null && ctx.getBeanNamesForType(AggregateLocker.class).length > 1
+        ? StartupSummary.SEVERAL_LOCKERS
+        : StartupSummary.locker(locker);
   }
 
   /**
