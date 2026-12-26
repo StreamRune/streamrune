@@ -1,9 +1,17 @@
 package org.streamrune.postgres;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 import java.sql.SQLException;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.EventStore;
+import org.streamrune.core.types.EventType;
+import org.streamrune.core.upcasting.EventUpcaster;
 import org.streamrune.test.EventStoreContract.Setup;
 import org.streamrune.test.EventStoreUpcastingContract;
 import org.streamrune.testsupport.PostgresTestImage;
@@ -46,5 +54,36 @@ class PostgresEventStoreUpcastingContractTest extends EventStoreUpcastingContrac
   protected EventStore reopen(EventStore store, Setup setup) {
     return PostgresEventStore.create(
         DATA_SOURCE, setup.registry(), setup.crypto(), setup.upcasters());
+  }
+
+  /** The data source has no server behind it: a connection attempt would fail in another way. */
+  @Test
+  void aRefusedUpcasterIsReportedBeforeAConnectionIsOpened() {
+    var unreachable = new PGSimpleDataSource();
+    unreachable.setUrl("jdbc:postgresql://localhost:1/none");
+    var factory =
+        new PostgresEventStoreFactory(unreachable, Setup.defaults().registry())
+            .upcasters(List.of(new UnknownTypeUpcaster()));
+
+    var refused = assertThrows(IllegalStateException.class, factory::create);
+
+    assertTrue(refused.getMessage().contains("ContractUnknownEvent"), refused.getMessage());
+  }
+
+  private static final class UnknownTypeUpcaster implements EventUpcaster {
+    @Override
+    public EventType eventType() {
+      return new EventType("ContractUnknownEvent");
+    }
+
+    @Override
+    public int currentVersion() {
+      return 2;
+    }
+
+    @Override
+    public Map<String, Object> upcast(Map<String, Object> eventData, int fromVersion) {
+      return eventData;
+    }
   }
 }
