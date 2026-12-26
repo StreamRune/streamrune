@@ -1,5 +1,6 @@
 package org.streamrune.integration;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -9,6 +10,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.streamrune.core.AuthorizationException;
 import org.streamrune.core.DomainException;
 
@@ -17,25 +20,24 @@ class AuthorizationExceptionMappingTest {
   private static final AuthorizationException DENIAL = new AuthorizationException("no");
 
   @Test
-  void unsetAndBlankSwitchTheAnswerOn() {
+  void unsetIsOn_andTrueAndFalseAreRead() {
     assertTrue(AuthorizationExceptionMapping.enabled(null));
-    assertTrue(AuthorizationExceptionMapping.enabled(" "));
-  }
-
-  @Test
-  void everyRelaxedSpellingIsRead() {
-    assertTrue(AuthorizationExceptionMapping.enabled(" On "));
+    assertTrue(AuthorizationExceptionMapping.enabled("true"));
     assertFalse(AuthorizationExceptionMapping.enabled("false"));
-    assertFalse(AuthorizationExceptionMapping.enabled("OFF"));
   }
 
-  @Test
-  void anUnknownSpellingIsRefusedNamingThePropertyAndTheValue() {
+  @ParameterizedTest
+  @ValueSource(strings = {"off", "on", "yes", "0", "TRUE", " true ", "maybe", ""})
+  void anyOtherSpellingIsRefused_namingThePropertyAndTheValue(String value) {
     var refused =
         assertThrows(
-            IllegalArgumentException.class, () -> AuthorizationExceptionMapping.enabled("maybe"));
-    assertTrue(refused.getMessage().contains(AuthorizationExceptionMapping.PROPERTY));
-    assertTrue(refused.getMessage().contains("maybe"));
+            IllegalArgumentException.class, () -> AuthorizationExceptionMapping.enabled(value));
+    assertEquals(
+        AuthorizationExceptionMapping.PROPERTY
+            + "="
+            + value
+            + ": a switch is true or false, in lower case",
+        refused.getMessage());
   }
 
   @Test

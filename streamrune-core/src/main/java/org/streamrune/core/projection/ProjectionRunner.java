@@ -4,7 +4,14 @@ import java.util.Objects;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
 
-/** Drives a projection by feeding it events from the event store. */
+/**
+ * Drives a projection by feeding it events from the event store.
+ *
+ * @deprecated use {@code MultiProjectionRunner}, which runs one registration or many, with one
+ *     lifecycle and a health entry for each. A runner of your own has no replacement as a type:
+ *     call it from your own code instead of handing it to the facade.
+ */
+@Deprecated(since = "1.1.0")
 public interface ProjectionRunner {
 
   /**

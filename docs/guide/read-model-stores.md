@@ -598,31 +598,30 @@ Outside an integration, hand the store to the registration yourself.
 ```java
 PostgresReadModelStore store = eventStoreFactory.createReadModelStore();
 
-StreamRune streamRune = StreamRune.builder()
-    .eventStore(eventStore)
-    .eventTypeRegistry(typeRegistry)
-    .registerProjection(ProjectionName.of("orders"), new OrderProjection(store.repository()),
-        ProjectionDeliveryMode.TRANSACTIONAL_LOCAL, store)           // a ReadModelStore
-    .registerProjection(ProjectionName.of("audit"), auditProjection,
-        ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT,
-        offsetStore.subscriptionCheckpoint())                        // a CheckpointTarget
-    /* runner configuration */
+MultiProjectionRunner runner = MultiProjectionRunner.builder()
+    .eventStore(eventStore)                                          // the store the facade writes to
+    .register(ProjectionName.of("orders"), new OrderProjection(store.repository()),
+        ProjectionErrorStrategy.HALT, ProjectionDeliveryMode.TRANSACTIONAL_LOCAL,
+        store.checkpointTarget())
+    .register(ProjectionName.of("audit"), auditProjection,
+        ProjectionErrorStrategy.HALT, ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT,
+        offsetStore.subscriptionCheckpoint())
     .build();
+runner.start();
 ```
 
-`ProjectionRunner.run(name, projection, mode, target)` takes the same `CheckpointTarget`, and a
-runner that cannot route to it refuses the registration instead of running the projection on its
-own pair.
+[Add a projection](getting-started.md#add-a-projection) shows the runner beside the `StreamRune`
+facade.
 
 To rebuild a projection, reset it on the target it checkpoints in:
 
 ```java
-runner.reset(ProjectionName.of("orders"), store.checkpointTarget());
+runner.stop();
+runner.reset(ProjectionName.of("orders"));
+runner.start();
 ```
 
-`reset(name)` without a target rewinds the checkpoint the runner itself holds; `reset(name,
-target)` rewinds the one in that target, whether or not this runner instance has run the
-projection. `store.checkpoints().reset(name)` does the same without a runner. In a Spring, Quarkus or
+`reset(name)` rewinds the checkpoint of the registration, in the target it was registered with. `store.checkpoints().reset(name)` does the same without a runner. In a Spring, Quarkus or
 Micronaut application the `OffsetStore` bean is the event store's `subscription_checkpoint`: reset
 through it only a projection whose `checkpoint target` (startup INFO line) or `store` health detail
 is `subscription_checkpoint`; the framework's `MultiProjectionRunner` / `ScheduledProjectionRunner`

@@ -335,21 +335,21 @@ is registered on the event store's subscription checkpoint (`offsetStore.subscri
 process, then commit the checkpoint, two commits. For a read model whose writes must commit in one
 transaction with the checkpoint, build a `PostgresReadModelStore` (above), extend `BaseProjection`
 over `store.repository()`, declare `TRANSACTIONAL_LOCAL`, and register it on the store —
-`registerProjection(name, projection, ProjectionDeliveryMode.TRANSACTIONAL_LOCAL, store)`: that
-projection checkpoints in the store's `readmodel_checkpoint`, never in the `PostgresOffsetStore`
-below — see [Delivery modes](guide/concepts.md#delivery-modes--what-a-projection-promises). Registering a
-projection alone is not enough: you must also configure a runner (`projectionRunner(...)` or
-`projectionRunnerFactory(...)`) and call `startProjections()` **on the built instance**. `build()`
-throws `IllegalStateException` when a projection is registered and no runner is configured.
+`register(name, projection, ProjectionErrorStrategy.HALT, ProjectionDeliveryMode.TRANSACTIONAL_LOCAL,
+store.checkpointTarget())`: that projection checkpoints in the store's `readmodel_checkpoint`, never in the `PostgresOffsetStore`
+below — see [Delivery modes](guide/concepts.md#delivery-modes--what-a-projection-promises). A
+`MultiProjectionRunner` runs the projections: register each one, call `start()`, and `stop()` it
+before you close the facade.
 
 ```java
 import java.util.List;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.projection.Projection;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
+import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.postgres.PostgresOffsetStore;
-import org.streamrune.runtime.ContinuousProjectionRunner;
+import org.streamrune.runtime.MultiProjectionRunner;
 
 // Your own read-model write target: an interface of your application, implemented with a table
 // upsert, a key-value store, an in-memory map, ... (here it only prints).
@@ -370,28 +370,21 @@ Projection orderSummary = batch -> {
 
 var offsetStore = new PostgresOffsetStore(dataSource);   // the event store's subscription checkpoint
 
-StreamRune streamRune = StreamRune.builder()
+MultiProjectionRunner projections = MultiProjectionRunner.builder()
     .eventStore(eventStore)
-    .eventTypeRegistry(typeRegistry)
-    .register(ORDER, OrderCommand.class, cmd -> AggregateId.of(cmd.orderId()), new OrderDecider())
     // The registration names where its checkpoint lives: an at-least-once projection that writes
     // to its own store keeps its position in the event store's subscription checkpoint.
-    .registerProjection(ProjectionName.of("order_summary"), orderSummary,
+    .register(ProjectionName.of("order_summary"), orderSummary, ProjectionErrorStrategy.HALT,
         ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT, offsetStore.subscriptionCheckpoint())
-    .projectionRunnerFactory((store, subscriptionConfig) ->
-        ContinuousProjectionRunner.builder()
-            .eventStore(store)
-            .subscriptionConfig(subscriptionConfig)
-            .build())
     .build();
 
-streamRune.startProjections();   // one runner per registered projection, each on its own thread
+projections.start();   // each registered projection on a thread of its own
 // ... later, on shutdown:
-streamRune.stopProjections();
+projections.stop();
 ```
 
 Query the read model from wherever the projection wrote it (here, `orderSummaryRepository`) — the
-facade does not expose a generic projection accessor. The runner applies an event after the command
+runner does not expose a generic projection accessor. The runner applies an event after the command
 that appended it has returned, so a read right after a command may not see it yet (see
 [Reading your own write](#reading-your-own-write)).
 

@@ -1,6 +1,7 @@
 package org.streamrune.test;
 
 import java.util.List;
+import org.junit.jupiter.api.Nested;
 import org.streamrune.core.AggregateHistory;
 import org.streamrune.core.AggregateState;
 import org.streamrune.core.EventEnvelope;
@@ -90,6 +91,35 @@ class MinimalEventStoreContractTest extends EventStoreContract {
     @Override
     public List<EventEnvelope> readStream(StreamId streamId, Version afterVersion, int maxCount) {
       return events.readStream(streamId, afterVersion, maxCount);
+    }
+  }
+
+  /** {@link EventStoreValueContract} on the same store. */
+  @Nested
+  class StoredValues extends EventStoreValueContract {
+    @Override
+    protected EventStore newStore(Setup setup) {
+      return MinimalEventStoreContractTest.this.newStore(setup);
+    }
+
+    @Override
+    protected EventStore reopen(EventStore store, Setup setup) {
+      return MinimalEventStoreContractTest.this.reopen(store, setup);
+    }
+
+    @Override
+    protected boolean supportsIdempotentAppend() {
+      return MinimalEventStoreContractTest.this.supportsIdempotentAppend();
+    }
+
+    @Override
+    protected boolean supportsSnapshots() {
+      return MinimalEventStoreContractTest.this.supportsSnapshots();
+    }
+
+    @Override
+    protected boolean supportsLastGlobalOffset() {
+      return MinimalEventStoreContractTest.this.supportsLastGlobalOffset();
     }
   }
 }

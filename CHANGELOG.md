@@ -33,7 +33,11 @@ here. Read them in this order.
    Flyway history table; the guide has the way out if you did. The entry *The migration `V002`*
    under Added has the details. `1.0.0` runs on the migrated database, so a rolling deployment needs
    no downtime. On PostgreSQL the migration waits for the open projection batches and pauses the
-   projections of all instances until it is done.
+   projections of all instances until it is done, for 10 s at most, or for the `lock_timeout` of the
+   role when that is shorter: start the first instance of `1.1.0` when no long batch is open. A
+   start that does not get the table in that time fails with SQLSTATE `55P03`, changes nothing and
+   can be repeated. A run that stops after the script and before Flyway records it is repeated the
+   same way.
 3. **One more connection per instance on PostgreSQL.** Each instance opens a `LISTEN` connection
    (`streamrune-events-listen`): count it in `max_connections`. Behind a pooler in transaction or
    statement mode set `streamrune.subscription.listen-notify.enabled=false`.
@@ -49,20 +53,25 @@ here. Read them in this order.
 
 **What can stop the application from compiling or starting**
 
+A build that turns deprecation warnings into errors (`-Xlint:deprecation -Werror`) stops at each use
+of what *Deprecated* lists, among it the facade's projection methods, `HybridEventSubscription` and
+`PollingProjectionRunner`, which the guides of `1.0.0` show.
+
 6. **A subclass of `BaseProjection`, or an implementation of `ProjectionRepository`, with a method
    named `saveAll`, `findAllById`, `deleteAllById`, `loadRows`, `loadMore` or `writeRows`**
    overrides the new method of that name or does not compile. Rename it.
 7. **An `EXTERNAL_EFFECT` projection without a row in the checkpoint table**, on a database whose
-   oldest event was recorded more than an hour before the process started: with the Spring Boot,
+   oldest event was recorded more than an hour before the application started: with the Spring Boot,
    Quarkus and Micronaut integrations the application does not start. That is a new projection, a
    scheduled one that has not fired, or one that failed at every attempt on `1.0.0` without a lease.
    Before you upgrade, look for its name in `projection_name` of the table it commits to:
    `readmodel_checkpoint` for one in a read-model store, otherwise `subscription_checkpoint`. A row
    at `0` counts as begun. Without a row, set `streamrune.projections.<name>.start-at` to
    `beginning` or `head`; that needs no new build.
-8. **A saga whose subscription has no row in `subscription_checkpoint`**, on such a database: the
-   subscription delivers nothing and reads `DOWN`. State `startAt(StartPosition.BEGINNING)` or
-   `HEAD` on its builder. A saga with a row is not affected.
+8. **A saga whose subscription has no row in `subscription_checkpoint`**, on such a database, or on
+   one whose first event this application cannot read: the subscription delivers nothing and reads
+   `DOWN`. State `startAt(StartPosition.BEGINNING)` or `HEAD` on its builder. A saga with a row is
+   not affected.
 9. **`@ProjectionConfig.batchSize()` and `fetchSize()` take effect.** `1.0.0` ignores them. If your
    annotations set one, check the value: the batch is the unit of a commit and of `SKIP` and `DLQ`.
    A size below 1, or a batch size above a stated fetch size, refuses the start.
@@ -114,9 +123,11 @@ here. Read them in this order.
 **If you implement an interface of the framework**
 
 24. An `OffsetStore` that wraps another one forwards `beginAt`, `startOffset` and `discard`. A
-    `StreamRuneMetrics` of your own overrides `recordProjectionSkipped` to keep that count. An
-    `AtomicBatchProcessor` of your own has two new cases in `AtomicBatchProcessorContract`. A
-    decorator around the `AppendSignal` bean implements `PacedWakeSignal`. The bean methods that
+    `StreamRuneMetrics` of your own overrides `recordProjectionSkipped` to keep that count. The
+    contract suites of `1.0.0` ask nothing new of a store of your own; the new cases are in suites
+    of their own (*Contract suites for values and failures* under Added). A
+    decorator around the `AppendSignal` bean forwards `minWakeInterval`: with the default of 10 ms
+    in its place every `NOTIFY` wakes every loop at that pace. The bean methods that
     produce the `AppendSignal` take more parameters.
 
 **After every instance runs `1.1.0`**
@@ -149,7 +160,8 @@ here. Read them in this order.
   woken loop leaves between the end of a read and the next read a `NOTIFY` brings forward. Every
   notification wakes every waiting loop of an instance, so this bounds the reads push delivery costs
   and sets how late a busy loop reads; the guide lists the measured statements per second for
-  several values (`PostgresAppendSignal.Builder.minWakeInterval`, `PacedWakeSignal`).
+  several values (`PostgresAppendSignal.Builder.minWakeInterval`). `AppendSignal.minWakeInterval()`, a new
+  default method, is where a loop reads it: 10 ms unless a signal answers something else.
 - **A warning on a JDK 25 before 25.0.3.** There a virtual thread can wake late from a timed wait
   (JDK-8370887), so a subscription can stand still without an error and an instance can lose its
   leases. StreamRune starts and logs one `WARN` line, when a command bus is built and when an
@@ -227,10 +239,12 @@ here. Read them in this order.
   `StreamEventSubscription` take the position a subscription begins at when it has never run: `HEAD`
   delivers only events appended from then on, `BEGINNING` every stored event. The start is recorded
   once, before the first read, and holds across restarts and instances; `awaitBegun(Duration)` waits
-  for it. A subscription that has begun goes on from its checkpoint, and one configured with `HEAD`
-  whose checkpoint has no recorded start logs a `WARN` at each start. `InMemoryEventSubscription`
-  takes the position as a constructor argument. Finish the rollout from `1.0.0` on every instance
-  before you configure `HEAD`, and do not reset a checkpoint from a `1.0.0` instance in between. See
+  for it and returns an `AwaitedStart`: begun, with the offset; running without a recorded start;
+  not yet begun; or ended. A subscription that has begun goes on from its checkpoint, and one
+  configured with `HEAD` whose checkpoint has no recorded start logs a `WARN` at each start.
+  `InMemoryEventSubscription` takes the position as a constructor argument. Finish the rollout from
+  `1.0.0` on every instance before you configure `HEAD`, and do not reset a checkpoint from a
+  `1.0.0` instance in between. See
   [Where a saga, a subscription or a projection starts](docs/guide/advanced/start-positions.md).
 - **`startAt(StartPosition)` for projections, and `ProjectionOptions`.** A registration takes its
   optional settings as one immutable `ProjectionOptions`: `startAt(StartPosition)` and
@@ -254,20 +268,27 @@ here. Read them in this order.
   `SubscriptionHealth.startOffset()`. The constructors of `1.0.0` stay; a record pattern over
   `SubscriptionHealth` needs the new component. An entry's `lag` counts from its checkpoint, so one
   that began at the head reports no lag for the events before it.
+- **Contract suites for values and failures.** `streamrune-test` has four new suites beside those of
+  `1.0.0`, which ask what they asked: `EventStoreValueContract` (what a stored text and id read back
+  as, and which are refused), `OutboxStoreValueContract` (a payload no store can hold is refused),
+  `AtomicBatchProcessorFailureContract` (a batch whose updater caught a write failure commits
+  nothing, and is classified by that failure) and `CryptoKeyStoreSubjectContract` (two subjects
+  never share a key). A store that passes the suites of `1.0.0` still does. Extend the new ones to
+  check the rest. See [Testing](docs/guide/testing.md).
 - **A guide for migrating from Axon Framework:**
   [Migrating from Axon](docs/guide/migrating-from-axon.md).
 - **`streamrune.saga.event_dropped`**, tagged `saga.type`, counts the correlated events a
   `SagaRunner` drops because their saga has no state (`StreamRuneMetrics.recordSagaEventDropped`).
-- **The migration `V002`.** The event-store and read-model series of PostgreSQL and
-  SQLite add the column `start_offset`, `0` on every row the table holds. Schema auto-initialization
-  applies it at the first start. With it off, apply `V002` before you start this version, through
-  the same Flyway run that applied `V001`: the location of the series and its history table,
+- **The migration `V002`.** The event-store and read-model series of PostgreSQL and SQLite add the
+  column `start_offset`, `0` on every row the table holds. Schema auto-initialization applies it at
+  the first start. With it off, apply `V002` before you start this version, through the same Flyway
+  run that applied `V001`: the location of the series and its history table,
   `flyway_schema_history_streamrune` or `flyway_schema_history_readmodel`. Do not run the script by
   hand on a schema that has the history table: the history stays at version 1, so the startup
-  validation refuses the schema (on PostgreSQL the event-store series only), and the next Flyway run
-  fails because the column exists; the guide linked below has the way out. Running it by hand is
-  enough only for a schema without the history table. The scripts are in this version's jars, which
-  must be on the class path of the Flyway run:
+  validation refuses the schema (on PostgreSQL the event-store series only), until the next Flyway
+  run records it. That run fails on SQLite because the column exists; the guide linked below has the
+  way out. Running it by hand is enough only for a schema without the history table. The scripts are
+  in this version's jars, which must be on the class path of the Flyway run:
   `db/streamrune-migration/V002__subscription_start_offset.sql` and
   `db/readmodel-migration/V002__readmodel_start_offset.sql` on PostgreSQL,
   `db/sqlite-migration/V002__subscription_start_offset.sql` and
@@ -293,14 +314,15 @@ here. Read them in this order.
   [Upgrading from 1.0.0](docs/guide/advanced/start-positions.md#upgrading-from-100).
 - **A new saga states where it begins.** A subscription of a `SagaRunner` that has no recorded
   start, no checkpoint above 0 and no `startAt(...)` is refused on history: when the oldest stored
-  event was recorded more than one hour before the process started. It delivers nothing, logs one
-  `ERROR` that names the two positions, stops with a `SubscriptionStartRefusedException` in
-  `startRefusal()` and reads `DOWN` in the health check. In `1.0.0` it handles the whole history and
-  sends its commands for every past event. Add `startAt(StartPosition.HEAD)` or
-  `startAt(StartPosition.BEGINNING)` to a saga that is new. A saga that has run before starts as it
-  did, and so does one whose events the application appends while it starts, with one `WARN`. Deploy
-  a new saga only when no `1.0.0` instance runs: one that takes the lease handles the whole history.
-  A database restored without its checkpoints is refused as well; the guide says how to go on
+  event was recorded more than one hour before the subscription was built, or cannot be read five
+  times in a row. It delivers nothing, logs one `ERROR` that names the two positions, stops with a
+  `SubscriptionStartRefusedException` in `startRefusal()` and reads `DOWN` in the health check. In
+  `1.0.0` it handles the whole history and sends its commands for every past event. Add
+  `startAt(StartPosition.HEAD)` or `startAt(StartPosition.BEGINNING)` to a saga that is new. A saga
+  that has run before starts as it did, and so does one whose events the application appends while
+  it starts, with one `WARN`. Deploy a new saga only when no `1.0.0` instance runs: one that takes
+  the lease handles the whole history. A database restored without its checkpoints is refused as
+  well; the guide says how to go on
   ([Restarting after a restore](docs/guide/production.md#backup-restore-and-disaster-recovery)).
 - **`DLQ` dead-letters a batch at once when the database refuses one of its rows.** The default
   `ProjectionErrorClassifier` calls an `SQLException` of SQLSTATE class `22` (a value too long, out
@@ -328,7 +350,7 @@ here. Read them in this order.
     refused read model up at once, throw an `EventStoreException` with a `java.sql.SQLDataException`
     as its cause, whatever the storage, or a `ReadModelSerializationException` for one the mapper
     cannot write. An `AtomicBatchProcessor` of your own then keeps a refusal the updater caught in
-    the cause chain of the batch's failure: `AtomicBatchProcessorContract` checks it with
+    the cause chain of the batch's failure: `AtomicBatchProcessorFailureContract` checks it with
     `aCaughtRefusalIsClassifiedAsIfItHadPropagated`.
 
   See [Delivery modes](docs/guide/concepts.md#delivery-modes--what-a-projection-promises).
@@ -389,10 +411,42 @@ here. Read them in this order.
   one gives a mix of two Quarkus versions. See
   [Supported versions](docs/guide/frameworks.md#supported-versions).
 - **The javadoc jars bundle no web fonts.** The pages use the reader's system fonts.
-- **A custom `AtomicBatchProcessor` is checked for a write failure its updater caught.**
-  `AtomicBatchProcessorContract` has the case `aCaughtWriteFailureCommitsNothing`: such a batch or
-  replay throws an `EventStoreException` and commits nothing. A processor that commits it passes the
-  suite of `1.0.0` and fails this one.
+- **A custom `AtomicBatchProcessor` answers for a write failure its updater caught.** Such a batch
+  or replay throws an `EventStoreException` and commits nothing. A processor that commits it passes
+  `AtomicBatchProcessorContract`, and fails `aCaughtWriteFailureCommitsNothing` of
+  `AtomicBatchProcessorFailureContract`.
+
+### Deprecated
+
+These types and methods work in all of 1.x and are marked `@Deprecated(since = "1.1.0")`. A build
+with `-Xlint:deprecation -Werror` stops at each use.
+
+- **`HybridEventSubscription` and `PostgresNotificationSubscription`.** Use `PollingEventSubscription`
+  with a `PostgresAppendSignal`: one `LISTEN` connection wakes every subscription of the
+  application. `PostgresNotificationSubscription` delivers nothing while it has no `LISTEN`
+  connection, the fallback poll included.
+- **`ContinuousProjectionRunner.SubscriptionFactory` and `Builder.subscriptionFactory(...)`.** Pass
+  the signal to `appendSignal(...)` of the runner builders. A subscription of another kind has no
+  replacement.
+- **`StreamSubscription` and `StreamEventSubscription`.** They read the whole global stream to
+  deliver one stream. To handle every event of a stream from a checkpoint, use a
+  `PollingEventSubscription` whose listener skips the events of other streams. `SseEventFeed`
+  follows single streams live, at most once and without a checkpoint; `EventStore.readStream` reads
+  one once.
+- **The facade's projections:** `StreamRune.startProjections()` and `stopProjections()`,
+  `StreamRune.ProjectionRunnerFactory`, and on the builder `projectionRunner(...)`,
+  `projectionRunnerFactory(...)`, `subscriptionConfig(...)` and the three `registerProjection(...)`
+  of `1.0.0`. Build a `MultiProjectionRunner` beside the facade; it runs one registration or many.
+  It needs the event store: where a factory given to the builder creates it, create it yourself
+  instead and pass it to both. [Add a projection](docs/guide/getting-started.md#add-a-projection)
+  has a complete sample.
+- **`ProjectionRunner` and `PollingProjectionRunner`.** Use `MultiProjectionRunner` for a projection
+  that keeps running. Nothing replaces a `run` that returns once the projection has read the whole
+  stream and throws its failure, as a one-time job or a test uses it; keep `PollingProjectionRunner`
+  for that.
+- **`WindowedProjection`, `Window`, `WindowResult`, `WindowSink` and `LateDataPolicy`.** Keep a read
+  model with the window in its id. A `WindowedProjection` holds its open windows in memory only:
+  after a restart or a failover the final result of a window covers only the events since then.
 
 ### Fixed
 
@@ -546,7 +600,7 @@ here. Read them in this order.
   SQLite do. In `1.0.0` it keeps the half, so a test can pass on text production does not store. Do
   not compare, hash or sign such text before it is stored; the guide says
   [what is stored](docs/guide/getting-started.md#text-and-numbers-the-event-store-refuses).
-  `EventStoreContract` has a case for it.
+  `EventStoreValueContract` has a case for it.
 - **A read model is not stored under the id of another.** `save`, the versioned `save`, both
   `findById` and `delete` of a `ProjectionRepository` refuse an id that holds half of a surrogate
   pair, with the `IllegalArgumentException` of the bulk methods. PostgreSQL and SQLite write such a
@@ -638,8 +692,8 @@ here. Read them in this order.
 - **`InMemoryProjectionRepository` discards a transaction with a caught write failure.** When an
   updater catches the exception of a `save` or `saveAll` refused for U+0000, `executeAtomically` and
   `executeReplay` throw an `EventStoreException` and apply nothing, as `JdbcProjectionRepository`
-  does. A test in memory therefore shows the failure. `AtomicBatchProcessorContract` has a case for
-  it, `aCaughtWriteFailureCommitsNothing`.
+  does. A test in memory therefore shows the failure. `AtomicBatchProcessorFailureContract` has a
+  case for it, `aCaughtWriteFailureCommitsNothing`.
 - **`@ProjectionConfig.batchSize()` and `fetchSize()` take effect.** The Spring Boot, Quarkus and
   Micronaut integrations run each `CONTINUOUS` and `SCHEDULED` projection with the sizes its
   annotation gives; in `1.0.0` they ignore both and run every projection with batches of 50 events

@@ -34,6 +34,7 @@ import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.crypto.Encrypted;
 import org.streamrune.core.projection.Projection;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
+import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.ProjectionName;
@@ -42,8 +43,8 @@ import org.streamrune.crypto.CachedCryptoEngine;
 import org.streamrune.crypto.filesystem.FileSystemCryptoEngine;
 import org.streamrune.postgres.PostgresEventStoreFactory;
 import org.streamrune.postgres.PostgresOffsetStore;
-import org.streamrune.runtime.ContinuousProjectionRunner;
 import org.streamrune.runtime.DeciderRegistration;
+import org.streamrune.runtime.MultiProjectionRunner;
 import org.streamrune.runtime.StreamRune;
 import org.streamrune.test.InMemoryCryptoEngine;
 import org.streamrune.test.InMemoryEventStore;
@@ -236,11 +237,8 @@ class QuickstartSamplesTest {
     void upsert(String orderId, String productId, int quantity);
   }
 
-  private static StreamRune.Builder section7Builder(
-      EventStore eventStore,
-      EventTypeRegistry typeRegistry,
-      DataSource dataSource,
-      OrderSummaryRepository orderSummaryRepository) {
+  private static MultiProjectionRunner section7Runner(
+      EventStore eventStore, DataSource dataSource, OrderSummaryRepository orderSummaryRepository) {
     Projection orderSummary =
         batch -> {
           for (EventEnvelope envelope : batch) {
@@ -253,58 +251,29 @@ class QuickstartSamplesTest {
     // the event store's subscription checkpoint
     var offsetStore = new PostgresOffsetStore(dataSource);
 
-    return StreamRune.builder()
+    return MultiProjectionRunner.builder()
         .eventStore(eventStore)
-        .eventTypeRegistry(typeRegistry)
-        .register(
-            ORDER, OrderCommand.class, cmd -> AggregateId.of(cmd.orderId()), new OrderDecider())
         // The registration names where its checkpoint lives: an at-least-once projection that
         // writes to its own store keeps its position in the event store's subscription checkpoint.
-        .registerProjection(
+        .register(
             ProjectionName.of("order_summary"),
             orderSummary,
+            ProjectionErrorStrategy.HALT,
             ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT,
             offsetStore.subscriptionCheckpoint())
-        .projectionRunnerFactory(
-            (store, subscriptionConfig) ->
-                ContinuousProjectionRunner.builder()
-                    .eventStore(store)
-                    .subscriptionConfig(subscriptionConfig)
-                    .build());
+        .build();
   }
 
   @Test
-  void section7_aRegisteredProjectionBuildsWithItsRunnerFactory() {
+  void section7_theRunnerOfTheProjectionBuilds() {
     // Built, not started: the offset store of the sample reads PostgreSQL once the runner runs.
-    StreamRune streamRune =
-        section7Builder(
-                new InMemoryEventStore(TYPES, new InMemoryCryptoEngine()),
-                TYPES,
-                mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS),
-                (orderId, productId, qty) -> {})
-            .build();
+    MultiProjectionRunner projections =
+        section7Runner(
+            new InMemoryEventStore(TYPES, new InMemoryCryptoEngine()),
+            mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS),
+            (orderId, productId, qty) -> {});
 
-    assertThatCode(streamRune::close).doesNotThrowAnyException();
-  }
-
-  @Test
-  void section7_aRegisteredProjectionWithoutARunnerIsRefusedByBuild() {
-    Projection orderSummary = batch -> {};
-
-    var builder =
-        StreamRune.builder()
-            .eventStore(new InMemoryEventStore(TYPES, new InMemoryCryptoEngine()))
-            .eventTypeRegistry(TYPES)
-            .register(
-                ORDER, OrderCommand.class, cmd -> AggregateId.of(cmd.orderId()), new OrderDecider())
-            .registerProjection(
-                ProjectionName.of("order_summary"),
-                orderSummary,
-                ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT);
-
-    assertThatThrownBy(builder::build)
-        .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("no projection runner is configured");
+    assertThatCode(projections::stop).doesNotThrowAnyException();
   }
 
   // ---- Section 8: Spring Boot ----

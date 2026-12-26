@@ -667,10 +667,6 @@ final class ReferenceApplication implements Application {
             try {
               if (DURATION_KEYS.contains(key)) {
                 duration(value);
-              } else if (key.equals(ListenNotifySetting.PROPERTY)) {
-                ListenNotifySetting.enabled(value);
-              } else if (key.equals(AuthorizationExceptionMapping.PROPERTY)) {
-                AuthorizationExceptionMapping.enabled(value);
               } else if (INTEGER_KEYS.contains(key)) {
                 Integer.parseInt(value);
               }
@@ -849,8 +845,6 @@ final class ReferenceApplication implements Application {
   private static boolean isSwitch(String key) {
     return key.endsWith("enabled")
         && !key.equals("streamrune.subscription.single-active-consumer.enabled")
-        && !key.equals(ListenNotifySetting.PROPERTY)
-        && !key.equals(AuthorizationExceptionMapping.PROPERTY)
         && !key.startsWith("streamrune.projections.");
   }
 

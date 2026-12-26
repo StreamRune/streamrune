@@ -3,6 +3,7 @@ package org.streamrune.core.projection;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
+import static org.assertj.core.api.Assertions.assertThatNullPointerException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.ArrayList;
@@ -116,9 +117,9 @@ class ReadModelRowsTest {
 
   @Test
   void aNullValueIsRefusedAndLeavesTheRow() {
-    assertThatIllegalArgumentException()
+    assertThatNullPointerException()
         .isThrownBy(() -> rows.put("a", null))
-        .withMessage("readModel cannot be null; use remove to delete a row");
+        .withMessage("readModel is required; use remove to delete a row");
 
     assertThat(rows.get("a")).contains("loaded");
     assertThat(rows.changed()).isEmpty();
