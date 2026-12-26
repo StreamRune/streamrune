@@ -17,6 +17,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.AggregateState;
 import org.streamrune.core.Command;
@@ -44,6 +45,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * table before its failure reaches the caller, and the thread is still interrupted afterwards.
  */
 @Testcontainers
+@Timeout(120)
 class InterruptedCommandDeadLetterIT {
 
   private static final EventTypeRegistry TYPES =
@@ -150,11 +152,14 @@ class InterruptedCommandDeadLetterIT {
             });
 
     assertThat(appended.await(10, TimeUnit.SECONDS)).isTrue();
+    long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
     while (caller.getState() != Thread.State.TIMED_WAITING) {
-      Thread.onSpinWait();
+      assertThat(System.nanoTime()).as("state %s", caller.getState()).isLessThan(deadline);
+      Thread.sleep(1);
     }
     caller.interrupt();
     assertThat(caller.join(Duration.ofSeconds(20))).isTrue();
+    bus.close();
 
     assertThat(stillInterrupted).isTrue();
     SoftAssertions.assertSoftly(

@@ -2,13 +2,16 @@ package org.streamrune.runtime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
-import ch.qos.logback.classic.spi.ILoggingEvent;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.AggregateState;
 import org.streamrune.core.AuthorizationException;
 import org.streamrune.core.Command;
+import org.streamrune.core.CommandInterceptor;
 import org.streamrune.core.CommandNames;
 import org.streamrune.core.Decider;
 import org.streamrune.core.DomainEvent;
@@ -18,15 +21,18 @@ import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.UserAuthority;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
+import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.StreamId;
+import org.streamrune.test.InMemoryCommandInbox;
+import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.InMemoryEventStore;
 
 /**
  * A command bus registered with an open interface, whose implementations it knows by the {@link
- * CommandNames} it is given. A role that one of them requires and that nothing enforces is named in
- * one {@code WARN} line at build time, and the bus is built: an application can keep the annotation
- * as documentation of a role it checks in another layer. A sealed interface is refused. With the
- * enforcing interceptor the command needs its role either way.
+ * CommandNames} it is given: a role that one of them requires and that nothing enforces is refused,
+ * as it is for a sealed interface. The sealed one is refused at build time, the open one when the
+ * command is dispatched, with the same exception and the same ways out, before anything of the
+ * command runs.
  */
 class UnenforcedRoleOnOpenCommandTypeTest {
 
@@ -115,36 +121,71 @@ class UnenforcedRoleOnOpenCommandTypeTest {
   }
 
   @Test
-  void anOpenInterfaceWithANamedImplementationIsBuiltWithOneWarning() {
-    assertThat(warningsOfBuilding(busOfTheOpenInterface()))
-        .singleElement()
-        .satisfies(
-            line ->
-                assertThat(line)
-                    .contains(CancelOrder.class.getName())
-                    .contains("executes them for every caller")
-                    .contains("AnnotationAuthorizationInterceptor")
-                    .doesNotContain(PlaceOrder.class.getName()));
-  }
+  void anOpenInterfaceWithANamedImplementationIsRefusedAsASealedOneIs() {
+    Throwable sealed =
+        catchThrowable(
+            () ->
+                bus()
+                    .register(
+                        ORDER,
+                        SealedOrderCommand.class,
+                        command -> AggregateId.of(command.id()),
+                        new OrderDecider<SealedOrderCommand>())
+                    .build());
 
-  @Test
-  void nothingIsLoggedWhenTheInterceptorEnforcesTheRole() {
-    assertThat(warningsOfBuilding(busOfTheOpenInterface().interceptors(ENFORCEMENT))).isEmpty();
-  }
+    try (var bus = busOfTheOpenInterface().build()) {
+      Throwable open = catchThrowable(() -> bus.execute(new CancelOrder("1")));
 
-  /** The {@code WARN} lines of the check while {@code builder} builds its bus. */
-  private static List<String> warningsOfBuilding(VirtualThreadCommandBus.Builder builder) {
-    var logger =
-        (ch.qos.logback.classic.Logger)
-            org.slf4j.LoggerFactory.getLogger(AuthorizationConfigurationValidator.class);
-    var appender = new ch.qos.logback.core.read.ListAppender<ILoggingEvent>();
-    appender.start();
-    logger.addAppender(appender);
-    try (var _ = builder.build()) {
-      return appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
-    } finally {
-      logger.detachAppender(appender);
+      assertThat(open).hasSameClassAs(sealed);
+      assertThat(open.getMessage())
+          .isEqualTo(
+              sealed
+                  .getMessage()
+                  .replace(SealedCancelOrder.class.getName(), CancelOrder.class.getName()));
     }
+  }
+
+  /** The refusal comes before the interceptors, the decider and the inbox, on every dispatch. */
+  @Test
+  void aRefusedCommandRunsNothingAndStoresNothing() {
+    var reached = new ArrayList<String>();
+    var deadLetters = new InMemoryDeadLetterQueue();
+    var inbox = new InMemoryCommandInbox();
+    var observer =
+        new CommandInterceptor() {
+          @Override
+          public boolean before(CommandInterceptor.CommandContext context) {
+            reached.add("before");
+            return true;
+          }
+
+          @Override
+          public void onError(CommandInterceptor.CommandContext context, Throwable error) {
+            reached.add("onError");
+          }
+        };
+    var key = IdempotencyKey.of("key-1");
+    try (var bus =
+        busOfTheOpenInterface()
+            .eventStore(store.withCommandInbox(inbox))
+            .commandInbox(inbox)
+            .deadLetterQueue(deadLetters)
+            .objectMapper(new ObjectMapper())
+            .interceptors(observer)
+            .build()) {
+      for (int i = 0; i < 2; i++) {
+        assertThatThrownBy(() -> bus.execute(new CancelOrder("1"), key))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining(CancelOrder.class.getName());
+      }
+      assertThatThrownBy(() -> bus.executeAsync(new CancelOrder("1")).join())
+          .hasRootCauseInstanceOf(IllegalStateException.class);
+    }
+
+    assertThat(reached).isEmpty();
+    assertThat(store.load(StreamId.of(ORDER, AggregateId.of("1"))).events()).isEmpty();
+    assertThat(deadLetters.all()).isEmpty();
+    assertThat(inbox.find(key)).isEmpty();
   }
 
   /** The control of the next test: the same bus executes a command without an annotation. */
@@ -158,7 +199,7 @@ class UnenforcedRoleOnOpenCommandTypeTest {
   }
 
   @Test
-  void withTheInterceptorACommandThatRequiresARoleIsNeverExecutedWithoutOne() {
+  void aCommandThatRequiresARoleIsNeverExecutedWithoutOne() {
     try (var bus = busOfTheOpenInterface().interceptors(ENFORCEMENT).build()) {
       assertThatThrownBy(() -> bus.execute(new CancelOrder("1")))
           .isInstanceOf(AuthorizationException.class);

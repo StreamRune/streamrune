@@ -90,6 +90,8 @@ class VirtualThreadCommandBusPendingInterruptTest {
 
   private final InMemoryDeadLetterQueue deadLetters = new InMemoryDeadLetterQueue();
 
+  private boolean interruptedInTheLookup;
+
   private final CommandInterceptor observer =
       new CommandInterceptor() {
         @Override
@@ -116,6 +118,15 @@ class VirtualThreadCommandBusPendingInterruptTest {
         .objectMapper(new ObjectMapper())
         .deadLetterQueue(
             new FaultInjectingDeadLetterQueue(deadLetters) {
+              @Override
+              public List<DeadLetterEntry> findByIdempotencyKey(IdempotencyKey key) {
+                reached(deadLetters.all().isEmpty() ? "lookup before" : "lookup after");
+                if (interruptedInTheLookup) {
+                  Thread.currentThread().interrupt();
+                }
+                return super.findByIdempotencyKey(key);
+              }
+
               @Override
               public void publish(DeadLetterPublishRequest request) {
                 reached("dead letter");
@@ -174,6 +185,26 @@ class VirtualThreadCommandBusPendingInterruptTest {
     assertThat(interruptedAt)
         .containsExactlyInAnyOrderEntriesOf(
             Map.of("dead letter", false, "onError", false, "lock release", false));
+  }
+
+  /** The interrupt comes between the lookup under the key and the insert. */
+  @Test
+  void anInterruptThatArrivesBeforeTheInsertDoesNotReachIt() {
+    interruptedInTheLookup = true;
+    var inbox = new InMemoryCommandInbox();
+    try (var bus = bus(store(inbox)).commandInbox(inbox).build()) {
+      Throwable failure =
+          catchThrowable(() -> bus.execute(new Add("1", "broken"), IdempotencyKey.of("key-1")));
+
+      assertThat(Thread.interrupted()).as("visible to the caller").isTrue();
+      assertThat(failure).isInstanceOf(CommandDeadLetteredException.class);
+    }
+
+    assertThat(deadLetters.all()).hasSize(1);
+    assertThat(interruptedAt)
+        .containsEntry("lookup before", false)
+        .containsEntry("dead letter", false)
+        .containsEntry("lookup after", false);
   }
 
   @Test

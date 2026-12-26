@@ -5,8 +5,6 @@ import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.streamrune.core.AuthorizationAnnotations;
 import org.streamrune.core.CommandInterceptor;
 import org.streamrune.core.Internal;
@@ -32,12 +30,11 @@ import org.streamrune.core.UserRoleResolver;
  * <p>For each registered command type the validator inspects the type itself (including annotations
  * inherited from its interfaces and superclasses, via {@link AuthorizationAnnotations}) and, for
  * sealed types, every permitted subclass recursively. The implementations of a registered type that
- * is not sealed cannot be enumerated that way; the command bus knows them by their command names
- * and hands them to {@link #warnWhereNotEnforced}, which logs and does not refuse. The difference
- * is deliberate: an application can keep the annotations as documentation of roles it checks in
- * another layer, and such an application must start. A sealed type whose permitted subclasses
- * cannot be read — what a GraalVM native image reports for a sealed type not registered for
- * reflection — is refused with an {@link IllegalStateException} (see {@link SealedHierarchy}).
+ * is not sealed cannot be enumerated that way; the command bus runs {@link #requireEnforcement} for
+ * the class of such a command when it is dispatched, before anything of the command runs. A sealed
+ * type whose permitted subclasses cannot be read — what a GraalVM native image reports for a sealed
+ * type not registered for reflection — is refused with an {@link IllegalStateException} (see {@link
+ * SealedHierarchy}).
  *
  * <p>Where the interceptor enforces the annotations, {@link #requireUnambiguous} refuses a command
  * that inherits two different annotations of one kind from the same distance.
@@ -47,16 +44,14 @@ import org.streamrune.core.UserRoleResolver;
 @Internal
 public final class AuthorizationConfigurationValidator {
 
-  private static final Logger LOG =
-      LoggerFactory.getLogger(AuthorizationConfigurationValidator.class);
-
   private AuthorizationConfigurationValidator() {}
 
   /**
    * Throws {@link IllegalStateException} when any registered command type requires authorization
    * and {@code interceptors} contains no {@link AnnotationAuthorizationInterceptor}.
    *
-   * @param registeredCommandTypes the command types registered with the command bus
+   * @param registeredCommandTypes the command types registered with the command bus, or the class
+   *     of one command it dispatches
    * @param interceptors the interceptor chain of that same command bus; {@code null} elements are
    *     ignored
    * @throws IllegalStateException when annotated commands exist without an enforcement interceptor
@@ -124,29 +119,6 @@ public final class AuthorizationConfigurationValidator {
               + " distance, and nothing says which one applies: "
               + String.join("; ", conflicts)
               + ". Declare the annotation on the command itself: the nearest declaration wins.");
-    }
-  }
-
-  /**
-   * Logs one {@code WARN} line naming the commands of {@code commandTypes} that require
-   * authorization while no {@link AnnotationAuthorizationInterceptor} is in the chain. The bus
-   * calls it after {@link #requireEnforcement}, so what it names are implementations of registered
-   * types that are not sealed.
-   */
-  static void warnWhereNotEnforced(
-      Collection<Class<?>> commandTypes, Collection<CommandInterceptor> interceptors) {
-    if (isEnforced(interceptors)) {
-      return;
-    }
-    List<String> annotated = findAnnotatedCommandTypes(commandTypes);
-    if (!annotated.isEmpty()) {
-      LOG.warn(
-          "Commands declare @RequireRole/@RequirePermission and no"
-              + " AnnotationAuthorizationInterceptor of this command bus enforces them, so the bus"
-              + " executes them for every caller: {}. Provide a UserRoleResolver bean or add an"
-              + " AnnotationAuthorizationInterceptor to the bus. If another layer checks the roles,"
-              + " nothing is missing; remove the annotations to remove this line.",
-          String.join(", ", annotated));
     }
   }
 

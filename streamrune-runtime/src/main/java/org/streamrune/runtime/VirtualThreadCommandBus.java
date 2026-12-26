@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -300,6 +301,12 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   private final DeadLetterQueue deadLetterQueue;
   private final StreamRuneMetrics metrics;
   private final List<CommandInterceptor> interceptors;
+
+  /**
+   * The command classes a dispatch found to need no enforcement this bus lacks. A class that needs
+   * it is not added: its next dispatch is refused again. Bounded by the classes the bus names.
+   */
+  private final Set<Class<?>> authorizationChecked = ConcurrentHashMap.newKeySet();
 
   /**
    * The interceptor whose {@code command/{CommandType}} span the events of a command link to, the
@@ -743,6 +750,18 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     }
   }
 
+  /**
+   * Refuses a command that declares {@code @RequireRole}/{@code @RequirePermission} on a bus
+   * without the interceptor that enforces them. The build refuses the types it can list; an
+   * implementation of a registered type that is not sealed is met here first.
+   */
+  private void requireAuthorizationEnforced(Class<?> commandClass) {
+    if (!authorizationChecked.contains(commandClass)) {
+      AuthorizationConfigurationValidator.requireEnforcement(List.of(commandClass), interceptors);
+      authorizationChecked.add(commandClass);
+    }
+  }
+
   /** The registration, name, aggregate id and stream id a command targets. */
   private record CommandTarget<C extends Command>(
       DeciderRegistration<C, ?, ?> reg,
@@ -771,6 +790,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       DeciderRegistration<C, ?, ?> reg = (DeciderRegistration<C, ?, ?>) findRegistration(command);
       // The command's one name, before anything about it is looked up or written.
       String commandType = nameOf(command.getClass());
+      requireAuthorizationEnforced(command.getClass());
       AggregateId aggregateId = reg.idExtractor().apply(command);
       if (aggregateId == null) {
         throw new IllegalArgumentException(
@@ -1302,8 +1322,10 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    * Invokes after() in reverse registration order on the first {@code count} interceptors. The
    * command outcome is already decided when after() runs, so exceptions are logged and swallowed: a
    * throwing callback must neither change the outcome nor starve sibling interceptors. A pending
-   * interrupt is held back during each callback ({@link HeldInterrupt}): the audit row and an
-   * inline projection's write belong to a command that has its outcome.
+   * interrupt is held back during each callback, the application's included ({@link
+   * HeldInterrupt}): the audit row and an inline projection's write belong to a command that has
+   * its outcome. A callback that waits without a bound is not woken by an interrupt that was
+   * pending when it started; one that arrives during the callback reaches it.
    */
   private void notifyAfter(CommandContext ctx, int count) {
     Error error = null;
@@ -2433,6 +2455,15 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    * The read after the insert is a read too and adds no crash point: a crash between the insert and
    * the read leaves the row the insert stored, or none when it lost to the other send.
    *
+   * <p><b>An interrupt during the insert.</b> One that is pending before the insert is held back.
+   * One that arrives while the insert runs is not, and on a virtual thread it fails the socket
+   * call: the caller gets the original failure, with the failed publish suppressed in it. In
+   * auto-commit the row is stored when the statement reached the database; in manual commit, when
+   * the commit did. No row is what a crash before the insert leaves, a stored row what a crash
+   * after it leaves: a keyed entry is replayed under its key, which the inbox answers when the
+   * caller's own retry ran first, and an unkeyed one waits for an operator. A re-send under the key
+   * finds the stored entry or stores one.
+   *
    * @return the entry that holds the command — the one this call stored, or the one the queue held
    *     under the key already — or {@code null} when none does: no queue is configured, the
    *     execution replays an entry ({@code DLQ_REPLAY}), a saga dispatched the command, a dispatch
@@ -2553,7 +2584,9 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       userId = ctx.userId();
       traceId = ctx.traceId();
     }
-    try {
+    // An interrupt can arrive after the caller's hold began, for example during the lookup. The
+    // insert and the read after it start without it.
+    try (var _ = HeldInterrupt.hold()) {
       deadLetterQueue.publish(
           new DeadLetterQueue.DeadLetterPublishRequest(
               commandPayload,
@@ -3793,10 +3826,11 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      * a bus built by hand is held to it exactly like one a framework integration assembles; see
      * {@code AuthorizationConfigurationValidator}. The interceptor counts only as a member of the
      * chain itself: wrapped in {@link CommandInterceptor#compose} or a decorator it is not seen. An
-     * annotated implementation of a registered type that is not sealed is known by its command name
-     * only. It is reported with one {@code WARN} line and does not refuse the build. With the
-     * interceptor in the chain, the build refuses a command that inherits two different annotations
-     * of one kind from the same distance, because nothing says which of them applies.
+     * annotated implementation of a registered type that is not sealed is refused by its dispatch
+     * instead, with the same {@link IllegalStateException}: no interceptor and no decider runs, and
+     * nothing is stored. With the interceptor in the chain, the build refuses a command that
+     * inherits two different annotations of one kind from the same distance, because nothing says
+     * which of them applies.
      *
      * <p>It first runs {@code GraalJitGuard} on the running JVM, and {@code JdkUpdateCheck}, which
      * logs a {@code WARN} line on a JDK 25 before {@code 25.0.3}.
@@ -3844,8 +3878,6 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       }
       requireAuthorizationEnforcement();
       resolvedCommandTypes = resolveCommandTypes();
-      AuthorizationConfigurationValidator.warnWhereNotEnforced(
-          routedTypes(resolvedCommandTypes), interceptors);
       logCommandNames(resolvedCommandTypes, List.copyOf(registry.keySet()));
       for (var reg : registry.values()) {
         LOG.info(
