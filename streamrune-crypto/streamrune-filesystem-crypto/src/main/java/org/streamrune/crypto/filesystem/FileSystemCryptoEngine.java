@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.regex.Pattern;
 import javax.crypto.AEADBadTagException;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -290,6 +291,9 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
   // or a value was to be read whose key is not there. See requireKeyStore.
   private volatile boolean storeExpected;
 
+  /** The name of a file in a shard: a subject's hash and what the file is. */
+  private static final Pattern HASH_NAMED = Pattern.compile("[0-9a-f]{64}\\..*");
+
   private FileSystemCryptoEngine(
       Path keyDirectory,
       Durability durability,
@@ -519,13 +523,43 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
    * first two hex digits of a subject's hash. The engine never deletes one.
    */
   private boolean holdsKeyStore() {
-    try (DirectoryStream<Path> shards =
-        Files.newDirectoryStream(keyDirectory, "[0-9a-f][0-9a-f]")) {
-      return shards.iterator().hasNext();
+    try (DirectoryStream<Path> named = Files.newDirectoryStream(keyDirectory, "[0-9a-f][0-9a-f]")) {
+      for (Path entry : named) {
+        if (isShard(entry)) {
+          return true;
+        }
+      }
+      return false;
     } catch (NoSuchFileException _) {
       return false;
     } catch (IOException | DirectoryIteratorException e) {
       throw new CryptoOperationException("Cannot list the key directory " + keyDirectory, e);
+    }
+  }
+
+  /**
+   * Whether an entry with the name of a shard is one: a directory that is empty, or that holds a
+   * file named by the hash of a subject of that shard. A directory of another program can have such
+   * a name, {@code db} or {@code ca}. One that cannot be listed counts as a shard, so that the
+   * store it may belong to is not taken for a new one.
+   */
+  private static boolean isShard(Path entry) {
+    if (!Files.isDirectory(entry)) {
+      return false;
+    }
+    try (DirectoryStream<Path> files = Files.newDirectoryStream(entry)) {
+      boolean empty = true;
+      String prefix = entry.getFileName().toString();
+      for (Path file : files) {
+        empty = false;
+        String name = file.getFileName().toString();
+        if (name.startsWith(prefix) && HASH_NAMED.matcher(name).matches()) {
+          return true;
+        }
+      }
+      return empty;
+    } catch (IOException | DirectoryIteratorException _) {
+      return true;
     }
   }
 
@@ -618,6 +652,10 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
           erasedVersion = AesGcmV1Format.MAX_KEY_VERSION;
         }
         recordErasedGeneration(subjectId, erasedVersion, repeated);
+      } else if (exists(resolveGenerationPath(subjectId.value()))) {
+        // No key, and a record of an earlier erasure: a readable one stays as it is. Over one that
+        // cannot be read the first run fails and a repeated one records the maximum, as with a key.
+        recordErasedGeneration(subjectId, 1, repeated);
       }
       // Step 2: the generation record — just written (its tmp was forced before the rename), or
       // found already recorded by an earlier run that may have died before forcing it — and its
@@ -1595,8 +1633,9 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
      * first write and logs a {@code WARN}.
      *
      * <p>Turn it on from the second deployment on. A key store is recognized by a subdirectory
-     * named by two hex digits, which every version of the engine creates with its first key or
-     * tombstone. For a first start with the option on, create the subdirectory {@code 00}.
+     * named by two hex digits that is empty or holds a file named by a subject's hash, which every
+     * version of the engine creates with its first key or tombstone. For a first start with the
+     * option on, create the subdirectory {@code 00}.
      *
      * @param required whether a missing or empty key directory refuses the start
      * @return this builder
