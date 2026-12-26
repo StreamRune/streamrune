@@ -552,7 +552,7 @@ class PostgresAppendSignalTest {
             .dataSource(unreachable())
             .minWakeInterval(Duration.ofMillis(-5))
             .build()) {
-      assertThat(signal.minWakeInterval()).isZero();
+      assertThat(signal.minWakeInterval()).isEqualTo(Duration.ofMillis(10));
     }
     assertThatThrownBy(() -> PostgresAppendSignal.builder().minWakeInterval(null))
         .isInstanceOf(NullPointerException.class);

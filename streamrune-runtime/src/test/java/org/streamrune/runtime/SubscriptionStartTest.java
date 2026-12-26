@@ -312,7 +312,7 @@ class SubscriptionStartTest {
             b -> b.startAt(StartPosition.HEAD).leadership(new ScriptedSubscriptionLeadership()));
 
     standby.start();
-    assertThat(standby.awaitBegun(Duration.ofSeconds(20))).contains(GlobalOffset.of(3));
+    assertThat(standby.awaitBegun(Duration.ofSeconds(20)).offset()).contains(GlobalOffset.of(3));
     append(1);
 
     // The next leader delivers from the head the standby recorded.
@@ -349,7 +349,7 @@ class SubscriptionStartTest {
             b -> b.leadership(leadership));
 
     losing.start();
-    assertThat(losing.awaitBegun(Duration.ofSeconds(20))).contains(GlobalOffset.initial());
+    assertThat(losing.awaitBegun(Duration.ofSeconds(20)).offset()).contains(GlobalOffset.initial());
     losing.close();
     assertThat(reads.calls("readGlobalStream")).isZero();
 
@@ -370,7 +370,8 @@ class SubscriptionStartTest {
 
     subscription.start();
 
-    assertThat(subscription.awaitBegun(Duration.ofSeconds(20))).contains(GlobalOffset.of(3));
+    assertThat(subscription.awaitBegun(Duration.ofSeconds(20)).offset())
+        .contains(GlobalOffset.of(3));
     append(1);
     await().untilAsserted(() -> assertThat(delivered).containsExactly(4L));
     assertThat(subscription.isRunning()).isTrue();
@@ -411,7 +412,8 @@ class SubscriptionStartTest {
         .hasMessageContaining("cannot record a start")
         .hasMessageContaining("wraps another one has to forward beginAt()")
         .hasMessageContaining("Nothing was delivered");
-    assertThat(subscription.awaitBegun(Duration.ofSeconds(20))).isEmpty();
+    assertThat(subscription.awaitBegun(Duration.ofSeconds(20)).status())
+        .isEqualTo(AwaitedStart.Status.ENDED);
     assertThat(health.overallStatus()).isEqualTo(SubscriptionHealth.Status.DOWN);
     assertThat(delivered).isEmpty();
   }
@@ -497,18 +499,30 @@ class SubscriptionStartTest {
   // ---- waiting ---------------------------------------------------------------------------------
 
   @Test
-  void awaitBegun_isEmptyAfterItsTimeout_andWhenTheSubscriptionRunsWithoutARecordedStart() {
+  void awaitBegun_tellsAStartNotYetRecordedFromASubscriptionThatRunsWithoutARecordedStart() {
     var notStarted = polling(events, offsets, b -> b.startAt(StartPosition.HEAD));
-    assertThat(notStarted.awaitBegun(Duration.ZERO)).isEmpty();
-    assertThat(notStarted.awaitBegun(Duration.ofMillis(120))).isEmpty();
+    assertThat(notStarted.awaitBegun(Duration.ZERO).status())
+        .isEqualTo(AwaitedStart.Status.NOT_YET);
+    assertThat(notStarted.awaitBegun(Duration.ofMillis(120)).status())
+        .isEqualTo(AwaitedStart.Status.NOT_YET);
 
     append(1);
     offsets.saveOffset(KEY, GlobalOffset.of(1));
     var known = polling(events, offsets, b -> b);
     known.pollOnce();
     long begin = System.nanoTime();
-    assertThat(known.awaitBegun(Duration.ofSeconds(60))).isEmpty();
+    assertThat(known.awaitBegun(Duration.ofSeconds(60)).status())
+        .isEqualTo(AwaitedStart.Status.RUNS_WITHOUT_RECORD);
     assertThat(Duration.ofNanos(System.nanoTime() - begin)).isLessThan(Duration.ofSeconds(30));
+  }
+
+  @Test
+  void awaitBegun_onAnInstanceThatDoesNotLead_answersForACheckpointWithoutARecordedStart() {
+    offsets.saveOffset(KEY, GlobalOffset.of(1));
+    var undecided = polling(events, offsets, b -> b);
+
+    assertThat(undecided.awaitBegun(Duration.ofSeconds(60)).status())
+        .isEqualTo(AwaitedStart.Status.RUNS_WITHOUT_RECORD);
   }
 
   @Test
@@ -517,15 +531,16 @@ class SubscriptionStartTest {
     var once = FaultSchedule.none().failOnce("startOffset");
     var other = polling(events, new FaultInjectingOffsetStore(offsets, once), b -> b);
 
-    assertThat(other.awaitBegun(Duration.ofSeconds(20))).contains(GlobalOffset.initial());
+    assertThat(other.awaitBegun(Duration.ofSeconds(20)).offset()).contains(GlobalOffset.initial());
   }
 
   @Test
-  void awaitBegun_onAnInterruptedThread_isEmpty_andKeepsTheInterrupt() {
+  void awaitBegun_onAnInterruptedThread_answersNotYet_andKeepsTheInterrupt() {
     var subscription = polling(events, offsets, b -> b);
     Thread.currentThread().interrupt();
     try {
-      assertThat(subscription.awaitBegun(Duration.ofSeconds(60))).isEmpty();
+      assertThat(subscription.awaitBegun(Duration.ofSeconds(60)).status())
+          .isEqualTo(AwaitedStart.Status.NOT_YET);
       assertThat(Thread.currentThread().isInterrupted()).isTrue();
     } finally {
       Thread.interrupted();
@@ -540,7 +555,8 @@ class SubscriptionStartTest {
     var subscription = stream(events, offsets, b -> b.startAt(StartPosition.HEAD));
 
     subscription.start();
-    assertThat(subscription.awaitBegun(Duration.ofSeconds(20))).contains(GlobalOffset.of(3));
+    assertThat(subscription.awaitBegun(Duration.ofSeconds(20)).offset())
+        .contains(GlobalOffset.of(3));
     append(OTHER_STREAM, 1);
     append(1);
 
@@ -568,7 +584,8 @@ class SubscriptionStartTest {
     assertThat(subscription.startRefusal())
         .get(throwable(SubscriptionStartRefusedException.class))
         .hasMessageContaining("cannot record a start");
-    assertThat(subscription.awaitBegun(Duration.ofSeconds(20))).isEmpty();
+    assertThat(subscription.awaitBegun(Duration.ofSeconds(20)).status())
+        .isEqualTo(AwaitedStart.Status.ENDED);
     assertThat(delivered).isEmpty();
   }
 

@@ -48,7 +48,7 @@ public final class SubscriptionStart {
   private static final long AWAIT_INTERVAL_MS = 50;
 
   /**
-   * How much older than this process an event may be and still not count as history. An event
+   * How much older than the consumer an event may be and still not count as history. An event
    * carries the clock of the instance that appended it, and a job that fills a new system may run
    * shortly before the application.
    */
@@ -56,6 +56,9 @@ public final class SubscriptionStart {
 
   /** How long the check of an application's start waits for the stores. */
   private static final Duration CHECK_TIMEOUT = Duration.ofSeconds(5);
+
+  /** Failed reads of the first event in a row that refuse a saga: one alone can be an outage. */
+  static final int UNREADABLE_FIRST_EVENT_BOUND = 5;
 
   /** What begins, as the lines about its start name it. */
   private enum Subject {
@@ -96,8 +99,8 @@ public final class SubscriptionStart {
   private final EventStore eventStore;
   private final OffsetStore offsetStore;
 
-  /** When this object was built: the start of the process where the platform hides it. */
-  private final Instant built = Instant.now();
+  /** When the application built the subscription or the runner, on its clock. */
+  private final Instant built;
 
   // Written by the poll serialisation of the subscription, read by awaitBegun on any thread.
   private volatile boolean settled;
@@ -106,6 +109,8 @@ public final class SubscriptionStart {
   private boolean accepted;
   private boolean recordFailureLogged;
   private boolean quiet;
+  private final ReadPoisonStreak unreadableFirstEvent =
+      new ReadPoisonStreak(UNREADABLE_FIRST_EVENT_BOUND);
 
   /**
    * @param subscriptionName the subscription's name, the key of its checkpoint
@@ -114,19 +119,22 @@ public final class SubscriptionStart {
    *     checkpoint and the event store holds history: a saga's
    * @param eventStore the store the subscription reads
    * @param offsetStore the store of its checkpoint
+   * @param built when the subscription was built, on its clock: history is older than that
    */
   public SubscriptionStart(
       SubscriptionName subscriptionName,
       StartPosition stated,
       boolean mustBeStated,
       EventStore eventStore,
-      OffsetStore offsetStore) {
+      OffsetStore offsetStore,
+      Instant built) {
     this(
         mustBeStated ? Subject.SAGA : Subject.SUBSCRIPTION,
         ProjectionName.of(subscriptionName.value()),
         stated,
         eventStore,
-        offsetStore);
+        offsetStore,
+        built);
   }
 
   private SubscriptionStart(
@@ -134,13 +142,15 @@ public final class SubscriptionStart {
       ProjectionName checkpoint,
       StartPosition stated,
       EventStore eventStore,
-      OffsetStore offsetStore) {
+      OffsetStore offsetStore,
+      Instant built) {
     this.subject = subject;
     this.shown = LogSanitizer.sanitizeForLog(checkpoint.value());
     this.checkpoint = checkpoint;
     this.stated = stated;
     this.eventStore = Objects.requireNonNull(eventStore, "eventStore");
     this.offsetStore = Objects.requireNonNull(offsetStore, "offsetStore");
+    this.built = Objects.requireNonNull(built, "built");
   }
 
   /**
@@ -152,20 +162,22 @@ public final class SubscriptionStart {
    * @param eventStore the store its runner reads
    * @param checkpoints the store its runner reads its checkpoint from and commits it to: the start
    *     is recorded in the same row
+   * @param built when its runner was built or started, on the runner's clock
    */
   static SubscriptionStart ofProjection(
       ProjectionName name,
       StartPosition stated,
       ProjectionDeliveryMode mode,
       EventStore eventStore,
-      OffsetStore checkpoints) {
+      OffsetStore checkpoints,
+      Instant built) {
     Subject subject =
         switch (mode) {
           case EXTERNAL_EFFECT -> Subject.EXTERNAL_EFFECT;
           case TRANSACTIONAL_LOCAL -> Subject.READ_MODEL;
           case AT_LEAST_ONCE_IDEMPOTENT -> Subject.PROJECTION;
         };
-    return new SubscriptionStart(subject, name, stated, eventStore, checkpoints);
+    return new SubscriptionStart(subject, name, stated, eventStore, checkpoints, built);
   }
 
   /**
@@ -288,8 +300,7 @@ public final class SubscriptionStart {
    * @return whether this call settled the start: the caller then asks once more whether it still
    *     leads, because the statements took time
    * @throws SubscriptionStartRefusedException when a position must be stated, the subscription has
-   *     never begun and the event store holds an event recorded more than an hour before this
-   *     process started
+   *     never begun and the event store holds history
    */
   public boolean decideUnderLease() {
     return stated == null && !settled && decideUnderLease(offsetStore.getLastOffset(checkpoint));
@@ -349,32 +360,40 @@ public final class SubscriptionStart {
    *
    * @param timeout how long to wait; zero or less looks once
    * @param stopped whether the subscription has ended, so that no start will come from it
-   * @return the recorded start; empty after the timeout, when the subscription has ended, and when
-   *     it runs without a recorded start
+   * @return the recorded start, or why there is none
    */
-  public Optional<GlobalOffset> awaitBegun(Duration timeout, BooleanSupplier stopped) {
+  public AwaitedStart awaitBegun(Duration timeout, BooleanSupplier stopped) {
     Objects.requireNonNull(timeout, "timeout is required");
     long begin = System.nanoTime();
     while (true) {
       boolean ended = stopped.getAsBoolean();
       boolean decided = settled;
       try {
+        // Read before the start: a store records no start for a checkpoint above 0, so without one
+        // now there will be none, on a standby too.
+        boolean advanced = offsetStore.getLastOffset(checkpoint).value() > 0;
         Optional<GlobalOffset> start = offsetStore.startOffset(checkpoint);
-        if (start.isPresent() || decided) {
-          return start;
+        if (start.isPresent()) {
+          return AwaitedStart.begun(start.get());
+        }
+        if ((decided || advanced) && !ended) {
+          return AwaitedStart.runsWithoutRecord();
         }
       } catch (RuntimeException unanswered) {
         log.debug("The start of '{}' could not be read; reading again", shown, unanswered);
       }
       long leftMs = timeout.minusNanos(System.nanoTime() - begin).toMillis();
-      if (ended || leftMs <= 0) {
-        return Optional.empty();
+      if (ended) {
+        return AwaitedStart.ended();
+      }
+      if (leftMs <= 0) {
+        return AwaitedStart.notYet();
       }
       try {
         Thread.sleep(Math.min(leftMs, AWAIT_INTERVAL_MS));
       } catch (InterruptedException _) {
         Thread.currentThread().interrupt();
-        return Optional.empty();
+        return AwaitedStart.notYet();
       }
     }
   }
@@ -503,12 +522,30 @@ public final class SubscriptionStart {
   }
 
   /**
-   * Refuses to begin on history: the oldest stored event was recorded before this process started,
-   * by more than {@link #HISTORY_MARGIN}. Events recorded since then are the application's own
-   * start-up and are handled from the first one, whether the first poll comes before or after them.
+   * Refuses to begin on history: the oldest stored event was recorded before the application built
+   * this consumer, by more than {@link #HISTORY_MARGIN}. Events recorded since then are the
+   * application's own start-up and are handled from the first one, whether the first poll comes
+   * before or after them.
+   *
+   * <p>A saga subscription is refused too when the oldest event cannot be read {@value
+   * #UNREADABLE_FIRST_EVENT_BOUND} times in a row, by a failure that is no outage of the store: its
+   * age is not known, and the read would fail the same way on every poll. A projection runner
+   * bounds such reads itself.
    */
   private void refuseHistory() {
-    Optional<Instant> oldest = oldestEvent();
+    Optional<Instant> oldest;
+    try {
+      oldest = oldestEvent();
+    } catch (RuntimeException failed) {
+      if (subject != Subject.SAGA
+          || unreadableFirstEvent.record(shown, GlobalOffset.initial(), failed) == null) {
+        throw failed;
+      }
+      if (hasBegun()) {
+        return; // another instance recorded its start after the first look
+      }
+      throw refusal(unreadableMessage(failed), failed);
+    }
     if (oldest.isEmpty()) {
       return;
     }
@@ -516,15 +553,16 @@ public final class SubscriptionStart {
     if (!isHistory(recordedAt)) {
       log.warn(
           "{} '{}' states no start and begins at the first event: the event store"
-              + " holds {}, the oldest recorded at {}, which is not before the start of this process"
-              + " ({}, with a margin of one hour). It handles all of them. State"
+              + " holds {}, the oldest recorded at {}, which is no history: {} built at {}, and"
+              + " history is more than one hour older than that. It handles all of them. State"
               + " startAt(StartPosition.BEGINNING) or startAt(StartPosition.HEAD) {} to"
               + " make the choice explicit.{}",
           subject.mustStateNoun,
           shown,
           storedEvents(),
           recordedAt,
-          processStart(built),
+          builtSubject(),
+          built,
           subject.where,
           declaredStart());
       return;
@@ -543,7 +581,7 @@ public final class SubscriptionStart {
   }
 
   private boolean isHistory(Instant recordedAt) {
-    return recordedAt.isBefore(processStart(built).minus(HISTORY_MARGIN));
+    return recordedAt.isBefore(built.minus(HISTORY_MARGIN));
   }
 
   private String historyMessage(Instant recordedAt) {
@@ -554,7 +592,33 @@ public final class SubscriptionStart {
         + storedEvents()
         + ", the oldest recorded at "
         + recordedAt
-        + ", before this process started. Nothing was delivered. State "
+        + ", more than one hour before "
+        + builtSubject()
+        + " built ("
+        + built
+        + "). "
+        + remedy();
+  }
+
+  private String unreadableMessage(RuntimeException failed) {
+    return subject.mustStateNoun
+        + " '"
+        + shown
+        + "' has no recorded start and no checkpoint above 0, and this replica cannot read the"
+        + " first stored event, so whether the event store holds history is not known ("
+        + LogSanitizer.sanitizeForLog(String.valueOf(failed.getMessage()))
+        + "). "
+        + remedy();
+  }
+
+  /** What was built, as the lines about history name it. */
+  private String builtSubject() {
+    return subject == Subject.EXTERNAL_EFFECT ? "its runner was" : "it was";
+  }
+
+  /** What to do about a refusal. */
+  private String remedy() {
+    return "Nothing was delivered. State "
         + subject.where
         + " where it starts:"
         + " startAt(StartPosition.HEAD) handles only events appended from now on;"
@@ -584,19 +648,6 @@ public final class SubscriptionStart {
     } catch (UnsupportedOperationException _) {
       return "events";
     }
-  }
-
-  /**
-   * The start of this process, or {@code fallback} when the platform hides it. Read when a decision
-   * needs it and never kept in a static field: a native image can run static initialisers when it
-   * is built, and every event recorded since that build would then pass as the application's own.
-   */
-  static Instant processStart(Instant fallback) {
-    return ProcessHandle.current()
-        .info()
-        .startInstant()
-        .filter(start -> start.isBefore(fallback))
-        .orElse(fallback);
   }
 
   private static SubscriptionStartRefusedException refusal(String message, Throwable cause) {

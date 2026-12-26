@@ -609,7 +609,7 @@ reports whether the projection applied anything, and an entry is discarded only 
   projection caught its exception; the entry is kept for a later replay, and the remaining entries
   are still attempted;
 - `fenced` — the feed returned normally but applied **nothing**, because a self-fencing projection
-  (`WindowedProjection`, which dedups on the highest offset it has accumulated) had already moved
+  (the deprecated `WindowedProjection`, which dedups on the highest offset it has accumulated) had already moved
   its fence past the range. The entry is kept, not discarded, with a WARN naming the remedy: replay
   it from a fresh process (the fence is per-JVM) before the live runner advances again, or discard
   it deliberately.

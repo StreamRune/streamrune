@@ -98,7 +98,12 @@ import org.streamrune.core.projection.WindowSink;
  * sink that acquires further locks must not do so in an order that can invert against this monitor;
  * re-entering {@code process} from the sink on the same thread is safe (the monitor is reentrant)
  * but re-enters the batch state mid-mutation and is not supported.
+ *
+ * @deprecated keep a read model with the window in its id, which is stored with its checkpoint. A
+ *     {@code WindowedProjection} holds its open windows in memory only: after a restart or a
+ *     failover the final result of a window covers only the events since then.
  */
+@Deprecated(since = "1.1.0")
 public final class WindowedProjection<W> implements Projection {
 
   private static final Logger logger = LoggerFactory.getLogger(WindowedProjection.class);

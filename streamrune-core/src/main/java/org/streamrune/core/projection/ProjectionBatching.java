@@ -24,11 +24,11 @@ public record ProjectionBatching(int batchSize, int fetchSize) {
    * @throws IllegalArgumentException if a size is not positive
    */
   public ProjectionBatching {
-    if (fetchSize <= 0) {
-      throw new IllegalArgumentException("fetchSize must be positive");
-    }
     if (batchSize <= 0) {
       throw new IllegalArgumentException("batchSize must be positive");
+    }
+    if (fetchSize <= 0) {
+      throw new IllegalArgumentException("fetchSize must be positive");
     }
   }
 
@@ -53,6 +53,7 @@ public record ProjectionBatching(int batchSize, int fetchSize) {
    * @throws IllegalArgumentException if {@code fetchSize} is not positive
    */
   public static ProjectionBatching ofFetch(int fetchSize) {
-    return new ProjectionBatching(Math.min(DEFAULT.batchSize, fetchSize), fetchSize);
+    // At least 1, so that a wrong fetch size is refused by its own name.
+    return new ProjectionBatching(Math.clamp(fetchSize, 1, DEFAULT.batchSize), fetchSize);
   }
 }

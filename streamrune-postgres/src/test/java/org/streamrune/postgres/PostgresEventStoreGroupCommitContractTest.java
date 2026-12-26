@@ -9,6 +9,7 @@ import java.util.List;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.EventStore;
@@ -19,6 +20,7 @@ import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubjectId;
 import org.streamrune.core.types.Version;
 import org.streamrune.test.EventStoreContract;
+import org.streamrune.test.EventStoreValueContract;
 import org.streamrune.test.StorageFailure;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
@@ -185,5 +187,19 @@ class PostgresEventStoreGroupCommitContractTest extends EventStoreContract {
             .build();
     built.add(store);
     return store;
+  }
+
+  /** {@link EventStoreValueContract} on the same store. */
+  @Nested
+  class StoredValues extends EventStoreValueContract {
+    @Override
+    protected EventStore newStore(Setup setup) {
+      return PostgresEventStoreGroupCommitContractTest.this.newStore(setup);
+    }
+
+    @Override
+    protected EventStore reopen(EventStore store, Setup setup) {
+      return PostgresEventStoreGroupCommitContractTest.this.reopen(store, setup);
+    }
   }
 }

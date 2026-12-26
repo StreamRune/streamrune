@@ -129,7 +129,7 @@ class ProjectionStartTest {
     append(3);
     var first = continuous(offsets);
     var thread = runOn(first, EXTERNAL_EFFECT, null, HEAD);
-    assertThat(first.awaitBegun(NAME, PATIENCE)).contains(GlobalOffset.of(3));
+    assertThat(first.awaitBegun(NAME, PATIENCE).offset()).contains(GlobalOffset.of(3));
     append(2);
     awaitProcessed(4L, 5L);
     first.close();
@@ -147,7 +147,7 @@ class ProjectionStartTest {
   void continuous_atTheHeadOfAnEmptyStore_processesWhatIsAppendedWhileItIsDown() {
     var first = continuous(offsets);
     runOn(first, EXTERNAL_EFFECT, null, HEAD);
-    assertThat(first.awaitBegun(NAME, PATIENCE)).contains(GlobalOffset.initial());
+    assertThat(first.awaitBegun(NAME, PATIENCE).offset()).contains(GlobalOffset.initial());
     first.close();
     append(2);
 
@@ -189,12 +189,13 @@ class ProjectionStartTest {
                 AT_LEAST_ONCE_IDEMPOTENT)
             .build();
     opened.add(runner);
-    assertThat(runner.awaitBegun(NAME, Duration.ZERO)).isEmpty();
+    assertThat(runner.awaitBegun(NAME, Duration.ZERO).status())
+        .isEqualTo(AwaitedStart.Status.NOT_YET);
 
     runner.start();
 
-    assertThat(runner.awaitBegun(NAME, PATIENCE)).contains(GlobalOffset.of(3));
-    assertThat(runner.awaitBegun(other, PATIENCE)).contains(GlobalOffset.initial());
+    assertThat(runner.awaitBegun(NAME, PATIENCE).offset()).contains(GlobalOffset.of(3));
+    assertThat(runner.awaitBegun(other, PATIENCE).offset()).contains(GlobalOffset.initial());
     append(1);
     awaitProcessed(4L);
     await().atMost(PATIENCE).until(() -> seenByOther.size() == 4);
@@ -209,11 +210,12 @@ class ProjectionStartTest {
   void scheduled_recordsAStatedStartWhenItStarts_notAtItsFirstFire() {
     append(3);
     var runner = scheduled(offsets, ONCE_A_YEAR, EXTERNAL_EFFECT, null, HEAD, null);
-    assertThat(runner.awaitBegun(NAME, Duration.ZERO)).isEmpty();
+    assertThat(runner.awaitBegun(NAME, Duration.ZERO).status())
+        .isEqualTo(AwaitedStart.Status.NOT_YET);
 
     runner.start();
 
-    assertThat(runner.awaitBegun(NAME, PATIENCE)).contains(GlobalOffset.of(3));
+    assertThat(runner.awaitBegun(NAME, PATIENCE).offset()).contains(GlobalOffset.of(3));
     var unknown = ProjectionName.of("unknown");
     assertThatThrownBy(() -> runner.awaitBegun(unknown, Duration.ZERO))
         .isInstanceOf(IllegalArgumentException.class);
@@ -225,7 +227,7 @@ class ProjectionStartTest {
     var runner = scheduled(offsets, EVERY_SECOND, EXTERNAL_EFFECT, null, HEAD, null);
 
     runner.start();
-    assertThat(runner.awaitBegun(NAME, PATIENCE)).contains(GlobalOffset.of(3));
+    assertThat(runner.awaitBegun(NAME, PATIENCE).offset()).contains(GlobalOffset.of(3));
     append(2);
 
     awaitProcessed(4L, 5L);
@@ -288,7 +290,7 @@ class ProjectionStartTest {
 
     runOn(runner, TRANSACTIONAL_LOCAL, readModels(), HEAD);
 
-    assertThat(runner.awaitBegun(NAME, PATIENCE)).contains(GlobalOffset.of(3));
+    assertThat(runner.awaitBegun(NAME, PATIENCE).offset()).contains(GlobalOffset.of(3));
     assertThat(models.startOffset(NAME)).contains(GlobalOffset.of(3));
     assertThat(offsets.startOffset(NAME)).isEmpty();
   }
@@ -355,7 +357,7 @@ class ProjectionStartTest {
 
     runOn(runner, EXTERNAL_EFFECT, null, HEAD);
 
-    assertThat(runner.awaitBegun(NAME, PATIENCE)).contains(GlobalOffset.of(3));
+    assertThat(runner.awaitBegun(NAME, PATIENCE).offset()).contains(GlobalOffset.of(3));
     append(1);
     awaitProcessed(4L);
     assertThat(lines(Level.ERROR)).hasSize(2).allMatch(l -> l.contains("could not decide where"));
@@ -380,7 +382,7 @@ class ProjectionStartTest {
     assertThat(processed).isEmpty();
     outage.reset();
 
-    assertThat(runner.awaitBegun(NAME, PATIENCE)).contains(GlobalOffset.of(3));
+    assertThat(runner.awaitBegun(NAME, PATIENCE).offset()).contains(GlobalOffset.of(3));
     append(1);
     awaitProcessed(4L);
     assertThat(health.health().getFirst().errorCount()).isZero();
@@ -393,7 +395,7 @@ class ProjectionStartTest {
     append(3);
     var standby = continuous(offsets, ScriptedSubscriptionLeadership.granting().deny(), null);
     runOn(standby, EXTERNAL_EFFECT, null, HEAD);
-    assertThat(standby.awaitBegun(NAME, PATIENCE)).contains(GlobalOffset.of(3));
+    assertThat(standby.awaitBegun(NAME, PATIENCE).offset()).contains(GlobalOffset.of(3));
     append(2);
 
     var leader = continuous(offsets, ScriptedSubscriptionLeadership.granting(), null);
@@ -425,7 +427,7 @@ class ProjectionStartTest {
 
     runner.start();
 
-    assertThat(runner.awaitBegun(NAME, PATIENCE)).contains(GlobalOffset.of(3));
+    assertThat(runner.awaitBegun(NAME, PATIENCE).offset()).contains(GlobalOffset.of(3));
   }
 
   @Test
@@ -496,7 +498,7 @@ class ProjectionStartTest {
     assertRefused(health);
     assertThat(runner.state()).isEqualTo(ProjectionState.ERROR);
     assertThat(runner.lastError()).contains("External-effect projection 'order-mails'");
-    assertThat(runner.awaitBegun(NAME, PATIENCE)).isEmpty();
+    assertThat(runner.awaitBegun(NAME, PATIENCE).status()).isEqualTo(AwaitedStart.Status.ENDED);
   }
 
   @Test
@@ -516,7 +518,7 @@ class ProjectionStartTest {
     runner.start();
 
     await().atMost(PATIENCE).until(() -> isDown(health));
-    assertThat(runner.awaitBegun(NAME, PATIENCE)).isEmpty();
+    assertThat(runner.awaitBegun(NAME, PATIENCE).status()).isEqualTo(AwaitedStart.Status.ENDED);
     assertRefused(health);
   }
 
@@ -529,7 +531,7 @@ class ProjectionStartTest {
     runner.start();
 
     await().atMost(PATIENCE).until(() -> isDown(health));
-    assertThat(runner.awaitBegun(NAME, PATIENCE)).isEmpty();
+    assertThat(runner.awaitBegun(NAME, PATIENCE).status()).isEqualTo(AwaitedStart.Status.ENDED);
     assertRefused(health);
   }
 
@@ -688,7 +690,8 @@ class ProjectionStartTest {
             return super.readGlobalStream(after, limit);
           }
         };
-    var start = SubscriptionStart.ofProjection(NAME, null, EXTERNAL_EFFECT, store, offsets);
+    var start =
+        SubscriptionStart.ofProjection(NAME, null, EXTERNAL_EFFECT, store, offsets, Instant.now());
     try {
       assertThatCode(() -> SubscriptionStart.requireStated(List.of(start), Duration.ofMillis(50)))
           .doesNotThrowAnyException();
@@ -863,7 +866,7 @@ class ProjectionStartTest {
               throw new IllegalArgumentException("rejected");
             });
     Thread.ofVirtual().start(() -> runner.run(NAME, failing, EXTERNAL_EFFECT, null, HEAD));
-    assertThat(runner.awaitBegun(NAME, PATIENCE)).contains(GlobalOffset.of(3));
+    assertThat(runner.awaitBegun(NAME, PATIENCE).offset()).contains(GlobalOffset.of(3));
     append(1);
     await().atMost(PATIENCE).until(() -> deadLetters.countPending() == 1);
     runner.close();
@@ -939,7 +942,7 @@ class ProjectionStartTest {
             .registerProjection(NAME, projection, EXTERNAL_EFFECT, null, HEAD)
             .build()) {
       app.startProjections();
-      assertThat(runner.awaitBegun(NAME, PATIENCE)).contains(GlobalOffset.of(3));
+      assertThat(runner.awaitBegun(NAME, PATIENCE).offset()).contains(GlobalOffset.of(3));
       append(1);
       awaitProcessed(4L);
     }

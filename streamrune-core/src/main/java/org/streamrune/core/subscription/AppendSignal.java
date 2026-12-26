@@ -23,6 +23,9 @@ import java.time.Duration;
  * one connection and is the signal the integrations hand out on PostgreSQL, and {@code
  * HybridEventSubscription} listens for it on a connection of its own.
  *
+ * <p>A decorator forwards {@link #minWakeInterval()} too: with the default in its place, a source
+ * that wakes every loop of the process at once is read at the pace of the default.
+ *
  * <p>Implementations are thread-safe.
  */
 public interface AppendSignal {
@@ -65,4 +68,21 @@ public interface AppendSignal {
    *     whether or not the value differs; the interrupt status is cleared
    */
   boolean awaitChange(long seen, Duration timeout) throws InterruptedException;
+
+  /**
+   * The shortest idle wait of a poll loop woken by this signal: the time a loop leaves between the
+   * end of a read that found everything delivered and the next read a change brings forward. A
+   * change during that time is not lost, the loop reads at its end. The loop's polling interval
+   * caps it, and the backoff after a failed poll never looks at it.
+   *
+   * <p>What a poll finds is written back (a projection batch, a saga step, a checkpoint, an outbox
+   * claim), so a poll per append would spend the store's writes on batches of one event: the
+   * default is 10 ms. A source that wakes many loops at once asks for more, as {@code
+   * PostgresAppendSignal} does. One that paces itself answers zero, and a woken loop reads at once.
+   *
+   * @return the interval; not {@code null}, zero or negative for none
+   */
+  default Duration minWakeInterval() {
+    return Duration.ofMillis(10);
+  }
 }

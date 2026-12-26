@@ -212,7 +212,8 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
                         reg.options().startAt().orElse(null),
                         reg.deliveryMode(),
                         eventStore,
-                        checkpointsOf(reg.name()).checkpoints()))
+                        checkpointsOf(reg.name()).checkpoints(),
+                        time.instant()))
             .toList());
   }
 
@@ -257,7 +258,8 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
               reg.options().startAt().orElse(null),
               reg.deliveryMode(),
               eventStore,
-              pair.checkpoints()));
+              pair.checkpoints(),
+              time.instant()));
       // Published before it starts, so the thread finds itself in the map (runHeldFromStop).
       Thread t =
           Thread.ofVirtual()
@@ -558,8 +560,8 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
   /**
    * Waits until the start of {@code name} is recorded, by this instance or another one. {@link
    * #start()} returns before that: an event appended in between may lie at or before the head the
-   * projection begins at, and is then not processed. Every event appended after this method
-   * returned a value is.
+   * projection begins at, and is then not processed. Every event appended after an answer that
+   * {@link AwaitedStart#orElseThrow()} passes is.
    *
    * <p>Call it after {@link #start()}: before, it does not wait, it looks once and returns what is
    * recorded.
@@ -569,13 +571,11 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
    *
    * @param name the registered projection
    * @param timeout how long to wait at most; zero looks once
-   * @return the global offset the projection began after. Empty after the timeout, when the
-   *     projection has ended without a start or the runner is not started, when the waiting thread
-   *     is interrupted (its interrupt status stays set), and for a projection whose checkpoint
-   *     store records no start
+   * @return {@link AwaitedStart.Status#BEGUN} with the global offset it began after, or why there
+   *     is none
    * @throws IllegalArgumentException if no projection of that name is registered
    */
-  public Optional<GlobalOffset> awaitBegun(ProjectionName name, Duration timeout) {
+  public AwaitedStart awaitBegun(ProjectionName name, Duration timeout) {
     RegistrationCheckpoints pair = checkpoints.get(name);
     if (pair == null) {
       throw new IllegalArgumentException(
@@ -591,7 +591,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
                   || state == ScheduledProjectionState.STOPPED
                   || state == ScheduledProjectionState.ERROR;
             })
-        : pair.checkpoints().startOffset(name);
+        : AwaitedStart.recorded(pair.checkpoints().startOffset(name));
   }
 
   /**

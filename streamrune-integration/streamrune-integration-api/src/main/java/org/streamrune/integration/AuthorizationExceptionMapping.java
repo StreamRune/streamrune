@@ -3,6 +3,7 @@ package org.streamrune.integration;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import org.streamrune.core.AuthorizationException;
+import org.streamrune.core.Internal;
 
 /**
  * The HTTP answer the Spring, Quarkus and Micronaut integrations give to an {@link
@@ -19,7 +20,10 @@ import org.streamrune.core.AuthorizationException;
  * caller lacks, so it is logged at {@code DEBUG} and never part of the response.
  *
  * <p>{@value #PROPERTY} switches the answer off; unset, it is on.
+ *
+ * @hidden
  */
+@Internal
 public final class AuthorizationExceptionMapping {
 
   /** The property that switches the answer on or off, {@value}. */
@@ -40,25 +44,22 @@ public final class AuthorizationExceptionMapping {
   private AuthorizationExceptionMapping() {}
 
   /**
-   * Parses a configured value of {@value #PROPERTY}, case-insensitively and ignoring surrounding
-   * whitespace, with the spellings {@link RelaxedBoolean} accepts.
+   * Reads a configured value: {@code true} or {@code false}, in lower case.
    *
-   * @param value the configured text; {@code null} and blank mean {@code true}
+   * @param value the configured text; {@code null}, when the property is not set, means {@code
+   *     true}
    * @return whether the integration answers an unhandled denial with {@value #STATUS}
-   * @throws IllegalArgumentException if the value is not a known spelling; the message names the
-   *     property and the value
+   * @throws IllegalArgumentException for any other text, a blank one included; the message names
+   *     the property and the value
    */
   public static boolean enabled(String value) {
-    try {
-      return RelaxedBoolean.parse(value, true);
-    } catch (IllegalArgumentException _) {
-      throw new IllegalArgumentException(
-          PROPERTY
-              + " must be true or false (case-insensitive; on/off, yes/no, y/n, t/f and 1/0 are"
-              + " accepted too); got: '"
-              + value
-              + "'");
+    if (value == null) {
+      return true;
     }
+    if (!ConfigurationSpelling.isSwitch(value)) {
+      throw new IllegalArgumentException(ConfigurationSpelling.notASwitch(PROPERTY, value));
+    }
+    return "true".equals(value);
   }
 
   /**

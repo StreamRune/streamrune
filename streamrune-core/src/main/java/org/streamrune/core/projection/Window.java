@@ -2,7 +2,13 @@ package org.streamrune.core.projection;
 
 import java.time.Instant;
 
-/** Half-open time interval {@code [start, end)} used for windowed projections. */
+/**
+ * Half-open time interval {@code [start, end)} used for windowed projections.
+ *
+ * @deprecated it belongs to {@code WindowedProjection}, which is deprecated: keep a read model with
+ *     the window in its id.
+ */
+@Deprecated(since = "1.1.0")
 public record Window(Instant start, Instant end) {
 
   public Window {

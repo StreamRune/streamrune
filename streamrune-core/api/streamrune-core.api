@@ -1294,7 +1294,7 @@ public final record org.streamrune.core.projection.FieldEquals
   public java.lang.String value()
   public static org.streamrune.core.projection.FieldEquals of(java.lang.String, java.lang.String)
 
-public enum org.streamrune.core.projection.LateDataPolicy
+@Deprecated public enum org.streamrune.core.projection.LateDataPolicy
   constants DROP, REOPEN
   public static final org.streamrune.core.projection.LateDataPolicy DROP
   public static final org.streamrune.core.projection.LateDataPolicy REOPEN
@@ -1437,7 +1437,7 @@ public interface org.streamrune.core.projection.ProjectionRepository
   public default void afterCommit(java.lang.Runnable)
   public default void deleteAllById(org.streamrune.core.types.ProjectionName, java.util.Collection<java.lang.String>)
 
-public interface org.streamrune.core.projection.ProjectionRunner
+@Deprecated public interface org.streamrune.core.projection.ProjectionRunner
   public abstract void reset(org.streamrune.core.types.ProjectionName)
   public abstract void run(org.streamrune.core.types.ProjectionName, org.streamrune.core.projection.Projection, org.streamrune.core.projection.ProjectionDeliveryMode)
   public default void reset(org.streamrune.core.types.ProjectionName, org.streamrune.core.projection.CheckpointTarget)
@@ -1460,7 +1460,7 @@ public interface org.streamrune.core.projection.ReadModelStore
   public static final java.lang.String DEFAULT = "default"
   public static org.streamrune.core.projection.ReadModelStore of(java.lang.String, org.streamrune.core.projection.ProjectionRepository, org.streamrune.core.projection.OffsetStore, org.streamrune.core.projection.AtomicBatchProcessor)
 
-public final record org.streamrune.core.projection.Window
+@Deprecated public final record org.streamrune.core.projection.Window
   public <init>(java.time.Instant, java.time.Instant)
   public boolean contains(java.time.Instant)
   public final boolean equals(java.lang.Object)
@@ -1469,7 +1469,7 @@ public final record org.streamrune.core.projection.Window
   public java.time.Instant end()
   public java.time.Instant start()
 
-public final record org.streamrune.core.projection.WindowResult<W>
+@Deprecated public final record org.streamrune.core.projection.WindowResult<W>
   public <init>(org.streamrune.core.projection.Window, W, boolean)
   public W state()
   public boolean isFinal()
@@ -1478,7 +1478,7 @@ public final record org.streamrune.core.projection.WindowResult<W>
   public final java.lang.String toString()
   public org.streamrune.core.projection.Window window()
 
-public interface org.streamrune.core.projection.WindowSink<W>
+@Deprecated public interface org.streamrune.core.projection.WindowSink<W>
   public abstract void onWindow(org.streamrune.core.projection.WindowResult<W>)
 
 public final record org.streamrune.core.saga.LoadedSaga<S extends org.streamrune.core.saga.SagaState>
@@ -1707,6 +1707,7 @@ public final class org.streamrune.core.saga.SagaUnstampedCompensationEpisodeExce
 public interface org.streamrune.core.subscription.AppendSignal
   public abstract boolean awaitChange(long, java.time.Duration) throws java.lang.InterruptedException
   public abstract long current()
+  public default java.time.Duration minWakeInterval()
   public static final org.streamrune.core.subscription.AppendSignal NOOP
 
 public interface org.streamrune.core.subscription.EventListener
@@ -1733,7 +1734,7 @@ public enum org.streamrune.core.subscription.StartPosition
   public static org.streamrune.core.subscription.StartPosition valueOf(java.lang.String)
   public static org.streamrune.core.subscription.StartPosition[] values()
 
-public interface org.streamrune.core.subscription.StreamSubscription extends java.lang.AutoCloseable
+@Deprecated public interface org.streamrune.core.subscription.StreamSubscription extends java.lang.AutoCloseable
   public abstract boolean isRunning()
   public abstract org.streamrune.core.types.StreamId streamId()
   public abstract void close()
