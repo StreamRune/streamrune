@@ -419,6 +419,34 @@ class SagaRunnerParallelTest {
         .contains("the page stopped on a connection-class failure; 4 not started.");
   }
 
+  /**
+   * The pool of Quarkus while the database is down: the page stops at the first timeout, so the
+   * steps behind it do not wait for a connection one after the other. No saga compensates, and the
+   * redelivery finishes the page.
+   */
+  @Test
+  void anAcquisitionTimeoutOfAgroalStopsThePage_andTheRedeliveryFinishesIt() throws Exception {
+    var runner = runner(2);
+    bus.failing(
+        "s1", () -> new EventStoreException("x", new SQLException("Sorry, acquisition timeout!")));
+
+    Throwable failure = sixSagasWhereS1FailsWhileS2IsHeld(runner);
+
+    assertThat(failure).isInstanceOf(EventStoreException.class);
+    assertThat(bus.sagas()).containsExactlyInAnyOrder("s1", "s2");
+    assertThat(metrics.sagaPageFailed(MetricNames.STOP_CONNECTION)).isEqualTo(1);
+    assertThat(row("s1").orElseThrow().status()).isEqualTo(SagaStatus.RUNNING);
+
+    bus.clearFailure("s1");
+    runner.asEventListener().onEvents(page(1, started(sagas("s", 6))));
+
+    for (String id : sagas("s", 6)) {
+      assertThat(row(id).orElseThrow().genesisApplied()).as(id).isTrue();
+      assertThat(row(id).orElseThrow().status()).as(id).isEqualTo(SagaStatus.RUNNING);
+    }
+    assertThat(deadLetters.findAll(10)).isEmpty();
+  }
+
   @Test
   void aStatementTimeoutOfOneSagaLetsTheOthersFinish() throws Exception {
     var runner = runner(2);

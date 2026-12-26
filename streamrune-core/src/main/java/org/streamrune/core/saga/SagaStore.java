@@ -77,11 +77,12 @@ public interface SagaStore {
 
   /**
    * What this store's backend reports when it is unreachable. The generic rules (SQLState class
-   * {@code 08} and the two JDBC connection exception types) always hold: a store over JDBC adds its
-   * backend's SQLStates to them ({@link ConnectionFailureClassifier#genericAndSqlStates}), a store
-   * over another backend adds a test of its own ({@link ConnectionFailureClassifier#or}). A store
-   * that wraps another forwards this method; one that keeps this default answers the generic rules
-   * only, whatever the wrapped store contributes.
+   * {@code 08}, the two JDBC connection exception types and a pool without a connection to give)
+   * always hold: a store over JDBC adds its backend's SQLStates to them ({@link
+   * ConnectionFailureClassifier#genericAndSqlStates}), a store over another backend adds a test of
+   * its own ({@link ConnectionFailureClassifier#or}). A store that wraps another forwards this
+   * method; one that keeps this default answers the generic rules only, whatever the wrapped store
+   * contributes.
    *
    * <p>A contribution adds what the backend reports when the database, or the connection to it, is
    * gone — never the failure of one statement: a statement timeout, a lock timeout or a

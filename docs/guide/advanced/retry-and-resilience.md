@@ -504,10 +504,11 @@ It ends `NOT_COUNTED` when the cause lies outside the command:
 - an interceptor vetoed the command (`before()` returned `false`: a maintenance mode, a kill
   switch, a rate limiter);
 - the database was not available for a reason that passes on its own: an `SQLException` in the cause
-  chain with an SQLSTATE of class `08` (connection), `40` (rollback, deadlock), `53` (resources),
-  `57` (operator intervention, a cancelled statement) or `58` (system error), or `55P03` (a lock not
-  granted); a timeout of the driver or the connection pool; on SQLite busy, locked, full, out of
-  memory, a file that cannot be opened or an I/O error.
+  chain with an SQLSTATE of class `08` (connection), `28` (a refused login), `40` (rollback,
+  deadlock), `53` (resources), `57` (operator intervention, a cancelled statement) or `58` (system
+  error), or `25006` (a primary that became a replica) or `55P03` (a lock not granted); a timeout of
+  the driver or the connection pool; on SQLite busy, locked, full, out of memory, a file that cannot
+  be opened or an I/O error.
   A syntax error, a missing table, a limit of the program and a trigger's `RAISE` count;
 - the key store was not available: a `CryptoOperationException` that is not a
   `CryptoMappingException`;

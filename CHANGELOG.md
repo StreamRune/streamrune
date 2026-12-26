@@ -982,6 +982,11 @@ with `-Xlint:deprecation -Werror` stops at each use.
   there are any, a WARN names their number at most once per 5 minutes and the health component reads
   `DEGRADED` with the detail `unreadableSagas`. In `1.0.0` a batch full of such sagas stops every
   deadline and every compensation retry of the type.
+- **A page of saga steps stops at the first sign of an outage, on Quarkus too.** In `1.0.0` the
+  acquisition timeout of Agroal, a refused login, a full disk and a primary that became a replica do
+  not stop the page before its third failed step, and each step waits for a connection first. The
+  outages are the ones a projection waits out. As in `1.0.0`, an outage starts no compensation: the
+  page is delivered again.
 - **A compensation goes on while one of its commands can still succeed.** A saga whose compensation
   has one command rejected for good and another that fails transiently stays `COMPENSATING` and is
   retried; it ends `FAILED` when only rejections are left. In `1.0.0` the rejection ends it `FAILED`

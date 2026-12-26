@@ -11,6 +11,7 @@ import com.fasterxml.jackson.databind.SerializationConfig;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import com.fasterxml.jackson.databind.annotation.JsonPOJOBuilder;
 import java.sql.SQLException;
+import java.sql.SQLNonTransientConnectionException;
 import java.sql.SQLRecoverableException;
 import java.sql.SQLTimeoutException;
 import java.sql.SQLTransientConnectionException;
@@ -421,6 +422,12 @@ class DeadLetterRetryNotCountedTest {
             new SQLException("statement cancelled", "57014"),
             new SQLException("shutting down", "57P01"),
             new SQLException("I/O error", "58030"),
+            new SQLException("password refused", "28P01"),
+            new SQLException("the primary became a replica", "25006"),
+            new SQLException("out of memory", "53200"),
+            new SQLException("a limit of the server", "53400"),
+            new SQLException("Sorry, acquisition timeout!"),
+            new SQLNonTransientConnectionException("closed"),
             new SQLTransientConnectionException("pool timeout"),
             new SQLTimeoutException("query timeout"),
             new SQLRecoverableException("reconnect"),
