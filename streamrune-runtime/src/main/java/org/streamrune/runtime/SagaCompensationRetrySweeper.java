@@ -415,7 +415,9 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
     // A follower of the runner's lease never took a lease of its own, and the lease it follows is
     // its subscription's to resign.
     if (compensationRetryEnabled && follower == null) {
-      try {
+      // On the sweep thread the interrupt above is the closing thread's own, and on a virtual
+      // thread it would fail the resign.
+      try (var _ = HeldInterrupt.hold()) {
         leadership.resign(consumerName);
       } catch (RuntimeException resignFailure) {
         LOG.warn(

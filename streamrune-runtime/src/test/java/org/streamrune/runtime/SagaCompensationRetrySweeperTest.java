@@ -1232,6 +1232,46 @@ class SagaCompensationRetrySweeperTest {
         .isGreaterThanOrEqualTo(1);
   }
 
+  /** On a virtual thread a database call fails while the interrupt flag is set. */
+  @Test
+  void close_onTheSweepThread_resignsWithTheInterruptHeldBack() throws Exception {
+    var interruptedInResign = new AtomicReference<Boolean>();
+    var interruptedAfterClose = new AtomicReference<Boolean>();
+    var closed = new CountDownLatch(1);
+    var closing = new AtomicReference<Runnable>();
+    var leadership =
+        new SubscriptionLeadership() {
+          @Override
+          public Optional<Lease> tryAcquire(SubscriptionName consumerName) {
+            closing.get().run();
+            interruptedAfterClose.set(Thread.currentThread().isInterrupted());
+            closed.countDown();
+            return Optional.empty();
+          }
+
+          @Override
+          public Optional<Lease> current(SubscriptionName consumerName) {
+            return Optional.empty();
+          }
+
+          @Override
+          public void resign(SubscriptionName consumerName) {
+            interruptedInResign.set(Thread.currentThread().isInterrupted());
+          }
+
+          @Override
+          public void close() {}
+        };
+    var sweeper = sweeper(leadership, Duration.ofMillis(10), Duration.ofHours(1));
+    closing.set(sweeper::close);
+
+    sweeper.start();
+
+    assertThat(closed.await(5, TimeUnit.SECONDS)).isTrue();
+    assertThat(interruptedInResign.get()).as("interrupted in the resign").isFalse();
+    assertThat(interruptedAfterClose.get()).as("interrupted after close()").isTrue();
+  }
+
   // ── The automatic re-drive path needs the replayer's key-age guard ────────────────
 
   private SagaCompensationRetrySweeper<FakeSagaState> guardedSweeper(

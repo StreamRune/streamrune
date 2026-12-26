@@ -41,12 +41,12 @@ record BatchFailures(int inARow, int outages, boolean lastIsOutage) {
 
   /**
    * Codes of those classes that one statement or transaction can cause by itself, every time it
-   * runs: {@code protocol_violation} (a pooler's limit on the time of a query), {@code
-   * out_of_memory} (also more locks than the server has room for), {@code
-   * configuration_limit_exceeded} and {@code query_canceled} (a statement timeout).
+   * runs: {@code out_of_memory} (also more locks than the server has room for), {@code
+   * configuration_limit_exceeded} and {@code query_canceled} (a statement timeout). {@code
+   * protocol_violation} ({@code 08P01}) is not among them: PgBouncer answers it when the server
+   * behind it is down, although also for a query above its {@code query_timeout}.
    */
-  private static final Set<String> CAUSED_BY_THE_STATEMENT =
-      Set.of("08P01", "53200", "53400", "57014");
+  private static final Set<String> CAUSED_BY_THE_STATEMENT = Set.of("53200", "53400", "57014");
 
   /** {@code read_only_sql_transaction}: a connection to a primary that became a replica. */
   private static final String READ_ONLY = "25006";

@@ -632,7 +632,9 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     // restartability reset below) even against a contract-breaking implementation — a resign throw
     // escaping close() into the shutting-down lifecycle adapter would leave the runner
     // permanently not-restartable.
-    try {
+    // On the poll thread the interrupt above is the closing thread's own, and on a virtual thread
+    // it would fail the resign.
+    try (var _ = HeldInterrupt.hold()) {
       leadership.resign(CONSUMER_NAME);
     } catch (RuntimeException resignFailure) {
       LOG.warn(

@@ -376,6 +376,8 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   `SubscriptionHealth.startOffset()`. The constructors of `1.0.0` stay; a record pattern over
   `SubscriptionHealth` needs the new components, `startOffset` and `reason`. An entry's `lag` counts
   from its checkpoint, so one that began at the head reports no lag for the events before it.
+- **`SubscriptionHealth.reason()`** says why an entry is `DEGRADED`, and is `null` for any other. An
+  application that serialises the record itself writes `startOffset` and `reason` too.
 - **Contract suites for values and failures.** `streamrune-test` has six new suites beside those of
   `1.0.0`, which ask what they asked: `EventStoreValueContract` (what a stored text and id read back
   as, and which are refused), `OutboxStoreValueContract` (a saved entry starts as a new
@@ -545,14 +547,14 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   See [Delivery modes](docs/guide/concepts.md#delivery-modes--what-a-projection-promises).
 - **An outage never makes `SKIP` or `DLQ` give a batch up.** A transient failure that says that the
   database or the key store serves nobody counts towards no bound, and the batch is retried for as
-  long as it lasts: a lost, refused or reset connection to it, a pool without a connection to give
-  (HikariCP and Agroal; the other pools' timeouts count), a server that shuts down, has no disk space
-  or became a read-only replica. In `1.0.0` `SKIP` skips at the first such failure and `DLQ`
-  dead-letters after 50. These keep the bound of 50, because a projection can cause them itself:
-  deadlocks, lock and statement timeouts, `08P01`, `53200`, and a connection of the projection's own
-  to another service. A classifier that answers `POISON` is obeyed. An `EXTERNAL_EFFECT` projection
-  whose batch fails after its effect outside the database repeats the effect with every attempt, at
-  most a minute apart, for as long as the outage lasts. See
+  long as it lasts: a lost, refused or reset connection to it, PgBouncer without a server, a pool
+  without a connection to give (HikariCP and Agroal; the other pools' timeouts count), a server that
+  shuts down, has no disk space or became a read-only replica. In `1.0.0` `SKIP` skips at the first
+  such failure and `DLQ` dead-letters after 50. These keep the bound of 50, because a projection can
+  cause them itself: deadlocks, lock and statement timeouts, `53200`, and a connection of the
+  projection's own to another service. A classifier that answers `POISON` is obeyed. An
+  `EXTERNAL_EFFECT` projection whose batch fails after its effect outside the database repeats the
+  effect with every attempt, at most a minute apart, for as long as the outage lasts. See
   [Delivery modes](docs/guide/concepts.md#delivery-modes--what-a-projection-promises), which also
   says how to recognise a batch that causes such a failure itself.
 - **`SKIP` and `DLQ` give a batch up at once for JSON that does not bind.** The default
@@ -693,11 +695,17 @@ with `-Xlint:deprecation -Werror` stops at each use.
   with its last known lag, and a `WARN` names the cause, at once and every 5 minutes. A subscription
   that cannot report its state and a relay component that throws read `DEGRADED` too. A call reads
   the head once for all subscriptions, where `1.0.0` reads it once for each, waits at most 2 seconds
-  for the checkpoints and 2 for the head, and sends a store one statement at a time. The new
-  `SubscriptionHealth.reason()`, the detail `reason` in the health output, says why an entry is
-  `DEGRADED`. The detail `eventStore.lastGlobalOffset` comes from the same read; where the head does
-  not answer in time, `eventStore.error` says so. Give the readiness probe a timeout
-  of 10 seconds. See [Health checks](docs/guide/production.md#health-checks).
+  for the checkpoints and 2 for the head, and sends a store one statement at a time. The detail
+  `reason` in the health output says why an entry is `DEGRADED`. The detail
+  `eventStore.lastGlobalOffset` comes from the same read; where the head does not answer in time,
+  `eventStore.error` says so. Give the readiness probe a timeout of 10 seconds.
+  See [Health checks](docs/guide/production.md#health-checks).
+- **A stop does not cut a subscription's resign short.** A `pause()` or `close()` could interrupt
+  the poll thread of a subscription with a lease while its resign was running. On PostgreSQL the
+  resign then failed with the WARN `resign('...') failed; lease will expire naturally at TTL`, and
+  the next instance waited for the lease to expire. The interrupt waits for the resign. The same
+  holds for a `DeadLetterRetryRunner` or `SagaCompensationRetrySweeper` that is closed on its own
+  thread, for example by a command it replays.
 - **A projection that is being stopped gives nothing up and reports no failure.** A live batch that
   the stop cuts short is neither skipped nor dead-lettered, a scheduled runner logs no `ERROR` for
   its own interrupt, and a health call made while a live subscription closes does not read `DOWN`.

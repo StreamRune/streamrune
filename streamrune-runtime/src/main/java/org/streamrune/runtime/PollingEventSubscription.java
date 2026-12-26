@@ -275,11 +275,12 @@ public final class PollingEventSubscription
 
   /** Publishes the new polling thread with its deferral and its anchor before starting it. */
   private void startPollThread(SubscriptionLease.Anchor anchor) {
+    var interrupts = new InterruptDeferral();
     Thread t =
         Thread.ofVirtual()
             .name("streamrune-poll-" + subscriptionName.value())
-            .unstarted(() -> runPollLoop(anchor));
-    pollThread = new PollThread(t, new InterruptDeferral(), anchor);
+            .unstarted(() -> runPollLoop(anchor, interrupts));
+    pollThread = new PollThread(t, interrupts, anchor);
     t.start();
   }
 
@@ -844,7 +845,7 @@ public final class PollingEventSubscription
     return pollLoop.consecutiveFailures();
   }
 
-  private void runPollLoop(SubscriptionLease.Anchor anchor) {
+  private void runPollLoop(SubscriptionLease.Anchor anchor, InterruptDeferral interrupts) {
     // ResilientPollLoop logs failures and retries with capped exponential backoff. The loop only
     // exits when the lifecycle leaves RUNNING (pause/close) or the thread is interrupted — a
     // transient event-store or listener error never silently kills the subscription.
@@ -880,18 +881,17 @@ public final class PollingEventSubscription
     } finally {
       if (anchor != null) {
         // After the page in flight, and after a wake-up drain on another thread: both hold
-        // pollLock, so the lease is resigned only once no page of this subscription is open. The
-        // stop that ended the loop interrupted this thread, and on a virtual thread an interrupt
-        // fails the resign's statement: hold it back for the resign, then restore it.
-        boolean interrupted = Thread.interrupted();
+        // pollLock, so the lease is resigned only once no page of this subscription is open. On a
+        // virtual thread an interrupt fails the resign's statement, and the one of a stop may come
+        // while it runs: the loop ends on the lifecycle state, which pause() and close() set before
+        // they interrupt. So it is held back until the resign is done.
+        interrupts.defer();
         pollLock.lock();
         try {
           anchor.close();
         } finally {
           pollLock.unlock();
-          if (interrupted) {
-            Thread.currentThread().interrupt();
-          }
+          interrupts.resume();
         }
       }
     }
