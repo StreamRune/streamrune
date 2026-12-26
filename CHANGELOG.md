@@ -16,12 +16,14 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
 ## [1.1.0] — 2026-12-28
 
-On PostgreSQL an append wakes the subscriptions and projections of every instance, so a read model
-follows it without waiting for the next poll. A projection can read and write the rows of a batch in
-one call each. A saga, a subscription or a projection can begin at the head of the stream instead of
-the first event, and a new saga or `EXTERNAL_EFFECT` projection on a database with history has to
-say where it begins. `DLQ` gives up at once on a row the database refuses, and `SKIP` retries a
-transient failure. The release also fixes defects of `1.0.0` and brings the migration `V002`.
+On PostgreSQL projections usually follow an append within milliseconds, and they can read and write
+the rows of a batch in one call each. A projection, a saga or a subscription can begin at the head
+of the stream. With `SKIP` or `DLQ` a projection waits out an outage of the database or the key
+store. Fixed are, among other defects of `1.0.0`, waits without an end, decimals that lose digits in
+an upcaster, a lost key that reads as an erased one, a compensation that ends at one rejected
+command, and outbox entries that fail for want of a RabbitMQ binding. **Before you upgrade,** run
+JDK 25.0.3 or later, plan the migration `V002`, and check your upcasters, key store and alerts. A
+new saga or `EXTERNAL_EFFECT` projection on a database with history has to say where it begins.
 
 ### Upgrading from 1.0.0
 
@@ -1244,8 +1246,8 @@ with `-Xlint:deprecation -Werror` stops at each use.
 
 ### Known limitations
 
-The list of `1.0.0` below still holds. Two of its lines read differently: behind PgBouncer in
-transaction or statement mode an application with an integration sets
+The list of [`1.0.0`](CHANGELOG.md#100--2026-12-15) still holds. Two of its lines read differently:
+behind PgBouncer in transaction or statement mode an application with an integration sets
 `streamrune.subscription.listen-notify.enabled=false`, and on PostgreSQL the wait of a batch for its
 projection's checkpoint row ends after 10 s at most.
 
