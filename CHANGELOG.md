@@ -73,7 +73,6 @@ here. Read them in this order.
     in `build()`.**
 12. **An id with half of a surrogate pair is refused** by the id types and by the read-model
     repositories. Data `1.0.0` stored under such an id is found under the id with `?` in its place.
-
 13. **An `EventUpcaster` that casts a decimal number to `Double`** fails when an old event is read:
     it receives a `BigDecimal`. Search every upcaster for `(Double)`, `(double)` and
     `instanceof Double` before you deploy. A cast fails with a `ClassCastException`; an
