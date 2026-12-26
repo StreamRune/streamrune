@@ -52,12 +52,14 @@ final class DeadLetterBacklog {
   }
 
   /**
-   * Whether a caller that wrote an entry takes a sample: not within a second of the last one, since
-   * a run of failing batches would count a growing table once for each. The entry is then left for
-   * {@link #isDue} a second later, or for {@link #hasUncounted}.
+   * Whether a caller that wrote an entry takes a sample: not within a second of the last write that
+   * took one, since a run of failing batches would count a growing table once for each. The entry
+   * is then left for {@link #isDue} a second later, or for {@link #hasUncounted}.
    */
   synchronized boolean isDueAfterWrite() {
-    if (System.nanoTime() - dueAfterWrite >= 0) {
+    long now = System.nanoTime();
+    if (now - dueAfterWrite >= 0) {
+      dueAfterWrite = now + AFTER_WRITE.toNanos();
       return claim();
     }
     uncounted = true;
@@ -71,9 +73,7 @@ final class DeadLetterBacklog {
   }
 
   private boolean claim() {
-    long now = System.nanoTime();
-    due = now + intervalNanos;
-    dueAfterWrite = now + Math.min(intervalNanos, AFTER_WRITE.toNanos());
+    due = System.nanoTime() + intervalNanos;
     uncounted = false;
     return true;
   }

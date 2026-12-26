@@ -687,7 +687,6 @@ class ProjectionSkipTransientTest {
     var continuous = (ContinuousProjectionRunner) runner;
     await().atMost(Duration.ofSeconds(5)).until(() -> continuous.state() == ProjectionState.LIVE);
     long before = metrics.samples(MetricNames.PROJECTIONS_DEAD_LETTER_BACKLOG).size();
-    Thread.sleep(1_100); // a write asks for a sample once a second at most
 
     append("bad", "good");
 
