@@ -1527,7 +1527,10 @@ one process, which serializes the commands of one aggregate on one replica and n
 replicas. Two replicas that run a command on the same aggregate at once both load it, and the second
 append fails its version check (`OptimisticLockException`): the bus reloads and decides again, up to
 its retry policy, and then fails and dead-letters the command; and the after-phase of the two
-commands (an `INLINE` projection) is not held in commit order. On more than one replica, declare
+commands (an `INLINE` projection) is not held in commit order. An application with a decider, a
+single-active-consumer lease and this locker says so once at startup: with a `WARN` when it sets
+`streamrune.subscription.single-active-consumer.enabled` itself, with an `INFO` when the lease is on
+by the default of PostgreSQL. On more than one replica, declare
 `PgAdvisoryLocker.withDedicatedPool(jdbcUrl, username, password, maxPoolSize)` as the
 `AggregateLocker` bean: a PostgreSQL transaction-scoped advisory lock per stream, held on a
 connection of the locker's own pool for the whole command. To observe that pool, pass a HikariCP

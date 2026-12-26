@@ -129,6 +129,13 @@ public final class OutboxPoller implements AutoCloseable {
   public static final RetryPolicy DEFAULT_RETRY_POLICY =
       new RetryPolicy(10, Duration.ofSeconds(1), 2.0, true);
 
+  /**
+   * The interval between two polls of a relay whose builder is given none: 1 second. The Spring,
+   * Quarkus and Micronaut integrations use the same value for {@code
+   * streamrune.outbox.flush-interval}.
+   */
+  public static final Duration DEFAULT_POLL_INTERVAL = Duration.ofSeconds(1);
+
   private static final Duration MAX_FAILURE_BACKOFF = Duration.ofSeconds(60);
 
   /**
@@ -1987,7 +1994,7 @@ public final class OutboxPoller implements AutoCloseable {
     private OutboxPublisher publisher;
     private RetryPolicy retryPolicy = DEFAULT_RETRY_POLICY;
     private int batchSize = 100;
-    private Duration pollInterval = Duration.ofSeconds(1);
+    private Duration pollInterval = DEFAULT_POLL_INTERVAL;
     private StreamRuneMetrics metrics = StreamRuneMetrics.NOOP;
     private long closeJoinTimeoutMs = CLOSE_JOIN_TIMEOUT_MS;
     private Clock clock;

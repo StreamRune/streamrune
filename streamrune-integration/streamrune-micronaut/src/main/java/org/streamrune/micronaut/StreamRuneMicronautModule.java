@@ -132,8 +132,25 @@ public class StreamRuneMicronautModule {
    */
   static final String SUBSCRIPTION_CHECKPOINT = "streamRuneSubscriptionCheckpoint";
 
-  /** Creates a {@link StreamRuneMicronautModule}. */
-  public StreamRuneMicronautModule() {}
+  private final io.micronaut.context.BeanContext beanContext;
+
+  /**
+   * Creates a {@link StreamRuneMicronautModule} without a container: of several beans of a type it
+   * takes one of, none is chosen.
+   */
+  public StreamRuneMicronautModule() {
+    this(null);
+  }
+
+  /**
+   * Creates a {@link StreamRuneMicronautModule}.
+   *
+   * @param beanContext the container, which chooses the {@code @Primary} one of several beans
+   */
+  @jakarta.inject.Inject
+  StreamRuneMicronautModule(io.micronaut.context.BeanContext beanContext) {
+    this.beanContext = beanContext;
+  }
 
   /**
    * The storage backend {@code streamrune.backend} names ({@code postgres} by default), resolved
@@ -196,14 +213,12 @@ public class StreamRuneMicronautModule {
       @jakarta.annotation.Nullable org.streamrune.core.StreamRuneMetrics metrics,
       StreamRuneTracing tracing) {
     // Checked before the database is touched.
-    if (cryptoEngines.size() > 1) {
-      throw new IllegalStateException(
-          "Multiple CryptoEngine beans found ("
-              + cryptoEngines.size()
-              + "); register exactly one or qualify them, so StreamRune can wire it into the event"
-              + " store, the saga store and the default read-model store. Found: "
-              + cryptoEngines);
-    }
+    CryptoEngine cryptoEngine =
+        PrimaryBean.cryptoEngine(
+            cryptoEngines,
+            beanContext,
+            ", so StreamRune can wire it into the event store, the saga store and the default"
+                + " read-model store");
     // On SQLite a pool below two connections is refused before the store bundle opens.
     org.streamrune.integration.BackendStartup.requireSqlitePoolSize(
         backend.name(),
@@ -218,7 +233,7 @@ public class StreamRuneMicronautModule {
         backend,
         new BackendContext(
             dataSource,
-            cryptoEngines.isEmpty() ? null : cryptoEngines.getFirst(),
+            cryptoEngine,
             java.time.Clock.systemUTC(),
             metricsOrNoop(metrics),
             tracing,
@@ -906,14 +921,7 @@ public class StreamRuneMicronautModule {
 
     // Fail fast when a registered command type carries an @Encrypted field but no
     // CryptoEngine is configured — otherwise that PII would be dead-lettered as PLAINTEXT.
-    if (cryptoEngines.size() > 1) {
-      throw new IllegalStateException(
-          "Multiple CryptoEngine beans found ("
-              + cryptoEngines.size()
-              + "); register exactly one or qualify them. Found: "
-              + cryptoEngines);
-    }
-    CryptoEngine cryptoEngine = cryptoEngines.isEmpty() ? null : cryptoEngines.getFirst();
+    CryptoEngine cryptoEngine = PrimaryBean.cryptoEngine(cryptoEngines, beanContext, "");
     java.util.List<Class<?>> commandTypes =
         registrations.stream()
             .map(org.streamrune.runtime.DeciderRegistration::commandType)
@@ -1039,10 +1047,7 @@ public class StreamRuneMicronautModule {
       @jakarta.annotation.Nullable org.streamrune.core.StreamRuneMetrics metrics,
       @Property(name = SUBSCRIPTION_HEALTH_LAG_THRESHOLD_PROPERTY, defaultValue = "1000")
           long lagThreshold) {
-    if (lagThreshold < 1) {
-      throw new IllegalStateException(
-          SUBSCRIPTION_HEALTH_LAG_THRESHOLD_PROPERTY + " must be at least 1, got: " + lagThreshold);
-    }
+    org.streamrune.integration.StartupSettings.requireLagThreshold(lagThreshold);
     return new org.streamrune.runtime.SubscriptionHealthContributor(
         eventStore,
         offsetStore,
@@ -1673,14 +1678,7 @@ public class StreamRuneMicronautModule {
       @jakarta.annotation.Nullable
           org.streamrune.runtime.BackgroundRelayHealthContributor relayHealth,
       StreamRuneMicronautProperties properties) {
-    if (cryptoEngines.size() > 1) {
-      throw new IllegalStateException(
-          "Multiple CryptoEngine beans found ("
-              + cryptoEngines.size()
-              + "); register exactly one or qualify them. Found: "
-              + cryptoEngines);
-    }
-    CryptoEngine cryptoEngine = cryptoEngines.isEmpty() ? null : cryptoEngines.getFirst();
+    CryptoEngine cryptoEngine = PrimaryBean.cryptoEngine(cryptoEngines, beanContext, "");
     var builder =
         DeadLetterRetryRunner.builder()
             .deadLetterQueue(deadLetterQueue)

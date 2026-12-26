@@ -85,9 +85,10 @@ public class StreamRuneHealthIndicator implements HealthIndicator {
       if (!dbUp) {
         dbError = "Connection validation timed out";
       }
-    } catch (SQLException e) {
+    } catch (SQLException | RuntimeException e) {
+      // A pool can refuse a connection with an unchecked exception, when it is closed for example.
       dbUp = false;
-      dbError = e.getMessage();
+      dbError = messageOf(e);
     }
 
     if (!dbUp) {
@@ -163,8 +164,12 @@ public class StreamRuneHealthIndicator implements HealthIndicator {
     } catch (UnsupportedOperationException _) {
       builder.withDetail("eventStore.lastGlobalOffset", 0L);
     } catch (Exception e) {
-      String message = e.getMessage();
-      builder.withDetail("eventStore.error", message != null ? message : e.getClass().getName());
+      builder.withDetail("eventStore.error", messageOf(e));
     }
+  }
+
+  /** The exception's message, or its class name when it has none. */
+  private static String messageOf(Exception e) {
+    return e.getMessage() != null ? e.getMessage() : e.getClass().getName();
   }
 }

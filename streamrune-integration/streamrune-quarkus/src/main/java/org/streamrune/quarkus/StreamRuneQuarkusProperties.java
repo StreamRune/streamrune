@@ -421,7 +421,7 @@ public interface StreamRuneQuarkusProperties {
     int batchSize();
 
     /** Interval between two polls of the outbox relay. */
-    @WithDefault("PT5S")
+    @WithDefault("PT1S")
     @WithConverter(StrictDurationConverter.class)
     Duration flushInterval();
 

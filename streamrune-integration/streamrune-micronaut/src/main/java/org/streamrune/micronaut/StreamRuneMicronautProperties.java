@@ -59,7 +59,7 @@ public record StreamRuneMicronautProperties(
     @Bindable(defaultValue = "100")
         @io.micronaut.context.annotation.Property(name = "streamrune.outbox.batch-size")
         int outboxBatchSize,
-    @Bindable(defaultValue = "5s")
+    @Bindable(defaultValue = "1s")
         @io.micronaut.context.annotation.Property(name = "streamrune.outbox.flush-interval")
         Duration outboxFlushInterval,
     @Bindable(defaultValue = "true")

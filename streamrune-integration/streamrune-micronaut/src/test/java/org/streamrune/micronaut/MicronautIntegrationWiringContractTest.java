@@ -13,6 +13,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Bean;
 import io.micronaut.context.annotation.Factory;
+import io.micronaut.context.annotation.Primary;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.event.ApplicationEventListener;
 import io.micronaut.context.event.StartupEvent;
@@ -48,6 +49,7 @@ import org.streamrune.core.DomainException;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.backend.BackendStores;
+import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.outbox.OutboxStore;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.integration.tck.Application;
@@ -65,10 +67,12 @@ import org.streamrune.integration.tck.ContractHttp;
 import org.streamrune.integration.tck.HttpResponse;
 import org.streamrune.integration.tck.IntegrationWiringContract;
 import org.streamrune.integration.tck.MultiReadModelStoreScenario.DefaultStoreProjection;
+import org.streamrune.integration.tck.ParityBeans;
 import org.streamrune.integration.tck.SingleInstanceMultiReadModelStoreScenario.AtLeastOnceStoreProjection;
 import org.streamrune.integration.tck.SingleInstanceMultiReadModelStoreScenario.LookupProjection;
 import org.streamrune.runtime.DeciderRegistration;
 import org.streamrune.runtime.SagaRunner;
+import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 import org.streamrune.testsupport.PostgresTestImage;
@@ -247,6 +251,28 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
    */
   static final String BACKEND_OUTBOX_STORE = "contract.backend-outbox-store";
 
+  static final String RECORDING_COMMAND_BUS = "contract.recording-command-bus";
+  static final String CRYPTO_ENGINE = "contract.crypto-engine";
+  static final String PREFERRED_CRYPTO_ENGINE = "contract.preferred-crypto-engine";
+  static final String SECOND_CRYPTO_ENGINE = "contract.second-crypto-engine";
+  static final String SWEPT_SAGA_STORE = "contract.swept-saga-store";
+  static final String FIRST_SWEPT_SAGA = "contract.first-swept-saga";
+  static final String SECOND_SWEPT_SAGA = "contract.second-swept-saga";
+
+  /**
+   * The property that declares each bean of the parity contract that {@code ApplicationBeans}
+   * makes.
+   */
+  private static final Map<Class<?>, String> PARITY_BEANS =
+      Map.of(
+          ParityBeans.RecordingCommandBus.class, RECORDING_COMMAND_BUS,
+          ContractBeans.CryptoEngineBean.class, CRYPTO_ENGINE,
+          ParityBeans.PreferredCryptoEngine.class, PREFERRED_CRYPTO_ENGINE,
+          ParityBeans.SecondCryptoEngine.class, SECOND_CRYPTO_ENGINE,
+          ParityBeans.SweptSagaStore.class, SWEPT_SAGA_STORE,
+          ParityBeans.FirstSweptSaga.class, FIRST_SWEPT_SAGA,
+          ParityBeans.SecondSweptSaga.class, SECOND_SWEPT_SAGA);
+
   /**
    * The application's beans that Micronaut must know at compile time, each declared only for a
    * start that sets its property.
@@ -268,6 +294,50 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
     @Requires(property = UNGATED_SAGA_RUNNER, value = "true")
     SagaRunner<ContractSagaState> ungatedSagaRunner() {
       return new UngatedSagaRunner().get();
+    }
+
+    @Singleton
+    @Primary
+    @Requires(property = RECORDING_COMMAND_BUS, value = "true")
+    ParityBeans.RecordingCommandBus recordingCommandBus(VirtualThreadCommandBus bus) {
+      return new ParityBeans.RecordingCommandBus(bus);
+    }
+
+    @Singleton
+    @Requires(property = CRYPTO_ENGINE, value = "true")
+    CryptoEngine cryptoEngine() {
+      return new ContractBeans.CryptoEngineBean().get();
+    }
+
+    @Singleton
+    @Primary
+    @Requires(property = PREFERRED_CRYPTO_ENGINE, value = "true")
+    CryptoEngine preferredCryptoEngine() {
+      return new ParityBeans.PreferredCryptoEngine().get();
+    }
+
+    @Singleton
+    @Requires(property = SECOND_CRYPTO_ENGINE, value = "true")
+    CryptoEngine secondCryptoEngine() {
+      return new ParityBeans.SecondCryptoEngine().get();
+    }
+
+    @Singleton
+    @Requires(property = SWEPT_SAGA_STORE, value = "true")
+    org.streamrune.core.saga.SagaStore sweptSagaStore() {
+      return new ParityBeans.SweptSagaStore().get();
+    }
+
+    @Singleton
+    @Requires(property = FIRST_SWEPT_SAGA, value = "true")
+    SagaRunner<ContractSagaState> firstSweptSaga() {
+      return new ParityBeans.FirstSweptSaga().get();
+    }
+
+    @Singleton
+    @Requires(property = SECOND_SWEPT_SAGA, value = "true")
+    SagaRunner<ContractSagaState> secondSweptSaga() {
+      return new ParityBeans.SecondSweptSaga().get();
     }
 
     @Singleton
@@ -521,13 +591,21 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
         // The registry the in-memory store reads with names the events the bus appends.
         singletons.add(TYPES);
       }
-      singletons.add(new InMemoryOffsetStore());
+      if (!extraBeans.contains(ContractBeans.NoOffsetStore.class)) {
+        singletons.add(new InMemoryOffsetStore());
+      }
     } else {
       ApplicationBeans.current = dataSource;
       configuration.put(DATA_SOURCE, "true");
     }
     for (Class<?> beanClass : extraBeans) {
-      if (beanClass == ContractBeans.NoEventTypeRegistry.class) {
+      if (beanClass == ContractBeans.NoEventTypeRegistry.class
+          || beanClass == ContractBeans.NoOffsetStore.class) {
+        continue;
+      }
+      String declaredBy = PARITY_BEANS.get(beanClass);
+      if (declaredBy != null) {
+        configuration.put(declaredBy, "true");
         continue;
       }
       if (beanClass == UngatedSagaRunner.class) {

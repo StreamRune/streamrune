@@ -56,9 +56,11 @@ names the property and the value:
   beans of the running application, so write a key for a projection that exists in one profile
   only under that profile (`%prod.streamrune.projections.<name>.enabled`); while
   `streamrune.projections.auto-discovery.enabled=false` no `<name>` is checked, because none is
-  read. Spring and Micronaut ignore a name they do not bind, with two exceptions they refuse,
-  naming the property to set instead: a duration property written with a `-ms` suffix, and the
-  outbox retry multiplier written as `retry-multiplier` instead of `retry-backoff-multiplier`.
+  read. Spring and Micronaut ignore a name they do not bind, with three exceptions they refuse: a
+  duration property written with a `-ms` suffix and the outbox retry multiplier written as
+  `retry-multiplier` instead of `retry-backoff-multiplier`, both naming the property to set
+  instead, and `streamrune.projections.<name>.batch-size`, `.fetch-size` or `.start-at` for a
+  projection the application does not have.
 
 ## Backend
 
@@ -149,17 +151,27 @@ The connection settings, the instance guard and everything else that differs are
 | `streamrune.projections.auto-discovery.enabled` | `true` | Whether the integration builds and starts the runners of the `@ProjectionConfig` projections. |
 | `streamrune.projections.<name>.enabled` | `true` | Whether the projection of that name is discovered. |
 | `streamrune.projections.<name>.error-strategy` | — | The error strategy of that projection; unset, the one its `@ProjectionConfig` names. |
-| `streamrune.projections.<name>.batch-size` | — | The most events that projection is handed at a time, a whole number of at least `1`; unset, the `batchSize` of its `@ProjectionConfig`, and without one `50`, or its fetch size when only that is given and smaller. The batch is the unit of the commit and of `SKIP` and `DLQ`. Above a fetch size that is given too, the start fails, naming the projection and where both are written. Not read for an `INLINE` projection, which has neither size: the start logs one `WARN`. See [Batch size and fetch size](concepts.md#batch-size-and-fetch-size). |
+| `streamrune.projections.<name>.batch-size` | — | The most events that projection is handed at a time, a whole number of at least `1`; unset, the `batchSize` of its `@ProjectionConfig`, and without one `50`, or its fetch size when only that is given and smaller. The batch is the unit of the commit and of `SKIP` and `DLQ`. Above a fetch size that is given too, the start fails, naming the projection and where both are written. Not read for an `INLINE` projection, which has neither size: the start logs one `WARN`. A name no projection has fails startup, see below. See [Batch size and fetch size](concepts.md#batch-size-and-fetch-size). |
 | `streamrune.projections.<name>.fetch-size` | — | The most events the runner reads, and holds in memory, at a time while that projection catches up or on a scheduled drain, a whole number of at least `1`; unset, the `fetchSize` of its `@ProjectionConfig`, and without one the larger of `100` and its batch size. |
 | `streamrune.projections.<name>.start-at` | — | Where that projection begins when it has never run: `beginning`, the first event, or `head`, only the events appended from then on; in any case. Unset, the `startAt` of its `@ProjectionConfig`, and without one the first event, except that an `EXTERNAL_EFFECT` projection then refuses the start on an event store with history. Another value refuses the start, and so does any value for an `INLINE` projection. Without effect on a projection that has begun. See [Where a saga, a subscription or a projection starts](advanced/start-positions.md). |
 | `streamrune.projection-dlq-enabled` | `false` | Whether the backend's projection dead-letter store is created (with a `DataSource`). |
-| `streamrune.subscription.health.lag-threshold` | `1000` | Lag, in events, at or above which a running subscription reads `DEGRADED`. |
+| `streamrune.subscription.health.lag-threshold` | `1000` | Lag, in events, at or above which a running subscription reads `DEGRADED`; at least `1`, a lower value fails the start. |
 | `streamrune.subscription.single-active-consumer.enabled` | — | Whether a lease elects one replica per subscription (with a `DataSource`). Unset: on with `streamrune.backend=postgres`, off with `sqlite`, where `true` fails the start (SQLite is single-instance). |
 | `streamrune.subscription.single-active-consumer.lease-ttl` | `15s` | How long a lease outlives its last renewal: the bound on failover. |
 | `streamrune.subscription.listen-notify.enabled` | `true` | Whether, on `postgres`, the integration's `AppendSignal` bean is a `PostgresAppendSignal`: one `LISTEN` connection per application, from a pool of one connection opened from the `DataSource`'s settings, whose `NOTIFY` wake-ups make the projection runners, the saga subscriptions, the outbox relay and the SSE feed read after an append, within milliseconds when they have been idle for `streamrune.subscription.listen-notify.min-interval`, otherwise once it is over since their last read (measured at the default: median 10–18 ms with appends 2 s apart, 10–126 ms at 50 to 200 appends/s, 99th percentile up to 266 ms); their polling interval stays the safety net. `false` makes the bean `AppendSignal.NOOP`: they read on their interval alone. Set it `false` behind PgBouncer in transaction or statement mode, where `LISTEN` receives nothing (see [Push delivery](production.md#push-delivery-listennotify)). `true` or `false`; any other value fails the start, on `sqlite` too, where the value is otherwise ignored: an append wakes them through the database file's own signal. `false` stops the listening side only: the event store sends its `NOTIFY` after each append either way. An application's own `AppendSignal` bean replaces the integration's whatever the value. |
 | `streamrune.subscription.listen-notify.min-interval` | `250ms` | On `postgres` with push on: the shortest time a woken loop (a projection runner, a saga subscription, the outbox relay, the SSE feed) leaves between the end of a read and the next read a `NOTIFY` brings forward. Every notification wakes every waiting loop of the application at once, and each runs its read statements, so this bounds the load of push delivery, at the price of up to this much latency; a notification within the interval is not lost, the loop reads at its end. A loop's polling interval caps it. `0s` or a negative value leaves 10 ms; a number without a unit is refused. See [Push delivery](production.md#push-delivery-listennotify) for its measured cost. |
 | `streamrune.event-audit-enabled` | `false` | Whether the event audit store and its query are created (with a `DataSource`). |
 | `streamrune.query-cache.enabled` | `false` | Whether the `CachingQueryBus` is created. |
+
+The `<name>` of `streamrune.projections.<name>.batch-size`, `.fetch-size` and `.start-at` is the
+`name` of a `@ProjectionConfig` projection of the application. Any other name fails the start with a
+message that lists the projections there are; inline and disabled projections count. A projection
+that exists only under some profile, or behind a condition, needs its keys in the configuration of
+that profile. Quarkus checks `.enabled` and `.error-strategy` too, unless
+`quarkus.config.mapping.validate-unknown=false`; Spring Boot and Micronaut ignore these two under
+an unknown name. No integration checks a key given as an environment variable, whose name cannot be
+mapped back, and none checks anything while `streamrune.projections.auto-discovery.enabled` is
+`false`.
 
 Projection indexes are beans, not properties: at startup, before the projection runners start,
 each `org.streamrune.core.projection.ProjectionIndex` bean in the context is declared on the
@@ -190,7 +202,7 @@ bean fail the start.
 | `streamrune.inbox.retention-max-age` | `7d` | How long processed command-inbox rows are kept; `0s` or negative keeps them. |
 | `streamrune.dead-letter.enabled` | `true` | Whether the retry runner replays dead-lettered commands automatically. |
 | `streamrune.dead-letter.max-retries` | `5` | Replays of an entry before it is exhausted. |
-| `streamrune.dead-letter.retry-interval` | `1m` | Interval between two replays. |
+| `streamrune.dead-letter.retry-interval` | `1m` | Interval between two polls of the retry runner, and the delay before the first replay of an entry; the delay doubles with each further one. |
 | `streamrune.dead-letter.retention-max-age` | `7d` | How long dead-letter entries are kept; at most the inbox window when a command inbox exists. |
 | `streamrune.dead-letter.unkeyed-replay` | `operator-only` | Whether entries of commands without an idempotency key replay automatically (`automatic`) or wait for an operator. |
 
@@ -200,7 +212,7 @@ bean fail the start.
 |---|---|---|
 | `streamrune.outbox.enabled` | `false` | Whether the outbox relay runs. |
 | `streamrune.outbox.batch-size` | `100` | Entries the relay claims per batch, at most one per stream. A poll claims the next batch at once while they come back full or deliver entries of streams, whose next entries the following claim finds. |
-| `streamrune.outbox.flush-interval` | `5s` | Interval between two polls of the relay: the wait after a poll that ended on an empty batch, a partial batch of entries without a stream or of entries written since the batch before it, a batch that delivered nothing, claimed again an entry the batch before it failed, or hit a transport or in-flight failure, or its drain budget of ten intervals. A poll that failed waits the relay's backoff instead. On `sqlite`, and on `postgres` while `streamrune.subscription.listen-notify.enabled` is `true`, an append ends the wait after a poll that delivered everything it claimed. |
+| `streamrune.outbox.flush-interval` | `1s` | Interval between two polls of the relay: the wait after a poll that ended on an empty batch, a partial batch of entries without a stream or of entries written since the batch before it, a batch that delivered nothing, claimed again an entry the batch before it failed, or hit a transport or in-flight failure, or its drain budget of ten intervals. A poll that failed waits the relay's backoff instead. On `sqlite`, and on `postgres` while `streamrune.subscription.listen-notify.enabled` is `true`, an append ends the wait after a poll that delivered everything it claimed. |
 | `streamrune.outbox.retry-max-attempts` | `10` | Delivery attempts a rejected entry may accrue before it is `FAILED`. |
 | `streamrune.outbox.retry-initial-delay` | `1s` | First retry delay; it grows by the multiplier, up to 60s. |
 | `streamrune.outbox.retry-backoff-multiplier` | `2.0` | Factor by which the retry delay grows with each attempt. |
@@ -213,7 +225,7 @@ bean fail the start.
 |---|---|---|
 | `streamrune.sse.enabled` | `false` | Whether the Server-Sent Events endpoint and its feed exist. |
 | `streamrune.sse.timeout` | `5m` | How long a stream stays open; `0s` or negative sets no timeout. |
-| `streamrune.sse.keep-alive-interval` | `30s` | Interval of the keepalive comment frame; `0s` or negative writes none. |
+| `streamrune.sse.keep-alive-interval` | `30s` | Interval of the keepalive comment frame; `0s` or negative writes none, a positive value below `1ms` fails the start. |
 | `streamrune.sse.polling-interval` | `1s` | How often the feed reads the global stream; at least `1ms`. On `sqlite`, and on `postgres` while `streamrune.subscription.listen-notify.enabled` is `true`, an append wakes it, and the interval is the safety net. |
 
 ## Metrics and startup

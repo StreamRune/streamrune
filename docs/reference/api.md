@@ -151,7 +151,9 @@ the calling thread, the wiring probes `supportsIdempotentExecution()` and
 `sagaFenceStorageIdentity()` and methods added in later releases included, so the saga runners
 accept the decorator wherever they accept the wrapped bus. The dead-letter retry runner replays
 keyed through it as well and takes, besides, the registry the wrapped bus names commands with:
-`commandTypeRegistry(bus.commandTypes())` (see
+`commandTypeRegistry(bus.commandTypes())`. The Spring Boot, Quarkus and Micronaut integrations
+build it that way over the application's `CommandBus` bean: on Spring and Micronaut mark the
+decorator `@Primary` (see
 [Retry and resilience](../guide/advanced/retry-and-resilience.md#the-automatic-retry-runner)).
 
 ---

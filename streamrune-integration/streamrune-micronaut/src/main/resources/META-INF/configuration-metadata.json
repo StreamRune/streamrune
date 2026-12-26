@@ -171,7 +171,7 @@
       "name": "streamrune.outbox.flush-interval",
       "type": "java.time.Duration",
       "description": "Interval between two polls of the outbox relay",
-      "defaultValue": "5s"
+      "defaultValue": "1s"
     },
     {
       "name": "streamrune.outbox.skipped-retention-max-age",

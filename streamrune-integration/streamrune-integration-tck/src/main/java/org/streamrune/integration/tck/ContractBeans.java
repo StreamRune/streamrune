@@ -184,6 +184,22 @@ public final class ContractBeans {
   }
 
   /**
+   * Marks a bean class whose bean the container prefers to the other beans of its type: a
+   * {@code @Primary} bean on Spring and Micronaut, a selected alternative on Quarkus.
+   */
+  public interface Preferred {}
+
+  /**
+   * Whether an adapter declares the bean of {@code beanClass} as the preferred one of its type.
+   *
+   * @param beanClass a class of the contract's beans
+   * @return whether it is {@link Preferred}
+   */
+  public static boolean preferred(Class<?> beanClass) {
+    return Preferred.class.isAssignableFrom(beanClass);
+  }
+
+  /**
    * Creates the bean a bean class stands for.
    *
    * @param beanClass a class of the contract's beans
@@ -800,6 +816,12 @@ public final class ContractBeans {
    * through {@link ContractEventTypes}.
    */
   public static final class NoEventTypeRegistry {}
+
+  /**
+   * Declares nothing: an adapter whose start lists it leaves out the {@code OffsetStore} it
+   * declares for an application without a database.
+   */
+  public static final class NoOffsetStore {}
 
   /**
    * The application's audit store: the integration audits its commands into it, and it keeps them.

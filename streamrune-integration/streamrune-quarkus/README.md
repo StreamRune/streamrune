@@ -160,7 +160,7 @@ streamrune.dead-letter.unkeyed-replay=operator-only
 # Transactional outbox
 streamrune.outbox.enabled=false
 streamrune.outbox.batch-size=100
-streamrune.outbox.flush-interval=PT5S
+streamrune.outbox.flush-interval=PT1S
 streamrune.outbox.retry-max-attempts=10
 streamrune.outbox.retry-initial-delay=PT1S
 streamrune.outbox.retry-backoff-multiplier=2.0

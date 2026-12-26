@@ -94,15 +94,15 @@ class ConfigurationValueValidatorTest {
   @Test
   void aDurationWithItsUnitBindsAsWritten() {
     assertEquals(
-        Duration.ofSeconds(1),
-        start(Map.of("streamrune.outbox.flush-interval", "1s")).outboxFlushInterval());
+        Duration.ofSeconds(2),
+        start(Map.of("streamrune.outbox.flush-interval", "2s")).outboxFlushInterval());
   }
 
   /** Spring and Quarkus read an empty value as not set: Micronaut binds the default too. */
   @Test
   void anEmptyValueBindsTheDefault() {
     assertEquals(
-        Duration.ofSeconds(5),
+        Duration.ofSeconds(1),
         start(Map.of("streamrune.outbox.flush-interval", "")).outboxFlushInterval());
   }
 

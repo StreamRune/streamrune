@@ -389,6 +389,7 @@ public final class org.streamrune.runtime.OutboxPoller implements java.lang.Auto
   public boolean isAlive()
   public boolean isStarted()
   public int consecutiveFailures()
+  public static final java.time.Duration DEFAULT_POLL_INTERVAL
   public static final org.streamrune.core.RetryPolicy DEFAULT_RETRY_POLICY
   public static org.streamrune.runtime.OutboxPoller$Builder builder()
   public void close()

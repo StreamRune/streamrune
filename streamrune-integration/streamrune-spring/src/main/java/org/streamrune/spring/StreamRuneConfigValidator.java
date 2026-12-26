@@ -9,6 +9,9 @@ import org.springframework.core.env.Environment;
  * clear message when the configuration is invalid.
  */
 public class StreamRuneConfigValidator implements SmartInitializingSingleton {
+  private static final org.slf4j.Logger logger =
+      org.slf4j.LoggerFactory.getLogger(StreamRuneConfigValidator.class);
+
   private final StreamRuneProperties properties;
   private final ApplicationContext ctx;
   private final Environment env;
@@ -66,6 +69,16 @@ public class StreamRuneConfigValidator implements SmartInitializingSingleton {
           lockTimeout, "streamrune.lock-timeout");
     } catch (IllegalArgumentException e) {
       throw new IllegalStateException(e.getMessage(), e);
+    }
+    org.streamrune.integration.StartupSettings.requireLagThreshold(
+        properties.subscription().health().lagThreshold());
+    // Only while the discovery that reads the keys is there.
+    if (ctx.getBeanNamesForType(ProjectionAutoConfig.class).length > 0) {
+      ProjectionNameProperties.check(
+          env,
+          () ->
+              ProjectionAutoConfig.declaredNames(
+                  ctx.getBeansOfType(org.streamrune.core.projection.Projection.class).values()));
     }
     // streamrune.subscription.listen-notify.*, read here as on Quarkus and Micronaut: the append
     // signal that reads both keys is a lazy bean, built only when something waits on it.
@@ -130,6 +143,15 @@ public class StreamRuneConfigValidator implements SmartInitializingSingleton {
         && !ctx.getBeansOfType(org.streamrune.core.DeadLetterQueue.class).isEmpty()) {
       org.streamrune.integration.CommandDeadLetterRetentionValidator.validate(
           properties.deadLetter().retentionMaxAge(), properties.inbox().retentionMaxAge());
+    }
+    if (ctx.getBeanNamesForType(org.streamrune.runtime.DeciderRegistration.class).length > 0) {
+      org.streamrune.integration.InProcessLockerNotice.log(
+          env.getProperty(org.streamrune.integration.SingleActiveConsumerSetting.PROPERTY),
+          ctx.getBeanProvider(org.streamrune.core.subscription.SubscriptionLeadership.class)
+              .getIfUnique(),
+          ctx.getBeanProvider(org.streamrune.core.AggregateLocker.class).getIfUnique()
+              instanceof org.streamrune.runtime.LocalStripedLocker,
+          logger);
     }
   }
 }

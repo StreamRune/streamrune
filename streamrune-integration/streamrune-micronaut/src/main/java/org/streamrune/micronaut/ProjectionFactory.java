@@ -1,6 +1,7 @@
 package org.streamrune.micronaut;
 
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.context.BeanContext;
 import io.micronaut.context.BeanProvider;
 import io.micronaut.context.annotation.Bean;
 import io.micronaut.context.annotation.Factory;
@@ -9,8 +10,10 @@ import io.micronaut.context.annotation.Secondary;
 import io.micronaut.context.condition.Condition;
 import io.micronaut.context.condition.ConditionContext;
 import io.micronaut.context.env.Environment;
+import io.micronaut.context.env.PropertySource;
 import io.micronaut.context.exceptions.DisabledBeanException;
 import io.micronaut.core.annotation.Nullable;
+import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.order.OrderUtil;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.qualifiers.Qualifiers;
@@ -21,7 +24,9 @@ import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import org.slf4j.Logger;
@@ -48,10 +53,13 @@ import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.integration.ProjectionBatchingSetting;
 import org.streamrune.integration.ProjectionDiscoveryMessages;
+import org.streamrune.integration.ProjectionErrorStrategySetting;
+import org.streamrune.integration.ProjectionNameCheck;
 import org.streamrune.integration.ProjectionRoutes;
 import org.streamrune.integration.ProjectionStartSetting;
 import org.streamrune.integration.ProjectionStoreRouting;
 import org.streamrune.integration.ReadModelStores;
+import org.streamrune.integration.RelaxedBoolean;
 import org.streamrune.runtime.CacheAwareProjection;
 import org.streamrune.runtime.CacheInvalidator;
 import org.streamrune.runtime.InlineProjectionInterceptor;
@@ -124,8 +132,22 @@ public class ProjectionFactory {
    */
   static final String FRAMEWORK_SCHEDULED_RUNNER = "streamRuneScheduledProjectionRunner";
 
-  /** Creates the projection factory. */
-  public ProjectionFactory() {}
+  private final @Nullable BeanContext beanContext;
+
+  /** Creates the projection factory without a container: of several beans none is chosen. */
+  public ProjectionFactory() {
+    this(null);
+  }
+
+  /**
+   * Creates the projection factory.
+   *
+   * @param beanContext the container, which chooses the {@code @Primary} one of several beans
+   */
+  @jakarta.inject.Inject
+  ProjectionFactory(@Nullable BeanContext beanContext) {
+    this.beanContext = beanContext;
+  }
 
   /**
    * Routes every registration of both runners — each enabled {@code CONTINUOUS} and {@code
@@ -807,6 +829,109 @@ public class ProjectionFactory {
             .size();
   }
 
+  /** The configuration of every {@link ProjectionConfig} projection bean, enabled or not. */
+  private static List<ProjectionConfig> declared(ApplicationContext context) {
+    var declared = new ArrayList<ProjectionConfig>();
+    for (Candidate candidate : candidates(context, false)) {
+      if (candidate.declared() != null) {
+        declared.add(candidate.declared());
+        continue;
+      }
+      for (ProjectionInOrder bean : candidate.beans().get()) {
+        ProjectionConfig config = findProjectionConfig(bean.projection().getClass());
+        if (config != null) {
+          declared.add(config);
+        }
+      }
+    }
+    return declared;
+  }
+
+  /** Whether this factory's discovery runs in the application. */
+  private static boolean discovers(ApplicationContext context) {
+    return RelaxedBoolean.parse(
+        context
+            .getProperty("streamrune.projections.auto-discovery.enabled", String.class)
+            .orElse(null),
+        true);
+  }
+
+  /**
+   * Refuses the start when an enabled continuous or scheduled projection has an {@link EventStore}
+   * to read and no {@link OffsetStore} to keep its position in: the runners' beans need both, so
+   * the projection would never run, without a word. A mode whose runner the application declares
+   * itself is not checked.
+   *
+   * @throws IllegalStateException naming the projections
+   */
+  static void requireOffsetStore(ApplicationContext context) {
+    if (!discovers(context)
+        || !context.containsBean(EventStore.class)
+        || context.containsBean(OffsetStore.class)) {
+      return;
+    }
+    List<String> stranded =
+        declared(context).stream()
+            .filter(config -> enabled(context, config))
+            .filter(
+                config ->
+                    switch (config.mode()) {
+                      case CONTINUOUS -> !context.containsBean(MultiProjectionRunner.class);
+                      case SCHEDULED -> !context.containsBean(ScheduledProjectionRunner.class);
+                      case INLINE -> false;
+                    })
+            .map(config -> LogSanitizer.sanitizeForLog(config.name()))
+            .sorted()
+            .toList();
+    if (!stranded.isEmpty()) {
+      throw new IllegalStateException(
+          "No OffsetStore bean: the projection runners keep the position of a projection in it, so "
+              + String.join(", ", stranded)
+              + " would never run. Define a DataSource bean (the backend's offset store is then"
+              + " used) or an OffsetStore bean, or disable the projection with"
+              + " streamrune.projections.<name>.enabled=false.");
+    }
+  }
+
+  /**
+   * Refuses a {@code streamrune.projections.<name>.batch-size}, {@code .fetch-size} or {@code
+   * .start-at} whose name is no {@link ProjectionConfig} projection of the application: the
+   * discovery looks the keys up by the names of the projections it found, so such a key would be
+   * read by nothing. A key from an environment variable is not checked: a variable is upper case
+   * with underscores for every separator, which cannot be told apart from another name.
+   *
+   * @throws IllegalStateException naming every refused key and the projections there are
+   */
+  static void requireKnownNames(ApplicationContext context) {
+    if (!discovers(context)) {
+      return;
+    }
+    Map<String, String> named = new TreeMap<>();
+    for (PropertySource source : context.getEnvironment().getPropertySources()) {
+      if (source.getConvention() == PropertySource.PropertyConvention.ENVIRONMENT_VARIABLE) {
+        continue;
+      }
+      for (String key : source) {
+        if (key.startsWith(ProjectionNameCheck.PREFIX)) {
+          String name =
+              ProjectionNameCheck.nameOf(
+                  key.substring(ProjectionNameCheck.PREFIX.length()),
+                  ProjectionNameCheck.CHECKED_SUFFIXES);
+          if (name != null) {
+            named.put(key, name);
+          }
+        }
+      }
+    }
+    if (!named.isEmpty()) {
+      ProjectionNameCheck.require(
+          named,
+          declared(context).stream().map(ProjectionConfig::name).toList(),
+          (written, projection) ->
+              NameUtils.hyphenate(written, true).equals(NameUtils.hyphenate(projection, true)));
+    }
+  }
+
   private static List<DiscoveredEntry> discover(
       List<Projection> projections, Environment env, ProjectionConfig.Mode mode) {
     return discover(projections, env, EnumSet.of(mode));
@@ -988,7 +1113,7 @@ public class ProjectionFactory {
         }
 
         ProjectionErrorStrategy strategy =
-            parseStrategy(
+            ProjectionErrorStrategySetting.resolve(
                 env.getProperty(PROJECTION_PROPERTY_PREFIX + name + ".error-strategy", String.class)
                     .orElse(null),
                 pc.errorStrategy(),
@@ -1045,43 +1170,25 @@ public class ProjectionFactory {
     return null;
   }
 
-  private static ProjectionErrorStrategy parseStrategy(
-      String prop, ProjectionErrorStrategy fallback, String name) {
-    if (prop == null || prop.isBlank()) {
-      return fallback;
-    }
-    try {
-      return ProjectionErrorStrategy.valueOf(prop.trim().toUpperCase());
-    } catch (IllegalArgumentException e) {
-      throw new IllegalStateException(
-          ProjectionDiscoveryMessages.invalidErrorStrategy(prop, name), e);
-    }
-  }
-
   /**
-   * Resolves the single {@link ProjectionDeadLetterStore}, failing loudly on ambiguity. Micronaut
-   * collection injection ({@code List<ProjectionDeadLetterStore>}) silently exposes ALL beans, so
-   * taking {@code dlqs.get(0)} would route dead-lettered events to an arbitrary store when several
-   * are present. Spring ({@code getIfAvailable} → {@code NoUniqueBeanDefinitionException}) and
-   * Quarkus ({@code Instance.get()} → ambiguity) both fail loudly here; this keeps that parity
-   * (mirrors the CryptoEngine ambiguity guard).
+   * The {@link ProjectionDeadLetterStore} the runners dead-letter to: the one bean, or the
+   * {@code @Primary} one of several. Several without a primary one are refused, as on Spring and
+   * Quarkus: the first of them would take the dead letters by chance.
    *
-   * @return the single store, or {@code null} when none is present
+   * @return the store, or {@code null} when none is present
    */
-  private static ProjectionDeadLetterStore resolveSingleDlq(List<ProjectionDeadLetterStore> dlqs) {
-    if (dlqs.isEmpty()) {
-      return null;
-    }
-    if (dlqs.size() > 1) {
-      throw new IllegalStateException(
-          "Multiple ProjectionDeadLetterStore beans are present ("
-              + dlqs.size()
-              + ") but StreamRune cannot decide which to use for projection dead-lettering —"
-              + " silently picking the first would route dead-lettered events to an arbitrary"
-              + " store. Ensure exactly one ProjectionDeadLetterStore bean is resolvable (remove"
-              + " duplicates or qualify one with @Primary).");
-    }
-    return dlqs.getFirst();
+  private ProjectionDeadLetterStore resolveSingleDlq(List<ProjectionDeadLetterStore> dlqs) {
+    return PrimaryBean.of(
+        dlqs,
+        beanContext,
+        ProjectionDeadLetterStore.class,
+        count ->
+            "Multiple ProjectionDeadLetterStore beans are present ("
+                + count
+                + ") but StreamRune cannot decide which to use for projection dead-lettering —"
+                + " silently picking the first would route dead-lettered events to an arbitrary"
+                + " store. Ensure exactly one ProjectionDeadLetterStore bean is resolvable (remove"
+                + " duplicates or qualify one with @Primary).");
   }
 
   private static void requireNoDlqStrategy(List<DiscoveredEntry> entries) {

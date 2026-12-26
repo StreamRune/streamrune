@@ -137,7 +137,7 @@ public class ProjectionKeysValidator {
       named.forEach(
           (key, name) -> {
             if (!names.contains(name)) {
-              unknownName.add(PREFIX + LogSanitizer.sanitizeForLog(key));
+              unknownName.add(PREFIX + key);
             }
           });
     }
@@ -152,15 +152,7 @@ public class ProjectionKeysValidator {
               + " <name>.batch-size, <name>.fetch-size and <name>.start-at");
     }
     if (!unknownName.isEmpty()) {
-      problems.add(
-          String.join(", ", unknownName)
-              + (unknownName.size() == 1 ? " names" : " name")
-              + " no @ProjectionConfig projection; the projections are "
-              + (names.isEmpty()
-                  ? "none"
-                  : String.join(
-                      ", ",
-                      new TreeSet<>(names.stream().map(LogSanitizer::sanitizeForLog).toList()))));
+      problems.add(org.streamrune.integration.ProjectionNameCheck.unknown(unknownName, names));
     }
     if (!problems.isEmpty()) {
       throw new IllegalStateException(String.join(". ", problems) + ".");

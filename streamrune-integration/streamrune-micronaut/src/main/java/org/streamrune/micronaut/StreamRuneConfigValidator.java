@@ -17,6 +17,9 @@ import jakarta.inject.Singleton;
  */
 @Singleton
 public class StreamRuneConfigValidator implements ApplicationEventListener<StartupEvent>, Ordered {
+  private static final org.slf4j.Logger logger =
+      org.slf4j.LoggerFactory.getLogger(StreamRuneConfigValidator.class);
+
   private final StreamRuneMicronautProperties properties;
   private final ApplicationContext ctx;
 
@@ -76,6 +79,13 @@ public class StreamRuneConfigValidator implements ApplicationEventListener<Start
           lockTimeout, "streamrune.lock-timeout");
     } catch (IllegalArgumentException e) {
       throw new IllegalStateException(e.getMessage(), e);
+    }
+    // The contributor that reads the threshold is built only when something injects it.
+    ctx.getProperty(org.streamrune.integration.StartupSettings.LAG_THRESHOLD, Long.class)
+        .ifPresent(org.streamrune.integration.StartupSettings::requireLagThreshold);
+    if (ctx.getProperty("streamrune.sse.enabled", Boolean.class).orElse(false)) {
+      org.streamrune.integration.StartupSettings.requireSseKeepAliveInterval(
+          properties.sseKeepAliveInterval());
     }
     // streamrune.subscription.listen-notify.enabled, parsed here as on Spring and Quarkus: the
     // append signal that reads it is built only when something injects it.
@@ -155,6 +165,18 @@ public class StreamRuneConfigValidator implements ApplicationEventListener<Start
         && ctx.containsBean(org.streamrune.core.saga.SagaDeadLetterStore.class)) {
       org.streamrune.integration.SagaRetentionValidator.validateDeadLetterRetention(
           properties.sagaDeadLetterRetentionMaxAge(), properties.inboxRetentionMaxAge());
+    }
+    if (ctx.containsBean(org.streamrune.runtime.DeciderRegistration.class)
+        && ctx.containsBean(org.streamrune.core.subscription.SubscriptionLeadership.class)
+        && ctx.containsBean(org.streamrune.core.AggregateLocker.class)) {
+      org.streamrune.integration.InProcessLockerNotice.log(
+          ctx.getProperty(
+                  org.streamrune.integration.SingleActiveConsumerSetting.PROPERTY, String.class)
+              .orElse(null),
+          ctx.getBean(org.streamrune.core.subscription.SubscriptionLeadership.class),
+          ctx.getBean(org.streamrune.core.AggregateLocker.class)
+              instanceof org.streamrune.runtime.LocalStripedLocker,
+          logger);
     }
   }
 }

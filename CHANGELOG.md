@@ -92,59 +92,72 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     `delivery.timeout.ms` whose `linger.ms + request.timeout.ms` is above 120 seconds. The default
     lease of 4 minutes fits every shipped publisher at its defaults.
 
+15. **Beans and settings the integrations cannot use refuse the start**, where `1.0.0` starts and
+    ignores them. Look for: on Quarkus, two beans of `CommandInbox`, `SnapshotPolicy`,
+    `DeadLetterQueue` or `StreamRuneMetrics` with neither a selected `@Alternative`; on Spring Boot
+    with a `DeadLetterQueue`, several `CommandBus` beans with none `@Primary`; on Micronaut, a
+    `CONTINUOUS` or `SCHEDULED` projection and an `EventStore` without an `OffsetStore`; on Quarkus
+    and Micronaut, `streamrune.subscription.health.lag-threshold` below 1; on all three,
+    `streamrune.sse.keep-alive-interval` above zero and below `1ms`. See *Two beans of one type* and
+    the entries after it under Fixed.
+
 **What behaves differently once it runs**
 
-15. **Projections follow within milliseconds** on PostgreSQL, woken by `NOTIFY`; the polling
+16. **Projections follow within milliseconds** on PostgreSQL, woken by `NOTIFY`; the polling
     interval is the fallback.
-16. **`DLQ` dead-letters a batch at once when the database refuses a row** (a violated constraint, a
+17. **`DLQ` dead-letters a batch at once when the database refuses a row** (a violated constraint, a
     value too long), where `1.0.0` retries 50 times. A unique or foreign-key violation caused by a
     race is dead-lettered too: replay it, or answer `TRANSIENT` for `23505` and `23503` in a
     `ProjectionErrorClassifier`.
-17. **`SKIP` retries a transient failure**, up to 50 times and about 45 minutes, before it skips.
+18. **`SKIP` retries a transient failure**, up to 50 times and about 45 minutes, before it skips.
     Alert on the new counter `streamrune.projections.skipped`; `streamrune.projections.failed`
     counts attempts.
-18. **Alerts on log text.** The retry WARN of `DLQ` reads "not advancing, retrying from checkpoint"
+19. **Alerts on log text.** The retry WARN of `DLQ` reads "not advancing, retrying from checkpoint"
     or "not advancing, retrying the tick" where `1.0.0` logs "not dead-lettering".
-19. **A denied request is answered with `403`**, not the web framework's `500`, unless a handler of
+20. **A denied request is answered with `403`**, not the web framework's `500`, unless a handler of
     the application matches. `streamrune.web.authorization-exception-mapping.enabled=false` keeps
     the old answer.
-20. **The health output has more in it:** the block `relay.event-notify-listen`, and `begun` and
+21. **The health output has more in it:** the block `relay.event-notify-listen`, and `begun` and
     `startOffset` in each subscription's and projection's details. Adapt a check or a dashboard that
     compares the whole output.
-21. **Micronaut stops on `ShutdownEvent`.** An application that closes its own subscriptions in a
+22. **Micronaut stops on `ShutdownEvent`.** An application that closes its own subscriptions in a
     `@PreDestroy` method or with `@Bean(preDestroy = "close")` moves that to an
     `ApplicationEventListener<ShutdownEvent>`: both now run after the command bus and the leadership
     are closed.
-22. **A saga subscription that was stuck on state no store can hold goes on** after the upgrade and
+23. **A saga subscription that was stuck on state no store can hold goes on** after the upgrade and
     quarantines the event. Read *Saga state no store can hold* under Fixed before you replay it: the
     command inbox's retention decides whether its commands can run twice.
-23. **Tests on the in-memory stores are stricter.** `InMemoryEventStore`,
+24. **Tests on the in-memory stores are stricter.** `InMemoryEventStore`,
     `InMemoryDeadLetterQueue` and `InMemoryProjectionRepository` refuse or change what PostgreSQL
     refuses or changes, so a test that passed on a value production does not store fails now.
-24. **An `EventUpcaster` receives a decimal number as a `BigDecimal`**, where `1.0.0` hands it a
+25. **An `EventUpcaster` receives a decimal number as a `BigDecimal`**, where `1.0.0` hands it a
     `Double`. Before you deploy, search every upcaster for `(Double)`, `(double)`,
     `instanceof Double`, `case Double` and `equals` with a `double`. A cast fails when an old event is
     read; the others turn false **without an error**. The entry *An event read through an upcaster
     keeps its values* under Fixed shows what to write instead.
-25. **RabbitMQ outbox entries wait for a missing binding.** `1.0.0` marks an unroutable message
+26. **RabbitMQ outbox entries wait for a missing binding.** `1.0.0` marks an unroutable message
     `FAILED` after 10 attempts. An alert on `FAILED` entries does not see it, and it cannot be
     skipped; the health component `outbox-relay` reads `DEGRADED`. If you publish to a headers
     exchange and some event types have no queue, give the exchange an alternate exchange before you
     upgrade, or the entries of these types wait and block their streams.
-26. **A RabbitMQ outbox payload above 16 MiB counts toward `FAILED`.** If your broker accepts more
+27. **A RabbitMQ outbox payload above 16 MiB counts toward `FAILED`.** If your broker accepts more
     (RabbitMQ 3.13 and earlier do by default), set `maxMessageSize(...)`. To have the publisher open
     a new channel after the broker closed one, build it with `connection(...)` in place of
     `channel(...)`.
-27. **An HTTP receiver has 12 seconds for its whole response.** `1.0.0` waits 10 seconds for the
+28. **An HTTP receiver has 12 seconds for its whole response.** `1.0.0` waits 10 seconds for the
     headers and any time for the body. An entry whose response takes longer is not marked delivered:
     it is sent again after every claim lease. Let the receiver answer first and work afterwards.
-28. **An outage behind a gateway shows elsewhere.** An entry answered with `502` or `504` keeps its
+29. **An outage behind a gateway shows elsewhere.** An entry answered with `502` or `504` keeps its
     claim until the lease ends, 4 minutes by default, where `1.0.0` retries within a minute. It
     counts in `streamrune.outbox.in_flight`, not in `streamrune.outbox.pending`: alert on both.
+30. **The outbox relay of the integrations polls every second**, not every 5:
+    `streamrune.outbox.flush-interval` defaults to `1s`. Set `5s` to keep the interval of `1.0.0`.
+31. **On Spring Boot a replayed dead letter passes through the application's `@Primary`
+    `CommandBus`.** A decorator that checks a tenant or counts commands sees it.
 
 **If you implement an interface of the framework**
 
-29. An `OffsetStore` that wraps another one forwards `beginAt`, `startOffset` and `discard`. A
+32. An `OffsetStore` that wraps another one forwards `beginAt`, `startOffset` and `discard`. A
     `StreamRuneMetrics` of your own overrides `recordProjectionSkipped` to keep that count. The
     contract suites of `1.0.0` ask nothing new of a store of your own; the new cases are in suites
     of their own (*Contract suites for values and failures* under Added). A
@@ -158,7 +171,7 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 
 **After every instance runs `1.1.0`**
 
-30. Only then deploy a new saga, a new `EXTERNAL_EFFECT` projection or a stated `HEAD`, and do not
+33. Only then deploy a new saga, a new `EXTERNAL_EFFECT` projection or a stated `HEAD`, and do not
     reset a checkpoint from a `1.0.0` instance in between: `1.0.0` knows no start, and an instance
     of it that takes the lease handles the whole history. See
     [Upgrading from 1.0.0](docs/guide/advanced/start-positions.md#upgrading-from-100).
@@ -333,6 +346,25 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 
 ### Changed
 
+- **The outbox relay of the Spring Boot, Quarkus and Micronaut integrations polls every second.**
+  `streamrune.outbox.flush-interval` defaults to `1s`, the default of `OutboxPoller.builder()`,
+  published as `OutboxPoller.DEFAULT_POLL_INTERVAL`; in `1.0.0` it is `5s`. An append still wakes
+  the relay; the interval bounds how late it sends an entry no signal announces. An idle relay asks
+  the database once a second.
+- **A `streamrune.projections.<name>.batch-size`, `.fetch-size` or `.start-at` of a projection the
+  application does not have refuses the start** on Spring Boot, Quarkus and Micronaut, with a
+  message that lists the projections there are. Keys given as environment variables are not
+  checked. See [Configuration](docs/guide/configuration.md#event-store-projections-and-subscriptions).
+- **An application with a single-active-consumer lease and the in-process aggregate locker says so
+  at startup**, once: commands of several instances on one aggregate are then kept apart by the
+  version check and the retry alone. The line is a `WARN` when the application sets
+  `streamrune.subscription.single-active-consumer.enabled` itself, an `INFO` when the lease is on by
+  default. A `PgAdvisoryLocker` bean locks across instances. See
+  [The aggregate lock across replicas](docs/guide/production.md#the-aggregate-lock-across-replicas).
+- **`StreamRuneDevServicesConfig` (Quarkus) and the bean method
+  `StreamRuneAutoConfiguration.asyncCommandBus` (Spring Boot) are gone.** The first logs in dev mode
+  that the schema needs `quarkus-flyway`, which it does not: StreamRune applies its migrations
+  itself. The second is never called: the command bus bean is the `AsyncCommandBus` bean.
 - **A new `EXTERNAL_EFFECT` projection states where it begins.** One that has no recorded start, no
   checkpoint above 0 and no `startAt(...)` is refused on history, by the rule of the entry *A new
   saga states where it begins*. With the Spring Boot, Quarkus and Micronaut integrations the
@@ -504,6 +536,35 @@ with `-Xlint:deprecation -Werror` stops at each use.
 
 ### Fixed
 
+- **Spring Boot replays dead letters on the application's `CommandBus`.** The dead-letter retry
+  runner takes the `CommandBus` bean an injection takes, as on Quarkus and Micronaut, so a
+  `@Primary` decorator that checks a tenant sees a replayed command too. In `1.0.0` it replays on
+  the auto-configured bus, past the decorator. Several `CommandBus` beans with none `@Primary`
+  refuse the start.
+- **Two beans of one type on Quarkus refuse the start.** With two `CommandInbox`, `SnapshotPolicy`,
+  `DeadLetterQueue` or `StreamRuneMetrics` beans the command bus of `1.0.0` runs without the
+  component and without a word: no deduplication, no snapshot policy of the application. The start
+  fails with the container's message, which names the beans.
+- **Micronaut takes the `@Primary` one of several `CryptoEngine` or `ProjectionDeadLetterStore`
+  beans.** `1.0.0` refuses the start with several, even when one is marked. Several with none
+  marked still refuse it.
+- **A projection without an `OffsetStore` refuses the start on Micronaut.** With an `EventStore` and
+  no `OffsetStore`, `1.0.0` starts and never runs the `CONTINUOUS` and `SCHEDULED` projections.
+- **`streamrune.sse.keep-alive-interval` above zero and below `1ms` refuses the start.** `1.0.0`
+  rounds it to no milliseconds: on Quarkus every stream fails, on Micronaut the frames are written
+  without a pause, and Spring Boot fails without naming the property.
+- **`streamrune.subscription.health.lag-threshold` below 1 refuses the start on Quarkus and
+  Micronaut** whether or not something reads the subscription health, as on Spring Boot.
+- **`streamrune.projections.<name>.error-strategy` is read the same under every default locale.** In
+  `1.0.0` `skip` fails under a Turkish one.
+- **The health check reports `DOWN` when a connection pool fails with an unchecked exception** on
+  Spring Boot and Micronaut, where the check itself fails in `1.0.0`. An exception without a message
+  is reported by its class name.
+- **Spring Boot gives the leases up last.** The leadership closes after the retention sweepers and
+  the saga compensation sweepers have stopped, so a compensation in flight ends under its lease. A
+  start that fails while the compensation sweepers start stops those already running.
+- **Spring Boot's failure analysis speaks up for StreamRune's own beans only.** A missing bean of
+  another type whose name contains `DataSource` or `CryptoEngine` keeps Spring Boot's own message.
 - **An event read through an upcaster keeps its values.** In `1.0.0` every event an `EventUpcaster`
   applies to changes on the way: a `BigDecimal` of `12345678901234567.89` reads as
   `12345678901234568`, `10.50` as `10.5`, and an `Instant` with nanoseconds loses the last digits. No

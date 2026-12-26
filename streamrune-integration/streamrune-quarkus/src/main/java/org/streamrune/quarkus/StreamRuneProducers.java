@@ -374,7 +374,7 @@ public class StreamRuneProducers {
             outboxPaired ? outboxEventMapperInstance.get() : null,
             // The bus resolves this same CommandInbox bean, so the bus and the store share one
             // inbox; one the backend cannot write in the append's transaction fails here.
-            commandInboxInstance.isResolvable() ? commandInboxInstance.get() : null,
+            commandInboxInstance.isUnsatisfied() ? null : commandInboxInstance.get(),
             // null when event audit is off: the framework's producer then declines.
             eventAuditStoreInstance.isUnsatisfied() ? null : eventAuditStoreInstance.get(),
             // The store borrows from the Agroal DataSource as given and bounds its own statements
@@ -711,11 +711,12 @@ public class StreamRuneProducers {
    * {@link #micrometerStreamRuneMetrics} producer is {@code @Singleton} and never yields {@code
    * null} (it hands out {@code StreamRuneMetrics.NOOP} when metrics are disabled or no registry
    * exists), but an application-supplied dependent-scoped producer may still hand back a null
-   * product, so the value obtained from {@link Instance#get()} is null-checked regardless.
+   * product, so the value obtained from {@link Instance#get()} is null-checked regardless. Several
+   * beans fail with the container's message, which names them.
    */
   private static org.streamrune.core.StreamRuneMetrics resolveMetricsOrNull(
       Instance<org.streamrune.core.StreamRuneMetrics> metrics) {
-    return metrics.isResolvable() ? metrics.get() : null;
+    return metrics.isUnsatisfied() ? null : metrics.get();
   }
 
   /**
@@ -736,15 +737,14 @@ public class StreamRuneProducers {
 
   /**
    * The effective {@link SnapshotPolicy} for the command bus: an application-supplied bean when one
-   * resolves, otherwise the shipped default derived from {@code streamrune.snapshot-every-n-events}
-   * at snapshot schema version 1. Resolve-then-null-check rather than trusting {@code
-   * isResolvable()} alone, because a dependent-scoped producer in this class may hand back a null
-   * product.
+   * exists, otherwise the shipped default derived from {@code streamrune.snapshot-every-n-events}
+   * at snapshot schema version 1. Several beans fail with the container's message, which names
+   * them. The product is null-checked, because a dependent-scoped producer may hand back none.
    */
   private static SnapshotPolicy resolveSnapshotPolicy(
       Instance<SnapshotPolicy> snapshotPolicyInstance, StreamRuneQuarkusProperties properties) {
     SnapshotPolicy supplied =
-        snapshotPolicyInstance.isResolvable() ? snapshotPolicyInstance.get() : null;
+        snapshotPolicyInstance.isUnsatisfied() ? null : snapshotPolicyInstance.get();
     return supplied != null
         ? supplied
         : SnapshotPolicy.everyNEvents(properties.snapshotEveryNEvents());
@@ -994,10 +994,7 @@ public class StreamRuneProducers {
       Instance<org.streamrune.core.StreamRuneMetrics> metricsInstance,
       StreamRuneQuarkusProperties properties) {
     long lagThreshold = properties.subscription().health().lagThreshold();
-    if (lagThreshold < 1) {
-      throw new IllegalStateException(
-          "streamrune.subscription.health.lag-threshold must be at least 1, got: " + lagThreshold);
-    }
+    org.streamrune.integration.StartupSettings.requireLagThreshold(lagThreshold);
     OffsetStore offsetStore =
         offsetStoreInstance.isUnsatisfied() ? null : offsetStoreInstance.get();
     if (offsetStore == null) {
@@ -1677,7 +1674,9 @@ public class StreamRuneProducers {
     // Wire the optional DeadLetterQueue bean so commands that exhaust retries are dead-lettered,
     // mirroring Spring. The DLQ publish mapper is ALWAYS the crypto-aware default — never an
     // application ObjectMapper bean — so @Encrypted command fields are persisted as ciphertext.
-    if (deadLetterQueueInstance.isResolvable()) {
+    // Two beans of a type the bus takes one of fail in get() with the container's message, which
+    // names them, instead of leaving the bus without the component.
+    if (!deadLetterQueueInstance.isUnsatisfied()) {
       org.streamrune.core.DeadLetterQueue deadLetterQueue = deadLetterQueueInstance.get();
       if (deadLetterQueue != null) {
         // The retry runner's policy and inbox window tell a keyed command that fails again under
@@ -1692,7 +1691,7 @@ public class StreamRuneProducers {
       }
     }
 
-    if (commandInboxInstance.isResolvable()) {
+    if (!commandInboxInstance.isUnsatisfied()) {
       CommandInbox inbox = commandInboxInstance.get();
       if (inbox != null) {
         builder.commandInbox(inbox);
