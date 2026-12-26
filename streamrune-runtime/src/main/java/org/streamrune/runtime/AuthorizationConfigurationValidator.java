@@ -5,6 +5,8 @@ import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.AuthorizationAnnotations;
 import org.streamrune.core.CommandInterceptor;
 import org.streamrune.core.Internal;
@@ -29,16 +31,24 @@ import org.streamrune.core.UserRoleResolver;
  *
  * <p>For each registered command type the validator inspects the type itself (including annotations
  * inherited from its interfaces and superclasses, via {@link AuthorizationAnnotations}) and, for
- * sealed types, every permitted subclass recursively. Non-sealed subtypes of a registered command
- * type cannot be enumerated without classpath scanning and are not inspected — annotate the
- * registered type or seal the hierarchy to get startup validation. A sealed type whose permitted
- * subclasses cannot be read — what a GraalVM native image reports for a sealed type not registered
- * for reflection — is refused with an {@link IllegalStateException} (see {@link SealedHierarchy}).
+ * sealed types, every permitted subclass recursively. The implementations of a registered type that
+ * is not sealed cannot be enumerated that way; the command bus knows them by their command names
+ * and hands them to {@link #warnWhereNotEnforced}, which logs and does not refuse. The difference
+ * is deliberate: an application can keep the annotations as documentation of roles it checks in
+ * another layer, and such an application must start. A sealed type whose permitted subclasses
+ * cannot be read — what a GraalVM native image reports for a sealed type not registered for
+ * reflection — is refused with an {@link IllegalStateException} (see {@link SealedHierarchy}).
+ *
+ * <p>Where the interceptor enforces the annotations, {@link #requireUnambiguous} refuses a command
+ * that inherits two different annotations of one kind from the same distance.
  *
  * @hidden
  */
 @Internal
 public final class AuthorizationConfigurationValidator {
+
+  private static final Logger LOG =
+      LoggerFactory.getLogger(AuthorizationConfigurationValidator.class);
 
   private AuthorizationConfigurationValidator() {}
 
@@ -59,10 +69,8 @@ public final class AuthorizationConfigurationValidator {
     if (interceptors == null) {
       throw new IllegalArgumentException("interceptors is required");
     }
-    for (CommandInterceptor interceptor : interceptors) {
-      if (interceptor instanceof AnnotationAuthorizationInterceptor) {
-        return;
-      }
+    if (isEnforced(interceptors)) {
+      return; // the bus checks the names it routes with requireUnambiguous
     }
 
     List<String> annotated = findAnnotatedCommandTypes(registeredCommandTypes);
@@ -80,19 +88,86 @@ public final class AuthorizationConfigurationValidator {
             + "yourself, or remove the annotations.");
   }
 
+  /** Whether the chain holds the interceptor that enforces the annotations. */
+  static boolean isEnforced(Collection<CommandInterceptor> interceptors) {
+    for (CommandInterceptor interceptor : interceptors) {
+      if (interceptor instanceof AnnotationAuthorizationInterceptor) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Refuses a command whose nearest {@code @RequireRole}, or nearest {@code @RequirePermission}, is
+   * declared more than once at the same distance with different values. The interceptor applies one
+   * of them, and which one would depend on the order of the {@code implements} clause.
+   *
+   * @throws IllegalStateException naming each such command and the types that declare the
+   *     annotations
+   */
+  static void requireUnambiguous(Collection<Class<?>> commandTypes) {
+    List<String> conflicts = new ArrayList<>();
+    for (Class<?> type : commandTypes) {
+      List<Class<?>> declaring = AuthorizationAnnotations.conflictingDeclarations(type);
+      if (!declaring.isEmpty()) {
+        conflicts.add(
+            type.getName()
+                + " (declared by "
+                + String.join(", ", declaring.stream().map(Class::getName).toList())
+                + ")");
+      }
+    }
+    if (!conflicts.isEmpty()) {
+      throw new IllegalStateException(
+          "Commands inherit different @RequireRole or @RequirePermission annotations from the same"
+              + " distance, and nothing says which one applies: "
+              + String.join("; ", conflicts)
+              + ". Declare the annotation on the command itself: the nearest declaration wins.");
+    }
+  }
+
+  /**
+   * Logs one {@code WARN} line naming the commands of {@code commandTypes} that require
+   * authorization while no {@link AnnotationAuthorizationInterceptor} is in the chain. The bus
+   * calls it after {@link #requireEnforcement}, so what it names are implementations of registered
+   * types that are not sealed.
+   */
+  static void warnWhereNotEnforced(
+      Collection<Class<?>> commandTypes, Collection<CommandInterceptor> interceptors) {
+    if (isEnforced(interceptors)) {
+      return;
+    }
+    List<String> annotated = findAnnotatedCommandTypes(commandTypes);
+    if (!annotated.isEmpty()) {
+      LOG.warn(
+          "Commands declare @RequireRole/@RequirePermission and no"
+              + " AnnotationAuthorizationInterceptor of this command bus enforces them, so the bus"
+              + " executes them for every caller: {}. Provide a UserRoleResolver bean or add an"
+              + " AnnotationAuthorizationInterceptor to the bus. If another layer checks the roles,"
+              + " nothing is missing; remove the annotations to remove this line.",
+          String.join(", ", annotated));
+    }
+  }
+
   /** Returns the names of all registered command types that require authorization. */
   private static List<String> findAnnotatedCommandTypes(Collection<Class<?>> commandTypes) {
     List<String> annotated = new ArrayList<>();
-    Set<Class<?>> candidates = new LinkedHashSet<>();
-    for (Class<?> commandType : commandTypes) {
-      collectSealedHierarchy(commandType, candidates);
-    }
-    for (Class<?> candidate : candidates) {
+    for (Class<?> candidate : withSealedHierarchies(commandTypes)) {
       if (AuthorizationAnnotations.requiresAuthorization(candidate)) {
         annotated.add(candidate.getName());
       }
     }
     return annotated;
+  }
+
+  /** The types and, for the sealed ones, their permitted subclasses, recursively. */
+  private static Set<Class<?>> withSealedHierarchies(Collection<Class<?>> commandTypes) {
+    Set<Class<?>> candidates = new LinkedHashSet<>();
+    for (Class<?> commandType : commandTypes) {
+      collectSealedHierarchy(commandType, candidates);
+    }
+    return candidates;
   }
 
   /**
