@@ -139,6 +139,9 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 23. **Tests on the in-memory stores are stricter.** `InMemoryEventStore`,
     `InMemoryDeadLetterQueue` and `InMemoryProjectionRepository` refuse or change what PostgreSQL
     refuses or changes, so a test that passed on a value production does not store fails now.
+    `InMemoryOutboxStore.save` stores every entry `PENDING` without attempts, as the databases do: a
+    test that saves an entry in another state, or with a retry time, fails now. Claim the entry with
+    `loadPending` and mark it with `markFailed`, `markDelivered` or `markRetry`.
 24. **An `EventUpcaster` receives a decimal number as a `BigDecimal`**, where `1.0.0` hands it a
     `Double`. Before you deploy, search every upcaster for `(Double)`, `(double)`,
     `instanceof Double`, `case Double` and `equals` with a `double`. A cast fails when an old event is
@@ -314,12 +317,21 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   that began at the head reports no lag for the events before it.
 - **Contract suites for values and failures.** `streamrune-test` has five new suites beside those of
   `1.0.0`, which ask what they asked: `EventStoreValueContract` (what a stored text and id read back
-  as, and which are refused), `OutboxStoreValueContract` (a payload no store can hold is refused),
-  `DeadLetterQueueValueContract` (the same for a dead-lettered command),
+  as, and which are refused), `OutboxStoreValueContract` (a saved entry starts as a new
+  one whatever delivery state it carries, and a payload no store can hold is refused),
+  `DeadLetterQueueValueContract` (such a payload of a dead-lettered command is refused),
   `AtomicBatchProcessorFailureContract` (a batch whose updater caught a write failure commits
   nothing, and is classified by that failure) and `CryptoKeyStoreSubjectContract` (two subjects
   never share a key). A store that passes the suites of `1.0.0` still does. Extend the new ones to
   check the rest. See [Testing](docs/guide/testing.md).
+- **Keyed commands on the test kit's `InMemoryCommandBus`.** Its builder takes
+  `commandInbox(inbox)`, the `InMemoryCommandInbox` the event store has through
+  `withCommandInbox(inbox)`. `execute(command, key)` then answers a repeated key with the recorded
+  outcome and refuses a key of another command or stream, as `VirtualThreadCommandBus` does, and a
+  `SagaRunner` accepts the bus. Without an inbox the call throws `UnsupportedOperationException`, as
+  in `1.0.0`. The listener example of the testing guide, which failed with that exception, passes
+  the inbox. See
+  [Testing a listener that dispatches commands](docs/guide/testing.md#testing-a-listener-that-dispatches-commands).
 - **A guide for migrating from Axon Framework:**
   [Migrating from Axon](docs/guide/migrating-from-axon.md).
 - **`streamrune.saga.event_dropped`**, tagged `saga.type`, counts the correlated events a
@@ -766,6 +778,19 @@ with `-Xlint:deprecation -Werror` stops at each use.
   `UnstorableValueException`: U+0000, a number `numeric` cannot hold, half of a surrogate pair
   written as an escape. In `1.0.0` it keeps them, so a test can pass on a payload the PostgreSQL
   queue refuses. `InMemorySagaStore` keeps the state objects and refuses none of these values.
+- **`InMemoryDeadLetterQueue` loses no entry when it is used by several threads.** In `1.0.0`
+  `updateAttempts` beside a `discard` or a retention sweep can overwrite the neighbouring entry,
+  bring back the discarded one or throw `ArrayIndexOutOfBoundsException`.
+- **`InMemoryOutboxStore.save` stores an entry as a new one,** `PENDING` without attempts, error,
+  processed time, retry time or skip record, whatever delivery state the entry carries, as
+  PostgreSQL and SQLite do. In `1.0.0` it keeps the state, so an entry built with a retry time waits
+  in a test and is published at once in production. `OutboxEntry.pending(...)` builds the entry that
+  is stored as given. To test a later state, claim the entry with `loadPending` and mark it.
+- **`all()` of `InMemoryOutboxStore` and `InMemorySagaDeadLetterStore` has an order:** the order of
+  the saves, and the event offset. In `1.0.0` the order is arbitrary.
+- **`SagaFixture` stamps a reply with its clock's instant,** as it stamps an event. In `1.0.0`
+  `reply(...)` and `replyingTo(...)` take the system time, so a saga that compares the two times
+  sees a gap that depends on the day of the test.
 - **`InMemoryEventStore` stores half of a surrogate pair in a text as `?`,** as PostgreSQL and
   SQLite do. In `1.0.0` it keeps the half, so a test can pass on text production does not store. Do
   not compare, hash or sign such text before it is stored; the guide says
