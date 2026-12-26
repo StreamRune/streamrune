@@ -31,8 +31,8 @@ class BatchFailuresTest {
   @ParameterizedTest
   @ValueSource(
       strings = {
-        "08000", "08001", "08006", "28P01", "28000", "53100", "53300", "57P01", "57P02", "57P03",
-        "57P04", "58000", "58030", "25006"
+        "08000", "08001", "08006", "08P01", "28P01", "28000", "53100", "53300", "57P01", "57P02",
+        "57P03", "57P04", "58000", "58030", "25006"
       })
   void aDatabaseThatServesNobodyIsAnOutage(String sqlState) {
     assertThat(BatchFailures.isOutage(wrapped(new SQLException("failed", sqlState)))).isTrue();
@@ -42,8 +42,8 @@ class BatchFailuresTest {
   @ParameterizedTest
   @ValueSource(
       strings = {
-        "40001", "40P01", "55P03", "57014", "53400", "53200", "08P01", "42P01", "42501", "25P02",
-        "P0001", "XX000", "54000", "23505"
+        "40001", "40P01", "55P03", "57014", "53400", "53200", "42P01", "42501", "25P02", "P0001",
+        "XX000", "54000", "23505"
       })
   void anythingElseTheDatabaseAnswersIsNot(String sqlState) {
     assertThat(BatchFailures.isOutage(wrapped(new SQLException("failed", sqlState)))).isFalse();
