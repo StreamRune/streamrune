@@ -478,10 +478,13 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     }
     running = true;
     follower.started();
-    pollThread =
+    // Stored before it runs: a close() called on the thread itself must find the thread it stops.
+    Thread t =
         Thread.ofVirtual()
             .name(THREAD_NAME_PREFIX + sagaType.value())
-            .start(() -> pollLoop.run(this::pollOnce));
+            .unstarted(() -> pollLoop.run(this::pollOnce));
+    pollThread = t;
+    t.start();
   }
 
   /**
