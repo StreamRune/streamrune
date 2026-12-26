@@ -11,6 +11,8 @@ import java.lang.reflect.Modifier;
 import java.lang.reflect.RecordComponent;
 import java.lang.reflect.Type;
 import java.sql.SQLException;
+import java.sql.SQLRecoverableException;
+import java.sql.SQLTransientException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -18,6 +20,7 @@ import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -121,7 +124,7 @@ import org.streamrune.runtime.jdbc.StoreObjectMappers;
  *
  * <p><b>Stale keyed entries are refused.</b> A keyed replay is deduplicated only while the command
  * inbox still holds the key's row, and the inbox retention sweeper deletes rows older than its
- * window. When the runner is told that window ({@link Builder#inboxRetentionMaxAge(Duration)}), it
+ * window. When the runner knows that window ({@link Builder#inboxRetentionMaxAge(Duration)}), it
  * refuses to replay a keyed entry whose command was first received longer ago than the window — on
  * the scheduled path the store leaves it out of the read (the same cutoff, {@code now - window}),
  * so it takes no slot of the over-fetched page or of the batch and a backlog of such entries cannot
@@ -136,16 +139,16 @@ import org.streamrune.runtime.jdbc.StoreObjectMappers;
  *
  * <p><b>What counts as an attempt.</b> A replay counts when the command itself failed. It does not
  * count when the cause lies outside the command: an open circuit breaker, an interceptor's veto, a
- * store or key store that is not available, a payload a newer release stored ({@link
- * RetryOutcome#NOT_COUNTED}), and the cases {@link RetryOutcome#READER_BEHIND}, {@link
- * RetryOutcome#UNKNOWN_COMMAND_TYPE}, {@link RetryOutcome#NOT_ROUTED} and {@link
- * RetryOutcome#ADMISSION_REFUSED} name. An outage therefore exhausts no entry. Each such replay
- * except a refused admission writes its time to the entry, which moves it behind the entries that
- * wait and makes it due again after its backoff, so it holds none of them back for good. Such an
- * entry is replayed until its cause is over, a replay counts, an operator discards it, a keyed one
- * is older than the inbox window (below), or the dead-letter retention deletes it. With both
- * windows disabled only the first three end it. {@code streamrune.dlq.pending} counts it all the
- * while.
+ * store or key store that is not available for a reason that passes on its own, a payload with a
+ * field or type this release does not know ({@link RetryOutcome#NOT_COUNTED}), and the cases {@link
+ * RetryOutcome#READER_BEHIND}, {@link RetryOutcome#UNKNOWN_COMMAND_TYPE}, {@link
+ * RetryOutcome#NOT_ROUTED} and {@link RetryOutcome#ADMISSION_REFUSED} name. An outage therefore
+ * exhausts no entry. Each such replay except a refused admission writes its time to the entry,
+ * which moves it behind the entries that wait and makes it due again after its backoff, so it holds
+ * none of them back for good. Such an entry is replayed until its cause is over, a replay counts,
+ * an operator discards it, a keyed one is older than the inbox window (below), or the dead-letter
+ * retention deletes it. With both windows disabled only the first three end it. {@code
+ * streamrune.dlq.not_counted} counts its replays by cause.
  *
  * <p><b>A cycle drains while batches come back full.</b> After a batch that replayed {@code
  * batchSize} entries, or whose page came back full with an entry queued after it, and in which at
@@ -245,21 +248,6 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
      */
     FAILED,
     /**
-     * The replay ended for a cause outside the command, so no attempt is counted: the circuit
-     * breaker is open; an interceptor vetoed the command; the store or the key store was not
-     * available (an {@link java.sql.SQLException} that is not about the data of the statement, or a
-     * {@link org.streamrune.core.crypto.CryptoOperationException} that is no verdict on the stored
-     * value); the stored payload has a field or a type id this release's command class does not
-     * know, which a newer release stored; or the runner was stopped while the replay ran.
-     *
-     * <p>The entry keeps its attempt count. Its last attempt time becomes the replay's, so it moves
-     * behind the entries that wait and is replayed again after the backoff of its next attempt; a
-     * replay cut short by a stop leaves the entry unchanged. On the schedule only a replay that met
-     * an outage takes a slot of the poll's batch, because it can last as long as a timeout. A poll
-     * names the causes in one {@code WARN} line.
-     */
-    NOT_COUNTED,
-    /**
      * The command bus refused admission (it is shutting down, or its async budget is exhausted).
      * Nothing was attempted and the entry is unchanged.
      */
@@ -333,7 +321,33 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
      */
     NOT_DEDUPLICATED,
     /** No entry matched the command id. */
-    NOT_FOUND
+    NOT_FOUND,
+    /**
+     * The replay ended for a cause outside the command, so no attempt is counted:
+     *
+     * <ul>
+     *   <li>the circuit breaker is open;
+     *   <li>an interceptor vetoed the command;
+     *   <li>the store or the key store was not available: an {@link java.sql.SQLException} that
+     *       reports a failure which passes on its own (a lost connection, a rollback or deadlock, a
+     *       lack of resources, a lock not granted, a cancelled statement, a timeout), or a {@link
+     *       org.streamrune.core.crypto.CryptoOperationException} that is no verdict on the stored
+     *       value. A statement the database refuses is counted;
+     *   <li>the stored payload has a field or type id this release does not know: a newer release
+     *       stored it, or this release dropped it. A field the command class itself writes and does
+     *       not read back is counted;
+     *   <li>the runner was stopped while the replay ran.
+     * </ul>
+     *
+     * <p>The entry keeps its attempt count. Its last attempt time becomes the replay's, so it moves
+     * behind the entries that wait and is replayed again after the backoff of its next attempt; a
+     * replay cut short by a stop leaves the entry unchanged and is not measured. On the schedule
+     * only a replay that met an outage takes a slot of the poll's batch, because it can last as
+     * long as a timeout. Every replay but a stopped one is counted in {@code
+     * streamrune.dlq.not_counted} by its cause, and a poll names the causes in one {@code WARN}
+     * line.
+     */
+    NOT_COUNTED
   }
 
   private final DeadLetterQueue deadLetterQueue;
@@ -346,6 +360,10 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
   private final SubscriptionLeadership leadership;
   private final StreamRuneMetrics metrics;
   private final Duration inboxRetentionMaxAge;
+
+  /** Whether the window was given, by the runner's builder or the bus; "never pruned" is one. */
+  private final boolean inboxWindowKnown;
+
   private final ResilientPollLoop pollLoop;
 
   /**
@@ -420,6 +438,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     this.metrics =
         GuardedMetrics.of(
             Objects.requireNonNull(metrics, METRICS_REQUIRED), "DeadLetterRetryRunner");
+    this.inboxWindowKnown = inboxRetentionMaxAge != null;
     // Zero or negative is the inbox retention sweeper's "pruning disabled": no key ever goes stale,
     // so the guard has nothing to protect and is inert — the same normalization as
     // SagaDeadLetterReplayer. Comparing ages against a zero-width window would refuse every keyed
@@ -478,7 +497,9 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
 
   /**
    * Starts the polling loop on a virtual thread. Not idempotent — call exactly once. A second call
-   * would spawn a concurrent loop re-executing the same DLQ commands.
+   * would spawn a concurrent loop re-executing the same DLQ commands. Logs one {@code WARN} when
+   * the bus has a command inbox and the runner does not know its retention window ({@link
+   * Builder#inboxRetentionMaxAge(Duration)}).
    *
    * @throws IllegalStateException if already started
    */
@@ -486,6 +507,14 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     if (!started.compareAndSet(false, true)) {
       throw new IllegalStateException(
           "DeadLetterRetryRunner already started — call start() exactly once");
+    }
+    if (!inboxWindowKnown && commandBus.supportsIdempotentExecution()) {
+      LOG.warn(
+          "DeadLetterRetryRunner does not know the retention window of its bus's command inbox: a"
+              + " keyed entry can be replayed after the inbox pruned its key, and a command the"
+              + " caller has sent again by then runs twice. Set"
+              + " DeadLetterRetryRunner.Builder.inboxRetentionMaxAge(...) to the retentionMaxAge of"
+              + " the InboxRetentionSweeper, or to Duration.ZERO when nothing prunes the inbox.");
     }
     running = true;
     // The start-up check of the stored names is the poll thread's first step: start() does no
@@ -719,7 +748,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     } catch (RuntimeException resignFailure) {
       LOG.warn(
           "DeadLetterRetryRunner could not resign leadership when its poll thread ended; the lease"
-              + " stays held until the leadership is closed",
+              + " expires at its TTL and another instance replays dead letters from then on",
           resignFailure);
     }
   }
@@ -1190,7 +1219,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     LOG.warn(
         "{} DLQ replay{} of this cycle's page ended for a cause outside the command: {}. Command"
             + " type{} {}. No attempt is counted; each entry is replayed again after its backoff"
-            + " until the cause is over (streamrune.dlq.pending counts the entries). Last cause:"
+            + " until the cause is over (streamrune.dlq.not_counted counts the replays). Last cause:"
             + " {}",
         notCounted,
         notCounted == 1 ? "" : "s",
@@ -1402,7 +1431,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     try {
       command = readCommand(entry, commandClass.get());
     } catch (Exception e) {
-      NotCounted outside = isOutage(e) ? NotCounted.OUTAGE : payloadOfANewerRelease(e);
+      NotCounted outside = isOutage(e) ? NotCounted.OUTAGE : unknownInThisRelease(e);
       if (outside != null) {
         return notCountedOutcome(entry, outside, e.getMessage(), onDemand, readerBehind);
       }
@@ -1667,14 +1696,18 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
 
   /** Why a replay that ended without an answer of the command counts no attempt. */
   private enum NotCounted {
-    CIRCUIT_OPEN("the circuit breaker is open"),
-    VETOED("vetoed by an interceptor"),
-    OUTAGE("the store or the key store is not available"),
-    NEWER_PAYLOAD("the payload has a field or type this release does not know");
+    CIRCUIT_OPEN("circuit_open", "the circuit breaker is open"),
+    VETOED("vetoed", "vetoed by an interceptor"),
+    OUTAGE("outage", "the store or the key store is not available"),
+    UNKNOWN_PAYLOAD("payload", "the payload has a field or type this release does not know");
+
+    /** The {@code reason} tag of {@code streamrune.dlq.not_counted}. */
+    private final String reason;
 
     private final String description;
 
-    NotCounted(String description) {
+    NotCounted(String reason, String description) {
+      this.reason = reason;
       this.description = description;
     }
   }
@@ -1683,41 +1716,96 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
   private static final int MAX_EVIDENCE_DEPTH = 50;
 
   /**
-   * Whether {@code failure} proves that the store or the key store was not available, by the
-   * evidence that makes a projection's failure transient ({@link
-   * ProjectionErrorClassifier#DEFAULT}): an {@link SQLException} that is not about the data of the
-   * statement, or a {@link CryptoOperationException} that is no verdict on the value. The
-   * classifier's weaker evidence — a lock not acquired, a bare store or I/O exception — does not
-   * prove it, and neither does anything under a permanent rejection.
+   * Whether {@code failure} proves that the store or the key store was not available for a reason
+   * that passes on its own: an {@link SQLException} {@link #passesOnItsOwn} accepts, or a {@link
+   * CryptoOperationException} that is no verdict on the value and has no {@link SQLException} below
+   * it. An uncounted replay has no bound of its own, so what fails the same way on every replay — a
+   * syntax error, a missing table, a limit of the program, a trigger's refusal — is counted. A
+   * permanent rejection, and what a projection reads as poison ({@link
+   * ProjectionErrorClassifier#DEFAULT}), is counted whatever caused it.
    */
   private static boolean isOutage(Throwable failure) {
     if (CommandFailureClassification.isPermanentRejection(failure)
         || ProjectionErrorClassifier.DEFAULT.classify(failure) != ProjectionErrorClass.TRANSIENT) {
       return false;
     }
+    boolean keyStore = false;
+    boolean database = false;
     Throwable c = failure;
     for (int depth = 0; c != null && depth < MAX_EVIDENCE_DEPTH; depth++, c = c.getCause()) {
-      if (c instanceof SQLException
-          || (c instanceof CryptoOperationException && !(c instanceof CryptoMappingException))) {
-        return true;
+      if (c instanceof SQLException sql) {
+        if (passesOnItsOwn(sql)) {
+          return true;
+        }
+        database = true;
       }
+      keyStore |= c instanceof CryptoOperationException && !(c instanceof CryptoMappingException);
     }
-    return false;
+    return keyStore && !database;
   }
 
   /**
-   * {@link NotCounted#NEWER_PAYLOAD} when the stored payload has a field, or a type id, the command
-   * class of this release does not know, which a newer release stores during a rolling deployment
-   * and leaves behind after a rollback; {@code null} for any other failure to read it.
+   * The SQLSTATE classes of a failure that passes on its own: connection, transaction rollback,
+   * insufficient resources, operator intervention (a cancelled statement included), system error.
    */
-  private static NotCounted payloadOfANewerRelease(Throwable failure) {
+  private static final Set<String> PASSING_SQLSTATE_CLASSES = Set.of("08", "40", "53", "57", "58");
+
+  /** {@code lock_not_available}; the rest of its class 55 is about the state of an object. */
+  private static final String LOCK_NOT_AVAILABLE = "55P03";
+
+  /** The primary result codes {@code SQLITE_BUSY}, {@code SQLITE_LOCKED}, {@code SQLITE_IOERR}. */
+  private static final Set<Integer> PASSING_SQLITE_CODES = Set.of(5, 6, 10);
+
+  /**
+   * Whether the database, the driver or the connection pool reports a failure that passes on its
+   * own. A failure without an SQLSTATE is SQLite's, whose extended result code has the primary one
+   * in its low byte, or a pool's: a pool that has no typed exception for its timeout says so in the
+   * message only.
+   */
+  private static boolean passesOnItsOwn(SQLException e) {
+    if (e instanceof SQLTransientException || e instanceof SQLRecoverableException) {
+      return true; // SQLTimeoutException and SQLTransientConnectionException among them
+    }
+    String state = e.getSQLState();
+    if (state != null && !state.isBlank()) {
+      return state.equals(LOCK_NOT_AVAILABLE)
+          || (state.length() >= 2 && PASSING_SQLSTATE_CLASSES.contains(state.substring(0, 2)));
+    }
+    if (e.getErrorCode() != 0) {
+      return PASSING_SQLITE_CODES.contains(e.getErrorCode() & 0xff);
+    }
+    return e.getMessage() != null && e.getMessage().toLowerCase(Locale.ROOT).contains("timeout");
+  }
+
+  /**
+   * {@link NotCounted#UNKNOWN_PAYLOAD} when the stored payload has a field, or a type id, this
+   * release does not know: a newer release stored it, during a rolling deployment or before a
+   * rollback, or this release dropped it. {@code null} for any other failure to read it, and for a
+   * field the class that refuses it writes itself (a derived accessor): no release reads that one.
+   */
+  private NotCounted unknownInThisRelease(Throwable failure) {
     Throwable c = failure;
     for (int depth = 0; c != null && depth < MAX_EVIDENCE_DEPTH; depth++, c = c.getCause()) {
-      if (c instanceof UnrecognizedPropertyException || c instanceof InvalidTypeIdException) {
-        return NotCounted.NEWER_PAYLOAD;
+      if (c instanceof UnrecognizedPropertyException unknown) {
+        return writesItself(unknown) ? null : NotCounted.UNKNOWN_PAYLOAD;
+      }
+      if (c instanceof InvalidTypeIdException) {
+        return NotCounted.UNKNOWN_PAYLOAD;
       }
     }
     return null;
+  }
+
+  /** Whether the class that refuses the field is one this release serializes with that field. */
+  private boolean writesItself(UnrecognizedPropertyException unknown) {
+    return objectMapper
+        .getSerializationConfig()
+        .introspect(objectMapper.constructType(unknown.getReferringClass()))
+        .findProperties()
+        .stream()
+        .anyMatch(
+            property ->
+                property.getName().equals(unknown.getPropertyName()) && property.couldSerialize());
   }
 
   /** Records a replay that ended for a cause outside the command, without counting an attempt. */
@@ -1728,6 +1816,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
       boolean onDemand,
       ReaderBehindTally tally) {
     String sanitized = LogSanitizer.sanitizeFreeText(String.valueOf(detail));
+    metrics.recordDeadLetterNotCounted(entry.commandType(), cause.reason);
     if (tally != null) {
       tally.addNotCounted(cause, entry.commandType(), sanitized);
     }
@@ -2759,10 +2848,16 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
      * InboxRetentionSweeper} that prunes the bus's inbox ({@code
      * streamrune.inbox.retention-max-age} in the integrations, which pass it here). With it, the
      * runner refuses to replay a keyed entry whose command was first received longer ago than the
-     * window ({@link RetryOutcome#STALE_REPLAY_BLOCKED}). Optional: {@code null} (the default),
-     * zero or negative means the inbox is never pruned, so no key goes stale and nothing is
-     * refused. A runner beside a pruned inbox that is not told its window replays stale keyed
-     * entries unguarded.
+     * window ({@link RetryOutcome#STALE_REPLAY_BLOCKED}). Zero or negative means the inbox is never
+     * pruned, so no key goes stale and nothing is refused.
+     *
+     * <p>Not set, or {@code null}, the runner takes the window its bus was given ({@link
+     * VirtualThreadCommandBus.Builder#inboxRetentionMaxAge(Duration)}). When the bus has none
+     * either, the runner cannot know the window and refuses no entry. A replay that counts no
+     * attempt ({@link RetryOutcome#NOT_COUNTED}) can then go on after the inbox pruned the key, and
+     * a command its caller has sent again runs a second time. {@link DeadLetterRetryRunner#start()}
+     * logs one {@code WARN} for a bus with an inbox in that case. Set the window, or {@link
+     * Duration#ZERO} when nothing prunes the inbox.
      */
     public Builder inboxRetentionMaxAge(Duration inboxRetentionMaxAge) {
       this.inboxRetentionMaxAge = inboxRetentionMaxAge;
@@ -2888,8 +2983,14 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
           clock,
           leadership,
           metrics,
-          inboxRetentionMaxAge,
+          inboxRetentionMaxAge != null ? inboxRetentionMaxAge : windowOfTheBus(),
           drainTicker);
+    }
+
+    /** The inbox window the runner's bus was given, or {@code null} when it names none. */
+    private Duration windowOfTheBus() {
+      CommandBus bus = commandBus instanceof StreamRune facade ? facade.commandBus() : commandBus;
+      return bus instanceof VirtualThreadCommandBus known ? known.inboxRetentionMaxAge() : null;
     }
   }
 }

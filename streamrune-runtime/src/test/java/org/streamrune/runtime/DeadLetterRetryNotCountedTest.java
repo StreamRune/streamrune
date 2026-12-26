@@ -7,6 +7,9 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.SQLException;
+import java.sql.SQLRecoverableException;
+import java.sql.SQLTimeoutException;
+import java.sql.SQLTransientConnectionException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -52,8 +55,9 @@ import org.streamrune.test.ScriptedSubscriptionLeadership;
 /**
  * A dead-letter replay that ends for a cause outside the command ({@link
  * RetryOutcome#NOT_COUNTED}): an open circuit breaker, a veto, an outage of the store or the key
- * store, a payload a newer release stored. The entry keeps its attempt count and is replayed again
- * after its backoff; a replay the command itself failed counts, whatever preceded it.
+ * store, a payload with a field this release does not know. The entry keeps its attempt count and
+ * is replayed again after its backoff; a replay the command itself failed counts, whatever preceded
+ * it.
  *
  * <p><b>Crash points.</b> A crash before the dispatch leaves the entry as it was. A crash after the
  * command committed and before the entry is discarded leaves the entry, and the next replay runs
@@ -158,11 +162,15 @@ class DeadLetterRetryNotCountedTest {
   }
 
   private CommandId entry(String item, String payload) {
+    return entry("Reserve", item, payload);
+  }
+
+  private CommandId entry(String commandType, String item, String payload) {
     CommandId id = CommandId.of("cmd-" + item);
     queue.publish(
         new DeadLetterQueue.DeadLetterPublishRequest(
             payload,
-            "Reserve",
+            commandType,
             id,
             StreamId.of(STOCK, AggregateId.of(item)),
             "java.lang.RuntimeException",
@@ -247,6 +255,7 @@ class DeadLetterRetryNotCountedTest {
 
       assertThat(attempts(id)).isZero();
       assertThat(runner.retry(id)).isEqualTo(RetryOutcome.NOT_COUNTED);
+      assertThat(notCounted("circuit_open")).isEqualTo(6);
       assertThat(metrics.count(MetricNames.DLQ_EXHAUSTED)).isZero();
 
       poll(runner, 5);
@@ -262,7 +271,7 @@ class DeadLetterRetryNotCountedTest {
         List.of(
             new ScriptedBus(DeadLetterRetryNotCountedTest::veto),
             failing(storeOutage()),
-            failing(new RuntimeException(new SQLException("no connection available"))),
+            failing(new RuntimeException(new SQLException("Sorry, acquisition timeout!"))),
             failing(new CryptoOperationException("the key store does not answer")));
     for (int i = 0; i < buses.size(); i++) {
       CommandId id = entry("S" + i);
@@ -276,6 +285,8 @@ class DeadLetterRetryNotCountedTest {
       queue.discard(id);
     }
     assertThat(metrics.count(MetricNames.DLQ_EXHAUSTED)).isZero();
+    assertThat(notCounted("vetoed")).isEqualTo(5);
+    assertThat(notCounted("outage")).isEqualTo(15);
   }
 
   @Test
@@ -291,6 +302,91 @@ class DeadLetterRetryNotCountedTest {
     assertThat(attempts(unreadable)).isEqualTo(2);
     assertThat(bus.items).isEmpty();
     assertThat(runner.retry(newer)).isEqualTo(RetryOutcome.NOT_COUNTED);
+    assertThat(notCounted("payload")).isEqualTo(3);
+  }
+
+  /** The class writes {@code bulk} and does not read it back: no release replays such an entry. */
+  record Restock(String item, int quantity) implements Command {
+    public boolean isBulk() {
+      return quantity > 100;
+    }
+  }
+
+  @Test
+  void aPayloadTheCommandClassWritesAndCannotReadIsCountedAndExhausted() throws Exception {
+    CommandId id = entry("Restock", "S", objectMapper.writeValueAsString(new Restock("S", 500)));
+    CommandId newer = entry("Restock", "T", "{\"item\":\"T\",\"quantity\":1,\"warehouse\":\"W\"}");
+    var runner =
+        runner(new ScriptedBus(DeadLetterRetryNotCountedTest::success))
+            .commandTypeRegistry(DeadLetterRetryRunnerTest.typesOf(Restock.class))
+            .build();
+
+    poll(runner, 5);
+
+    assertThat(attempts(id)).isEqualTo(3);
+    assertThat(metrics.count(MetricNames.DLQ_EXHAUSTED)).isEqualTo(1);
+    assertThat(attempts(newer)).isZero();
+  }
+
+  @Test
+  void aFailureOfTheDatabaseThatPassesOnItsOwnCountsNoAttempt() {
+    List<SQLException> passing =
+        List.of(
+            new SQLException("connection lost", "08006"),
+            new SQLException("deadlock", "40P01"),
+            new SQLException("too many connections", "53300"),
+            new SQLException("lock timeout", "55P03"),
+            new SQLException("statement cancelled", "57014"),
+            new SQLException("shutting down", "57P01"),
+            new SQLException("I/O error", "58030"),
+            new SQLTransientConnectionException("pool timeout"),
+            new SQLTimeoutException("query timeout"),
+            new SQLRecoverableException("reconnect"),
+            new SQLException("SQLITE_BUSY", null, 5),
+            new SQLException("SQLITE_LOCKED_SHAREDCACHE", null, 262),
+            new SQLException("SQLITE_IOERR_READ", null, 266));
+    for (SQLException failure : passing) {
+      assertThat(outcomeOf(failure)).as("%s", failure).isEqualTo(RetryOutcome.NOT_COUNTED);
+    }
+    assertThat(notCounted("outage")).isEqualTo(passing.size());
+  }
+
+  @Test
+  void aStatementTheDatabaseRefusesIsCounted() {
+    List<SQLException> refused =
+        List.of(
+            new SQLException("syntax error", "42601"),
+            new SQLException("missing table", "42P01"),
+            new SQLException("program limit", "54000"),
+            new SQLException("object in use", "55006"),
+            new SQLException("RAISE", "P0001"),
+            new SQLException("internal error", "XX000"),
+            new SQLException("SQLITE_ERROR", null, 1),
+            new SQLException("SQLITE_CONSTRAINT_UNIQUE", null, 2067),
+            new SQLException("no state and no code"));
+    for (SQLException failure : refused) {
+      assertThat(outcomeOf(failure)).as("%s", failure).isEqualTo(RetryOutcome.FAILED);
+    }
+    assertThat(
+            outcomeOf(new CryptoOperationException("key table", new SQLException("gone", "42P01"))))
+        .isEqualTo(RetryOutcome.FAILED);
+    assertThat(notCounted("outage")).isZero();
+  }
+
+  private RetryOutcome outcomeOf(Exception cause) {
+    CommandId id = entry("S");
+    var failure =
+        cause instanceof CryptoOperationException crypto
+            ? crypto
+            : new EventStoreException("append failed", cause);
+    RetryOutcome outcome = runner(failing(failure)).build().retry(id);
+    assertThat(attempts(id)).isEqualTo(outcome == RetryOutcome.FAILED ? 1 : 0);
+    queue.discard(id);
+    return outcome;
+  }
+
+  private long notCounted(String reason) {
+    return metrics.count(MetricNames.DLQ_NOT_COUNTED, MetricNames.TAG_REASON, reason);
   }
 
   // ---- what is still counted -----------------------------------------------------------------
@@ -409,6 +505,56 @@ class DeadLetterRetryNotCountedTest {
         .isEqualTo(1);
   }
 
+  /** A runner built by hand takes the window its bus was given. */
+  @Test
+  void aRunnerThatIsNotToldTheWindowTakesTheOneOfItsBus() {
+    Duration window = Duration.ofMinutes(10);
+    var types =
+        SimpleEventTypeRegistry.builder()
+            .registerEvent(Reserved.class)
+            .registerState("Stock", Stock.class)
+            .build();
+    var inbox = new InMemoryCommandInbox();
+    var bus =
+        VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(types)
+            .eventStore(new InMemoryEventStore(types).withCommandInbox(inbox))
+            .commandInbox(inbox)
+            .inboxRetentionMaxAge(window)
+            .deadLetterRetryPolicy(policy(3, false))
+            .build();
+    try (bus) {
+      var told = runner(bus).commandTypeRegistry(null);
+
+      assertThat(told.build().inboxRetentionMaxAge()).isEqualTo(window);
+      assertThat(told.inboxRetentionMaxAge(Duration.ofMinutes(5)).build().inboxRetentionMaxAge())
+          .isEqualTo(Duration.ofMinutes(5));
+      assertThat(told.inboxRetentionMaxAge(Duration.ZERO).build().inboxRetentionMaxAge()).isNull();
+    }
+  }
+
+  @Test
+  void aStartThatDoesNotKnowTheInboxWindowSaysSoOnce_andOneThatKnowsItDoesNot() {
+    var bus = new ScriptedBus(DeadLetterRetryNotCountedTest::success);
+
+    assertThat(warningsDuring(() -> startAndClose(runner(bus))))
+        .singleElement()
+        .satisfies(line -> assertThat(line).contains("inboxRetentionMaxAge", "Duration.ZERO"));
+    assertThat(
+            warningsDuring(
+                () -> {
+                  startAndClose(runner(bus).inboxRetentionMaxAge(Duration.ofDays(7)));
+                  startAndClose(runner(bus).inboxRetentionMaxAge(Duration.ZERO));
+                }))
+        .isEmpty();
+  }
+
+  private static void startAndClose(DeadLetterRetryRunner.Builder builder) {
+    try (var runner = builder.build()) {
+      runner.start();
+    }
+  }
+
   @Test
   void theDeadLetterRetentionDeletesAnEntryThatIsNeverCounted() {
     CommandId id = entry("S");
@@ -445,7 +591,7 @@ class DeadLetterRetryNotCountedTest {
                     .contains("vetoed by an interceptor (1)")
                     .contains("the store or the key store is not available (1)")
                     .containsOnlyOnce("Reserve")
-                    .contains(MetricNames.DLQ_PENDING)
+                    .contains(MetricNames.DLQ_NOT_COUNTED)
                     .contains("append failed"));
   }
 

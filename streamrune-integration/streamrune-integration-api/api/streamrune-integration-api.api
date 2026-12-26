@@ -27,6 +27,7 @@ public final class org.streamrune.integration.MicrometerStreamRuneMetrics implem
   public void recordCommandShortCircuited(java.lang.String)
   public void recordCommandSucceeded()
   public void recordDeadLetterExhausted(java.lang.String)
+  public void recordDeadLetterNotCounted(java.lang.String, java.lang.String)
   public void recordDeadLetterPublished(java.lang.String)
   public void recordDeadLetterReaderBehind(java.lang.String)
   public void recordDeadLetterStaleReplayBlocked(java.lang.String)
