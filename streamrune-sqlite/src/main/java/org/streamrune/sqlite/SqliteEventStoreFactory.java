@@ -243,8 +243,10 @@ public final class SqliteEventStoreFactory implements EventStoreFactory {
    *
    * @throws IllegalStateException if the database handle is closed, if exactly one of the outbox
    *     store and the outbox mapper is set, if no crypto engine is set and a registered event or
-   *     state type carries {@code @Encrypted}, or if schema validation finds an error (a missing
-   *     table or column, a missing crypto table the engine needs)
+   *     state type carries {@code @Encrypted}, if two upcasters are for one event type, one is for
+   *     a type the registry does not know or one reports a current version below 1, or if schema
+   *     validation finds an error (a missing table or column, a missing crypto table the engine
+   *     needs)
    * @throws UnsupportedOperationException if no crypto engine is set and the registry does not
    *     implement {@link EventTypeRegistry#registeredTypes()}
    * @throws IllegalArgumentException if the snapshot migrations are inconsistent, or the outbox

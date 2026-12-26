@@ -545,13 +545,15 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
   }
 
   /**
-   * Creates the event store: validates the crypto configuration, checks the server version,
-   * migrates and validates the schema (each unless switched off), warns of a missing network
-   * timeout or one too short for the statement bound, and builds the store on the DataSource as
-   * given, with the configured statement bound.
+   * Creates the event store: validates the crypto configuration and the upcasters, checks the
+   * server version, migrates and validates the schema (each unless switched off), warns of a
+   * missing network timeout or one too short for the statement bound, and builds the store on the
+   * DataSource as given, with the configured statement bound.
    *
    * @throws IllegalStateException if no crypto engine is set and a registered event or state type
-   *     carries {@code @Encrypted} — checked before the database is touched
+   *     carries {@code @Encrypted}, or if two upcasters are for one event type, one is for a type
+   *     the registry does not know or one reports a current version below 1 — checked before the
+   *     database is touched
    * @throws UnsupportedOperationException if no crypto engine is set and the registry does not
    *     implement {@link EventTypeRegistry#registeredTypes()}
    * @throws UnsupportedServerVersionException if the PostgreSQL server is older than {@link

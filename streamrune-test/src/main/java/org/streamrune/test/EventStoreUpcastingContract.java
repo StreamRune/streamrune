@@ -8,9 +8,14 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.fasterxml.jackson.annotation.JsonAnyGetter;
+import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonValue;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
@@ -45,9 +50,10 @@ import org.streamrune.test.EventStoreContract.Setup;
  * <ul>
  *   <li>A value no step touches binds as it does without an upcaster: a decimal with every digit
  *       and trailing zero, a time to the nanosecond, a {@code byte[]}, an {@code @Encrypted} text.
+ *       A component without a type of its own ({@code Object}, a JSON tree) receives the number
+ *       type it receives without an upcaster.
  *   <li>A step receives a decimal as a {@link BigDecimal}, and an {@code @Encrypted} text as its
- *       ciphertext. A component without a type of its own ({@code Object}, a JSON tree) keeps that
- *       decimal.
+ *       ciphertext.
  *   <li>Every step receives a mutable map, whatever the step before it returned; a step that
  *       returns {@code null} fails the read with an {@link EventDeserializationException}.
  *   <li>A store is not built with an upcaster for a name its registry does not resolve, or with one
@@ -61,6 +67,10 @@ public abstract class EventStoreUpcastingContract {
 
   private static final EventType INVOICE = new EventType("ContractInvoiceIssued");
   private static final EventType LOOSE = new EventType("ContractLooseEvent");
+  private static final EventType WEIGHED = new EventType("ContractWeighed");
+  private static final EventType MEASURED = new EventType("ContractMeasured");
+  private static final EventType COUNTED = new EventType("ContractCounted");
+  private static final EventType BINARY = new EventType("ContractBinary");
   private static final EventType SECRET = new EventType("ContractSecretInvoice");
   private static final StreamId STREAM =
       StreamId.of(AggregateType.of("contract_invoice"), AggregateId.of("invoice-1"));
@@ -80,8 +90,76 @@ public abstract class EventStoreUpcastingContract {
       String note)
       implements DomainEvent {}
 
-  record LooseEvent(Object value, Map<String, Object> values, JsonNode tree, byte[] bytes)
+  record LooseEvent(
+      Object value,
+      Number number,
+      Map<String, Object> values,
+      List<Object> list,
+      JsonNode tree,
+      Attributes attributes)
       implements DomainEvent {}
+
+  /** Collects the properties it does not declare. */
+  static final class Attributes {
+    private final Map<String, Object> values = new HashMap<>();
+
+    @JsonAnySetter
+    void put(String name, Object value) {
+      values.put(name, value);
+    }
+
+    @JsonAnyGetter
+    Map<String, Object> values() {
+      return values;
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      return other instanceof Attributes attributes && values.equals(attributes.values);
+    }
+
+    @Override
+    public int hashCode() {
+      return values.hashCode();
+    }
+
+    @Override
+    public String toString() {
+      return values.toString();
+    }
+  }
+
+  /** Accepts the number types a JSON reader produces by default, and no other. */
+  record Weight(double kilograms) {
+
+    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+    static Weight of(Object raw) {
+      return switch (raw) {
+        case Integer whole -> new Weight(whole);
+        case Double decimal -> new Weight(decimal);
+        default -> throw new IllegalArgumentException("not a weight: " + raw.getClass());
+      };
+    }
+
+    @JsonValue
+    Number json() {
+      if (kilograms == Math.rint(kilograms)) {
+        return (int) kilograms;
+      }
+      return kilograms;
+    }
+  }
+
+  record Weighed(Weight net, Weight gross) implements DomainEvent {}
+
+  record Measured(double ratio, float share, int count, long total, BigInteger sum)
+      implements DomainEvent {}
+
+  record CountedAsDecimal(BigDecimal count) implements DomainEvent {}
+
+  record CountedAsWhole(long count) implements DomainEvent {}
+
+  record BinaryEvent(byte[] bytes) implements DomainEvent {}
 
   record SecretInvoice(
       String subject,
@@ -167,14 +245,79 @@ public abstract class EventStoreUpcastingContract {
   }
 
   @Test
+  public void aNumberOfEveryTypeReadsAsItDoesWithoutAnUpcaster() {
+    readsTheSameThroughAnUpcaster(
+        MEASURED,
+        new Measured(
+            0.1, 0.1f, 42, 9_007_199_254_740_993L, new BigInteger("98765432109876543210")));
+    readsTheSameThroughAnUpcaster(
+        MEASURED,
+        new Measured(
+            Double.MAX_VALUE,
+            Float.MIN_VALUE,
+            Integer.MIN_VALUE,
+            Long.MIN_VALUE,
+            new BigInteger("-98765432109876543210")));
+  }
+
+  @Test
+  public void aDecimalReadAsAWholeNumberReadsAsItDoesWithoutAnUpcaster() {
+    for (String count : List.of("9223372036854775808.0", "9007199254740993.0", "-7.50")) {
+      append(COUNTED, new CountedAsDecimal(new BigDecimal(count)));
+      Setup whole =
+          Setup.defaults()
+              .withRegistry(
+                  SimpleEventTypeRegistry.builder()
+                      .registerEvent(COUNTED, CountedAsWhole.class)
+                      .build());
+      DomainEvent direct = only(reopen(store, whole));
+
+      EventStore upcasting =
+          reopen(store, whole.withUpcasters(List.of(upcaster(COUNTED, 2, (data, from) -> data))));
+
+      assertEquals(direct, only(upcasting), count);
+    }
+  }
+
+  @Test
+  public void aComponentWithoutATypeOfItsOwnReadsAsItDoesWithoutAnUpcaster() {
+    for (String number : List.of("10.50", "0.5", "12345678901234567.890", "1.5E+3", "7")) {
+      var decimal = new BigDecimal(number);
+      var tree = JsonNodeFactory.instance.objectNode();
+      tree.set("price", JsonNodeFactory.instance.numberNode(decimal));
+      var attributes = new Attributes();
+      attributes.put("weight", decimal);
+      append(
+          LOOSE,
+          new LooseEvent(
+              decimal,
+              decimal,
+              Map.of("price", decimal, "list", List.of(decimal)),
+              List.of(decimal, Map.of("price", decimal)),
+              tree,
+              attributes));
+      DomainEvent direct = only(store);
+
+      DomainEvent upcast = only(upcasting(LOOSE, 2, (data, from) -> data));
+
+      assertEquals(direct, upcast, number);
+    }
+  }
+
+  @Test
+  public void aCreatorThatTakesAnyValueReceivesTheOneItReceivesWithoutAnUpcaster() {
+    readsTheSameThroughAnUpcaster(WEIGHED, new Weighed(new Weight(0.5), new Weight(3.0)));
+  }
+
+  @Test
   public void bytesAreUnchanged() {
     byte[] bytes = new byte[300];
     for (int i = 0; i < bytes.length; i++) {
       bytes[i] = (byte) i;
     }
-    append(LOOSE, new LooseEvent(1, Map.of(), null, bytes));
+    append(BINARY, new BinaryEvent(bytes));
 
-    var read = (LooseEvent) only(upcasting(LOOSE, 2, (data, from) -> data));
+    var read = (BinaryEvent) only(upcasting(BINARY, 2, (data, from) -> data));
 
     assertArrayEquals(bytes, read.bytes());
   }
@@ -254,28 +397,6 @@ public abstract class EventStoreUpcastingContract {
 
     assertEquals(new BigDecimal("12345678901234578.390"), read.amount());
     assertEquals(NANOSECONDS, read.issuedAt());
-  }
-
-  @Test
-  public void aComponentWithoutATypeOfItsOwnKeepsTheDecimal() {
-    var tree = JsonNodeFactory.instance.objectNode();
-    tree.set("price", JsonNodeFactory.instance.numberNode(new BigDecimal("10.50")));
-    tree.set("total", JsonNodeFactory.instance.numberNode(LONG_AMOUNT));
-    append(
-        LOOSE,
-        new LooseEvent(
-            LONG_AMOUNT,
-            Map.of("price", new BigDecimal("10.50"), "list", List.of(LONG_AMOUNT)),
-            tree,
-            new byte[0]));
-
-    var read = (LooseEvent) only(upcasting(LOOSE, 2, (data, from) -> data));
-
-    assertEquals(LONG_AMOUNT, read.value());
-    assertEquals(
-        Map.of("price", new BigDecimal("10.50"), "list", List.of(LONG_AMOUNT)), read.values());
-    assertEquals(new BigDecimal("10.50"), read.tree().get("price").decimalValue());
-    assertEquals(LONG_AMOUNT, read.tree().get("total").decimalValue());
   }
 
   @Test
@@ -378,7 +499,11 @@ public abstract class EventStoreUpcastingContract {
   private static SimpleEventTypeRegistry.Builder registry() {
     return SimpleEventTypeRegistry.builder()
         .registerEvent(INVOICE, InvoiceIssued.class)
-        .registerEvent(LOOSE, LooseEvent.class);
+        .registerEvent(LOOSE, LooseEvent.class)
+        .registerEvent(WEIGHED, Weighed.class)
+        .registerEvent(MEASURED, Measured.class)
+        .registerEvent(COUNTED, CountedAsDecimal.class)
+        .registerEvent(BINARY, BinaryEvent.class);
   }
 
   private static InvoiceIssued invoice(BigDecimal amount, Instant issuedAt) {
@@ -390,11 +515,15 @@ public abstract class EventStoreUpcastingContract {
    * through one whose steps leave the payload alone.
    */
   private void readsTheSameThroughAnUpcaster(InvoiceIssued event) {
-    append(INVOICE, event);
+    readsTheSameThroughAnUpcaster(INVOICE, event);
+  }
+
+  private void readsTheSameThroughAnUpcaster(EventType type, DomainEvent event) {
+    append(type, event);
 
     assertEquals(event, only(store), "read without an upcaster");
-    assertEquals(event, only(upcasting(INVOICE, 2, (data, from) -> data)), "one step");
-    assertEquals(event, only(upcasting(INVOICE, 3, (data, from) -> Map.copyOf(data))), "two steps");
+    assertEquals(event, only(upcasting(type, 2, (data, from) -> data)), "one step");
+    assertEquals(event, only(upcasting(type, 3, (data, from) -> Map.copyOf(data))), "two steps");
   }
 
   /** Empties the storage and stores {@code event} as the only one, at version 1 of its type. */
@@ -424,7 +553,7 @@ public abstract class EventStoreUpcastingContract {
     DomainEvent fromStream = store.readStream(STREAM, Version.initial(), 10).getFirst().event();
     List<EventEnvelope> global = store.readGlobalStream(GlobalOffset.initial(), 10);
     assertFalse(global.isEmpty());
-    if (!(loaded instanceof LooseEvent)) {
+    if (!(loaded instanceof BinaryEvent)) {
       // A record with an array is equal to itself only.
       assertEquals(loaded, fromStream, "readStream");
       assertEquals(loaded, global.getFirst().event(), "readGlobalStream");

@@ -702,16 +702,19 @@ returned, with the values of the stored JSON:
 | a number without a fraction and an exponent | `Integer`, `Long` or `BigInteger`, the smallest that holds it |
 | any other number | `BigDecimal` with every digit and trailing zero, never `Double` |
 | an `Instant` (as the framework's mapper writes it) | `BigDecimal`, seconds with nine decimals |
+| a `LocalDate`, `LocalTime`, `LocalDateTime` or `YearMonth` (likewise) | `List<Object>` of whole numbers, `[2026, 1, 2]` |
 | a `byte[]` | `String`, its Base64 text |
 | an `@Encrypted` component | `String`, its ciphertext: decryption happens after the last step, so a step can rename or drop it and cannot read, split or convert it |
-| an object, an array | `Map<String, Object>`, `List<Object>`, both mutable |
+| an object, an array | `Map<String, Object>`, `List<Object>`, both mutable as they are read from the stored JSON |
 
 PostgreSQL returns a number in plain notation (`1E+3` as `1000`), so the class can differ from the
 one written: read a number as `(Number) value` or `new BigDecimal(value.toString())`. The exponent of
-a decimal can be very large: check `scale()` before `toBigInteger()` or `toPlainString()`. The result
-binds to the event class as the stored JSON does. Only a component without a type of its own
-(`Object`, `Map<String, Object>`, `JsonNode`) differs: it holds the `BigDecimal`, where an event that
-needs no upcasting gives it a `Double`.
+a decimal can be very large: check `scale()` before `toBigInteger()` or `toPlainString()`.
+
+The result binds to the event class as the stored JSON does: a `BigDecimal` component receives every
+digit, and a component without a type of its own (`Object`, `Map<String, Object>`, `JsonNode`) a
+`Double`, as it does without an upcaster. One value differs: a `double` or `float` of `-0.0` reads as
+`0.0`, since a `BigDecimal` has no negative zero.
 
 **A stored version above the reader's is refused with `EventSchemaAheadException`.** The read
 fails closed rather than binding a newer-shaped payload to an older class. The exception

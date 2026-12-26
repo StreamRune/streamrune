@@ -470,7 +470,8 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
    * @return configured PostgresEventStore
    * @throws IllegalArgumentException if {@code typeRegistry} is {@code null}
    * @throws IllegalStateException if {@code cryptoEngine} is {@code null} and a registered event or
-   *     state type carries {@code @Encrypted}
+   *     state type carries {@code @Encrypted}, or if two upcasters are for one event type, one is
+   *     for a type the registry does not know or one reports a current version below 1
    * @throws UnsupportedOperationException if {@code cryptoEngine} is {@code null} and {@code
    *     typeRegistry} does not implement {@link EventTypeRegistry#registeredTypes()}
    * @throws UnsupportedServerVersionException if the server is older than PostgreSQL 17
@@ -520,7 +521,8 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
    * @return configured PostgresEventStore
    * @throws IllegalArgumentException if {@code typeRegistry} is {@code null}
    * @throws IllegalStateException if {@code cryptoEngine} is {@code null} and a registered event or
-   *     state type carries {@code @Encrypted}
+   *     state type carries {@code @Encrypted}, or if two upcasters are for one event type, one is
+   *     for a type the registry does not know or one reports a current version below 1
    * @throws UnsupportedOperationException if {@code cryptoEngine} is {@code null} and {@code
    *     typeRegistry} does not implement {@link EventTypeRegistry#registeredTypes()}
    * @throws UnsupportedServerVersionException if the server is older than PostgreSQL 17
@@ -1682,8 +1684,9 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
      * List, StreamRuneMetrics)}.
      *
      * @throws IllegalStateException if exactly one of {@code outboxStore} / {@code
-     *     outboxEventMapper} is set, or if no crypto engine is set and a registered event or state
-     *     type carries {@code @Encrypted}
+     *     outboxEventMapper} is set, if no crypto engine is set and a registered event or state
+     *     type carries {@code @Encrypted}, or if two upcasters are for one event type, one is for a
+     *     type the registry does not know or one reports a current version below 1
      * @throws IllegalArgumentException if {@code typeRegistry} or {@code dataSource} is missing
      * @throws UnsupportedOperationException if no crypto engine is set and the registry does not
      *     implement {@link EventTypeRegistry#registeredTypes()}

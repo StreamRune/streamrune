@@ -351,8 +351,7 @@ PostgreSQL, on SQLite and in memory:
 - a value longer or deeper than the store's `ObjectMapper` reads back (its `StreamReadConstraints`):
   a number with more digits as it is read back than `maxNumberLength` (PostgreSQL returns a number
   in plain notation, so `1E+1000` reads back as 1001 digits, one more than Jackson's default), a
-  string beyond `maxStringLength`, a `byte[]` whose Base64 text is beyond it (more than 15,000,000
-  bytes with Jackson's default), a property name beyond `maxNameLength`, a nesting beyond
+  string beyond `maxStringLength`, a property name beyond `maxNameLength`, a nesting beyond
   `maxNestingDepth`.
 
 The plaintext of an `@Encrypted` field is held to the same rules, and so is the length of its stored

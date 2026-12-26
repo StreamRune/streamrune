@@ -52,7 +52,8 @@ import org.streamrune.crypto.CryptoShreddingModule;
  * \n} line ends, so a stream written twice is byte for byte the same file. The ids and timestamps
  * are the file's: a stream appended from it and written again reproduces it exactly. A decimal
  * number keeps its digits and its trailing zeros in the file and in the parsed payload, whose
- * decimals are {@link java.math.BigDecimal}s.
+ * decimals are {@link java.math.BigDecimal}s; a {@code double} of {@code -0.0} is read back as
+ * {@code 0.0}, since a {@code BigDecimal} has no negative zero.
  *
  * <p><b>Reading it back.</b> {@link #read} parses the file and keeps each payload as JSON; {@link
  * #appendTo} binds it the way the store binds a stored event — the store's {@link

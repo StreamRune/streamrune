@@ -54,11 +54,13 @@ public interface EventUpcaster {
    *       example with {@code doubleValue()} or {@code new BigDecimal(value.toString())}, instead
    *       of casting to one class. A decimal can have a very large exponent: do not expand one
    *       ({@code toPlainString()}, {@code toBigInteger()}) without a check of its {@code scale()}.
-   *   <li>A date or time is a number or a text, as the event class writes it. The framework's
-   *       mapper writes an {@link java.time.Instant} as seconds with nine decimals.
+   *   <li>A date or time is what the event class writes. The framework's mapper writes an {@link
+   *       java.time.Instant} as seconds with nine decimals, a number, and a {@link
+   *       java.time.LocalDate}, {@link java.time.LocalTime}, {@link java.time.LocalDateTime} or
+   *       {@link java.time.YearMonth} as an array of whole numbers ({@code [2026, 1, 2]}).
    *   <li>A {@code byte[]} is its Base64 text.
    *   <li>An object is a {@code Map<String, Object>} and an array a {@code List<Object>}, both
-   *       mutable.
+   *       mutable as they are read from the stored JSON.
    *   <li>An {@link org.streamrune.core.crypto.Encrypted @Encrypted} component is its stored
    *       ciphertext, as it is decrypted after the last step, when the map is bound to the event
    *       class. A step can rename the component or drop it; it cannot read, split or convert its
@@ -66,9 +68,10 @@ public interface EventUpcaster {
    * </ul>
    *
    * <p>A step may put any value the event class binds from. The map binds to the class as the
-   * stored JSON does, except that a component without a type of its own ({@code Object}, {@code
-   * Map<String, Object>}, a JSON tree) keeps the {@code BigDecimal}, where an event read without an
-   * upcaster gives it a {@code Double}.
+   * stored JSON does: a {@code BigDecimal} component receives every digit, and a component without
+   * a type of its own ({@code Object}, {@code Map<String, Object>}, a JSON tree) a {@code Double},
+   * as it does without an upcaster. One value differs: a {@code double} or {@code float} of {@code
+   * -0.0} reads as {@code 0.0}, since a {@code BigDecimal} has no negative zero.
    *
    * <p>A step can receive data that already has the shape it produces. The stored schema version is
    * the {@link #currentVersion()} in effect for the writing store when the event was appended

@@ -1,14 +1,17 @@
 package org.streamrune.runtime.jdbc;
 
+import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
 import com.fasterxml.jackson.databind.util.TokenBuffer;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.util.Map;
 import java.util.Objects;
 import org.streamrune.core.Internal;
@@ -40,9 +43,14 @@ public final class StoreObjectMappers {
 
   /**
    * The stored payload {@code json} as the map an upcaster receives. A number with a fraction or an
-   * exponent is a {@link java.math.BigDecimal} with the digits and the scale of its text, never a
-   * {@code Double}, so no field changes its value on the way through the map. The exponent is not
+   * exponent is a {@link BigDecimal} with the digits and the scale of its text, never a {@code
+   * Double}, so no field changes its value on the way through the map. The exponent is not
    * expanded: {@code 1E+1000000} takes no more memory than {@code 1}.
+   *
+   * <p>A string is read whatever its length. The map holds a {@code byte[]} as its Base64 text, to
+   * which the mapper's {@code maxStringLength} does not apply when the event class is read
+   * directly; every other string was held to that limit when it was stored. The mapper's other
+   * limits apply.
    *
    * @param mapper the store's mapper
    * @param json the stored payload
@@ -51,16 +59,25 @@ public final class StoreObjectMappers {
    */
   public static Map<String, Object> payloadMap(ObjectMapper mapper, String json)
       throws IOException {
-    return mapper
-        .readerFor(PAYLOAD_MAP)
-        .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
-        .readValue(json);
+    ObjectReader reader =
+        mapper.readerFor(PAYLOAD_MAP).with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+    StreamReadConstraints limits = mapper.getFactory().streamReadConstraints();
+    if (json.length() <= limits.getMaxStringLength()) {
+      return reader.readValue(json);
+    }
+    JsonFactory anyStringLength = mapper.getFactory().copy();
+    anyStringLength.setStreamReadConstraints(
+        limits.rebuild().maxStringLength(Integer.MAX_VALUE).build());
+    try (JsonParser parser = anyStringLength.createParser(json)) {
+      return reader.readValue(parser);
+    }
   }
 
   /**
-   * Binds an upcast payload to its event class, as {@link ObjectMapper#convertValue(Object, Class)}
-   * does, without a JSON text in between, and keeps the trailing zeros of a {@link
-   * java.math.BigDecimal} bound to a JSON tree, which {@code convertValue} strips.
+   * Binds an upcast payload to its event class as a read of the same JSON text would, without the
+   * text in between. A typed component receives a {@link BigDecimal} of the map with every digit; a
+   * component without a type of its own ({@code Object}, a JSON tree) receives the number type the
+   * mapper gives it on a direct read, a {@code Double} or a {@code DoubleNode}.
    *
    * @param mapper the store's mapper
    * @param payload the upcast payload
@@ -72,19 +89,38 @@ public final class StoreObjectMappers {
    */
   public static <T> T bindPayload(
       ObjectMapper mapper, Map<String, Object> payload, Class<T> eventClass) {
-    // The buffer's codec is the mapper: a deserializer of the application can ask its parser for
-    // it.
-    try (TokenBuffer tokens = new TokenBuffer(mapper, false)) {
+    try (TokenBuffer tokens = new PayloadTokens(mapper)) {
       mapper.writer().without(SerializationFeature.WRAP_ROOT_VALUE).writeValue(tokens, payload);
       try (JsonParser parser = tokens.asParser()) {
         return mapper
             .readerFor(eventClass)
             .without(DeserializationFeature.UNWRAP_ROOT_VALUE)
-            .without(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES)
             .readValue(parser);
       }
     } catch (IOException e) {
       throw new IllegalArgumentException(e.getMessage(), e);
+    }
+  }
+
+  /**
+   * The tokens of an upcast payload. A decimal is kept as the text of the number, so that the
+   * reader chooses its type, as it does for a number in a JSON text; a {@link BigDecimal} in the
+   * buffer would be handed as such to a component that takes any number.
+   */
+  private static final class PayloadTokens extends TokenBuffer {
+
+    /** The buffer's codec is the mapper: a deserializer can ask its parser for it. */
+    PayloadTokens(ObjectMapper mapper) {
+      super(mapper, false);
+    }
+
+    @Override
+    public void writeNumber(BigDecimal value) throws IOException {
+      if (value == null) {
+        writeNull();
+      } else {
+        writeNumber(value.toString());
+      }
     }
   }
 

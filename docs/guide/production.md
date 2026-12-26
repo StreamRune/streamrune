@@ -1742,7 +1742,8 @@ Choose the procedure by the kind of change:
    A step receives the values of the stored JSON. A number with a fraction or an exponent is a
    `BigDecimal` with every digit, never a `Double`; a whole number is an `Integer`, a `Long` or a
    `BigInteger`. Read a number as `(Number) value`, or as `new BigDecimal(value.toString())` for
-   exact arithmetic, rather than with a cast to one class. An `@Encrypted` field is its ciphertext:
+   exact arithmetic, rather than with a cast to one class.
+   A `double` of `-0.0` reads as `0.0` after an upcaster. An `@Encrypted` field is its ciphertext:
    a step can rename or drop it, not read or split it.
    [The API reference](../reference/api.md#44-eventupcaster) lists every type.
 

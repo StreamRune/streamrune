@@ -4,15 +4,23 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeout;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.StreamReadConstraints;
+import com.fasterxml.jackson.core.exc.StreamConstraintsException;
+import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonDeserializer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -39,17 +47,75 @@ class StoreObjectMappersTest {
   private static final ObjectMapper EVENTS =
       StoreObjectMappers.eventsAndSagas(null, StreamRuneMetrics.NOOP);
 
+  private static <T> T throughTheMap(ObjectMapper mapper, String json, Class<T> type)
+      throws Exception {
+    return StoreObjectMappers.bindPayload(
+        mapper, StoreObjectMappers.payloadMap(mapper, json), type);
+  }
+
   @Test
-  void anUpcastPayloadKeepsItsDecimals_andADirectReadKeepsTheTypesOfTheMapper() throws Exception {
-    String json = "{\"tree\":{\"a\":10.50},\"value\":12345678901234567.890}";
+  void aComponentWithoutATypeOfItsOwnReceivesTheNumberTypeOfADirectRead() throws Exception {
+    for (String number : List.of("10.50", "12345678901234567.890", "1E+3", "1E400", "7")) {
+      String json = "{\"tree\":{\"a\":" + number + "},\"value\":" + number + "}";
 
-    Loose upcast =
-        StoreObjectMappers.bindPayload(
-            EVENTS, StoreObjectMappers.payloadMap(EVENTS, json), Loose.class);
+      assertThat(throughTheMap(EVENTS, json, Loose.class))
+          .as(number)
+          .isEqualTo(EVENTS.readValue(json, Loose.class));
+    }
+  }
 
-    assertThat(upcast.tree().get("a").decimalValue()).isEqualTo(new BigDecimal("10.50"));
-    assertThat(upcast.value()).isEqualTo(new BigDecimal("12345678901234567.890"));
-    assertThat(EVENTS.readValue(json, Loose.class).value()).isInstanceOf(Double.class);
+  /** A value whose deserializer reads through the codec of its parser. */
+  @JsonDeserialize(using = FromTheCodec.class)
+  public record Coded(BigDecimal amount) {}
+
+  static final class FromTheCodec extends JsonDeserializer<Coded> {
+    @Override
+    public Coded deserialize(JsonParser parser, DeserializationContext context) throws IOException {
+      var mapper = (ObjectMapper) parser.getCodec();
+      return new Coded(mapper.readerFor(BigDecimal.class).readValue(parser));
+    }
+  }
+
+  /** An event with such a component. */
+  public record WithCoded(Coded coded) {}
+
+  @Test
+  void aDeserializerFindsTheMapperAsTheCodecOfItsParser() throws Exception {
+    assertThat(throughTheMap(EVENTS, "{\"coded\":10.50}", WithCoded.class))
+        .isEqualTo(new WithCoded(new Coded(new BigDecimal("10.50"))));
+  }
+
+  /** A binary component beside a number and a text. */
+  public record Binary(byte[] bytes, BigDecimal amount, String text) {}
+
+  @Test
+  void bytesWhoseTextIsLongerThanTheStringLimitReadAsOnADirectRead() throws Exception {
+    ObjectMapper small = StoreObjectMappers.eventsAndSagas(null, StreamRuneMetrics.NOOP);
+    small
+        .getFactory()
+        .setStreamReadConstraints(
+            StreamReadConstraints.builder().maxStringLength(8).maxNumberLength(5).build());
+    byte[] bytes = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    String json = small.writeValueAsString(new Binary(bytes, new BigDecimal("10.50"), "t"));
+
+    assertThat(small.readValue(json, Binary.class).bytes()).isEqualTo(bytes);
+    Binary read = throughTheMap(small, json, Binary.class);
+
+    assertThat(read.bytes()).isEqualTo(bytes);
+    assertThat(read.amount()).isEqualTo(new BigDecimal("10.50"));
+    assertThat(small.getFactory().streamReadConstraints().getMaxStringLength()).isEqualTo(8);
+    assertThrows(
+        StreamConstraintsException.class,
+        () -> StoreObjectMappers.payloadMap(small, "{\"amount\":123456}"));
+  }
+
+  @Test
+  void bytesPastJacksonsDefaultStringLimitRead() throws Exception {
+    byte[] bytes = new byte[15_000_001];
+    bytes[15_000_000] = 1;
+    String json = EVENTS.writeValueAsString(new Binary(bytes, BigDecimal.ONE, "t"));
+
+    assertThat(Arrays.equals(bytes, throughTheMap(EVENTS, json, Binary.class).bytes())).isTrue();
   }
 
   @Test

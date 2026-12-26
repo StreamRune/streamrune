@@ -73,44 +73,43 @@ here. Read them in this order.
     in `build()`.**
 12. **An id with half of a surrogate pair is refused** by the id types and by the read-model
     repositories. Data `1.0.0` stored under such an id is found under the id with `?` in its place.
-13. **An `EventUpcaster` that casts a decimal number to `Double`** fails when an old event is read:
-    it receives a `BigDecimal`. Search every upcaster for `(Double)`, `(double)` and
-    `instanceof Double` before you deploy. A cast fails with a `ClassCastException`; an
-    `instanceof Double` turns false **without an error**. The entry *An event read through an
-    upcaster keeps its values* under Fixed shows what to write instead. The same holds for code that
-    reads a decimal out of an `Object`, a `Map<String, Object>` or a `JsonNode` of an upcast event.
-14. **An `EventUpcaster` for an event type the registry does not know, or with a `currentVersion()`
+13. **An `EventUpcaster` for an event type the registry does not know, or with a `currentVersion()`
     below 1**, refuses the start.
 
 **What behaves differently once it runs**
 
-15. **Projections follow within milliseconds** on PostgreSQL, woken by `NOTIFY`; the polling
+14. **Projections follow within milliseconds** on PostgreSQL, woken by `NOTIFY`; the polling
     interval is the fallback.
-16. **`DLQ` dead-letters a batch at once when the database refuses a row** (a violated constraint, a
+15. **`DLQ` dead-letters a batch at once when the database refuses a row** (a violated constraint, a
     value too long), where `1.0.0` retries 50 times. A unique or foreign-key violation caused by a
     race is dead-lettered too: replay it, or answer `TRANSIENT` for `23505` and `23503` in a
     `ProjectionErrorClassifier`.
-17. **`SKIP` retries a transient failure**, up to 50 times and about 45 minutes, before it skips.
+16. **`SKIP` retries a transient failure**, up to 50 times and about 45 minutes, before it skips.
     Alert on the new counter `streamrune.projections.skipped`; `streamrune.projections.failed`
     counts attempts.
-18. **Alerts on log text.** The retry WARN of `DLQ` reads "not advancing, retrying from checkpoint"
+17. **Alerts on log text.** The retry WARN of `DLQ` reads "not advancing, retrying from checkpoint"
     or "not advancing, retrying the tick" where `1.0.0` logs "not dead-lettering".
-19. **A denied request is answered with `403`**, not the web framework's `500`, unless a handler of
+18. **A denied request is answered with `403`**, not the web framework's `500`, unless a handler of
     the application matches. `streamrune.web.authorization-exception-mapping.enabled=false` keeps
     the old answer.
-20. **The health output has more in it:** the block `relay.event-notify-listen`, and `begun` and
+19. **The health output has more in it:** the block `relay.event-notify-listen`, and `begun` and
     `startOffset` in each subscription's and projection's details. Adapt a check or a dashboard that
     compares the whole output.
-21. **Micronaut stops on `ShutdownEvent`.** An application that closes its own subscriptions in a
+20. **Micronaut stops on `ShutdownEvent`.** An application that closes its own subscriptions in a
     `@PreDestroy` method or with `@Bean(preDestroy = "close")` moves that to an
     `ApplicationEventListener<ShutdownEvent>`: both now run after the command bus and the leadership
     are closed.
-22. **A saga subscription that was stuck on state no store can hold goes on** after the upgrade and
+21. **A saga subscription that was stuck on state no store can hold goes on** after the upgrade and
     quarantines the event. Read *Saga state no store can hold* under Fixed before you replay it: the
     command inbox's retention decides whether its commands can run twice.
-23. **Tests on the in-memory stores are stricter.** `InMemoryEventStore`,
+22. **Tests on the in-memory stores are stricter.** `InMemoryEventStore`,
     `InMemoryDeadLetterQueue` and `InMemoryProjectionRepository` refuse or change what PostgreSQL
     refuses or changes, so a test that passed on a value production does not store fails now.
+23. **An `EventUpcaster` receives a decimal number as a `BigDecimal`**, where `1.0.0` hands it a
+    `Double`. Before you deploy, search every upcaster for `(Double)`, `(double)`,
+    `instanceof Double`, `case Double` and `equals` with a `double`. A cast fails when an old event is
+    read; the others turn false **without an error**. The entry *An event read through an upcaster
+    keeps its values* under Fixed shows what to write instead.
 
 **If you implement an interface of the framework**
 
@@ -218,6 +217,11 @@ here. Read them in this order.
   places a start can stand for, the beginning and the head of the stream.
   `OffsetStoreStartContract` in `streamrune-test` is the contract suite of the three methods;
   `OffsetStoreContract` is unchanged.
+- **`EventStoreUpcastingContract`** in `streamrune-test`: the contract suite of what an `EventStore`
+  hands to an `EventUpcaster` and binds after it. Run it on a store of your own beside
+  `EventStoreContract`, whose cases it leaves unchanged. **`EventPayloadAssertions.assertUpcastBinds`**
+  takes the stored payload as JSON text too, so a test hands an upcaster the value types of
+  production.
 - **`startAt(StartPosition)` for sagas and event subscriptions.** The builders of
   `PollingEventSubscription`, `HybridEventSubscription`, `PostgresNotificationSubscription` and
   `StreamEventSubscription` take the position a subscription begins at when it has never run: `HEAD`
@@ -408,9 +412,9 @@ here. Read them in this order.
   - **Test it** with the new `EventPayloadAssertions.assertUpcastBinds(upcaster, json, fromVersion,
     eventClass)`, which takes the stored JSON as text and hands the step the types it gets in
     production.
-  - **A component without a type of its own** (`Object`, `Map<String, Object>`, `JsonNode`) of an
-    event that was upcast holds a `BigDecimal` or a `DecimalNode` with every digit. An event that
-    needs no upcasting still gives it a `Double`: read it as a `Number`.
+  - **The event itself reads as it does without an upcaster.** A component without a type of its own
+    (`Object`, `Map<String, Object>`, `JsonNode`) holds a `Double`, as in `1.0.0`. One value differs: a
+    `double` of `-0.0` reads as `0.0`, since a `BigDecimal` has no negative zero.
   - **The stored events are intact.** Read models and snapshots built from such reads keep the
     rounded values: rebuild the projections, and delete the snapshots, of event types that have an
     upcaster and hold amounts of more than about 15 digits, or where the scale matters.
@@ -418,25 +422,25 @@ here. Read them in this order.
   one that returned `Map.of(...)` fails with an `UnsupportedOperationException` when it calls `put`,
   and the event cannot be read. A step that returns `null` fails with a message that names the event
   type and the step.
-- **A store refuses an upcaster that can never work,** with an `IllegalStateException` when it is
+- **A store refuses an upcaster that does not work,** with an `IllegalStateException` when it is
   built, before it migrates the schema:
   - one for an event type its `EventTypeRegistry` does not know, such as a misspelled name. In
     `1.0.0` it never runs. Aliases are known names. Correct the name, or remove the upcaster of an
     event type that is not registered. If events were stored while the name was misspelled, they are
     stamped version 1 with the new shape: check that the step keeps what the payload already has.
   - one whose `currentVersion()` is below 1. Schema versions start at 1: return 1 where the upcaster
-    returned 0. Rows `1.0.0` stamped with 0 read as version 1. The version is read once, when the
-    store is built.
-- **A `byte[]` too long to be read through an upcaster is refused when it is stored.** Its Base64 text
-  is held to the `maxStringLength` of the store's `ObjectMapper`, as every other string is; with
-  Jackson's default of 20,000,000 characters that is 15,000,000 bytes. `1.0.0` stores a longer one
-  and reads it until the event type gets an upcaster, and then the stream does not load. The append
-  or the snapshot save fails with `UnstorableValueException`, a saga's state with
-  `SagaStateSerializationException`. An event stored earlier still reads without an upcaster.
+    returned 0. Rows `1.0.0` stamped with 0 read as version 1. Upgrade every instance soon: `1.0.0`
+    with that upcaster refuses a row stamped 1 (`EventSchemaAheadException`). The version is read
+    once, when the store is built, so an upcaster whose `currentVersion()` throws fails the build
+    instead of the first append.
+- **A large `byte[]` reads through an upcaster.** Its Base64 text is longer than the
+  `maxStringLength` of Jackson from 15,000,000 bytes on. `1.0.0` stores such an event and reads it
+  until the event type gets an upcaster, and then the stream does not load. Events stored by `1.0.0`
+  read too.
 - **`EventStreamFixtures` keeps decimal numbers.** In `1.0.0` an amount of `10.50` replays from a
   fixture file as `10.5`, and one of 19 digits as another number. A file recorded again can differ
   from the checked-in one in trailing zeros, once. `StoredEvent.payload()` holds decimals as
-  `DecimalNode`.
+  `DecimalNode`. A `double` of `-0.0` replays as `0.0`.
 - **A Micronaut application gives its leases back when it stops.** In `1.0.0` the connection pool of
   Micronaut's JDBC module closes before the runners and the subscription leadership do. Every lease
   then stays until its TTL (default `15s`), with a `resign('...') failed` line in the log for each,
