@@ -23,6 +23,7 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.BitSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.IntPredicate;
@@ -416,11 +417,11 @@ public final class StorableJson {
     }
     int unit = 0;
     for (int i = at + 2; i < at + 6; i++) {
-      int digit = Character.digit(json.charAt(i), 16);
-      if (digit < 0) {
+      char digit = json.charAt(i);
+      if (!HexFormat.isHexDigit(digit)) {
         return -1;
       }
-      unit = unit << 4 | digit;
+      unit = unit << 4 | HexFormat.fromHexDigit(digit);
     }
     return unit;
   }
