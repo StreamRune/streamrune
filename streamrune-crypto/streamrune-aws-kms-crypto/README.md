@@ -187,7 +187,7 @@ Only a tombstoned subject yields `KeyNotFoundException` (→ `"[REDACTED]"`); th
 - A disabled, pending-deletion or otherwise invalid-state CMK (`DisabledException`, `KmsInvalidStateException`), a missing or inaccessible CMK (`NotFoundException`), an `IncorrectKeyException` from a wrong `kmsKeyId`, throttling and other service failures throw the bare `CryptoOperationException`, from `GenerateDataKey` on encrypt as from `Decrypt` on decrypt — reversible or configuration faults, which the read-path classifiers treat as an infrastructure failure and retry.
 - `CryptoMappingException`, the deterministic subtype that the classifiers quarantine instead of retrying, covers every verdict on the value itself: a blob without the engine's envelope, an unsupported envelope version, a truncated envelope, `InvalidCiphertextException` on the wrapped data key (corrupted, tampered with or wrapped under another subject's encryption context), an unwrapped key that is not a 256-bit key, a GCM tag failure on both decryption attempts (see below), and on encrypt a value longer than `MAX_PLAINTEXT_LENGTH`. The envelope checks and the size check run before any KMS call: a raw KMS ciphertext is never sent to KMS.
 
-`isKeyAvailable` answers `false` for a tombstoned subject or a `Disabled`/`PendingDeletion` CMK, and throws `CryptoOperationException` when the CMK cannot be described at all.
+`isKeyAvailable` answers `false` for a tombstoned subject and nothing else. It throws `CryptoOperationException` when the CMK is in any state but `Enabled` (`Disabled` and `PendingDeletion` among them) or cannot be described at all: that says nothing about one subject.
 
 ## Verified encryption and retried decryption
 

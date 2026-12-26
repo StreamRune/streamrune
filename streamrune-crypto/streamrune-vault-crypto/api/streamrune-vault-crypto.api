@@ -21,4 +21,5 @@ public static final class org.streamrune.crypto.vault.VaultCryptoEngine$Builder
   public org.streamrune.crypto.vault.VaultCryptoEngine$Builder retryDelay(java.time.Duration)
   public org.streamrune.crypto.vault.VaultCryptoEngine$Builder revivalIdentityMargin(java.time.Duration)
   public org.streamrune.crypto.vault.VaultCryptoEngine$Builder token(java.lang.String)
+  public org.streamrune.crypto.vault.VaultCryptoEngine$Builder tokenSupplier(java.util.function.Supplier<java.lang.String>)
   public org.streamrune.crypto.vault.VaultCryptoEngine$Builder vaultAddress(java.lang.String)

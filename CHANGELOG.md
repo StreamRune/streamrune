@@ -85,6 +85,19 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     count as two. Pass it the store object its `SagaRunner` was built with.
 12. **An id with half of a surrogate pair is refused** by the id types and by the read-model
     repositories. Data `1.0.0` stored under such an id is found under the id with `?` in its place.
+    **A command with two different `@RequireRole`, or two different `@RequirePermission`, at the
+    same distance** (from two interfaces it implements) refuses the start when an
+    `AnnotationAuthorizationInterceptor` enforces them: declare the annotation on the command
+    itself. **A backoff multiplier of `NaN` or infinity** is refused by `RetryPolicy` and
+    `DeadLetterRetryPolicy`. **`StreamRune.startProjections()`** throws when the projections run
+    already or the facade is closed. **A `switch` over `RetryOutcome`** needs a `default` branch, as
+    over every public enum that may gain constants (README, *API stability*); the new
+    constant is `NOT_COUNTED`. **A command with `@RequireRole` or `@RequirePermission` that
+    implements a registered interface which is not sealed** refuses the start when no
+    `AnnotationAuthorizationInterceptor` is among the bus's interceptors. `1.0.0` executes it for
+    every caller. Provide a `UserRoleResolver` bean, register the interceptor, or remove the
+    annotations. If your own `CommandTypeRegistry` names such a command and does not list it in
+    `registeredTypes()`, the application starts and each dispatch of the command is refused.
 13. **An `EventUpcaster` for an event type the registry does not know, or with a `currentVersion()`
     below 1**, refuses the start.
 14. **The outbox relay asks for a claim lease at least 1 second above the publisher's in-flight
@@ -108,6 +121,10 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     counts attempts.
 18. **Alerts on log text.** The retry WARN of `DLQ` reads "not advancing, retrying from checkpoint"
     or "not advancing, retrying the tick" where `1.0.0` logs "not dead-lettering".
+    **Alerts on `streamrune.dlq.exhausted`.** An outage, a veto and an open circuit exhaust no
+    dead-lettered command: alert on a rate of the new counter `streamrune.dlq.not_counted` that
+    stays above zero too, and read *A dead-letter replay counts when the command itself failed*
+    under Changed.
 19. **A denied request is answered with `403`**, not the web framework's `500`, unless a handler of
     the application matches. `streamrune.web.authorization-exception-mapping.enabled=false` keeps
     the old answer.
@@ -145,10 +162,34 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 28. **An outage behind a gateway shows elsewhere.** An entry answered with `502` or `504` keeps its
     claim until the lease ends, 4 minutes by default, where `1.0.0` retries within a minute. It
     counts in `streamrune.outbox.in_flight`, not in `streamrune.outbox.pending`: alert on both.
+29. **An encryption key that is missing without a record of its erasure stops the reader**, where
+    `1.0.0` reads the value as `[REDACTED]`. Every subject erased through `deleteKey` or
+    `ForgetSubjectService` has that record and reads `[REDACTED]`. If you ever deleted key rows, key
+    files or Vault keys by hand, or restored a key store without them, run
+    `ForgetSubjectService.forget` for those subjects before you deploy, also for one you have
+    forgotten and reinstated since. Otherwise the projections and sagas that read their events wait,
+    and a command on such an aggregate is dead-lettered: its replays count no attempt, only in
+    `streamrune.dlq.not_counted`. Five such failures in a row open the circuit
+    breaker of the command bus for every aggregate.
+    The same holds for Vault or AWS KMS with a `ForgottenSubjectStore` that does not survive a
+    restart, and for a Vault key whose deletion landed after a `reinstate`. While keys are missing
+    that you can bring back, stop the application: it creates new keys in their place. A test with
+    an `InMemoryCryptoEngine` per application context over one database needs one engine for all of
+    them. See *A lost key is not an erased one* under Fixed.
+30. **Two more things refuse the start.** A Vault address that is not an absolute `http://` or
+    `https://` one with a host; `1.0.0` fails at the first request. An address with user info
+    (`http://user:password@vault:8200`) is refused too: `1.0.0` accepts it and ignores the user
+    info, so remove it. A Vault token with a space or a character outside ASCII inside it fails
+    every operation. And, without a crypto engine, an
+    event, command or state type that reaches an `@Encrypted` component only through a wildcard, a
+    type variable or an array of a generic type; `1.0.0` stores that component in the clear.
+31. **`isKeyAvailable` of the AWS KMS engine throws** `CryptoOperationException` while the shared
+    key is disabled or pending deletion, where `1.0.0` answers `false`. `CachedCryptoEngine` asks
+    the engine on every call and never answers from its cached values.
 
 **If you implement an interface of the framework**
 
-29. An `OffsetStore` that wraps another one forwards `beginAt`, `startOffset` and `discard`. A
+32. An `OffsetStore` that wraps another one forwards `beginAt`, `startOffset` and `discard`. A
     `StreamRuneMetrics` of your own overrides `recordProjectionSkipped` to keep that count. The
     contract suites of `1.0.0` ask nothing new of a store of your own; the new cases are in suites
     of their own (*Contract suites for values and failures* under Added). A
@@ -162,7 +203,7 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 
 **After every instance runs `1.1.0`**
 
-30. Only then deploy a new saga, a new `EXTERNAL_EFFECT` projection or a stated `HEAD`, and do not
+33. Only then deploy a new saga, a new `EXTERNAL_EFFECT` projection or a stated `HEAD`, and do not
     reset a checkpoint from a `1.0.0` instance in between: `1.0.0` knows no start, and an instance
     of it that takes the lease handles the whole history. See
     [Upgrading from 1.0.0](docs/guide/advanced/start-positions.md#upgrading-from-100).
@@ -298,16 +339,25 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   `SubscriptionHealth.startOffset()`. The constructors of `1.0.0` stay; a record pattern over
   `SubscriptionHealth` needs the new component. An entry's `lag` counts from its checkpoint, so one
   that began at the head reports no lag for the events before it.
-- **Contract suites for values and failures.** `streamrune-test` has five new suites beside those of
+- **Contract suites for values and failures.** `streamrune-test` has six new suites beside those of
   `1.0.0`, which ask what they asked: `EventStoreValueContract` (what a stored text and id read back
   as, and which are refused), `OutboxStoreValueContract` (a payload no store can hold is refused),
   `DeadLetterQueueValueContract` (the same for a dead-lettered command),
   `AtomicBatchProcessorFailureContract` (a batch whose updater caught a write failure commits
-  nothing, and is classified by that failure) and `CryptoKeyStoreSubjectContract` (two subjects
-  never share a key). A store that passes the suites of `1.0.0` still does. Extend the new ones to
+  nothing, and is classified by that failure), `CryptoKeyStoreSubjectContract` (two subjects
+  never share a key) and `CryptoKeyStoreMissingKeyContract` (a key missing without a record of its
+  erasure is not an erasure, and one that was forgotten stays erased after a reinstate). A store that passes the suites of `1.0.0` still does. Extend the new ones to
   check the rest. See [Testing](docs/guide/testing.md).
 - **A guide for migrating from Axon Framework:**
   [Migrating from Axon](docs/guide/migrating-from-axon.md).
+- **`VaultCryptoEngine.Builder.tokenSupplier(Supplier<String>)`** takes the Vault token from a
+  supplier that the engine asks once for every operation, so a token that Vault Agent renews is used
+  without a restart. `token(String)` stays. See the
+  [module README](streamrune-crypto/streamrune-vault-crypto/README.md#token-renewal).
+- **`FileSystemCryptoEngine.Builder.requireExistingKeyStore(boolean)`** (default `false`) refuses the
+  start when the key directory is missing or empty, so an application whose key volume is not
+  mounted writes no keys and no erasures into the mount point. Turn it on from the second deployment
+  on. See [A key directory without a key store](streamrune-crypto/streamrune-filesystem-crypto/README.md#a-key-directory-without-a-key-store).
 - **`streamrune.saga.event_dropped`**, tagged `saga.type`, counts the correlated events a
   `SagaRunner` drops because their saga has no state (`StreamRuneMetrics.recordSagaEventDropped`).
 - **The migration `V002`.** The event-store and read-model series of PostgreSQL and SQLite add the
@@ -341,6 +391,44 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 
 ### Changed
 
+- **A dead-letter replay counts when the command itself failed.** A replay ended by an open circuit
+  breaker, an interceptor's veto, an outage of the store or the key store, or a payload with a field
+  or type this release does not know counts no attempt and ends with the new
+  `RetryOutcome.NOT_COUNTED`. In `1.0.0` each of them counts, so an outage of about half an hour
+  exhausts every entry it meets, and `discardAfterMaxRetries` discards the commands. What you see:
+  - Such an entry keeps its attempt count, moves behind the entries that wait and is replayed again
+    after its backoff. One `WARN` line per poll names the causes and the command types.
+  - Its replays end when the cause is over, when a keyed entry passes
+    `streamrune.inbox.retention-max-age` (`streamrune.dlq.awaiting_operator` counts it then), when
+    `streamrune.dead-letter.retention-max-age` deletes it, or when an operator discards it. It never
+    appears in `streamrune.dlq.exhausted`: alert on a rate of the new counter
+    `streamrune.dlq.not_counted` (`command.type`, `reason`) that stays above zero.
+  - A failure of the command itself counts, also after an outage, and so does a statement the
+    database refuses: a syntax error, a missing table, a trigger's `RAISE`.
+  - A `DeadLetterRetryRunner` you build yourself without `inboxRetentionMaxAge` takes the window of
+    its bus. When neither has one and the bus has an inbox, the runner logs one `WARN` at its start:
+    it can replay a keyed entry after the inbox pruned its key.
+
+  See
+  [What counts as an attempt](docs/guide/advanced/retry-and-resilience.md#what-counts-as-an-attempt).
+- **An annotated command that nothing enforces is refused behind an open interface too.** When an
+  implementation of a registered interface that is not sealed declares `@RequireRole` or
+  `@RequirePermission` and no `AnnotationAuthorizationInterceptor` is in the chain, the build of the
+  bus throws the `IllegalStateException` that refuses the start for a sealed or directly registered
+  type. A command that your own `CommandTypeRegistry` names without listing it is refused at its
+  dispatch: no interceptor and no decider runs, and nothing is stored. `1.0.0` executes the command
+  for every caller.
+- **A command with two different roles at the same distance refuses the start.** When a command
+  inherits two different `@RequireRole`, or two different `@RequirePermission`, from two types at the
+  same distance and the interceptor enforces them, the build of the bus names the command and both
+  types. In `1.0.0` the order of the `implements` clause decides. Declare the annotation on the
+  command itself.
+- **`InlineProjectionInterceptor` calls no projection for a command without events.** In `1.0.0` it
+  hands each projection an empty batch.
+- **`StreamRune.startProjections()` starts the projections once.** A second call while one of them
+  runs, and a call after `close()`, throw an `IllegalStateException`. In `1.0.0` the second call runs
+  each projection twice in the same instance. A start after `stopProjections()` is allowed.
+- **`RetryPolicy` and `DeadLetterRetryPolicy` refuse a backoff multiplier of `NaN` or infinity.**
 - **A new `EXTERNAL_EFFECT` projection states where it begins.** One that has no recorded start, no
   checkpoint above 0 and no `startAt(...)` is refused on history, by the rule of the entry *A new
   saga states where it begins*. With the Spring Boot, Quarkus and Micronaut integrations the
@@ -546,6 +634,56 @@ with `-Xlint:deprecation -Werror` stops at each use.
   its own interrupt, and a health call made while a live subscription closes does not read `DOWN`.
 - **A projection runner notices a lost lease while it waits for its next try,** within a second and
   not at the end of a backoff of up to a minute.
+- **A lost key is not an erased one.** In `1.0.0` an engine answers `KeyNotFoundException` for every
+  key it cannot find, so an unmounted key volume, a wrong database or Vault mount, or a restore
+  without its keys reads as an erasure of every subject, and projections store `[REDACTED]` for
+  good. The filesystem, PostgreSQL, SQLite, Vault and in-memory engines answer it only with a record
+  of the erasure: the subject's tombstone, or the record of the erased key generation. Without one
+  they throw `CryptoOperationException`. Projections and sagas then retry and store nothing, a read
+  of a stream throws `EventStoreException`, and all go on once the keys are back. For a key that is
+  lost for good, `ForgetSubjectService.forget` records the erasure and the generation the key had, so
+  its values read `[REDACTED]` also after a `reinstate` (Vault refuses that reinstate). The first key
+  of a subject that was forgotten before it had one is therefore generation 2. No schema change is needed, and
+  every erasure `1.0.0` recorded is recognized. A tombstoned subject reads as erased also while a
+  crash left its key behind. An engine of your own keeps the two apart the same way;
+  `CryptoKeyStoreMissingKeyContract` in `streamrune-test` checks it. See
+  [A lost key is not an erased one](docs/guide/advanced/gdpr-erasure.md#a-lost-key-is-not-an-erased-one).
+- **The filesystem engine refuses to write into an empty key directory once it has seen the store or
+  missed a key.** `encrypt` and `deleteKey` throw `CryptoOperationException` when the key directory
+  holds no key store although the engine has found one there before, or has been asked for a key that
+  is not there. An engine that starts while the volume is away and writes first still starts a new
+  store and logs a `WARN`. Its keys and its erasures are then in the wrong place: a subject forgotten
+  there is readable again once the volume is back. `requireExistingKeyStore(true)` refuses that
+  start.
+- **A forget reaches the other instances after a start without the database.** In `1.0.0`,
+  when the database refuses the first connection of `PostgresCryptoForgetSignal`, the signal does
+  not listen for the life of the application, and the instance serves an erased subject's cached
+  plaintext until the cache's TTL (5 minutes by default). It connects when the database answers. Its connection also
+  takes the driver properties of the application's pool, TLS settings among them.
+- **An encrypt cannot create a key for a subject being erased** on a PostgreSQL pool or role whose
+  default isolation is `REPEATABLE READ` or higher. `PostgresCryptoEngine` runs its writing
+  transactions at `READ COMMITTED`, which costs one more round trip each. The PostgreSQL and SQLite
+  engines also refuse to encrypt, and read as erased, for a tombstoned subject whose key a partial
+  restore brought back, as the filesystem engine does.
+- **A forget that cannot read the key file fails instead of using up the subject's key
+  generations.** On an I/O error or a missing permission the filesystem engine records the
+  tombstone, throws `CryptoOperationException` and leaves the rest to the re-run. The subject reads
+  as erased from the tombstone on. A re-run over a file that still cannot be read finishes the
+  erasure as `1.0.0` does, and the subject id cannot be registered again.
+- **`VaultCryptoEngine` keeps to its time limit.** The request timeout ends with the
+  response headers in `1.0.0`, so a body that stalls holds the caller for good; the same time is
+  allowed for the body. A forget with Vault down records its tombstone after 2 s, or 4 s when the
+  response stalls in its body, not after every retry. An address with a trailing slash works.
+- **`isKeyAvailable` answers from the key store.** In `1.0.0` `CachedCryptoEngine` answers
+  `true` from a cached value after another instance has erased the subject, and `AwsKmsCryptoEngine`
+  answers `false` for every subject while the shared key is disabled or pending deletion. It throws
+  `CryptoOperationException` for such a key.
+- **A stored value that is not Base64 in an `@Encrypted` component** fails as a payload that does
+  not bind (`JsonMappingException`), and the message does not quote the value. A saga whose state
+  holds one is quarantined instead of being retried for good.
+- **The check for `@Encrypted` types without an engine** follows wildcards, type variables and arrays
+  of generic types, so a component such as `List<? extends Contact>` refuses the start instead of
+  being stored in the clear.
 - **An event read through an upcaster keeps its values.** In `1.0.0` every event an `EventUpcaster`
   applies to changes on the way: a `BigDecimal` of `12345678901234567.89` reads as
   `12345678901234568`, `10.50` as `10.5`, and an `Instant` with nanoseconds loses the last digits. No
@@ -593,6 +731,34 @@ with `-Xlint:deprecation -Werror` stops at each use.
   fixture file as `10.5`, and one of 19 digits as another number. A file recorded again can differ
   from the checked-in one in trailing zeros, once. `StoredEvent.payload()` holds decimals as
   `DecimalNode`. A `double` of `-0.0` replays as `0.0`.
+- **A command interrupted while it runs is dead-lettered, and its caller is told so.** On a virtual
+  thread a pending interrupt fails every JDBC call. In `1.0.0` a command interrupted while it waits
+  for its next attempt loses its dead-letter entry on a pool in manual commit; with auto-commit the
+  entry is stored, and the caller gets the original failure instead of
+  `CommandDeadLetteredException`, beside an `ERROR` line about a failed publish. The bus finishes the
+  work of a decided command without the interrupt: the dead-letter entry, every interceptor's
+  `after()` and `onError()` (the audit row, an inline projection), the snapshot, the release of the
+  aggregate's lock and the inbox lookup after a rejection. The interrupt is set again before the
+  caller gets its answer. What you see: an interrupted command, and a `close()` of the bus (30
+  seconds at most), wait for this work, each database call as long as the pool's and the driver's
+  timeouts allow. An `after()` or `onError()` of your own that waits without a bound is not woken by
+  an interrupt that was pending when it started: give the wait a timeout. An interrupt that arrives
+  while the entry is being inserted can still leave a stored entry whose caller gets the original
+  failure.
+- **A dead-letter runner that stops records what it did.** The outcome of a replay is written
+  without the interrupt of `close()`, so a command that committed leaves the queue. A replay the stop
+  cut short changes nothing on its entry. In `1.0.0` it counts as a failed attempt wherever the write
+  succeeds; on PostgreSQL the interrupt fails the write.
+- **A dead-letter runner whose thread dies gives its lease back.** An `Error` from a replayed command
+  ends the poll thread. In `1.0.0` the instance goes on renewing the lease, and no other instance
+  replays dead letters until it stops.
+- **A refused `StreamRune.Builder.build()` closes what it created:** the projection runners, the
+  event store, and the factory an `eventStoreFactoryProvider` returned. In `1.0.0` the runners and
+  that factory stay open. A factory or a runner you hand in stays yours to close.
+- **An idempotency key found to belong to another command after a rejection is logged as that,** not
+  as a failed inbox lookup.
+- **`OptimisticLockException`, `SagaTimeoutException` and `UnknownEventTypeException` escape control
+  characters** of the stream id, saga id or type name in their messages.
 - **A Micronaut application gives its leases back when it stops.** In `1.0.0` the connection pool of
   Micronaut's JDBC module closes before the runners and the subscription leadership do. Every lease
   then stays until its TTL (default `15s`), with a `resign('...') failed` line in the log for each,

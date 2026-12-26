@@ -1,10 +1,11 @@
 package org.streamrune.core.crypto;
 
 /**
- * Exception thrown when a cryptographic key is not found for a given subject.
+ * Thrown by {@link CryptoEngine#decrypt(org.streamrune.core.types.SubjectId, byte[]) decrypt} when
+ * the key of a value was erased (crypto-shredded).
  *
- * <p>This typically occurs during decryption when attempting to decrypt ciphertext for a subject
- * whose key has been deleted (crypto-shredded) or never created.
+ * <p>Readers store {@code [REDACTED]} for it, so an engine throws it only when it holds a record of
+ * the erasure. A key that is missing without one is a {@link CryptoOperationException}.
  */
 public class KeyNotFoundException extends RuntimeException {
 

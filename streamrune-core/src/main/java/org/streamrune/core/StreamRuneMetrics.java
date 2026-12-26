@@ -168,6 +168,18 @@ public interface StreamRuneMetrics {
   default void recordDeadLetterUnknownCommandType(String commandType) {}
 
   /**
+   * Records a dead-letter replay that ended for a cause outside the command, so the retry runner
+   * counted no attempt. Emitted for every such replay, on the schedule and on an operator's retry,
+   * except one the runner's own stop cut short. See {@link
+   * org.streamrune.core.metrics.MetricNames#DLQ_NOT_COUNTED}.
+   *
+   * @param commandType the stored command type, as the entry holds it
+   * @param reason a bounded code for the cause: {@code circuit_open}, {@code vetoed}, {@code
+   *     outage} or {@code payload}
+   */
+  default void recordDeadLetterNotCounted(String commandType, String reason) {}
+
+  /**
    * Records time spent waiting to acquire an aggregate lock.
    *
    * @param durationNanos wait duration in nanoseconds
@@ -311,20 +323,14 @@ public interface StreamRuneMetrics {
 
   /**
    * Records a decrypt that fell back to the {@code [REDACTED]} tombstone because the subject's key
-   * was absent (a legitimate crypto-shred OR a systemic key-store failure). Emitted once per
-   * redacted field on the event-replay/projection decrypt path. A spike in this counter is the
-   * alert-worthy signal that a key store is unavailable/empty — otherwise a systemic redaction is
-   * silent and indistinguishable from lawful GDPR erasure. See {@link
-   * org.streamrune.core.metrics.MetricNames#CRYPTO_SUBJECT_REDACTED}.
+   * was erased. Emitted once per redacted field on the event-replay/projection decrypt path. See
+   * {@link org.streamrune.core.metrics.MetricNames#CRYPTO_SUBJECT_REDACTED}.
    */
   default void recordSubjectRedacted() {}
 
   /**
-   * Records a detected <b>systemic</b> key-store failure: many distinct subjects redacted to {@code
-   * [REDACTED]} with no successful decrypt in between — a wiped/misconfigured key store rather than
-   * lawful per-subject erasure. Emitted once per outage episode. This is the crisp, page-worthy
-   * "key store unavailable" alarm, distinct from the steady {@link #recordSubjectRedacted()}
-   * trickle of legitimate forgets. See {@link
+   * Records that many distinct subjects were redacted to {@code [REDACTED]} with no successful
+   * decrypt in between. Emitted once per episode. See {@link
    * org.streamrune.core.metrics.MetricNames#CRYPTO_KEYSTORE_SYSTEMIC_FAILURE}.
    */
   default void recordSystemicKeyStoreFailure() {}

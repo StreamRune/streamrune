@@ -231,6 +231,16 @@ public abstract class org.streamrune.test.CryptoKeyStoreContract
   protected boolean durable()
   public <init>()
 
+public abstract class org.streamrune.test.CryptoKeyStoreMissingKeyContract
+  protected <init>()
+  protected abstract org.streamrune.core.crypto.CryptoEngine newEngine()
+  protected boolean reinstatesAfterAnErasure()
+  public void aForgetTurnsAMissingKeyIntoAnErasure()
+  public void aForgottenLostKeyStaysErasedAfterTheReinstate()
+  public void aKeyThatWasNeverThereIsNotAnErasure()
+  public void aLaterKeyThatIsMissingIsNotCoveredByAnEarlierErasure()
+  public void anErasedValueStaysErasedAfterTheReinstate()
+
 public abstract class org.streamrune.test.CryptoKeyStoreSubjectContract
   protected <init>()
   protected abstract org.streamrune.core.crypto.CryptoEngine newEngine()
@@ -1318,6 +1328,7 @@ public class org.streamrune.test.RecordingStreamRuneMetrics implements org.strea
   public void recordCommandSucceeded()
   public void recordCommandSucceeded(java.lang.String)
   public void recordDeadLetterExhausted(java.lang.String)
+  public void recordDeadLetterNotCounted(java.lang.String, java.lang.String)
   public void recordDeadLetterPublished(java.lang.String)
   public void recordDeadLetterReaderBehind(java.lang.String)
   public void recordDeadLetterStaleReplayBlocked(java.lang.String)

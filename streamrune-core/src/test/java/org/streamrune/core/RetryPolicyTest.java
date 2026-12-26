@@ -50,6 +50,15 @@ class RetryPolicyTest {
   }
 
   @Test
+  void shouldRejectBackoffMultiplierThatIsNotFinite() {
+    for (double multiplier : new double[] {Double.NaN, Double.POSITIVE_INFINITY}) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> new RetryPolicy(3, Duration.ofMillis(50), multiplier));
+    }
+  }
+
+  @Test
   void shouldAcceptMultiplierOfExactlyOne() {
     // Disable jitter for deterministic testing
     var p = new RetryPolicy(3, Duration.ofMillis(100), 1.0, false);

@@ -1,6 +1,7 @@
 package org.streamrune.core.saga;
 
 import java.time.Duration;
+import org.streamrune.core.types.LogSanitizer;
 
 /**
  * Thrown when a saga exceeds its configured {@link SagaDecider#timeout() timeout} duration. Passed
@@ -17,7 +18,9 @@ public final class SagaTimeoutException extends RuntimeException {
   private final Duration timeout;
 
   public SagaTimeoutException(SagaId sagaId, Duration timeout) {
-    super("Saga '%s' timed out after %s".formatted(sagaId.value(), timeout));
+    super(
+        "Saga '%s' timed out after %s"
+            .formatted(LogSanitizer.sanitizeForLog(sagaId.value()), timeout));
     this.sagaId = sagaId;
     this.timeout = timeout;
   }

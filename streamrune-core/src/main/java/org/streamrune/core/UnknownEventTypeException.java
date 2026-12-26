@@ -2,6 +2,7 @@ package org.streamrune.core;
 
 import java.util.Collection;
 import java.util.List;
+import org.streamrune.core.types.LogSanitizer;
 
 /**
  * Thrown when an event-type or state-type name has no class registered in the {@link
@@ -37,7 +38,11 @@ public class UnknownEventTypeException extends EventStoreException {
 
   private static String message(String kind, String typeName, Collection<String> registeredTypes) {
     return "Unknown %s: '%s' is not registered. Registered %ss: %s"
-        .formatted(kind, typeName, kind, registeredTypes.stream().sorted().toList());
+        .formatted(
+            kind,
+            LogSanitizer.sanitizeForLog(typeName),
+            kind,
+            registeredTypes.stream().sorted().toList());
   }
 
   /** The persisted type name that could not be resolved. */
