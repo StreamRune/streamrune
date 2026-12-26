@@ -117,6 +117,8 @@ class ProjectionSkipTransientTest {
   /** How many commits that move the checkpoint without a batch fail before one succeeds. */
   private final AtomicInteger failingSkips = new AtomicInteger();
 
+  private RuntimeException skipFailure = new EventStoreException("the checkpoint store is down");
+
   private final InMemoryProjectionDeadLetterStore deadLetters =
       new InMemoryProjectionDeadLetterStore();
 
@@ -482,6 +484,22 @@ class ProjectionSkipTransientTest {
     assertThat(deadLetters.all()).hasSize(1);
   }
 
+  /** A newer leader handles the batch then, and this instance has not moved past it. */
+  @ParameterizedTest
+  @EnumSource(Path.class)
+  void aDeadLetterWhoseCheckpointMoveIsFencedIsNotCounted(Path path) throws Exception {
+    strategy = ProjectionErrorStrategy.DLQ;
+    failure.set(attempt -> new IllegalStateException("a bug"));
+    skipFailure = new ProjectionCommitFencedException(Guard.EPOCH_FENCE, "a newer leader");
+    failingSkips.set(1);
+
+    start(path, RETRY_BOUND, FAST);
+
+    awaitCheckpoint(2);
+    await().atMost(Duration.ofSeconds(5)).until(() -> attempts.contains("good"));
+    assertThat(metrics.total(MetricNames.PROJECTIONS_DEAD_LETTERED)).isEqualTo(1);
+  }
+
   /** A live batch the stop cut short fails like any other; it is neither skipped nor recorded. */
   @ParameterizedTest
   @EnumSource(
@@ -634,7 +652,7 @@ class ProjectionSkipTransientTest {
       AtomicBatchProcessor.ProjectionUpdater updater,
       OffsetStore offsetStore) {
     if (batch.isEmpty() && failingSkips.getAndUpdate(left -> Math.max(0, left - 1)) > 0) {
-      throw new EventStoreException("the checkpoint store is down");
+      throw skipFailure;
     }
     updater.update(null);
     offsetStore.saveOffset(name, newOffset);
