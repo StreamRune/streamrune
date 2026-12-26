@@ -750,7 +750,9 @@ class StorableJsonTest {
             "{} {}",
             "NaN",
             "\"\\u0000\" and more",
-            "{\"\\ud83d\":}")) {
+            "{\"\\ud83d\":}",
+            // Full-width digits (D83D) are no digits of an escape.
+            "\"\\u" + "\uFF24\uFF18\uFF13\uFF24" + "\"")) {
       assertThat(StorableJson.isJson(text)).as(text).isFalse();
     }
   }

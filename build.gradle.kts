@@ -633,6 +633,58 @@ val postgresBackedModules =
         ":streamrune-integration:streamrune-micronaut",
         ":streamrune-integration:streamrune-e2e")
 
+// ── The stores on the library versions of the frameworks ────────────────────────────────────
+//
+// The core, the runtime and the stores are compiled and tested on the catalog's Jackson and Flyway,
+// the versions their POMs ask for. An application that imports the BOM of Spring Boot, Quarkus or
+// Micronaut runs them on the versions that BOM manages, older or newer. The project property
+// `-PlibrariesOf` reads these versions from one of the BOMs, at the BOM's version in the catalog, and
+// pins them on the test runtime classpath of the modules below: Jackson and Flyway, which every BOM
+// manages, and the connection pool, the JDBC drivers and Caffeine where it does. Compilation, the
+// POMs and the test libraries do not change.
+//
+//     ./gradlew frameworkLibrariesTest -PlibrariesOf=quarkus
+//
+// The `framework-libraries` job (.github/workflows/framework-libraries.yml) runs it once per BOM.
+val frameworkBoms =
+    mapOf(
+        "spring-boot" to
+            "org.springframework.boot:spring-boot-dependencies:${libs.versions.spring.boot.get()}",
+        "quarkus" to "io.quarkus:quarkus-bom:${libs.versions.quarkus.asProvider().get()}",
+        "micronaut" to
+            "io.micronaut.platform:micronaut-platform:${libs.versions.micronaut.platform.get()}")
+val librariesOf =
+    providers.gradleProperty("librariesOf").orNull?.also {
+        if (it !in frameworkBoms) {
+            throw GradleException("-PlibrariesOf must be one of ${frameworkBoms.keys}, not '$it'")
+        }
+    }
+// The libraries read from the BOM; the first group fails the build when the BOM does not manage it.
+val requiredFrameworkLibraries =
+    listOf(
+        "com.fasterxml.jackson.core:jackson-annotations",
+        "com.fasterxml.jackson.core:jackson-core",
+        "com.fasterxml.jackson.core:jackson-databind",
+        "com.fasterxml.jackson.datatype:jackson-datatype-jsr310",
+        "org.flywaydb:flyway-core",
+        "org.flywaydb:flyway-database-postgresql")
+val optionalFrameworkLibraries =
+    listOf(
+        "com.github.ben-manes.caffeine:caffeine",
+        "com.zaxxer:HikariCP",
+        "org.postgresql:postgresql",
+        "org.xerial:sqlite-jdbc")
+val frameworkLibrariesModules =
+    listOf(
+        ":streamrune-core",
+        ":streamrune-runtime",
+        ":streamrune-test",
+        ":streamrune-postgres",
+        ":streamrune-sqlite",
+        ":streamrune-crypto:streamrune-crypto-api",
+        ":streamrune-crypto:streamrune-postgres-crypto",
+        ":streamrune-crypto:streamrune-sqlite-crypto")
+
 subprojects {
     apply(plugin = "java-library")
     apply(plugin = "jacoco")
@@ -729,6 +781,42 @@ subprojects {
     }
 
     listOf("check", "build").forEach { tasks.named(it) { finalizedBy(":testSummary") } }
+
+    if (librariesOf != null && project.path in frameworkLibrariesModules) {
+        // Resolved apart from the module's own dependencies: beside them, Gradle raises a version
+        // the BOM manages through another BOM to the one the module asks for.
+        val librariesOfBom =
+            configurations.create("librariesOfBom") {
+                isCanBeConsumed = false
+                attributes { attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME)) }
+            }
+        dependencies {
+            librariesOfBom(enforcedPlatform(frameworkBoms.getValue(librariesOf)))
+            (requiredFrameworkLibraries + optionalFrameworkLibraries).forEach { librariesOfBom(it) }
+        }
+        val bomVersions =
+            librariesOfBom.incoming.resolutionResult.rootComponent.map { root ->
+                root.dependencies
+                    .filterIsInstance<org.gradle.api.artifacts.result.ResolvedDependencyResult>()
+                    .mapNotNull { it.selected.moduleVersion }
+                    .associate { "${it.group}:${it.name}" to it.version }
+                    .filterKeys { it in requiredFrameworkLibraries + optionalFrameworkLibraries }
+                    .also { managed ->
+                        val missing = requiredFrameworkLibraries - managed.keys
+                        if (missing.isNotEmpty()) {
+                            throw GradleException("The BOM of $librariesOf does not manage $missing")
+                        }
+                    }
+            }
+        configurations.named("testRuntimeClasspath") {
+            resolutionStrategy.eachDependency {
+                bomVersions.get()["${requested.group}:${requested.name}"]?.let {
+                    useVersion(it)
+                    because("the version the BOM of $librariesOf manages")
+                }
+            }
+        }
+    }
 
     // The PostgreSQL-backed modules compile the shared PostgresTestImage into their tests and
     // forward -PpostgresImage to every test JVM they start (the broker-tagged e2e task included).
@@ -2308,6 +2396,22 @@ tasks.register("postgresTest") {
             "another server version (build.yml runs them on postgres:17-alpine)."
     group = "verification"
     dependsOn(postgresBackedModules.map { "$it:test" })
+}
+
+// The test tasks of the modules `-PlibrariesOf` moves to the libraries of a framework's BOM. It
+// refuses to run without the property: the suites would run on the catalog's versions, as `build`
+// runs them.
+tasks.register("frameworkLibrariesTest") {
+    description =
+        "Runs the suites of the core, the runtime and the stores on the library versions of a " +
+            "framework's BOM: -PlibrariesOf=${frameworkBoms.keys.joinToString("|")}."
+    group = "verification"
+    if (librariesOf == null) {
+        val names = frameworkBoms.keys.toList()
+        doFirst { throw GradleException("Pass -PlibrariesOf=<name>, one of $names") }
+    } else {
+        dependsOn(frameworkLibrariesModules.map { "$it:test" })
+    }
 }
 
 // `verifyPostgresTestImage` is the gate behind "every PostgreSQL container goes through
