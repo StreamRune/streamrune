@@ -13,9 +13,13 @@ import java.util.function.Supplier;
 import org.streamrune.core.Command;
 import org.streamrune.core.CommandBus;
 import org.streamrune.core.CommandInbox;
+import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.ForwardingCommandBus;
+import org.streamrune.core.ProjectionConfig;
 import org.streamrune.core.SnapshotPolicy;
 import org.streamrune.core.crypto.CryptoEngine;
+import org.streamrune.core.projection.Projection;
+import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.SubscriptionLeadership;
@@ -238,6 +242,19 @@ public final class ParityBeans {
     public static CompletableFuture<Boolean> ledAtTheEnd() {
       return ledAtTheEnd;
     }
+  }
+
+  /** A continuous projection whose name has a dot, {@value #NAME}. */
+  @ProjectionConfig(
+      name = DottedProjection.NAME,
+      deliveryMode = ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT)
+  public static final class DottedProjection implements Projection {
+
+    /** The projection's name. */
+    public static final String NAME = "orders.v2";
+
+    @Override
+    public void process(List<EventEnvelope> batch) {}
   }
 
   /** A saga runner without a lease of its own, whose saga type is {@code parity-saga-1}. */

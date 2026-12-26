@@ -2822,7 +2822,8 @@ the application and bring the keys back first: a write for a subject whose key i
 new key, and one of the subject's two sets of events then stays unreadable. For a subject whose key is lost for good, run `ForgetSubjectService.forget`.
 
 **A key volume that is not mounted.** From the second deployment on, build the filesystem engine
-with `FileSystemCryptoEngine.builder().requireExistingKeyStore(true)`. It then refuses to start on a
+with `streamrune.crypto.filesystem.require-existing-store=true`, or, for an engine you build
+yourself, with `FileSystemCryptoEngine.builder().requireExistingKeyStore(true)`. It then refuses to start on a
 missing or empty key directory. Without it, an application that starts while the volume is away
 writes new keys and erasures into the mount point, and a subject forgotten there is readable again
 once the volume is back.

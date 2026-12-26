@@ -1,5 +1,7 @@
 package org.streamrune.integration.tck;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -15,9 +17,13 @@ import org.streamrune.core.ProjectionConfig;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.SnapshotPolicy;
 import org.streamrune.core.crypto.CryptoEngine;
+import org.streamrune.core.projection.ProjectionOptions;
 import org.streamrune.core.saga.SagaStore;
+import org.streamrune.integration.KeyStoreRequirement;
 import org.streamrune.integration.ProjectionBatchingSetting;
+import org.streamrune.integration.ProjectionErrorStrategySetting;
 import org.streamrune.integration.ProjectionNameCheck;
+import org.streamrune.integration.ProjectionStartSetting;
 import org.streamrune.integration.ReplayBus;
 import org.streamrune.integration.StartupSettings;
 import org.streamrune.integration.tck.ContractBeans.ContractCommandRegistration;
@@ -52,6 +58,8 @@ final class ParityReferenceApplication implements Application {
     LAG_THRESHOLD,
     KNOWN_PROJECTIONS,
     EVERY_SPELLING,
+    DOTTED_NAMES_READ,
+    KEY_STORE_REQUIRED,
     OFFSET_STORE_NEEDED,
     LEASES_GIVEN_UP_LAST,
     REFUSED_START_STOPS_THE_SWEEPERS,
@@ -84,6 +92,7 @@ final class ParityReferenceApplication implements Application {
           .forEach(beans::add);
       beans.add(leadership);
       checkValues();
+      checkKeyStore();
       checkSeveralBeans();
       checkProjections();
       buildDeadLetterRetry();
@@ -113,6 +122,19 @@ final class ParityReferenceApplication implements Application {
     if (keeps(Rule.LAG_THRESHOLD)) {
       StartupSettings.requireLagThreshold(
           Long.parseLong(properties.getOrDefault(StartupSettings.LAG_THRESHOLD, "1000")));
+    }
+  }
+
+  private void checkKeyStore() {
+    String directory = properties.get("streamrune.crypto.filesystem.key-directory");
+    if ("true".equals(properties.get(KeyStoreRequirement.PROPERTY))
+        && !Files.isDirectory(Path.of(directory, "00"))
+        && keeps(Rule.KEY_STORE_REQUIRED)) {
+      KeyStoreRequirement.build(
+          true,
+          () -> {
+            throw new IllegalStateException("no key store in " + directory);
+          });
     }
   }
 
@@ -149,16 +171,44 @@ final class ParityReferenceApplication implements Application {
             .toList();
     if (keeps(Rule.KNOWN_PROJECTIONS)) {
       ProjectionNameCheck.require(
-          keys, projections.stream().map(ProjectionConfig::name).toList(), key -> key::equals);
+          keys,
+          projections.stream().map(ProjectionConfig::name).toList(),
+          key -> asked -> read(Map.of(key, "set"), asked) != null);
     }
     for (ProjectionConfig projection : projections) {
-      ProjectionBatchingSetting.resolve(projection, properties::get);
+      String prefix = ProjectionNameCheck.PREFIX + projection.name();
+      if (!"false".equals(read(properties, prefix + ".enabled"))) {
+        ProjectionBatchingSetting.resolve(projection, key -> read(properties, key));
+        ProjectionStartSetting.applyTo(
+            ProjectionOptions.DEFAULT, projection, key -> read(properties, key));
+        ProjectionErrorStrategySetting.resolve(
+            read(properties, prefix + ".error-strategy"),
+            projection.errorStrategy(),
+            projection.name());
+      }
     }
     if (!beanClasses.contains(ContractBeans.NoOffsetStore.class)) {
       beans.add(new InMemoryOffsetStore());
     } else if (!projections.isEmpty() && keeps(Rule.OFFSET_STORE_NEEDED)) {
       throw new IllegalStateException("projections need an OffsetStore bean");
     }
+  }
+
+  /** The form this application has of its own for a name in a key. */
+  static String own(String name) {
+    return "<" + name + ">";
+  }
+
+  private String read(Map<String, String> properties, String key) {
+    String text = properties.get(key);
+    if (text != null || !keeps(Rule.DOTTED_NAMES_READ)) {
+      return text;
+    }
+    int setting = key.lastIndexOf('.');
+    return properties.get(
+        ProjectionNameCheck.PREFIX
+            + own(key.substring(ProjectionNameCheck.PREFIX.length(), setting))
+            + key.substring(setting));
   }
 
   private void buildDeadLetterRetry() {

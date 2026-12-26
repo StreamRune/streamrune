@@ -388,6 +388,12 @@
       "defaultValue": "/var/lib/streamrune/keys"
     },
     {
+      "name": "streamrune.crypto.filesystem.require-existing-store",
+      "type": "java.lang.Boolean",
+      "description": "Start only when the key directory holds a key store: a missing or empty one, such as the mount point of a volume that is away, refuses the start.",
+      "defaultValue": false
+    },
+    {
       "name": "streamrune.crypto.postgres.enabled",
       "type": "java.lang.Boolean",
       "description": "Enable the PostgreSQL crypto engine.",

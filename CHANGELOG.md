@@ -204,9 +204,16 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     keep every replay on the auto-configured bus, declare a `DeadLetterRetryRunner` bean of your own
     built with it.
 
+34. **A projection with a dot in its name is switched off when the configuration says so.** On
+    Quarkus `1.0.0` accepts `streamrune.projections."orders.v2".enabled=false`, the form a YAML file
+    gives the key, and on Spring Boot `streamrune.projections[orders.v2].enabled=false`, and reads
+    neither: the projection runs. It stops with this version, and an `error-strategy` written in
+    this form takes effect. Look for such keys before you upgrade, and remove those you do not
+    mean.
+
 **If you implement an interface of the framework**
 
-34. An `OffsetStore` that wraps another one forwards `beginAt`, `startOffset` and `discard`. A
+35. An `OffsetStore` that wraps another one forwards `beginAt`, `startOffset` and `discard`. A
     `StreamRuneMetrics` of your own overrides `recordProjectionSkipped` to keep that count. The
     contract suites of `1.0.0` ask nothing new of a store of your own; the new cases are in suites
     of their own (*Contract suites for values and failures* under Added). A
@@ -220,7 +227,7 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 
 **After every instance runs `1.1.0`**
 
-35. Only then deploy a new saga, a new `EXTERNAL_EFFECT` projection or a stated `HEAD`, and do not
+36. Only then deploy a new saga, a new `EXTERNAL_EFFECT` projection or a stated `HEAD`, and do not
     reset a checkpoint from a `1.0.0` instance in between: `1.0.0` knows no start, and an instance
     of it that takes the lease handles the whole history. See
     [Upgrading from 1.0.0](docs/guide/advanced/start-positions.md#upgrading-from-100).
@@ -401,6 +408,11 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   that does not exist or a message it refuses. `channel(...)` stays and recovers from a lost
   connection only. `maxMessageSize(...)` (default 16 MiB) fails a larger entry alone, before it costs
   a channel. See [Message-broker publishers](docs/guide/advanced/outbox.md#message-broker-publishers).
+- **`streamrune.crypto.filesystem.require-existing-store`**, off by default, for Spring Boot, Quarkus
+  and Micronaut. With `true`, an application whose key directory is missing or holds no key store
+  refuses to start, so one whose key volume is not mounted does not begin a new key store in the
+  mount point. It is the engine's `requireExistingKeyStore`. See
+  [Configuration](docs/guide/configuration.md).
 - **The health component `outbox-relay` shows a relay that delivers nothing.** It reads `DEGRADED`
   while its last batch failed on the transport alone, while a publish runs for longer than the
   claim lease, and while the transport keeps refusing one entry and takes others; the detail
@@ -660,7 +672,8 @@ with `-Xlint:deprecation -Werror` stops at each use.
   generations.** On an I/O error or a missing permission the filesystem engine records the
   tombstone, throws `CryptoOperationException` and leaves the rest to the re-run. The subject reads
   as erased from the tombstone on. A re-run over a file that still cannot be read finishes the
-  erasure as `1.0.0` does, and the subject id cannot be registered again.
+  erasure as `1.0.0` does, and the subject id cannot be registered again. So does a re-run for a
+  subject without a key file whose erasure record cannot be read; in `1.0.0` it fails every time.
 - **`VaultCryptoEngine` keeps to its time limit.** The request timeout ends with the
   response headers in `1.0.0`, so a body that stalls holds the caller for good; the same time is
   allowed for the body. A forget with Vault down records its tombstone after 2 s, or 4 s when the
@@ -681,6 +694,12 @@ with `-Xlint:deprecation -Werror` stops at each use.
   the auto-configured bus, past the decorator. It still does so, with a `WARN`, for a decorator
   that does not forward `supportsIdempotentExecution()`. Several `CommandBus` beans with none
   `@Primary` refuse the start.
+- **The settings of a projection whose name has a dot are read in the framework's own form**, in
+  double quotes on Quarkus (`streamrune.projections."orders.v2".enabled`) and in brackets on Spring
+  Boot (`streamrune.projections[orders.v2].enabled`), as they are with the name as it is. In `1.0.0`
+  such a key is accepted and not read. Two different values for one projection with the same
+  precedence refuse the start. See
+  [Configuration](docs/guide/configuration.md#event-store-projections-and-subscriptions).
 - **Two beans of one type on Quarkus refuse the start.** With two `CommandInbox`, `SnapshotPolicy`,
   `DeadLetterQueue` or `StreamRuneMetrics` beans the command bus of `1.0.0` runs without the
   component and without a word: no deduplication, no snapshot policy of the application. The start

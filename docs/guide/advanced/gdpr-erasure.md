@@ -146,8 +146,9 @@ not mounted. It starts a new store there and logs a `WARN`, unless a read has al
 a key that is not there: after that it refuses to write. What it writes until then goes into the
 mount point. A forget is audited as `SUCCESS`, and the subject is readable again once the volume is
 back. An `encrypt` for a subject that has a key on the volume creates a second one, and with the
-volume back the values under it fail with `CryptoMappingException`. Build the engine with
-`requireExistingKeyStore(true)` from the second deployment on: it then refuses to start on a missing
+volume back the values under it fail with `CryptoMappingException`. Set
+`streamrune.crypto.filesystem.require-existing-store=true`, or build the engine with
+`requireExistingKeyStore(true)`, from the second deployment on: it then refuses to start on a missing
 or empty directory. Without it, watch for that `WARN` on an application that has run before. If the
 keys of a directory are lost for good, start a new store by creating the
 subdirectory `00` in it.

@@ -234,6 +234,7 @@ public static interface org.streamrune.quarkus.StreamRuneQuarkusCryptoProperties
 
 public static interface org.streamrune.quarkus.StreamRuneQuarkusCryptoProperties$FileSystemConfig
   public abstract boolean enabled()
+  public abstract boolean requireExistingStore()
   public abstract java.lang.String keyDirectory()
 
 public static interface org.streamrune.quarkus.StreamRuneQuarkusCryptoProperties$PostgresConfig

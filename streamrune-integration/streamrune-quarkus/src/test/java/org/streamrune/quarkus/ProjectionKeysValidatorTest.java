@@ -284,7 +284,7 @@ class ProjectionKeysValidatorTest {
         "streamrune.projections.orderTotals.batch-size, false",
         "streamrune.projections.order-totals.batchSize, false",
         "streamrune.projections.order-totals.batch_size, false",
-        "streamrune.projections.\"orders.v2\".batch-size, false",
+        "streamrune.projections.\"orders.v2\".batch-size, true",
         "STREAMRUNE.PROJECTIONS.ORDERS.BATCH-SIZE, false",
         "StreamRune.projections.orders.batch-size, false"
       })
@@ -296,10 +296,9 @@ class ProjectionKeysValidatorTest {
         Stream.of("orders", "order-totals", "orders.v2")
             .anyMatch(
                 name ->
-                    config
-                        .getOptionalValue(
-                            "streamrune.projections." + name + ".batch-size", String.class)
-                        .isPresent()));
+                    ProjectionProperties.text(
+                            config, "streamrune.projections." + name + ".batch-size")
+                        != null));
     if (read) {
       assertDoesNotThrow(() -> validate(config, PROJECTIONS));
     } else {
