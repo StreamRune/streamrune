@@ -420,6 +420,8 @@ For an on-demand single retry (e.g. an operator clicking "Retry" in an admin UI)
 `retry(CommandId)` — it re-dispatches that one entry immediately, bypassing the per-entry backoff
 window, and returns a `RetryOutcome`: `REPLAYED` (the bus accepted the command and the entry was
 discarded), `FAILED` (it failed again or could not be replayed; the attempt is recorded),
+`NOT_COUNTED` (a cause outside the command ended the replay, see
+[What counts as an attempt](#what-counts-as-an-attempt); no attempt is counted),
 `ADMISSION_REFUSED` (the bus is closing or saturated; the entry is unchanged), `READER_BEHIND`
 (this replica is behind the stored schema: the command's aggregate holds an event stored at a
 `schema_version` its upcaster chain does not reach, the `EventSchemaAheadException` of a rolling
@@ -429,8 +431,8 @@ succeeds), `UNKNOWN_COMMAND_TYPE` (no command class of the release answers to th
 [Unknown command names](#unknown-command-names)), `NOT_ROUTED` (the runner's bus names the command
 and does not route it; see [Commands another bus routes](#commands-another-bus-routes)),
 `STALE_REPLAY_BLOCKED` (see [Stale keyed entries](#stale-keyed-entries)), `NOT_DEDUPLICATED` or
-`NOT_FOUND`. On the schedule none of a replay that ends `ADMISSION_REFUSED`, `READER_BEHIND`,
-`UNKNOWN_COMMAND_TYPE` or `NOT_ROUTED` counts an attempt, and neither does an operator's. An admission refusal leaves the entry
+`NOT_FOUND`. A replay that ends `ADMISSION_REFUSED`, `NOT_COUNTED`, `READER_BEHIND`,
+`UNKNOWN_COMMAND_TYPE` or `NOT_ROUTED` counts no attempt, on the schedule or by an operator. An admission refusal leaves the entry
 unchanged, and it is replayed again on the next poll; a `READER_BEHIND` replay records its time,
 which moves the entry behind the entries queued after it, and it is replayed again once the
 backoff of its next attempt has passed. A `READER_BEHIND` replay also takes no slot of the poll's
@@ -485,6 +487,49 @@ release routes to another stream (a name reused for another class) is refused be
 interceptors and the decider, and the refusal counts as a failed attempt. The check reaches the
 replayed command when the bus is handed it, an equal copy or the replay's key; a decorator that
 hands the bus another command without the key makes an ordinary dispatch of it.
+
+#### What counts as an attempt
+
+A replay counts when the command itself failed: the decider threw, the payload cannot be read, the
+entry holds no payload. It ends `NOT_COUNTED` when the cause lies outside the command:
+
+- the circuit breaker is open;
+- an interceptor vetoed the command (`before()` returned `false`: a maintenance mode, a kill
+  switch, a rate limiter);
+- the store or the key store was not available: an `SQLException` in the cause chain that is not
+  about the data of the statement, or a `CryptoOperationException` that is not a
+  `CryptoMappingException`. The rule is the one that makes a projection's failure transient, so a
+  missing table is an outage and a violated constraint is not;
+- the stored payload has a field or a type id the command class does not know: a newer release
+  stored the entry, during a rolling deployment or before a rollback.
+
+An outage therefore exhausts no entry, and under `discardAfterMaxRetries` it discards none. The
+first replay that the command itself fails counts, however many uncounted ones precede it, so a
+command that can never succeed is exhausted after `maxRetries` such replays.
+
+An uncounted replay records its time. The entry moves behind the entries that wait and is due again
+after the backoff of its next attempt, so it holds none of them back for good. A replay that met an
+outage takes a slot of the poll's batch, because it can last as long as a connection timeout; the
+others take none. Each poll that meets such entries logs one `WARN` with the causes, the command
+types and the last failure.
+
+**What ends the replays of an entry that never counts one.** `streamrune.dlq.exhausted` does not
+report it, so alert on a `streamrune.dlq.pending` that stays up. The replays go on until one of
+these:
+
+- the cause is over, and the replay succeeds or counts;
+- a keyed entry is older than the inbox window ([Stale keyed entries](#stale-keyed-entries)): it is
+  replayed no more and `streamrune.dlq.awaiting_operator` counts it;
+- the retention sweeper deletes the entry (`streamrune.dead-letter.retention-max-age`, 7 days by
+  default);
+- an operator discards it.
+
+With both windows disabled, only the first and the last remain. When the database of the queue
+itself is down, a poll fails as a whole: it changes no entry, is retried with backoff, and the
+relay health reports it.
+
+A replay that `close()` cuts short changes nothing on its entry. The next run replays it under the
+same key.
 
 #### Unknown command names
 

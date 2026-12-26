@@ -729,7 +729,7 @@ fails closed rather than binding a newer-shaped payload to an older class. The e
 | Consumer | Verdict |
 |---|---|
 | Command bus dead letter queue | dead-lettered (a replay on an upgraded replica succeeds) |
-| `DeadLetterRetryRunner` | `RetryOutcome.READER_BEHIND`: a replay that fails with it counts no attempt; the entry records the replay's time and is replayed again after its backoff. `RetryOutcome.UNKNOWN_COMMAND_TYPE` (no command class answers to the stored name) and `RetryOutcome.NOT_ROUTED` (the runner's bus names the command and does not route it) count no attempt either |
+| `DeadLetterRetryRunner` | `RetryOutcome.READER_BEHIND`: a replay that fails with it counts no attempt; the entry records the replay's time and is replayed again after its backoff. `RetryOutcome.UNKNOWN_COMMAND_TYPE` (no command class answers to the stored name) and `RetryOutcome.NOT_ROUTED` (the runner's bus names the command and does not route it) count no attempt either, and neither does `RetryOutcome.NOT_COUNTED` (an open circuit, a veto, an outage of the store or the key store, or a payload a newer release stored) |
 | Circuit breaker | **not** counted (the store answered; this replica's code is behind) |
 | A saga's forward command (never dead-lettered) | retry-later: the saga is left as it is and the event delivered again; the refusal compensates nothing |
 | `ReadPoisonClassifier`, `ProjectionErrorClassifier.DEFAULT` | transient: the projection or subscription stops at that event and retries it, never quarantines it |

@@ -84,6 +84,13 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     object its `SagaRunner` was built with.
 12. **An id with half of a surrogate pair is refused** by the id types and by the read-model
     repositories. Data `1.0.0` stored under such an id is found under the id with `?` in its place.
+    **A command with two different `@RequireRole`, or two different `@RequirePermission`, at the
+    same distance** (from two interfaces it implements) refuses the start when an
+    `AnnotationAuthorizationInterceptor` enforces them: declare the annotation on the command
+    itself. **A backoff multiplier of `NaN` or infinity** is refused by `RetryPolicy` and
+    `DeadLetterRetryPolicy`. **`StreamRune.startProjections()`** throws when the projections run
+    already or the facade is closed. **A `switch` over `RetryOutcome` without a `default`** needs
+    the new constant `NOT_COUNTED`.
 13. **An `EventUpcaster` for an event type the registry does not know, or with a `currentVersion()`
     below 1**, refuses the start.
 
@@ -100,6 +107,9 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     counts attempts.
 17. **Alerts on log text.** The retry WARN of `DLQ` reads "not advancing, retrying from checkpoint"
     or "not advancing, retrying the tick" where `1.0.0` logs "not dead-lettering".
+    **Alerts on `streamrune.dlq.exhausted`.** An outage, a veto and an open circuit exhaust no
+    dead-lettered command: alert on `streamrune.dlq.pending` too, and read *A dead-letter replay
+    counts when the command itself failed* under Changed.
 18. **A denied request is answered with `403`**, not the web framework's `500`, unless a handler of
     the application matches. `streamrune.web.authorization-exception-mapping.enabled=false` keeps
     the old answer.
@@ -304,6 +314,37 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 
 ### Changed
 
+- **A dead-letter replay counts when the command itself failed.** A replay ended by an open circuit
+  breaker, an interceptor's veto, an outage of the store or the key store, or a payload with a field
+  or type a newer release stored counts no attempt and ends with the new
+  `RetryOutcome.NOT_COUNTED`. In `1.0.0` each of them counts, so an outage of about half an hour
+  exhausts every entry it meets, and `discardAfterMaxRetries` discards the commands. What you see:
+  - Such an entry keeps its attempt count, moves behind the entries that wait and is replayed again
+    after its backoff. One `WARN` line per poll names the causes and the command types.
+  - Its replays end when the cause is over, when a keyed entry passes
+    `streamrune.inbox.retention-max-age` (`streamrune.dlq.awaiting_operator` counts it then), when
+    `streamrune.dead-letter.retention-max-age` deletes it, or when an operator discards it. It never
+    appears in `streamrune.dlq.exhausted`: alert on a `streamrune.dlq.pending` that stays up.
+  - A failure of the command itself counts, also after an outage.
+
+  See
+  [What counts as an attempt](docs/guide/advanced/retry-and-resilience.md#what-counts-as-an-attempt).
+- **An annotated command that nothing enforces is named in the log.** When an implementation of a
+  registered interface that is not sealed declares `@RequireRole` or `@RequirePermission` and no
+  `AnnotationAuthorizationInterceptor` is in the chain, the command bus logs one `WARN` line at its
+  build. The start goes on, because the application can check the role in another layer. A sealed
+  or directly registered type is refused, as in `1.0.0`.
+- **A command with two different roles at the same distance refuses the start.** When a command
+  inherits two different `@RequireRole`, or two different `@RequirePermission`, from two types at the
+  same distance and the interceptor enforces them, the build of the bus names the command and both
+  types. In `1.0.0` the order of the `implements` clause decides. Declare the annotation on the
+  command itself.
+- **`InlineProjectionInterceptor` calls no projection for a command without events.** In `1.0.0` it
+  hands each projection an empty batch.
+- **`StreamRune.startProjections()` starts the projections once.** A second call while one of them
+  runs, and a call after `close()`, throw an `IllegalStateException`. In `1.0.0` the second call runs
+  each projection twice in the same instance. A start after `stopProjections()` is allowed.
+- **`RetryPolicy` and `DeadLetterRetryPolicy` refuse a backoff multiplier of `NaN` or infinity.**
 - **A new `EXTERNAL_EFFECT` projection states where it begins.** One that has no recorded start, no
   checkpoint above 0 and no `startAt(...)` is refused on history, by the rule of the entry *A new
   saga states where it begins*. With the Spring Boot, Quarkus and Micronaut integrations the
@@ -512,6 +553,27 @@ with `-Xlint:deprecation -Werror` stops at each use.
   fixture file as `10.5`, and one of 19 digits as another number. A file recorded again can differ
   from the checked-in one in trailing zeros, once. `StoredEvent.payload()` holds decimals as
   `DecimalNode`. A `double` of `-0.0` replays as `0.0`.
+- **A command interrupted while it runs is dead-lettered, and its caller is told so.** On a virtual
+  thread a pending interrupt fails every JDBC call. In `1.0.0` a command interrupted while it waits
+  for its next attempt loses its dead-letter entry on a pool in manual commit; with auto-commit the
+  entry is stored, and the caller gets the original failure instead of
+  `CommandDeadLetteredException`, beside an `ERROR` line about a failed publish. The bus finishes the
+  work of a decided command without the interrupt: the dead-letter entry, the audit row, an inline
+  projection, the snapshot, the release of the aggregate's lock and the inbox lookup after a
+  rejection. The interrupt is set again before the caller gets its answer.
+- **A dead-letter runner that stops records what it did.** The outcome of a replay is written
+  without the interrupt of `close()`, so a command that committed leaves the queue. A replay the stop
+  cut short changes nothing on its entry. In `1.0.0` it counts as a failed attempt.
+- **A dead-letter runner whose thread dies gives its lease back.** An `Error` from a replayed command
+  ends the poll thread. In `1.0.0` the instance goes on renewing the lease, and no other instance
+  replays dead letters until it stops.
+- **A refused `StreamRune.Builder.build()` closes what it created:** the projection runners, the
+  event store, and the factory an `eventStoreFactoryProvider` returned. In `1.0.0` the runners and
+  that factory stay open. A factory or a runner you hand in stays yours to close.
+- **An idempotency key found to belong to another command after a rejection is logged as that,** not
+  as a failed inbox lookup.
+- **`OptimisticLockException`, `SagaTimeoutException` and `UnknownEventTypeException` escape control
+  characters** of the stream id, saga id or type name in their messages.
 - **A Micronaut application gives its leases back when it stops.** In `1.0.0` the connection pool of
   Micronaut's JDBC module closes before the runners and the subscription leadership do. Every lease
   then stays until its TTL (default `15s`), with a `resign('...') failed` line in the log for each,

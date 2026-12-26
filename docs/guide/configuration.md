@@ -189,7 +189,7 @@ bean fail the start.
 |---|---|---|
 | `streamrune.inbox.retention-max-age` | `7d` | How long processed command-inbox rows are kept; `0s` or negative keeps them. |
 | `streamrune.dead-letter.enabled` | `true` | Whether the retry runner replays dead-lettered commands automatically. |
-| `streamrune.dead-letter.max-retries` | `5` | Replays of an entry before it is exhausted. |
+| `streamrune.dead-letter.max-retries` | `5` | Failed replays of an entry before it is exhausted. A replay ended by an outage, a veto or an open circuit does not count; see [What counts as an attempt](advanced/retry-and-resilience.md#what-counts-as-an-attempt). |
 | `streamrune.dead-letter.retry-interval` | `1m` | Interval between two replays. |
 | `streamrune.dead-letter.retention-max-age` | `7d` | How long dead-letter entries are kept; at most the inbox window when a command inbox exists. |
 | `streamrune.dead-letter.unkeyed-replay` | `operator-only` | Whether entries of commands without an idempotency key replay automatically (`automatic`) or wait for an operator. |

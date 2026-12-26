@@ -243,9 +243,10 @@ public static final class org.streamrune.runtime.DeadLetterRetryRunner$Builder
   public org.streamrune.runtime.DeadLetterRetryRunner$Builder pollInterval(java.time.Duration)
 
 public static enum org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome
-  constants REPLAYED, FAILED, ADMISSION_REFUSED, READER_BEHIND, UNKNOWN_COMMAND_TYPE, NOT_ROUTED, STALE_REPLAY_BLOCKED, NOT_DEDUPLICATED, NOT_FOUND
+  constants REPLAYED, FAILED, NOT_COUNTED, ADMISSION_REFUSED, READER_BEHIND, UNKNOWN_COMMAND_TYPE, NOT_ROUTED, STALE_REPLAY_BLOCKED, NOT_DEDUPLICATED, NOT_FOUND
   public static final org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome ADMISSION_REFUSED
   public static final org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome FAILED
+  public static final org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome NOT_COUNTED
   public static final org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome NOT_DEDUPLICATED
   public static final org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome NOT_FOUND
   public static final org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome NOT_ROUTED
