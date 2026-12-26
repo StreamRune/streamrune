@@ -33,7 +33,9 @@ here. Read them in this order.
    Flyway history table; the guide has the way out if you did. The entry *The migration `V002`*
    under Added has the details. `1.0.0` runs on the migrated database, so a rolling deployment needs
    no downtime. On PostgreSQL the migration waits for the open projection batches and pauses the
-   projections of all instances until it is done.
+   projections of all instances until it is done, for 10 s at most: start the first instance of
+   `1.1.0` when no long batch is open. A start that does not get the table in that time fails with
+   SQLSTATE `55P03`, changes nothing and can be repeated.
 3. **One more connection per instance on PostgreSQL.** Each instance opens a `LISTEN` connection
    (`streamrune-events-listen`): count it in `max_connections`. Behind a pooler in transaction or
    statement mode set `streamrune.subscription.listen-notify.enabled=false`.

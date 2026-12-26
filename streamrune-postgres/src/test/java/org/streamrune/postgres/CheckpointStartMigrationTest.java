@@ -5,21 +5,25 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.concurrent.Executors;
 import java.util.stream.Stream;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.FlywayException;
 import org.flywaydb.core.api.configuration.FluentConfiguration;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.testsupport.PostgresTestImage;
@@ -75,6 +79,82 @@ class CheckpointStartMigrationTest {
     fence.stampEpoch(dataSource, later, 1L);
     assertEquals(Optional.empty(), fence.startOffset(dataSource, later), "a row written since");
     assertTrue(fence.begin(dataSource, later, GlobalOffset.of(9)));
+  }
+
+  /**
+   * A transaction that keeps the checkpoint table, as an open projection batch does, fails the
+   * start of an application after a bounded wait instead of holding up every projection. The
+   * failure says why, changes nothing, and the next start applies the migration. The bare script
+   * keeps to the bound too, also on a connection that commits every statement.
+   */
+  @ParameterizedTest
+  @MethodSource("series")
+  @Timeout(60)
+  void aStartThatDoesNotGetTheTableFailsAndTheNextOneMigrates(
+      ShippedMigrationSeries series, CheckpointTable table) throws Exception {
+    var dataSource = schema("locked_" + table.name().toLowerCase(Locale.ROOT));
+    boolean eventStore = series == ShippedMigrationSeries.EVENT_STORE;
+    String directory = eventStore ? "streamrune-migration" : "readmodel-migration";
+    String history = eventStore ? "streamrune" : "readmodel";
+    ownFlyway(dataSource, directory, history).target("1").load().migrate();
+    execute(
+        dataSource,
+        "INSERT INTO "
+            + table.tableName()
+            + " (projection_name, last_offset, epoch) VALUES ('running', 0, 3)");
+    Runnable start =
+        eventStore
+            ? () ->
+                new PostgresEventStoreFactory(dataSource, SimpleEventTypeRegistry.builder().build())
+                    .create()
+            : () ->
+                PostgresReadModelStore.create("locked", dataSource, new ObjectMapper(), true, true);
+    String script = script(series, 1);
+
+    try (var batch = dataSource.getConnection();
+        var statement = batch.createStatement();
+        var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+      batch.setAutoCommit(false);
+      statement.execute(
+          "UPDATE " + table.tableName() + " SET epoch = 4 WHERE projection_name = 'running'");
+
+      var bareScript =
+          threads.submit(() -> assertThrows(SQLException.class, () -> execute(dataSource, script)));
+      var refused = assertThrows(FlywayException.class, start::run);
+
+      assertTrue(
+          refused.getMessage().contains("V002 got no lock on " + table.tableName()),
+          refused::getMessage);
+      assertEquals("55P03", bareScript.get().getSQLState());
+      batch.commit(); // the running instance was not disturbed
+    }
+    var fence = new PostgresCheckpointFence(table);
+    var running = ProjectionName.of("running");
+    assertEquals(4L, fence.readEpoch(dataSource, running));
+
+    start.run();
+
+    assertEquals(Optional.of(GlobalOffset.initial()), fence.startOffset(dataSource, running));
+  }
+
+  /** The bound ends with the script's transaction: the connection goes back to a pool. */
+  @ParameterizedTest
+  @MethodSource("series")
+  void theBoundDoesNotStayOnTheConnection(ShippedMigrationSeries series, CheckpointTable table)
+      throws Exception {
+    var dataSource = schema("bound_" + table.name().toLowerCase(Locale.ROOT));
+    try (var conn = dataSource.getConnection();
+        var stmt = conn.createStatement()) {
+      stmt.execute(script(series, 0));
+      stmt.execute("SET lock_timeout = '3s'");
+
+      stmt.execute(script(series, 1));
+
+      try (var rows = stmt.executeQuery("SHOW lock_timeout")) {
+        assertTrue(rows.next());
+        assertEquals("3s", rows.getString(1));
+      }
+    }
   }
 
   /** An application with auto-initialization off that keeps to its own Flyway run. */

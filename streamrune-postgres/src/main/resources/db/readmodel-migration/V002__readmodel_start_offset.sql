@@ -9,8 +9,26 @@
 --
 -- Once released this file is frozen; later schema changes ship as new versioned migrations.
 
-ALTER TABLE readmodel_checkpoint ADD COLUMN start_offset BIGINT;
-
+-- ALTER TABLE waits for every open transaction that has used the table, such as a projection batch,
+-- and every later statement on the table waits behind it. So the wait is bounded: after 10 s the
+-- script fails and changes nothing, and it can be run again. One DO block is one transaction also
+-- for a client that commits every statement, and SET LOCAL ends with it.
+--
 -- A row that exists belongs to a subscription that exists, and every one of those began at the
 -- first event, also one whose checkpoint is at 0: a rebuild, or a halt on the first event.
-UPDATE readmodel_checkpoint SET start_offset = 0;
+
+DO $$
+BEGIN
+  SET LOCAL lock_timeout = '10s';
+  BEGIN
+    ALTER TABLE readmodel_checkpoint ADD COLUMN start_offset BIGINT;
+  EXCEPTION WHEN lock_not_available THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'lock_not_available',
+      MESSAGE = 'V002 got no lock on readmodel_checkpoint within 10 s and changed nothing: '
+        'another transaction holds the table, such as an open projection batch. '
+        'Start the application, or run the migration, again.';
+  END;
+  UPDATE readmodel_checkpoint SET start_offset = 0;
+END
+$$;
