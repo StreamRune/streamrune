@@ -98,9 +98,9 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 15. **Projections follow within milliseconds** on PostgreSQL, woken by `NOTIFY`; the polling
     interval is the fallback.
 16. **`DLQ` dead-letters a batch at once when the database refuses a row** (a violated constraint, a
-    value too long, a limit of PostgreSQL) **or JSON does not bind,** where `1.0.0` retries 50 times. A unique or foreign-key violation caused by a
-    race is dead-lettered too: replay it, or answer `TRANSIENT` for `23505` and `23503` in a
-    `ProjectionErrorClassifier`.
+    value too long, a limit of PostgreSQL) **or JSON does not bind,** where `1.0.0` retries 50
+    times. A unique or foreign-key violation caused by a race is dead-lettered too: replay it, or
+    answer `TRANSIENT` for `23505` and `23503` in a `ProjectionErrorClassifier`.
 17. **`SKIP` retries a transient failure**, up to 50 times and about 45 minutes, before it skips.
     During an outage of the database or the network `SKIP` and `DLQ` retry without a limit, so an
     outage shows as lag and a `DEGRADED` entry, not as skipped or dead-lettered batches.
@@ -112,9 +112,9 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     the application matches. `streamrune.web.authorization-exception-mapping.enabled=false` keeps
     the old answer.
 20. **The health check answers during an outage,** where `1.0.0` can throw and answer `500`: a
-    subscription whose store does not answer reads `DEGRADED`. The output also has more in it: the block `relay.event-notify-listen`, and `begun` and
-    `startOffset` in each subscription's and projection's details. Adapt a check or a dashboard that
-    compares the whole output.
+    subscription whose store does not answer reads `DEGRADED`. The output also has more in it: the
+    block `relay.event-notify-listen`, and `begun` and `startOffset` in each subscription's and
+    projection's details. Adapt a check or a dashboard that compares the whole output.
 21. **Micronaut stops on `ShutdownEvent`.** An application that closes its own subscriptions in a
     `@PreDestroy` method or with `@Bean(preDestroy = "close")` moves that to an
     `ApplicationEventListener<ShutdownEvent>`: both now run after the command bus and the leadership
@@ -370,13 +370,14 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 - **`DLQ` dead-letters a batch at once when the database refuses one of its rows.** The default
   `ProjectionErrorClassifier` calls an `SQLException` of SQLSTATE class `22` (a value too long, out
   of range or malformed), `23` (a violated constraint), `44` (a view's `WITH CHECK OPTION`) or
-  `54` (a limit of the database) `POISON`; in `1.0.0` it is `TRANSIENT`, and the batch is dead-lettered after 50 attempts and about
-  45 minutes. Every other `SQLException` stays `TRANSIENT`, as do `2200H` (a sequence at its limit)
-  and `22P07` (a stored composite value whose row type was altered). `25P02`, which PostgreSQL
-  answers once a statement of the transaction has failed, is judged by that first failure: a refusal
-  the projection caught is `POISON` too, a deadlock it caught stays `TRANSIENT`. The SQLite and
-  in-memory read-model repositories report what they refuse so that the default calls it `POISON`
-  too. What an application with a `DLQ` projection notices:
+  `54` (a limit of the database) `POISON`; in `1.0.0` it is `TRANSIENT`, and the batch is
+  dead-lettered after 50 attempts and about 45 minutes. Every other `SQLException` stays
+  `TRANSIENT`, as do `2200H` (a sequence at its limit) and `22P07` (a stored composite value whose
+  row type was altered). `25P02`, which PostgreSQL answers once a statement of the transaction has
+  failed, is judged by that first failure: a refusal the projection caught is `POISON` too, a
+  deadlock it caught stays `TRANSIENT`. The SQLite and in-memory read-model repositories report what
+  they refuse so that the default calls it `POISON` too. What an application with a `DLQ` projection
+  notices:
   - The dead-letter entry and `streamrune.projections.dead_lettered` appear at once, and the
     projection goes on with the next batch.
   - A unique or foreign key violation that a race with another writer caused is dead-lettered as

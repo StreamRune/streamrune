@@ -599,11 +599,10 @@ file or disk that cannot be used, an unknown host. A statement or lock timeout, 
 raises neither `streamrune.projections.skipped` nor `streamrune.projections.dead_lettered`. The
 effect of an `EXTERNAL_EFFECT` projection outside the database runs again with every attempt.
 
-The count is kept in memory, so a restart or a new leader starts it
-again, from the same checkpoint. A classifier that throws is logged at ERROR, and the failure is
-treated as `POISON`. A retry runs `process` again: under `TRANSACTIONAL_LOCAL` and `EXTERNAL_EFFECT`
-the failed attempt has rolled back, and an `AT_LEAST_ONCE_IDEMPOTENT` projection applies the same
-events again, as after a crash.
+The count is kept in memory, so a restart or a new leader starts it again, from the same checkpoint.
+A classifier that throws is logged at ERROR, and the failure is treated as `POISON`. A retry runs
+`process` again: under `TRANSACTIONAL_LOCAL` and `EXTERNAL_EFFECT` the failed attempt has rolled
+back, and an `AT_LEAST_ONCE_IDEMPOTENT` projection applies the same events again, as after a crash.
 
 What a skipped or dead-lettered batch leaves behind depends on the delivery mode: under
 `TRANSACTIONAL_LOCAL` and `EXTERNAL_EFFECT` the failed batch's writes roll back, so the whole batch
@@ -617,8 +616,9 @@ row the database refuses:
 
 - An `SQLException` whose SQLSTATE class is `22` (a value too long, out of range or malformed),
   `23` (a unique, foreign key, not-null or check constraint), `44` (a view's `WITH CHECK OPTION`) or
-  `54` (a limit of PostgreSQL, such as `54000` for a value too large for its index), or whose type is `SQLDataException` or `SQLIntegrityConstraintViolationException`, is `POISON`:
-  the same row is refused again.
+  `54` (a limit of PostgreSQL, such as `54000` for a value too large for its index), or whose type
+  is `SQLDataException` or `SQLIntegrityConstraintViolationException`, is `POISON`: the same row is
+  refused again.
 - Any other `SQLException` is `TRANSIENT`: a deadlock, a serialization failure, a lock or statement
   timeout, a lost connection, a full disk, and also a missing table or privilege, which a migration
   or a `GRANT` heals. So is one without an SQLSTATE. Two codes of class `22` are about the database
@@ -639,11 +639,10 @@ had propagated: the `25P02` that PostgreSQL answers afterwards is judged by the 
 transaction, which the driver attaches as its cause. A `25P02` without a cause is `TRANSIENT`.
 
 Some failures that a retry does not clear stay `TRANSIENT` and wait all of the retries out: the
-`P0001` a trigger raises, for example. A violation of
-class `23` is `POISON` even when a race with another writer caused it and a retry would succeed. An
-application that knows better replaces the classifier, with a `ProjectionErrorClassifier` bean or
-`classifier(...)` on a runner's builder, and leaves the rest to the default. This one keeps a unique
-violation transient:
+`P0001` a trigger raises, for example. A violation of class `23` is `POISON` even when a race with
+another writer caused it and a retry would succeed. An application that knows better replaces the
+classifier, with a `ProjectionErrorClassifier` bean or `classifier(...)` on a runner's builder, and
+leaves the rest to the default. This one keeps a unique violation transient:
 
 ```java
 ProjectionErrorClassifier classifier =
