@@ -987,6 +987,12 @@ with `-Xlint:deprecation -Werror` stops at each use.
   not stop the page before its third failed step, and each step waits for a connection first. The
   outages are the ones a projection waits out. As in `1.0.0`, an outage starts no compensation: the
   page is delivered again.
+- **A very long `Duration` means a very long wait.** In `1.0.0` a lock timeout or a
+  `MultiProjectionRunner` stop timeout above 292 million years, such as
+  `Duration.ofSeconds(Long.MAX_VALUE)`, throws `ArithmeticException`, and so does a cooldown or probe
+  timeout of `CircuitBreakerCommandInterceptor`, or a polling interval of a `LISTEN/NOTIFY`
+  subscription, above 292 years. A polling interval that long fails the poll loop of the other
+  subscriptions.
 - **A compensation goes on while one of its commands can still succeed.** A saga whose compensation
   has one command rejected for good and another that fails transiently stays `COMPENSATING` and is
   retried; it ends `FAILED` when only rejections are left. In `1.0.0` the rejection ends it `FAILED`

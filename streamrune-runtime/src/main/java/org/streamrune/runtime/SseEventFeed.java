@@ -218,7 +218,7 @@ public final class SseEventFeed implements AutoCloseable {
     if (publisher == null) {
       throw new IllegalArgumentException("publisher is required");
     }
-    if (pollingInterval == null || pollingInterval.toMillis() < 1) {
+    if (pollingInterval == null || pollingInterval.compareTo(Duration.ofMillis(1)) < 0) {
       throw new IllegalArgumentException(
           "pollingInterval (streamrune.sse.polling-interval) must be at least 1ms: "
               + pollingInterval);

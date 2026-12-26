@@ -1,6 +1,7 @@
 package org.streamrune.runtime;
 
 import java.time.Duration;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -84,8 +85,8 @@ public final class CircuitBreakerCommandInterceptor implements CommandIntercepto
   }
 
   private final int failureThreshold;
-  private final Duration cooldown;
-  private final Duration probeTimeout;
+  private final long cooldownNanos;
+  private final long probeTimeoutNanos;
   private final Predicate<Throwable> failurePredicate;
   private final LongSupplier nanoTimeSource;
   private final AtomicInteger failureCount = new AtomicInteger(0);
@@ -182,8 +183,9 @@ public final class CircuitBreakerCommandInterceptor implements CommandIntercepto
       throw new IllegalArgumentException("nanoTimeSource must be non-null");
     }
     this.failureThreshold = failureThreshold;
-    this.cooldown = cooldown;
-    this.probeTimeout = probeTimeout;
+    // Saturates: a duration above 292 years never ends.
+    this.cooldownNanos = TimeUnit.NANOSECONDS.convert(cooldown);
+    this.probeTimeoutNanos = TimeUnit.NANOSECONDS.convert(probeTimeout);
     this.failurePredicate = failurePredicate;
     this.nanoTimeSource = nanoTimeSource;
   }
@@ -216,7 +218,7 @@ public final class CircuitBreakerCommandInterceptor implements CommandIntercepto
       return true;
     }
     if (current == State.OPEN) {
-      if (nanoTimeSource.getAsLong() - openedAtNano >= cooldown.toNanos()) {
+      if (nanoTimeSource.getAsLong() - openedAtNano >= cooldownNanos) {
         // Record the probe start before the state CAS: a thread that observes HALF_OPEN must
         // never see a stale timestamp from a previous probe episode. Concurrent writers all
         // write "now", so losing this race is harmless.
@@ -237,7 +239,7 @@ public final class CircuitBreakerCommandInterceptor implements CommandIntercepto
     // probeTimeout (hung connection, thread death without callbacks), take over as the new
     // probe; the CAS designates exactly one taker per timeout window.
     long probeStarted = probeStartedAtNano.get();
-    if (nanoTimeSource.getAsLong() - probeStarted >= probeTimeout.toNanos()
+    if (nanoTimeSource.getAsLong() - probeStarted >= probeTimeoutNanos
         && probeStartedAtNano.compareAndSet(probeStarted, nanoTimeSource.getAsLong())) {
       pushProbe(true);
       return true;

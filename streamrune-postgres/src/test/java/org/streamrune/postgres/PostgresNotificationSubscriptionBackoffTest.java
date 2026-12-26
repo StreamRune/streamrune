@@ -51,4 +51,11 @@ class PostgresNotificationSubscriptionBackoffTest {
     assertThat(PostgresNotificationSubscription.failureBackoff(Duration.ofMillis(1), 2))
         .isBetween(Duration.ofMillis(10), Duration.ofMillis(20));
   }
+
+  @RepeatedTest(5)
+  void anIntervalAboveALongOfMillisecondsIsAccepted() {
+    assertThat(
+            PostgresNotificationSubscription.failureBackoff(Duration.ofSeconds(Long.MAX_VALUE), 3))
+        .isPositive();
+  }
 }

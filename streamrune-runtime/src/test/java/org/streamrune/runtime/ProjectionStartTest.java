@@ -207,6 +207,16 @@ class ProjectionStartTest {
   }
 
   @Test
+  void awaitBegun_takesATimeoutLongerThanAnyClock() {
+    append(3);
+    var runner = continuous(offsets);
+    runOn(runner, EXTERNAL_EFFECT, null, HEAD);
+
+    assertThat(runner.awaitBegun(NAME, Duration.ofSeconds(Long.MAX_VALUE)).offset())
+        .contains(GlobalOffset.of(3));
+  }
+
+  @Test
   void scheduled_recordsAStatedStartWhenItStarts_notAtItsFirstFire() {
     append(3);
     var runner = scheduled(offsets, ONCE_A_YEAR, EXTERNAL_EFFECT, null, HEAD, null);
