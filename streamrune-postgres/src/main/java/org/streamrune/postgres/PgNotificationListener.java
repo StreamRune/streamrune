@@ -60,7 +60,9 @@ import org.streamrune.runtime.GuardedMetrics;
  * whether it holds a LISTEN connection right now.
  *
  * <p>When a notification is received, the provided callback is invoked. Typically this wakes up
- * subscribers to poll for new events.
+ * subscribers to poll for new events. It runs on the listen thread, so it should return at once. A
+ * {@link RuntimeException} it throws is logged as a failure of the callback; the listener keeps its
+ * connection and calls it again on the next notification.
  */
 public final class PgNotificationListener implements AutoCloseable {
 
@@ -160,6 +162,9 @@ public final class PgNotificationListener implements AutoCloseable {
   private volatile AutoCloseable dedicatedListenDataSource;
 
   private final Object connectionLock = new Object();
+
+  /** Whether the last callback threw; used by the listen thread only. */
+  private boolean callbackFailing;
 
   /**
    * Whether the listen thread runs a callback, guarded by {@link #connectionLock}: it is not
@@ -567,12 +572,29 @@ public final class PgNotificationListener implements AutoCloseable {
     }
   }
 
+  /**
+   * Runs a callback of the application. One that throws says nothing about the connection, so it is
+   * logged and the listener goes on; the stack trace once until a callback returns again, because a
+   * busy channel calls it for every notification.
+   */
   private void runCallback(Runnable callback) {
     synchronized (connectionLock) {
       inCallback = true;
     }
     try {
       callback.run();
+      callbackFailing = false;
+    } catch (RuntimeException e) {
+      if (callbackFailing) {
+        log.warn("The callback of channel '{}' failed again: {}", channel, e.toString());
+      } else {
+        callbackFailing = true;
+        log.warn(
+            "The callback of channel '{}' failed; the listener keeps its connection and calls it"
+                + " again on the next notification",
+            channel,
+            e);
+      }
     } finally {
       synchronized (connectionLock) {
         inCallback = false;

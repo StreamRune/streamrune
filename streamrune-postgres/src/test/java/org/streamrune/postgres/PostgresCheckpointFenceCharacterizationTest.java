@@ -239,6 +239,11 @@ class PostgresCheckpointFenceCharacterizationTest {
     assertThat(recorder.transcript())
         .containsExactly(
             "open #1",
+            "#1 autoCommit=false",
+            "#1 prepare WITH own AS MATERIALIZED (SELECT current_setting('lock_timeout') AS"
+                + " own_bound) SELECT own_bound, set_config('lock_timeout', CASE WHEN"
+                + " own_bound::interval = interval '0' OR own_bound::interval > ?::interval THEN ?"
+                + " ELSE own_bound END, true) FROM own",
             "#1 prepare INSERT INTO "
                 + t
                 + " (projection_name, last_offset, epoch, updated_at) VALUES (?, 0, ?, NOW()) ON"
@@ -248,6 +253,8 @@ class PostgresCheckpointFenceCharacterizationTest {
                 + t
                 + ".epoch",
             "#1 prepare SELECT epoch FROM " + t + " WHERE projection_name = ?",
+            "#1 commit",
+            "#1 autoCommit=true",
             "#1 close");
     assertEquals(0, recorder.openConnections());
   }

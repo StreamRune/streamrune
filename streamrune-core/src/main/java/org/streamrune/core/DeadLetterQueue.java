@@ -166,6 +166,8 @@ public interface DeadLetterQueue {
    *
    * @param request the dead letter publish request containing all failure details
    * @throws IllegalArgumentException if {@code request} is null
+   * @throws UnstorableValueException if the payload is one the store cannot hold; the shipped
+   *     queues refuse what PostgreSQL's {@code jsonb} refuses, and nothing is stored
    * @throws EventStoreException if an entry for the request's {@code commandId} is already queued
    */
   void publish(DeadLetterPublishRequest request);

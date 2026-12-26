@@ -16,6 +16,7 @@ import org.slf4j.LoggerFactory;
 import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.StopSignal;
+import org.streamrune.core.UnstorableValueException;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.IdempotencyKey;
@@ -24,6 +25,7 @@ import org.streamrune.core.types.TraceId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.RetentionBatches;
+import org.streamrune.runtime.jdbc.StorableJson;
 import org.streamrune.runtime.jdbc.StoredValues;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
@@ -194,6 +196,14 @@ public final class PostgresDeadLetterQueue implements DeadLetterQueue {
   @Override
   public void publish(DeadLetterPublishRequest request) {
     requireArgument(request, "request");
+    String refusal = StorableJson.jsonbRefusal(request.commandPayload());
+    if (refusal != null) {
+      throw new UnstorableValueException(
+          "Failed to publish to dead letter queue: "
+              + LogSanitizer.sanitizeForLog(request.commandId().value())
+              + ": "
+              + refusal);
+    }
     try {
       PostgresTransactions.onBorrowed(
           dataSource,

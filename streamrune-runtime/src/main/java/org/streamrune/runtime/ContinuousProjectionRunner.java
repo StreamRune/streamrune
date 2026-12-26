@@ -49,6 +49,7 @@ import org.streamrune.core.tracing.TracingArea;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
+import org.streamrune.runtime.jdbc.CheckpointRowHeldException;
 
 /**
  * A projection runner that first catches up from the last stored offset, then seamlessly
@@ -130,6 +131,14 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
   // after a read-poison halt, whose DOWN entry keeps the count. The runner's own health view
   // reports it (ReadFailureAware), as the live view reports the live subscription's.
   private final AtomicInteger catchUpReadFailures = new AtomicInteger();
+
+  /**
+   * The waits in a row for a checkpoint row another transaction holds, as the health entry counts
+   * them. Kept apart from the recorded errors: those are holes in the read model and outlive the
+   * lease, a wait leaves none and ends with it.
+   */
+  private final AtomicInteger checkpointRowWaits = new AtomicInteger();
+
   // The live subscription of the run in progress, when it counts its failed reads but exposes no
   // lifecycle state: the runner's own view stays registered while it is live and reports them.
   private volatile ReadFailureAware liveReadsOfOwnView;
@@ -433,6 +442,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       // metrics.registerSubscriptionLagGauge throws a RuntimeException; this placement also covers
       // an Error from it or any future registration side effect.
       catchUpReadFailures.set(0);
+      checkpointRowWaits.set(0);
       registerStandbyHealthView(projectionName);
       // Outer leadership loop: only the single-active-consumer leader for this name reads,
       // processes, and advances the offset. A non-leader sits in STANDBY, retrying acquisition at
@@ -475,7 +485,9 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
           break;
         }
         if (stamp == StampOutcome.RETRY) {
-          standByBeforeRetry(projectionName);
+          if (isRunning()) {
+            standByBeforeRetry(projectionName);
+          }
           continue;
         }
         state.set(ProjectionState.CATCHING_UP);
@@ -753,12 +765,9 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       return StampOutcome.STAMPED;
     }
     try {
-      runHeldFromClose(
-          () -> {
-            pair.processor().stampFencingEpoch(projectionName, epoch);
-            return null;
-          });
-      return StampOutcome.STAMPED;
+      return stampOnceTheRowIsFree(projectionName, epoch)
+          ? StampOutcome.STAMPED
+          : StampOutcome.RETRY;
     } catch (ProjectionEpochRegressionException regression) {
       if (!stillLeader(projectionName)) {
         logger.info(
@@ -798,20 +807,58 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
   }
 
   /**
-   * Whether this runner still holds the lease for {@code projectionName}. Used only to DIAGNOSE an
-   * epoch regression, never as a safety gate — nothing is processed on either branch. A {@link
-   * SubscriptionLeadership#current} that throws therefore answers "assume still leader": that keeps
-   * the loud, terminal verdict as the default, so a broken leadership probe can never silence a
-   * genuine lease/checkpoint divergence into an INFO-level standby loop.
+   * Stamps the epoch, and tries again with the backoff of a failed read while another transaction
+   * holds the checkpoint row. It keeps the lease meanwhile: another replica would wait for the same
+   * row.
+   *
+   * @return {@code false} when the runner is stopping or has lost the lease
+   */
+  private boolean stampOnceTheRowIsFree(ProjectionName projectionName, long epoch) {
+    int waits = 0;
+    while (true) {
+      try {
+        runHeldFromClose(
+            () -> {
+              pair.processor().stampFencingEpoch(projectionName, epoch);
+              return null;
+            });
+        checkpointRowWaits.set(0);
+        return true;
+      } catch (CheckpointRowHeldException held) {
+        state.set(ProjectionState.CATCHING_UP); // it leads, and cannot begin yet
+        checkpointRowWaits.incrementAndGet();
+        waits++;
+        Duration backoff =
+            ResilientPollLoop.backoffDelay(readRetryInitialBackoff, readRetryMaxBackoff, waits);
+        logger.warn(
+            "Projection '{}' waits for its checkpoint row before it processes anything; trying"
+                + " again in {} ms: {}",
+            LogSanitizer.sanitizeForLog(projectionName.value()),
+            backoff.toMillis(),
+            held.getMessage());
+        if (!sleepQuietly(backoff.toMillis()) || !isRunning() || !stillLeader(projectionName)) {
+          return false;
+        }
+      }
+    }
+  }
+
+  /**
+   * Whether this runner still holds the lease for {@code projectionName}. Asked to diagnose an
+   * epoch regression and between two tries of a stamp that waits for its row, never as a safety
+   * gate: nothing is processed on either answer. A {@link SubscriptionLeadership#current} that
+   * throws therefore answers "assume still leader": that keeps the loud, terminal verdict as the
+   * default, so a broken leadership probe can never silence a genuine lease/checkpoint divergence
+   * into an INFO-level standby loop.
    */
   private boolean stillLeader(ProjectionName projectionName) {
     try {
       return leadership.current(consumerName(projectionName)).isPresent();
     } catch (RuntimeException probeFailed) {
       logger.warn(
-          "Projection '{}' could not re-check leadership while classifying an epoch regression;"
-              + " treating the regression as the lease/checkpoint divergence (the loud verdict)"
-              + " rather than assuming a benign supersession",
+          "Projection '{}' could not re-check leadership after a takeover stamp that did not land;"
+              + " assuming this replica still leads. An epoch regression then counts as the"
+              + " lease/checkpoint divergence, and a wait for the checkpoint row goes on",
           projectionName.value(),
           probeFailed);
       return true;
@@ -1085,6 +1132,27 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
               fenced.guard(),
               fenced.getMessage());
           return;
+        } catch (CheckpointRowHeldException held) {
+          // Another transaction holds the checkpoint row: a batch whose instance froze or lost its
+          // connection (this one's own among them), or a dead-letter replay. The batch never
+          // started and its events are not at fault, so this never reaches the error strategy:
+          // SKIP and DLQ would give a healthy batch up and HALT would stop the projection, all
+          // because of a transaction that ends by itself or by an operator's hand.
+          consecutiveSaveFailures++;
+          checkpointRowWaits.incrementAndGet();
+          var backoff =
+              ResilientPollLoop.backoffDelay(
+                  readRetryInitialBackoff, readRetryMaxBackoff, consecutiveSaveFailures);
+          logger.warn(
+              "Projection '{}' waits for its checkpoint row; reading again from the checkpoint"
+                  + " after {}ms: {}",
+              LogSanitizer.sanitizeForLog(projectionName.value()),
+              backoff.toMillis(),
+              held.getMessage());
+          if (!sleepQuietly(backoff.toMillis())) {
+            return;
+          }
+          break; // re-read the page from the checkpoint, which the holder may have moved
         } catch (ProjectionCheckpointSaveException saveFailed) {
           // The batch IS applied and the checkpoint did NOT move — the offset store is unavailable,
           // the range is not poison. This never reaches the error strategy: SKIP would advance past
@@ -1774,6 +1842,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    * (resets the error count). Mirrors {@code ScheduledProjectionRunner.recordHealthSuccess}.
    */
   private void recordHealthSuccess(ProjectionName projectionName) {
+    checkpointRowWaits.set(0);
     healthContributor.recordSuccess(consumerName(projectionName));
   }
 
@@ -1785,6 +1854,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    * catch-up is not health-silent.
    */
   private void recordHealthError(ProjectionName projectionName) {
+    checkpointRowWaits.set(0); // the batch had its row and failed on something else
     healthContributor.recordError(consumerName(projectionName));
   }
 
@@ -1919,7 +1989,8 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    * {@link LiveHealthView}: a replica that cannot read the next page while it catches up reads
    * {@code DEGRADED}, not {@code UP}. While this view stays registered through live mode (a
    * factory-built subscription that is no {@link SubscriptionLifecycle}), it adds the live
-   * subscription's failed reads when that subscription is {@link ReadFailureAware}.
+   * subscription's failed reads when that subscription is {@link ReadFailureAware}. The waits in a
+   * row for a held checkpoint row count the same way, in both views, and end with the lease.
    *
    * <p>The runner — not the health contributor — owns the lifecycle, so the mutating operations
    * throw.
@@ -1941,7 +2012,9 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     @Override
     public int consecutiveReadFailures() {
       ReadFailureAware live = liveReadsOfOwnView;
-      return catchUpReadFailures.get() + (live == null ? 0 : live.consecutiveReadFailures());
+      return catchUpReadFailures.get()
+          + checkpointRowWaits.get()
+          + (live == null ? 0 : live.consecutiveReadFailures());
     }
 
     @Override
@@ -2020,7 +2093,8 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
 
     @Override
     public int consecutiveReadFailures() {
-      return live instanceof ReadFailureAware reads ? reads.consecutiveReadFailures() : 0;
+      return checkpointRowWaits.get()
+          + (live instanceof ReadFailureAware reads ? reads.consecutiveReadFailures() : 0);
     }
 
     @Override
@@ -2103,6 +2177,16 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
           fenced.guard(),
           fenced.getMessage());
       throw rejectedLiveCommitSignal(projectionName, fenced);
+    } catch (CheckpointRowHeldException held) {
+      // Live path: rethrown like a failed checkpoint save, without the error strategy and without
+      // the HALT bound (see catchUp). The subscription backs off and delivers the batch again.
+      checkpointRowWaits.incrementAndGet();
+      logger.warn(
+          "Projection '{}' waits for its checkpoint row; not advancing the subscription, it"
+              + " re-delivers from the checkpoint: {}",
+          LogSanitizer.sanitizeForLog(projectionName.value()),
+          held.getMessage());
+      throw held;
     } catch (ProjectionCheckpointSaveException saveFailed) {
       // Live path: rethrow WITHOUT touching consecutiveErrors — the subscription does not save its
       // offset when the listener throws, and its resilient loop backs off and redelivers from the

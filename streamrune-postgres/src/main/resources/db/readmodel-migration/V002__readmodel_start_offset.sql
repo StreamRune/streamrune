@@ -14,7 +14,8 @@
 -- the lock_timeout of the session when that is shorter, the script fails and changes nothing, and
 -- it can be run again. One DO block is one transaction also for a client that commits every
 -- statement. The session's own lock_timeout is back at the end of the block, because SET LOCAL
--- lasts until the end of a transaction, which can hold further scripts.
+-- lasts until the end of a transaction, which can hold further scripts. The bound is read with
+-- current_setting, as text such as 1500ms or 1min, which a role needs no privilege for; 0 is none.
 --
 -- Where the column exists, the block changes nothing. Flyway records the script on a second
 -- connection after the script is committed, so a crash in between runs the script again, and the
@@ -26,10 +27,9 @@
 DO $$
 DECLARE
   own_bound text := current_setting('lock_timeout');
-  own_bound_ms bigint :=
-    (SELECT setting::bigint FROM pg_catalog.pg_settings WHERE name = 'lock_timeout');
+  own_bound_time interval := own_bound::interval;
 BEGIN
-  IF own_bound_ms = 0 OR own_bound_ms > 10000 THEN
+  IF own_bound_time = interval '0' OR own_bound_time > interval '10 seconds' THEN
     SET LOCAL lock_timeout = '10s';
   END IF;
   BEGIN

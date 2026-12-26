@@ -318,6 +318,13 @@ public final class GuardedMetrics implements StreamRuneMetrics {
   }
 
   @Override
+  public void recordDeadLetterNotCounted(String commandType, String reason) {
+    guard(
+        "recordDeadLetterNotCounted",
+        () -> delegate.recordDeadLetterNotCounted(commandType, reason));
+  }
+
+  @Override
   public void recordLockWait(long durationNanos) {
     sampleLong("recordLockWait", durationNanos, StreamRuneMetrics::recordLockWait);
   }

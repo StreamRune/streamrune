@@ -696,6 +696,18 @@ public final class MicrometerStreamRuneMetrics implements StreamRuneMetrics {
         .increment();
   }
 
+  @Override
+  public void recordDeadLetterNotCounted(String commandType, String reason) {
+    Counter.builder(meter(MetricNames.DLQ_NOT_COUNTED))
+        .tag(MetricNames.TAG_COMMAND_TYPE, commandTypeTag(commandType))
+        .tag(MetricNames.TAG_REASON, reason == null ? UNKNOWN_TAG_VALUE : reason)
+        .description(
+            "Dead-letter replays that ended for a cause outside the command (no attempt counted;"
+                + " the entry is replayed again after its backoff)")
+        .register(registry)
+        .increment();
+  }
+
   /**
    * The {@code command.type} tag value for the command-type family: the command name the bus passes
    * (its name in the bus's command type registry, or the name a dead-letter entry stores), or

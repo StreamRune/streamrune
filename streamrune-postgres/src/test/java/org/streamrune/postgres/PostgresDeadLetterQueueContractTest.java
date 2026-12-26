@@ -1,9 +1,11 @@
 package org.streamrune.postgres;
 
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Nested;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.test.DeadLetterQueueContract;
+import org.streamrune.test.DeadLetterQueueValueContract;
 import org.streamrune.test.StorageFailure;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
@@ -67,5 +69,14 @@ class PostgresDeadLetterQueueContractTest extends DeadLetterQueueContract {
   protected DeadLetterQueue storeWithFailingStorage(StorageFailure kind) {
     var failing = new FaultInjectingDataSource(dataSource).failEveryCall(kind);
     return new PostgresDeadLetterQueue(failing);
+  }
+
+  /** {@link DeadLetterQueueValueContract} on the same queue. */
+  @Nested
+  class StoredValues extends DeadLetterQueueValueContract {
+    @Override
+    protected DeadLetterQueue newQueue() {
+      return PostgresDeadLetterQueueContractTest.this.newQueue();
+    }
   }
 }

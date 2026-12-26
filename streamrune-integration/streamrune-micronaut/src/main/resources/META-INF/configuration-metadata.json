@@ -559,7 +559,7 @@
     {
       "name": "streamrune.subscription.single-active-consumer.lease-ttl",
       "type": "java.time.Duration",
-      "description": "How long a lease outlives its last renewal: the bound on failover.",
+      "description": "How long a lease outlives its last renewal: how soon a standby can take it over.",
       "defaultValue": "15s"
     }
   ]

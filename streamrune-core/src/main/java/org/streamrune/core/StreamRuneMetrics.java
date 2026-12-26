@@ -168,6 +168,18 @@ public interface StreamRuneMetrics {
   default void recordDeadLetterUnknownCommandType(String commandType) {}
 
   /**
+   * Records a dead-letter replay that ended for a cause outside the command, so the retry runner
+   * counted no attempt. Emitted for every such replay, on the schedule and on an operator's retry,
+   * except one the runner's own stop cut short. See {@link
+   * org.streamrune.core.metrics.MetricNames#DLQ_NOT_COUNTED}.
+   *
+   * @param commandType the stored command type, as the entry holds it
+   * @param reason a bounded code for the cause: {@code circuit_open}, {@code vetoed}, {@code
+   *     outage} or {@code payload}
+   */
+  default void recordDeadLetterNotCounted(String commandType, String reason) {}
+
+  /**
    * Records time spent waiting to acquire an aggregate lock.
    *
    * @param durationNanos wait duration in nanoseconds

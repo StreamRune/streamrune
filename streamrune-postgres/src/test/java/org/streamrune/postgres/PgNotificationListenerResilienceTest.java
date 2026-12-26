@@ -6,12 +6,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
 
+import ch.qos.logback.classic.Level;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.io.PrintWriter;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Logger;
@@ -320,5 +322,49 @@ class PgNotificationListenerResilienceTest {
         () ->
             new PgNotificationListener(
                 ds, () -> {}, "streamrune_events", -2, StreamRuneMetrics.NOOP));
+  }
+
+  /** Both callbacks: neither says anything about the connection, so neither costs it. */
+  @Test
+  void anExceptionOfACallbackIsLoggedAndCostsNoConnection() throws Exception {
+    var ds = new FlakyDataSource(0);
+    var metrics = new CountingMetrics();
+    var calls = new AtomicInteger();
+    var recovered = new CountDownLatch(1);
+    var listener =
+        PgNotificationListener.builder()
+            .dataSource(ds)
+            .onListening(
+                () -> {
+                  throw new IllegalStateException("the first read failed");
+                })
+            .onNotification(
+                () -> {
+                  if (calls.incrementAndGet() <= 5) {
+                    throw new IllegalStateException("the wake-up failed");
+                  }
+                  recovered.countDown();
+                })
+            .metrics(metrics)
+            .maxReconnectAttempts(1)
+            .backoff(5, 20)
+            .build();
+
+    try (LogCapture log = LogCapture.attach(PgNotificationListener.class)) {
+      listener.start();
+      try (listener) {
+        assertTrue(recovered.await(10, TimeUnit.SECONDS), "the listener goes on after a failure");
+        assertTrue(listener.isListening());
+        assertEquals(1, ds.connectionAttempts.get(), "one connection served all of it");
+        assertEquals(0, metrics.reconnects.get(), "a failed callback is no reconnect");
+      }
+      var warnings = log.events(Level.WARN);
+      assertEquals(6, warnings.size());
+      assertEquals(
+          1,
+          warnings.stream().filter(e -> e.getThrowableProxy() != null).count(),
+          "the stack trace once in a run of failures");
+      assertTrue(warnings.getFirst().getFormattedMessage().startsWith("The callback of channel"));
+    }
   }
 }

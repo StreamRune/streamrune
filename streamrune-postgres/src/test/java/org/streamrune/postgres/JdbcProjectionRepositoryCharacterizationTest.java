@@ -145,6 +145,21 @@ class JdbcProjectionRepositoryCharacterizationTest {
           + " NOW()) ON CONFLICT (projection_name) DO NOTHING";
   private static final String LOCK =
       "SELECT last_offset, epoch FROM readmodel_checkpoint WHERE projection_name = ? FOR UPDATE";
+
+  /** The bound on a lock wait: before a batch takes the row, and on a write made beside it. */
+  private static final String BOUND =
+      "WITH own AS MATERIALIZED (SELECT current_setting('lock_timeout') AS own_bound) SELECT"
+          + " own_bound, set_config('lock_timeout', CASE WHEN own_bound::interval = interval '0' OR"
+          + " own_bound::interval > ?::interval THEN ? ELSE own_bound END, true) FROM own";
+
+  /** What a batch locks the row with: seed, lock, and the session's own bound back. */
+  private static final String SEED_AND_LOCK =
+      SEED
+          + "; WITH locked AS MATERIALIZED ("
+          + LOCK
+          + ") SELECT locked.last_offset, locked.epoch, set_config('lock_timeout', ?, true) FROM"
+          + " (SELECT 1) AS one LEFT JOIN locked ON true";
+
   private static final String SAVE_LOCKED =
       "INSERT INTO readmodel_checkpoint (projection_name, last_offset, epoch, updated_at) VALUES"
           + " (?, ?, ?, NOW()) ON CONFLICT (projection_name) DO UPDATE SET last_offset ="
@@ -636,8 +651,8 @@ class JdbcProjectionRepositoryCharacterizationTest {
         .containsExactly(
             "open #1",
             "#1 autoCommit=false",
-            "#1 prepare " + SEED,
-            "#1 prepare " + LOCK,
+            "#1 prepare " + BOUND,
+            "#1 prepare " + SEED_AND_LOCK,
             "#1 prepare " + upsert("p_view"),
             "#1 prepare SELECT data, version FROM p_view WHERE id = ? FOR UPDATE",
             "#1 prepare " + TABLE_PROBE,
@@ -649,6 +664,35 @@ class JdbcProjectionRepositoryCharacterizationTest {
             "#1 autoCommit=true",
             "#1 close");
     assertThat(checkpoint(P)).isEqualTo(3L);
+  }
+
+  /**
+   * An at-least-once projection is handed no repository and writes through this one while the batch
+   * holds its checkpoint row only: each write is one statement on a connection of its own.
+   */
+  @Test
+  void transcript_batchWhoseUpdaterWritesThroughTheRepositoryItself() throws SQLException {
+    repo.prepareReadModel(P);
+    recorder.clear();
+
+    batch(
+        1,
+        _ -> {
+          repo.save(P, "a", new Item("x", 1));
+          repo.save(P, "a", new Item("y", 2), 0L);
+          repo.saveAll(P, Map.of("b", new Item("x", 1)));
+          repo.delete(P, "a");
+          assertThat(repo.findById(P, "a", Item.class, LockMode.PESSIMISTIC)).isEmpty();
+        });
+
+    List<String> transcript = recorder.transcript();
+    assertThat(transcript).startsWith("open #1", "#1 autoCommit=false");
+    assertThat(transcript).noneMatch(line -> line.matches("#[2-6] autoCommit=.*"));
+    for (int write = 2; write <= 6; write++) {
+      String connection = "#" + write + " prepare ";
+      assertThat(transcript).filteredOn(line -> line.startsWith(connection)).hasSize(1);
+    }
+    assertThat(transcript).filteredOn(line -> line.endsWith("prepare " + BOUND)).hasSize(1);
   }
 
   @Test
@@ -686,7 +730,7 @@ class JdbcProjectionRepositoryCharacterizationTest {
   void batchBodyStatementFailure_isWrappedWithTheTransactionLabel() {
     var ran = new ArrayList<String>();
     recorder.beforePrepare(
-        SEED,
+        SEED_AND_LOCK,
         sameConnection -> {
           throw new SQLException("injected seed failure", "XX000");
         });
@@ -703,7 +747,12 @@ class JdbcProjectionRepositoryCharacterizationTest {
     assertThat(ran).isEmpty();
     assertThat(recorder.transcript())
         .containsExactly(
-            "open #1", "#1 autoCommit=false", "#1 rollback", "#1 autoCommit=true", "#1 close");
+            "open #1",
+            "#1 autoCommit=false",
+            "#1 prepare " + BOUND,
+            "#1 rollback",
+            "#1 autoCommit=true",
+            "#1 close");
 
     recorder.clear();
     recorder.beforePrepare(
@@ -740,8 +789,8 @@ class JdbcProjectionRepositoryCharacterizationTest {
         .containsExactly(
             "open #1",
             "#1 autoCommit=false",
-            "#1 prepare " + SEED,
-            "#1 prepare " + LOCK,
+            "#1 prepare " + BOUND,
+            "#1 prepare " + SEED_AND_LOCK,
             "#1 prepare " + TABLE_PROBE,
             "#1 execute " + createTable("q_view"),
             "#1 prepare " + upsert("q_view"),
@@ -920,8 +969,8 @@ class JdbcProjectionRepositoryCharacterizationTest {
         .containsExactly(
             "open #1",
             "#1 autoCommit=false",
-            "#1 prepare " + SEED,
-            "#1 prepare " + LOCK,
+            "#1 prepare " + BOUND,
+            "#1 prepare " + SEED_AND_LOCK,
             "open #2",
             "#2 prepare " + TABLE_PROBE,
             "#2 execute " + createTable("q_view"),
@@ -953,8 +1002,8 @@ class JdbcProjectionRepositoryCharacterizationTest {
           .containsExactly(
               "open #1",
               "#1 autoCommit=false",
-              "#1 prepare " + SEED,
-              "#1 prepare " + LOCK,
+              "#1 prepare " + BOUND,
+              "#1 prepare " + SEED_AND_LOCK,
               "#1 prepare " + TABLE_PROBE,
               "#1 execute " + createTable("q_view"),
               "#1 rollback to savepoint",
@@ -1065,8 +1114,8 @@ class JdbcProjectionRepositoryCharacterizationTest {
         .containsExactly(
             "open #1",
             "#1 autoCommit=false",
-            "#1 prepare " + SEED,
-            "#1 prepare " + LOCK,
+            "#1 prepare " + BOUND,
+            "#1 prepare " + SEED_AND_LOCK,
             "open #2",
             "#2 prepare " + INDEX_PROBE,
             "#2 execute " + NAME_INDEX_DDL,

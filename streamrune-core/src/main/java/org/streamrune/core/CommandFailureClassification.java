@@ -76,13 +76,12 @@ import org.streamrune.core.saga.SagaForwardFencedException;
  * <p>What counts as a permanent rejection:
  *
  * <ul>
- *   <li>{@link DomainException} (including {@code AuthorizationException}) — the domain gave a
- *       correct, final answer;
- *   <li>top-level {@link IllegalArgumentException} (including {@code ValidationException}, {@code
- *       NoDeciderException}, and the idempotency-key-collision guard) — the caller's input is wrong
- *       and will stay wrong. Top-level only: an IAE buried under an {@link
- *       EventDeserializationException} was thrown by Jackson against STORED data, not by validation
- *       against the caller's input;
+ *   <li>{@link DomainException} (including {@code AuthorizationException} and {@code
+ *       ValidationException}) — the domain gave a correct, final answer;
+ *   <li>top-level {@link IllegalArgumentException} (including {@code NoDeciderException} and the
+ *       idempotency-key-collision guard) — the caller's input is wrong and will stay wrong.
+ *       Top-level only: an IAE buried under an {@link EventDeserializationException} was thrown by
+ *       Jackson against STORED data, not by validation against the caller's input;
  *   <li>top-level {@link IdempotencyKeyConflictException}, named on its own although it is an
  *       {@link IllegalArgumentException}: a key recorded for another command or stream is refused
  *       again on every retry and replay, whatever {@link

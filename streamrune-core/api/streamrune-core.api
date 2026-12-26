@@ -638,6 +638,7 @@ public interface org.streamrune.core.StreamRuneMetrics
   public default void recordCommandSucceeded()
   public default void recordCommandSucceeded(java.lang.String)
   public default void recordDeadLetterExhausted(java.lang.String)
+  public default void recordDeadLetterNotCounted(java.lang.String, java.lang.String)
   public default void recordDeadLetterPublished(java.lang.String)
   public default void recordDeadLetterReaderBehind(java.lang.String)
   public default void recordDeadLetterStaleReplayBlocked(java.lang.String)
@@ -1024,6 +1025,7 @@ public final class org.streamrune.core.metrics.MetricNames
   public static final java.lang.String CRYPTO_SUBJECT_REDACTED = "streamrune.crypto.subject_redacted"
   public static final java.lang.String DLQ_AWAITING_OPERATOR = "streamrune.dlq.awaiting_operator"
   public static final java.lang.String DLQ_EXHAUSTED = "streamrune.dlq.exhausted"
+  public static final java.lang.String DLQ_NOT_COUNTED = "streamrune.dlq.not_counted"
   public static final java.lang.String DLQ_PENDING = "streamrune.dlq.pending"
   public static final java.lang.String DLQ_PUBLISHED = "streamrune.dlq.published"
   public static final java.lang.String DLQ_READER_BEHIND = "streamrune.dlq.reader_behind"

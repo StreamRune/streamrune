@@ -90,6 +90,11 @@ public final class PostgresEventAuditStore implements EventAuditStore {
     this.dataSource = dataSource;
   }
 
+  /** The data source this store reads through, for {@link CompanionStores}. */
+  DataSource dataSource() {
+    return dataSource;
+  }
+
   /**
    * {@inheritDoc}
    *
