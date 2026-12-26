@@ -243,8 +243,13 @@ public interface SagaOrchestrator<S extends SagaState> {
    * list whose commands all dispatch successfully is classified {@code COMPENSATED}. Returning an
    * <b>empty</b> list is classified {@code FAILED} — not {@code COMPENSATED} — even when "there is
    * nothing to undo" is the correct domain answer (e.g. the failed step had no side effects yet).
-   * If a compensation command itself throws, the individual failure is logged and swallowed (not
-   * poison) and the saga is still classified {@code FAILED}.
+   *
+   * <p>A compensation command that throws is no poison event: the failure is logged and the other
+   * commands of the list are dispatched. A failure that can pass (a lost connection, an open
+   * circuit breaker) leaves the saga {@code COMPENSATING}, and the whole list is dispatched again
+   * later under the same idempotency keys, so a command that was executed is not executed again.
+   * The saga is classified {@code FAILED} when only commands rejected for good (a {@code
+   * DomainException}, an {@code IllegalArgumentException}) are left.
    *
    * <p>A <em>throwing</em> {@code compensate()} method, by contrast, is treated as a poison event
    * per the class-level failure contract: the saga is quarantined and marked {@code FAULTED}
