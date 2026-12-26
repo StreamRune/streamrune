@@ -20,7 +20,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.crypto.CryptoOperationException;
-import org.streamrune.core.crypto.KeyNotFoundException;
 import org.streamrune.core.types.SubjectId;
 import org.streamrune.crypto.InMemoryForgottenSubjectStore;
 
@@ -111,7 +110,7 @@ class VaultCryptoEngineWireMockTest {
   }
 
   @Test
-  void decryptReturns400WithKeyNotFoundErrorThrowsKeyNotFoundException() {
+  void aKeyVaultDoesNotHaveIsNotReportedAsErased() {
     // Vault transit's actual decrypt error text for a missing key.
     wireMock.stubFor(
         post(urlEqualTo("/v1/transit/decrypt/" + keyName("missing-user")))
@@ -120,9 +119,11 @@ class VaultCryptoEngineWireMockTest {
                     .withStatus(400)
                     .withBody("{\"errors\":[\"encryption key not found\"]}")));
 
-    assertThrows(
-        KeyNotFoundException.class,
-        () -> engine.decrypt(SubjectId.of("missing-user"), "vault:v1:data".getBytes()));
+    var thrown =
+        assertThrows(
+            org.streamrune.core.crypto.CryptoOperationException.class,
+            () -> engine.decrypt(SubjectId.of("missing-user"), "vault:v1:data".getBytes()));
+    assertEquals(org.streamrune.core.crypto.CryptoOperationException.class, thrown.getClass());
   }
 
   @Test

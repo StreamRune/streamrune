@@ -38,6 +38,10 @@ import org.streamrune.core.types.SubjectId;
  * while a tampered current-generation blob still fails loudly. So the erase → reinstate →
  * re-encrypt flow behaves in tests exactly as in production: pre-erasure ciphertext stays
  * replay-tolerant instead of throwing.
+ *
+ * <p>A key that is missing without a record of its erasure is not an erasure: decrypt throws the
+ * bare {@link CryptoOperationException}, as the production engines do. That is what a value written
+ * by another instance of this engine reads as.
  */
 public final class InMemoryCryptoEngine implements CryptoEngine {
 
@@ -130,10 +134,26 @@ public final class InMemoryCryptoEngine implements CryptoEngine {
     }
 
     VersionedKey key = keys.get(subjectId.value());
-    if (key == null) {
+    if (forgotten.containsKey(subjectId.value())) {
       // A forgotten subject's old ciphertext is undecryptable: KeyNotFoundException, never
       // SubjectForgottenException (that is reserved for the encrypt path).
-      throw new KeyNotFoundException("Key not found for subject: " + subjectId.redacted());
+      throw new KeyNotFoundException("Key erased for subject: " + subjectId.redacted());
+    }
+    if (key == null) {
+      int erased = erasedGenerations.getOrDefault(subjectId.value(), 0);
+      if (ciphertext.length >= 1 && ciphertext[0] >= 1 && ciphertext[0] <= erased) {
+        throw new KeyNotFoundException(
+            "Ciphertext was written under key generation "
+                + ciphertext[0]
+                + ", which a GDPR erasure destroyed, for subject: "
+                + subjectId.redacted());
+      }
+      // No record of an erasure: the key is lost or was never in this engine, as after a restart.
+      throw new CryptoOperationException(
+          "No key for subject: "
+              + subjectId.redacted()
+              + ", and no record of its erasure: this engine did not write the value, or lost its"
+              + " keys (they live in memory)");
     }
     // Production-engine parity: every blob-property rejection below is DETERMINISTIC
     // and raised as CryptoMappingException — the subtype the read-path classifiers treat as
@@ -203,12 +223,17 @@ public final class InMemoryCryptoEngine implements CryptoEngine {
     }
     // Record the tombstone first, then drop the key: the reverse order would briefly leave a
     // forgotten subject with no key and no tombstone, allowing a racing encrypt to resurrect it.
-    forgotten.put(subjectId.value(), Boolean.TRUE);
+    boolean first = forgotten.put(subjectId.value(), Boolean.TRUE) == null;
     VersionedKey removed = keys.remove(subjectId.value());
     if (removed != null) {
       // Remember the destroyed generation (max-merge) so a post-reinstate mint uses a higher one
       // and this generation's ciphertext reads as [REDACTED] instead of failing the tag check.
       erasedGenerations.merge(subjectId.value(), removed.version(), Math::max);
+    } else if (first) {
+      // A lost key had the generation above the highest destroyed one: its values read as erased
+      // also after a reinstate. A subject that never had a key skips that number, too.
+      erasedGenerations.merge(
+          subjectId.value(), 1, (highest, _) -> Math.min(highest + 1, MAX_KEY_VERSION));
     }
   }
 
@@ -220,8 +245,7 @@ public final class InMemoryCryptoEngine implements CryptoEngine {
     // Lifting the tombstone lets the next encrypt mint a fresh key. The old key is gone; only
     // future writes are re-enabled. Idempotent: reinstating a never-forgotten subject is a no-op.
     // The erased-generations record deleteKey wrote deliberately survives, keeping generations
-    // monotonic. A forget of a never-encrypted subject recorded none, so its next mint is
-    // generation 1 — the same numbering as the filesystem and postgres engines.
+    // monotonic, with the numbering of the filesystem and postgres engines.
     forgotten.remove(subjectId.value());
   }
 

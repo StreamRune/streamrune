@@ -30,6 +30,7 @@ import javax.crypto.KeyGenerator;
 import javax.crypto.NoSuchPaddingException;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.streamrune.core.StreamRuneMetrics;
@@ -62,6 +63,12 @@ class FileSystemCryptoCharacterizationTest {
   private static final byte[] PLAINTEXT = "alice@example.com".getBytes(StandardCharsets.UTF_8);
 
   @TempDir Path keyDirectory;
+
+  /** A key store that exists already, so that no test logs the WARN of a new one. */
+  @BeforeEach
+  void anExistingStore() throws IOException {
+    Files.createDirectories(keyDirectory.resolve("00"));
+  }
 
   private final CountingMetrics metrics = new CountingMetrics();
 

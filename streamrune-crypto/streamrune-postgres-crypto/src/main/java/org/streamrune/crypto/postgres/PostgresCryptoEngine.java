@@ -1,6 +1,7 @@
 package org.streamrune.crypto.postgres;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.Locale;
 import java.util.Objects;
@@ -63,6 +64,13 @@ import org.streamrune.crypto.VersionedKey;
  * which deletes that subject's tombstone row; there is no engine-wide opt-out of terminal erasure.
  * The {@code forgotten_subjects} table is created by the crypto Flyway baseline shipped at {@code
  * classpath:db/crypto-migration}.
+ *
+ * <p><b>A missing key is an erasure only with a record of it.</b> Decrypt answers {@link
+ * KeyNotFoundException} for a subject without a key when the tombstone exists, or when {@code
+ * erased_key_generations} covers the value's generation. Without either it throws the bare {@link
+ * CryptoOperationException}: the key table was truncated, restored without its rows, or belongs to
+ * another database, and readers wait instead of storing {@code [REDACTED]}. A tombstoned subject
+ * reads as erased also while a restored key row lies beside the tombstone.
  *
  * <p><b>Key generations across erasures.</b> {@link #deleteKey(SubjectId)} records the destroyed
  * key's generation in {@code erased_key_generations} (SHA-256 subject hash + a small integer — no
@@ -235,7 +243,7 @@ public final class PostgresCryptoEngine implements CryptoEngine {
       throw new IllegalArgumentException("ciphertext must not be null");
     }
     try (Connection conn = dataSource.getConnection()) {
-      VersionedKey key = loadKey(conn, subjectId);
+      VersionedKey key = keys.loadKeyForDecrypt(conn, subjectId, ciphertext);
       AesGcmV1Format.validateHeader(subjectId.redacted(), ciphertext, key.version());
       return verified.openWithOneRetry(subjectId, () -> format.openOnce(key.key(), ciphertext));
     } catch (KeyNotFoundException | CryptoOperationException e) {
@@ -321,6 +329,8 @@ public final class PostgresCryptoEngine implements CryptoEngine {
     }
   }
 
+  private static final String PIN_READ_COMMITTED = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
+
   /** One transaction's work, run by {@link #inTransaction}. */
   @FunctionalInterface
   private interface TransactionWork<T> {
@@ -330,6 +340,10 @@ public final class PostgresCryptoEngine implements CryptoEngine {
   /**
    * Runs {@code work} as one transaction on {@code conn} and commits it. Every engine write goes
    * through here: {@link #encrypt}, {@link #deleteKey} and {@link #reinstate}.
+   *
+   * <p>The transaction is pinned to READ COMMITTED by its first statement. Under REPEATABLE READ
+   * the wait for the subject's advisory lock would run on a snapshot taken before the wait, so a
+   * mint that waited for an erasure would not see its tombstone.
    *
    * <p>The rollback follows the pattern of {@code PostgresEventStore.append}: a {@code committed}
    * flag, and a single rollback point in {@code finally} that runs BEFORE autoCommit is restored
@@ -359,6 +373,9 @@ public final class PostgresCryptoEngine implements CryptoEngine {
     conn.setAutoCommit(false);
     boolean committed = false;
     try {
+      try (PreparedStatement pin = conn.prepareStatement(PIN_READ_COMMITTED)) {
+        pin.executeUpdate();
+      }
       T result = work.run(conn);
       conn.commit();
       committed = true;
@@ -404,14 +421,6 @@ public final class PostgresCryptoEngine implements CryptoEngine {
 
   static void setLoadOrCreateKeyRaceHook(Runnable hook) {
     raceHook = hook;
-  }
-
-  private VersionedKey loadKey(Connection conn, SubjectId subjectId) throws SQLException {
-    VersionedKey key = keys.loadKeyOrNull(conn, subjectId);
-    if (key == null) {
-      throw new KeyNotFoundException("Key not found for subject: " + subjectId.redacted());
-    }
-    return key;
   }
 
   public static final class Builder {

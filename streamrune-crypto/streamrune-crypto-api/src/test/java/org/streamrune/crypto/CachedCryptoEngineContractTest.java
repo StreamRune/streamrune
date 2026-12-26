@@ -3,6 +3,7 @@ package org.streamrune.crypto;
 import org.junit.jupiter.api.Nested;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.test.CryptoKeyStoreContract;
+import org.streamrune.test.CryptoKeyStoreMissingKeyContract;
 import org.streamrune.test.CryptoKeyStoreSubjectContract;
 import org.streamrune.test.InMemoryCryptoEngine;
 
@@ -29,6 +30,15 @@ class CachedCryptoEngineContractTest extends CryptoKeyStoreContract {
   /** {@link CryptoKeyStoreSubjectContract} on the same engine. */
   @Nested
   class Subjects extends CryptoKeyStoreSubjectContract {
+    @Override
+    protected CryptoEngine newEngine() {
+      return CachedCryptoEngineContractTest.this.newEngine();
+    }
+  }
+
+  /** {@link CryptoKeyStoreMissingKeyContract} on the same engine. */
+  @Nested
+  class MissingKeys extends CryptoKeyStoreMissingKeyContract {
     @Override
     protected CryptoEngine newEngine() {
       return CachedCryptoEngineContractTest.this.newEngine();

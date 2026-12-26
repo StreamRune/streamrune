@@ -4,15 +4,25 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Flow;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,7 +39,8 @@ import org.streamrune.crypto.InMemoryForgottenSubjectStore;
  * HashiCorp Vault Transit Engine-backed {@link CryptoEngine}. Key material never leaves Vault.
  *
  * <p><b>Resilience:</b> every request uses a configurable {@link Builder#requestTimeout(Duration)}
- * (default 10s). Transient failures — connection errors and HTTP 429/5xx — are retried up to {@link
+ * (default 10s), which bounds the wait for the response headers and again the wait for the body.
+ * Transient failures — connection errors and HTTP 429/5xx — are retried up to {@link
  * Builder#maxRetries(int)} times (default 2) with exponential backoff starting at {@link
  * Builder#retryDelay(Duration)} (default 200ms) and doubling per retry up to a 30s ceiling. All
  * operations used here are idempotent against Vault transit (encrypt/decrypt are pure
@@ -87,21 +98,24 @@ import org.streamrune.crypto.InMemoryForgottenSubjectStore;
  *
  * <p><b>400 disambiguation.</b> Vault transit's {@code /decrypt} returns HTTP 400 for several
  * distinct causes — a missing encryption key, invalid/malformed ciphertext, a bad key version,
- * general validation errors. Only a response body positively identifying a missing key (Vault's
- * {@code "encryption key not found"} error text) is mapped to {@link KeyNotFoundException}. A body
- * positively identifying a DETERMINISTIC verdict on the ciphertext itself — Vault's {@code "invalid
- * ciphertext ..."} family (shape, base64, length) or the AEAD failure text if forwarded ({@code
- * "message authentication failed"}) — throws the deterministic {@link CryptoMappingException}
- * subtype: retrying can never succeed, and the read-path classifiers must quarantine the one blob
- * instead of treating it as a Vault outage and retrying forever. Every other 400 — including an
- * unparseable or empty body, a request-validation error, a version refused by the key's {@code
- * min_decryption_version} policy ({@code "... disallowed by policy (too old)"}), and a ciphertext
- * version Vault reports as {@code "too new"} for this node (despite sharing the {@code "invalid
- * ciphertext"} prefix, this is reversible without touching the blob — a lagging secondary, a
- * restore from an older snapshot, or key material temporarily missing, not a verdict on the blob —
- * exactly like the policy refusal) — throws the bare {@link CryptoOperationException} with the
- * Vault error text preserved. This prevents ciphertext corruption or tampering from masquerading as
- * a GDPR forget, and a reversible node/policy state from masquerading as corruption.
+ * general validation errors. A response body that positively identifies a missing key (Vault's
+ * {@code "encryption key not found"} error text) reads the tombstone once more: with one, an
+ * erasure ran meanwhile and the answer is {@link KeyNotFoundException}; without one, the key was
+ * not erased (Vault was restored without it, or the mount is wrong) and the answer is the bare
+ * {@link CryptoOperationException}. A body positively identifying a DETERMINISTIC verdict on the
+ * ciphertext itself — Vault's {@code "invalid ciphertext ..."} family (shape, base64, length) or
+ * the AEAD failure text if forwarded ({@code "message authentication failed"}) — throws the
+ * deterministic {@link CryptoMappingException} subtype: retrying can never succeed, and the
+ * read-path classifiers must quarantine the one blob instead of treating it as a Vault outage and
+ * retrying forever. Every other 400 — including an unparseable or empty body, a request-validation
+ * error, a version refused by the key's {@code min_decryption_version} policy ({@code "...
+ * disallowed by policy (too old)"}), and a ciphertext version Vault reports as {@code "too new"}
+ * for this node (despite sharing the {@code "invalid ciphertext"} prefix, this is reversible
+ * without touching the blob — a lagging secondary, a restore from an older snapshot, or key
+ * material temporarily missing, not a verdict on the blob — exactly like the policy refusal) —
+ * throws the bare {@link CryptoOperationException} with the Vault error text preserved. This
+ * prevents ciphertext corruption or tampering from masquerading as a GDPR forget, and a reversible
+ * node/policy state from masquerading as corruption.
  */
 public final class VaultCryptoEngine implements CryptoEngine {
 
@@ -119,7 +133,7 @@ public final class VaultCryptoEngine implements CryptoEngine {
 
   private final HttpClient httpClient;
   private final String vaultAddress;
-  private final String token;
+  private final Supplier<String> token;
   private final String engineMount;
   private final Duration requestTimeout;
   private final int maxRetries;
@@ -127,9 +141,12 @@ public final class VaultCryptoEngine implements CryptoEngine {
   private final ForgottenSubjectStore forgottenSubjects;
   private final Duration revivalIdentityMargin;
 
+  /** How long an erasure waits for the evidence it reads before its tombstone. */
+  static final Duration EVIDENCE_TIMEOUT = Duration.ofSeconds(2);
+
   private VaultCryptoEngine(Builder builder) {
     this.httpClient = builder.httpClient;
-    this.vaultAddress = builder.vaultAddress;
+    this.vaultAddress = validAddress(builder.vaultAddress);
     this.token = builder.token;
     this.engineMount = builder.engineMount;
     this.requestTimeout = builder.requestTimeout;
@@ -137,6 +154,51 @@ public final class VaultCryptoEngine implements CryptoEngine {
     this.retryDelay = builder.retryDelay;
     this.forgottenSubjects = builder.forgottenSubjects;
     this.revivalIdentityMargin = builder.revivalIdentityMargin;
+  }
+
+  /**
+   * The configured address without trailing slashes, refused when no request could be sent to it.
+   * The messages do not repeat it, because an address may carry credentials.
+   */
+  private static String validAddress(String address) {
+    if (address == null || address.isBlank()) {
+      throw new IllegalStateException("vaultAddress is required");
+    }
+    URI uri;
+    try {
+      uri = new URI(address.strip());
+    } catch (URISyntaxException _) {
+      throw new IllegalArgumentException("vaultAddress is not a URI");
+    }
+    boolean https = "https".equalsIgnoreCase(uri.getScheme());
+    if ((!https && !"http".equalsIgnoreCase(uri.getScheme()))
+        || uri.getHost() == null
+        || uri.getRawUserInfo() != null
+        || uri.getRawQuery() != null
+        || uri.getRawFragment() != null) {
+      throw new IllegalArgumentException(
+          "vaultAddress must be http(s)://host[:port][/path] without credentials, query and"
+              + " fragment");
+    }
+    if (!https && !isLoopback(uri.getHost())) {
+      log.warn(
+          "The Vault address is plain http:// on host {}: the token and every plaintext sent to"
+              + " Vault cross the network unencrypted. Use https://",
+          uri.getHost());
+    }
+    String base = uri.toString();
+    while (base.endsWith("/")) {
+      base = base.substring(0, base.length() - 1);
+    }
+    return base;
+  }
+
+  /** Whether {@code host} names this machine; no name is resolved. */
+  private static boolean isLoopback(String host) {
+    return host.equalsIgnoreCase("localhost")
+        || host.toLowerCase(java.util.Locale.ROOT).endsWith(".localhost")
+        || host.matches("127\\.\\d+\\.\\d+\\.\\d+")
+        || host.equals("[::1]");
   }
 
   public static Builder builder() {
@@ -164,9 +226,7 @@ public final class VaultCryptoEngine implements CryptoEngine {
     String body = "{\"plaintext\":\"" + Base64.getEncoder().encodeToString(plaintext) + "\"}";
     try {
       HttpRequest request =
-          HttpRequest.newBuilder()
-              .uri(URI.create(url))
-              .header(VAULT_TOKEN_HEADER, token)
+          request(url)
               .header(CONTENT_TYPE_HEADER, JSON_CONTENT_TYPE)
               .timeout(requestTimeout)
               .POST(HttpRequest.BodyPublishers.ofString(body))
@@ -308,9 +368,7 @@ public final class VaultCryptoEngine implements CryptoEngine {
     String body = "{\"ciphertext\":\"" + ciphertextString + "\"}";
     try {
       HttpRequest request =
-          HttpRequest.newBuilder()
-              .uri(URI.create(url))
-              .header(VAULT_TOKEN_HEADER, token)
+          request(url)
               .header(CONTENT_TYPE_HEADER, JSON_CONTENT_TYPE)
               .timeout(requestTimeout)
               .POST(HttpRequest.BodyPublishers.ofString(body))
@@ -318,8 +376,7 @@ public final class VaultCryptoEngine implements CryptoEngine {
       HttpResponse<String> response = send(request);
       if (response.statusCode() == 400) {
         if (isKeyNotFoundError(response.body())) {
-          throw new KeyNotFoundException(
-              "Key not found in Vault for subject: " + subjectId.redacted());
+          throw missingKey(subjectId);
         }
         if (isInvalidCiphertextError(response.body())) {
           // A DETERMINISTIC verdict on the blob itself — transit rejected its shape,
@@ -359,6 +416,26 @@ public final class VaultCryptoEngine implements CryptoEngine {
       throw new CryptoOperationException(
           "Vault decrypt failed for subject: " + subjectId.redacted(), e);
     }
+  }
+
+  /**
+   * What a read answers when Vault has no key for the subject. The erasure's tombstone is written
+   * before its key is deleted, so an erasure that ran since the check at the start of the read is
+   * found by asking again. Without a tombstone the key was not erased: it is lost, or this is
+   * another or an empty Vault.
+   */
+  private RuntimeException missingKey(SubjectId subjectId) {
+    if (isForgotten(subjectId)) {
+      return new KeyNotFoundException(
+          "Vault subject was crypto-shredded (GDPR erasure): " + subjectId.redacted());
+    }
+    return new CryptoOperationException(
+        "Vault has no key for subject: "
+            + subjectId.redacted()
+            + ", and there is no record of its erasure: the key is lost, or this is not the Vault"
+            + " or the mount that encrypted the value. The value is not treated as erased. Restore"
+            + " the key; if it is gone for good, run the forget for the subject, which records the"
+            + " erasure");
   }
 
   /**
@@ -453,9 +530,7 @@ public final class VaultCryptoEngine implements CryptoEngine {
    */
   private int enableDeletion(String keyPath) throws IOException {
     HttpRequest request =
-        HttpRequest.newBuilder()
-            .uri(URI.create(vaultAddress + keyPath + "/config"))
-            .header(VAULT_TOKEN_HEADER, token)
+        request(vaultAddress + keyPath + "/config")
             .header(CONTENT_TYPE_HEADER, JSON_CONTENT_TYPE)
             .timeout(requestTimeout)
             .POST(HttpRequest.BodyPublishers.ofString("{\"deletion_allowed\":true}"))
@@ -465,13 +540,7 @@ public final class VaultCryptoEngine implements CryptoEngine {
 
   /** Issues the transit key DELETE for {@code keyPath} ({@code /v1/<mount>/keys/<name>}). */
   private HttpResponse<String> deleteTransitKey(String keyPath) throws IOException {
-    HttpRequest request =
-        HttpRequest.newBuilder()
-            .uri(URI.create(vaultAddress + keyPath))
-            .header(VAULT_TOKEN_HEADER, token)
-            .timeout(requestTimeout)
-            .DELETE()
-            .build();
+    HttpRequest request = request(vaultAddress + keyPath).timeout(requestTimeout).DELETE().build();
     return send(request);
   }
 
@@ -559,6 +628,9 @@ public final class VaultCryptoEngine implements CryptoEngine {
    * #deleteKey(SubjectId)} is about to write. Returns {@code null} when no provable evidence is
    * available, in which case the revival fails closed.
    *
+   * <p><b>One short attempt.</b> The tombstone waits for this read, so it is not retried and takes
+   * at most {@link #EVIDENCE_TIMEOUT} to the headers and as long again for the body.
+   *
    * <p><b>Never throws, and never fails the erasure.</b> The caller is exercising GDPR Article 17;
    * an erasure must not be blocked because the (optional) evidence for a possible future revival
    * could not be read. Every unavailable case is recorded as "no evidence" and WARN-logged with its
@@ -588,7 +660,11 @@ public final class VaultCryptoEngine implements CryptoEngine {
   private java.time.Instant readErasureIdentityEvidence(SubjectId subjectId) {
     String reason;
     try {
-      TransitKeyProbe probe = probeTransitKey(subjectId);
+      TransitKeyProbe probe =
+          probeTransitKey(
+              subjectId,
+              requestTimeout.compareTo(EVIDENCE_TIMEOUT) < 0 ? requestTimeout : EVIDENCE_TIMEOUT,
+              0);
       java.time.Instant created = probe.oldestVersionCreatedAt();
       java.time.Instant vaultNow = probe.vaultServerTime();
       if (!probe.exists()) {
@@ -925,16 +1001,14 @@ public final class VaultCryptoEngine implements CryptoEngine {
    * VaultCryptoEngineIntegrationTest}.
    */
   private TransitKeyProbe probeTransitKey(SubjectId subjectId) {
+    return probeTransitKey(subjectId, requestTimeout, maxRetries);
+  }
+
+  private TransitKeyProbe probeTransitKey(SubjectId subjectId, Duration timeout, int retries) {
     String url = vaultAddress + "/v1/" + engineMount + KEYS_PATH + keyName(subjectId.value());
     try {
-      HttpRequest request =
-          HttpRequest.newBuilder()
-              .uri(URI.create(url))
-              .header(VAULT_TOKEN_HEADER, token)
-              .timeout(requestTimeout)
-              .GET()
-              .build();
-      HttpResponse<String> response = send(request);
+      HttpRequest request = request(url).timeout(timeout).GET().build();
+      HttpResponse<String> response = send(request, retries);
       if (response.statusCode() == 200) {
         return new TransitKeyProbe(
             true, oldestVersionCreation(response.body()), vaultServerTime(response));
@@ -1022,8 +1096,7 @@ public final class VaultCryptoEngine implements CryptoEngine {
    * forgotten and has no verdict on a key to give, so {@code decrypt} never reads one as an
    * erasure. An {@link Error} passes.
    */
-  private static <T> T readTombstones(
-      String operation, SubjectId subjectId, java.util.function.Supplier<T> call) {
+  private static <T> T readTombstones(String operation, SubjectId subjectId, Supplier<T> call) {
     try {
       return call.get();
     } catch (CryptoOperationException e) {
@@ -1087,15 +1160,21 @@ public final class VaultCryptoEngine implements CryptoEngine {
    * or the last {@link IOException} is rethrown. Never returns {@code null}.
    */
   private HttpResponse<String> send(HttpRequest request) throws IOException {
+    return send(request, maxRetries);
+  }
+
+  private HttpResponse<String> send(HttpRequest request, int retries) throws IOException {
+    // The request's own timeout ends when the response's headers arrive.
+    Duration bodyLimit = request.timeout().orElse(requestTimeout);
     IOException lastFailure = null;
     HttpResponse<String> lastResponse = null;
-    for (int attempt = 0; attempt <= maxRetries; attempt++) {
+    for (int attempt = 0; attempt <= retries; attempt++) {
       try {
         if (attempt > 0) {
           Thread.sleep(retryBackoff(retryDelay, attempt));
         }
         HttpResponse<String> response =
-            httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            httpClient.send(request, info -> new BoundedBody(info, bodyLimit));
         if (!isRetryableStatus(response.statusCode())) {
           return response;
         }
@@ -1114,6 +1193,90 @@ public final class VaultCryptoEngine implements CryptoEngine {
     // build() rejects maxRetries < 0, so the loop ran at least once, and an iteration that did not
     // return, throw or record lastFailure recorded a non-null lastResponse.
     return Objects.requireNonNull(lastResponse, "unreachable: maxRetries >= 0");
+  }
+
+  /**
+   * A response body as a string, given up when it is not complete within a limit after the headers:
+   * the connection is closed and {@code send} fails with an {@link HttpTimeoutException}, so a
+   * proxy that stalls in the middle of a response cannot hold the calling thread.
+   */
+  private static final class BoundedBody implements HttpResponse.BodySubscriber<String> {
+    private final HttpResponse.BodySubscriber<String> text;
+    private final CompletionStage<String> body;
+    private volatile Flow.Subscription subscription;
+
+    BoundedBody(HttpResponse.ResponseInfo info, Duration limit) {
+      this.text = HttpResponse.BodyHandlers.ofString().apply(info);
+      this.body =
+          text.getBody()
+              .toCompletableFuture()
+              .copy()
+              .orTimeout(TimeUnit.NANOSECONDS.convert(limit), TimeUnit.NANOSECONDS)
+              .exceptionallyCompose(
+                  failure ->
+                      CompletableFuture.failedStage(
+                          failure instanceof TimeoutException
+                              ? new HttpTimeoutException(
+                                  "the response body was not complete in time")
+                              : failure));
+      body.whenComplete(
+          (_, failure) -> {
+            Flow.Subscription open = subscription;
+            if (failure != null && open != null) {
+              open.cancel(); // closes the connection
+            }
+          });
+    }
+
+    @Override
+    public CompletionStage<String> getBody() {
+      return body;
+    }
+
+    @Override
+    public void onSubscribe(Flow.Subscription subscription) {
+      this.subscription = subscription;
+      text.onSubscribe(subscription);
+      if (body.toCompletableFuture().isCompletedExceptionally()) {
+        subscription.cancel(); // the limit ended before there was anything to cancel
+      }
+    }
+
+    @Override
+    public void onNext(List<ByteBuffer> item) {
+      text.onNext(item);
+    }
+
+    @Override
+    public void onError(Throwable throwable) {
+      text.onError(throwable);
+    }
+
+    @Override
+    public void onComplete() {
+      text.onComplete();
+    }
+  }
+
+  /**
+   * A request to {@code url} with the token the supplier gives now. The token never reaches a
+   * message: the HTTP client puts a header value it refuses into its exception, so a value that is
+   * no token is refused here first.
+   */
+  private HttpRequest.Builder request(String url) {
+    String current;
+    try {
+      current = token.get();
+    } catch (RuntimeException e) {
+      throw new CryptoOperationException("The Vault token supplier failed", e);
+    }
+    current = current == null ? "" : current.strip();
+    if (current.isEmpty() || !current.chars().allMatch(c -> c > ' ' && c < 127)) {
+      throw new CryptoOperationException(
+          "The Vault token is "
+              + (current.isEmpty() ? "empty" : "not a token: it holds a character no token has"));
+    }
+    return HttpRequest.newBuilder().uri(URI.create(url)).header(VAULT_TOKEN_HEADER, current);
   }
 
   /**
@@ -1331,7 +1494,7 @@ public final class VaultCryptoEngine implements CryptoEngine {
   public static final class Builder {
     private HttpClient httpClient;
     private String vaultAddress = "http://localhost:8200";
-    private String token;
+    private Supplier<String> token;
     private String engineMount = "transit";
     private Duration requestTimeout = Duration.ofSeconds(10);
     private int maxRetries = 2;
@@ -1350,7 +1513,9 @@ public final class VaultCryptoEngine implements CryptoEngine {
     /**
      * Vault server address. The default {@code http://localhost:8200} is a plain-HTTP dev
      * convenience — production must use an {@code https://} address, otherwise the Vault token and
-     * every plaintext sent to the transit engine cross the network unencrypted.
+     * every plaintext sent to the transit engine cross the network unencrypted; {@link #build()}
+     * logs a WARN for an {@code http://} address of another host. A path is kept ({@code
+     * https://proxy.example/vault}), and trailing slashes are ignored.
      */
     public Builder vaultAddress(String address) {
       this.vaultAddress = address;
@@ -1361,8 +1526,27 @@ public final class VaultCryptoEngine implements CryptoEngine {
      * The Vault token sent with every request. Its policy must grant the capabilities listed at
      * {@link VaultCryptoEngine#deleteKey(SubjectId)}: without {@code update} on {@code
      * <mount>/keys/+/config}, a forget fails for every key that {@code encrypt} created.
+     *
+     * <p>For a token that is replaced while the application runs (a short-lived token, Vault
+     * Agent), use {@link #tokenSupplier(Supplier)}.
      */
     public Builder token(String token) {
+      this.token = token == null || token.isBlank() ? null : () -> token;
+      return this;
+    }
+
+    /**
+     * Supplies the Vault token, asked once for every operation, so a token replaced while the
+     * application runs is used from then on. For Vault Agent, read the file it writes. White space
+     * around the token is ignored. A supplier that throws, or gives no token, fails the operation
+     * with a {@link CryptoOperationException}, which is retried like a Vault that does not answer.
+     * It is called on the thread of the operation, by many at once: keep it fast and thread-safe,
+     * and keep the token out of its exceptions.
+     *
+     * @param token gives the current token
+     * @return this builder
+     */
+    public Builder tokenSupplier(Supplier<String> token) {
       this.token = token;
       return this;
     }
@@ -1438,7 +1622,7 @@ public final class VaultCryptoEngine implements CryptoEngine {
       if (httpClient == null) {
         throw new IllegalStateException("httpClient is required");
       }
-      if (token == null || token.isBlank()) {
+      if (token == null) {
         throw new IllegalStateException("token is required");
       }
       if (engineMount == null || engineMount.isBlank()) {

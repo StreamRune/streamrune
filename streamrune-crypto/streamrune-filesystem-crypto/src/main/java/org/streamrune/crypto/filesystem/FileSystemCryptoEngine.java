@@ -2,8 +2,12 @@ package org.streamrune.crypto.filesystem;
 
 import java.io.IOException;
 import java.nio.channels.FileChannel;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryIteratorException;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.security.GeneralSecurityException;
@@ -89,6 +93,19 @@ import org.streamrune.crypto.VerifiedCipher;
  * survives JVM restarts (it lives on disk). The only way to legitimately re-register a forgotten
  * subject is {@link #reinstate(SubjectId)}, which removes that subject's tombstone; there is no
  * engine-wide opt-out of terminal erasure.
+ *
+ * <p><b>A missing key is an erasure only with a record of it.</b> {@link #decrypt(SubjectId,
+ * byte[])} answers {@link KeyNotFoundException} for a subject without a key file when its tombstone
+ * exists, or when its generation record covers the value's generation. Without either it throws the
+ * bare {@link CryptoOperationException}: the volume is not mounted, the path is wrong, or the file
+ * is lost, and readers wait instead of storing {@code [REDACTED]}. A tombstoned subject reads as
+ * erased also while a key file lies beside the tombstone.
+ *
+ * <p><b>A key directory without a key store.</b> The engine starts a new store, with a {@code
+ * WARN}, in a directory that is missing or empty. It refuses to write there, and to record an
+ * erasure there, once this instance has found a store in the directory or has been asked to read a
+ * value whose key is not in it. A volume that is away from the start and first written to is the
+ * case it cannot recognize.
  *
  * <p><b>Cross-process sharing.</b> Several JVMs may share one key directory (the mint claims its
  * key file via {@code link(2)} first-writer-wins precisely so concurrent cross-process mints are
@@ -269,12 +286,17 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
     record Forced(byte[] fingerprint) implements KeyDurability {}
   }
 
+  // Whether this instance has reason to expect a key store in the directory: it found one there,
+  // or a value was to be read whose key is not there. See requireKeyStore.
+  private volatile boolean storeExpected;
+
   private FileSystemCryptoEngine(
       Path keyDirectory,
       Durability durability,
       int keyDurabilityMemoCapacity,
       StreamRuneMetrics metrics,
-      VerifiedCipher.CipherFactory cipherFactory) {
+      VerifiedCipher.CipherFactory cipherFactory,
+      boolean existingStoreRequired) {
     if (keyDirectory == null) {
       throw new IllegalArgumentException("keyDirectory must not be null");
     }
@@ -284,6 +306,24 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
     this.durability =
         durability != null ? durability : PlatformDurability.forFileSystemOf(keyDirectory);
     this.keyDurability = boundedLru(keyDurabilityMemoCapacity);
+    if (existingStoreRequired && !holdsKeyStore()) {
+      throw new IllegalStateException(
+          "The key directory "
+              + keyDirectory
+              + " is missing or holds no key store, and requireExistingKeyStore is on. Check that"
+              + " its volume is mounted and that the path is right. For the first start of a new"
+              + " store, create the subdirectory 00 in it, or start once with the option off");
+    }
+    this.storeExpected = holdsKeyStoreNow();
+  }
+
+  /** {@link #holdsKeyStore}, with a directory that cannot be listed left to the first use. */
+  private boolean holdsKeyStoreNow() {
+    try {
+      return holdsKeyStore();
+    } catch (RuntimeException _) {
+      return false;
+    }
   }
 
   private static Map<Path, KeyDurability> boundedLru(int capacity) {
@@ -371,11 +411,7 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
       throw new IllegalArgumentException("ciphertext must not be null");
     }
     try {
-      Path keyPath = resolveKeyPath(subjectId.value());
-      if (!exists(keyPath)) {
-        throw new KeyNotFoundException("Key not found for subject: " + subjectId.redacted());
-      }
-      VersionedKey key = loadKey(keyPath);
+      VersionedKey key = loadKeyForDecrypt(subjectId, ciphertext);
       AesGcmV1Format.validateHeader(subjectId.redacted(), ciphertext, key.version());
       return verified.openWithOneRetry(subjectId, () -> format.openOnce(key.key(), ciphertext));
     } catch (KeyNotFoundException | CryptoOperationException e) {
@@ -397,6 +433,99 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
     } catch (Exception e) {
       throw new CryptoOperationException(
           "Decryption failed for subject: " + subjectId.redacted(), e);
+    }
+  }
+
+  /**
+   * The key to read {@code ciphertext} with. A tombstoned subject reads as erased, also while its
+   * key file is still there (an erasure that died before the unlink, or a key file restored from a
+   * backup older than the erasure). A key that is missing without a record of its erasure is a key
+   * store that does not answer.
+   *
+   * <p>The tombstone decides also when the key file is there and cannot be read.
+   *
+   * <p>The key is looked up before the records. {@link #deleteKey} writes both records before it
+   * unlinks the key, and the generation record survives a reinstate, so a key an erasure removes in
+   * between always leaves a record to find here.
+   */
+  private VersionedKey loadKeyForDecrypt(SubjectId subjectId, byte[] ciphertext) {
+    VersionedKey key = null;
+    CryptoOperationException unreadable = null;
+    try {
+      key = loadKeyIfPresent(resolveKeyPath(subjectId.value()));
+    } catch (CryptoOperationException e) {
+      unreadable = e;
+    }
+    boolean forgotten = exists(resolveTombstonePath(subjectId.value()));
+    if (!forgotten && unreadable != null) {
+      throw unreadable;
+    }
+    if (!forgotten && key != null) {
+      return key;
+    }
+    RuntimeException missing =
+        AesGcmV1Format.missingKey(
+            subjectId.redacted(),
+            ciphertext,
+            forgotten,
+            forgotten ? 0 : readMaxErasedGeneration(subjectId.value()));
+    if (missing instanceof CryptoOperationException) {
+      storeExpected = true;
+      requireKeyStore();
+    }
+    throw missing;
+  }
+
+  /** The key in {@code keyPath}, or {@code null} when there is no such file. */
+  private VersionedKey loadKeyIfPresent(Path keyPath) {
+    return exists(keyPath) ? loadKey(keyPath) : null;
+  }
+
+  /**
+   * Refuses to write into a key directory that holds no key store although there was one: this
+   * instance found a store there before, or was asked for a key that is not there. A key or a
+   * tombstone written now would lie in the mount point of a volume that is away and be hidden once
+   * it is back.
+   *
+   * <p>A directory that has never been a key store for this instance looks the same as one whose
+   * volume was not mounted when the application started. It is accepted, with a WARN.
+   *
+   * @throws CryptoOperationException if a store is expected in the directory and none is there
+   */
+  private void requireKeyStore() {
+    if (holdsKeyStore()) {
+      storeExpected = true;
+      return;
+    }
+    if (storeExpected) {
+      throw new CryptoOperationException(
+          "The key directory "
+              + keyDirectory
+              + " is missing or holds no key store, but keys are expected in it. Nothing is"
+              + " written there and no value is treated as erased. Check that its volume is"
+              + " mounted and that the path is right. If the keys are lost for good, start a new"
+              + " store by creating the subdirectory 00 in it");
+    }
+    log.warn(
+        "The key directory {} holds no key store; starting a new one. If this application has"
+            + " stored encrypted values before, its volume is not mounted or the path is wrong:"
+            + " stop it, because values encrypted and erasures recorded from now on are lost once"
+            + " the right directory is back",
+        keyDirectory);
+  }
+
+  /**
+   * Whether the key directory holds a key store: at least one shard, the directory named by the
+   * first two hex digits of a subject's hash. The engine never deletes one.
+   */
+  private boolean holdsKeyStore() {
+    try (DirectoryStream<Path> shards =
+        Files.newDirectoryStream(keyDirectory, "[0-9a-f][0-9a-f]")) {
+      return shards.iterator().hasNext();
+    } catch (NoSuchFileException _) {
+      return false;
+    } catch (IOException | DirectoryIteratorException e) {
+      throw new CryptoOperationException("Cannot list the key directory " + keyDirectory, e);
     }
   }
 
@@ -426,8 +555,8 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
       // exists, so it observes the tombstone and removes its own freshly minted key; a createLink
       // landing before the deleteIfExists is removed by the deleteIfExists itself. The order also
       // keeps crash semantics safe: if the JVM dies between the two steps, a stale key file is
-      // the safe failure (pre-erasure ciphertext still decryptable, re-encrypt refused by the
-      // tombstone-coexistence check in loadOrCreateKey, and re-running the forget converges). The
+      // the safe failure (decrypt and encrypt are both refused by the tombstone beside it, and
+      // re-running the forget converges). The
       // reverse order could leave a deleted key with no tombstone, silently allowing
       // resurrection.
       //
@@ -446,6 +575,15 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
       // at a step boundary leaves — a prefix of tombstone, generation, unlink — and the crash story
       // in these comments proves each of those convergent by re-running the forget. A failed force
       // throws before the next step runs: the erasure fails loudly and the re-run converges.
+      requireKeyStore();
+      // A tombstone that is there already: an earlier run stopped, or this is a repetition.
+      boolean repeated = exists(tombstonePath);
+      if (!exists(keyPath)) {
+        // No key to destroy, so nothing depends on this step's order after the tombstone; before
+        // it,
+        // a tombstone of this version never stands without a generation.
+        recordLostGeneration(subjectId, repeated);
+      }
       List<Path> tombstoneDirectories = writeTombstone(tombstonePath);
       // Step 1: the tombstone's inode, its entry in the shard, the shard's entry in the key
       // directory (this erasure may have just created the shard), and the entry of every directory
@@ -464,14 +602,22 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
         int erasedVersion;
         try {
           erasedVersion = loadKey(keyPath).version();
-        } catch (CryptoOperationException _) {
-          // A corrupt/unreadable key file must never block a GDPR erasure — but its generation is
+        } catch (CorruptRecordException _) {
+          // A corrupt key file must never block a GDPR erasure — but its generation is
           // unknowable, so conservatively burn the counter: no future mint may collide with
           // whatever generation the corrupt key's ciphertext claims. Same-id re-registration is
           // refused afterwards (the mint's fresh-subject-id guidance).
           erasedVersion = AesGcmV1Format.MAX_KEY_VERSION;
+        } catch (CryptoOperationException e) {
+          // A file that could not be read fails the first run: the tombstone already gates the
+          // subject, and the generation may be readable in the next one. The next run finishes
+          // the erasure in any case, as over a corrupt file.
+          if (!repeated) {
+            throw unfinishedErasure(subjectId, e);
+          }
+          erasedVersion = AesGcmV1Format.MAX_KEY_VERSION;
         }
-        recordErasedGeneration(subjectId, erasedVersion);
+        recordErasedGeneration(subjectId, erasedVersion, repeated);
       }
       // Step 2: the generation record — just written (its tmp was forced before the rename), or
       // found already recorded by an earlier run that may have died before forcing it — and its
@@ -510,6 +656,55 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
     }
   }
 
+  /**
+   * Records, for an erasure that finds no key file, the generation a lost key had, so that the
+   * values written under it read as erased also after a reinstate. A lost key was the one above the
+   * highest destroyed generation. A subject that never had a key skips that number, too.
+   *
+   * <p>This runs before the tombstone. A crash in between leaves a generation without a tombstone:
+   * the values read as erased, the erasure has not reported success, and its re-run skips one more
+   * number. A key another process mints meanwhile is found and recorded after the tombstone.
+   *
+   * <p>A repeated run records only where no generation is recorded at all: a tombstone alone does
+   * not say whether the key was lost before it or destroyed under it.
+   *
+   * <p>A record that cannot be read does not hold up the tombstone; {@link #deleteKey} meets it
+   * again after it.
+   */
+  private void recordLostGeneration(SubjectId subjectId, boolean repeated) throws IOException {
+    Path generationPath = resolveGenerationPath(subjectId.value());
+    int lost = 1;
+    if (exists(generationPath)) {
+      if (repeated) {
+        return;
+      }
+      try {
+        lost =
+            Math.min(
+                readMaxErasedGeneration(subjectId.value()) + 1, AesGcmV1Format.MAX_KEY_VERSION);
+      } catch (CorruptRecordException _) {
+        lost = AesGcmV1Format.MAX_KEY_VERSION;
+      } catch (CryptoOperationException _) {
+        return;
+      }
+    }
+    List<Path> directories = createDirectoriesForPublish(generationPath.getParent());
+    recordErasedGeneration(subjectId, lost, repeated);
+    durability.forceFile(generationPath);
+    forceDirectories(directories);
+  }
+
+  private static CryptoOperationException unfinishedErasure(
+      SubjectId subjectId, CryptoOperationException cause) {
+    return new CryptoOperationException(
+        "The erasure of subject "
+            + subjectId.redacted()
+            + " is recorded and in force, but not finished: a file of its key cannot be read. Make"
+            + " it readable and run the erasure again. A repeated run finishes also without reading"
+            + " it; the subject can then not be registered again under this id",
+        cause);
+  }
+
   @Override
   public void reinstate(SubjectId subjectId) {
     if (subjectId == null) {
@@ -530,11 +725,13 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
       // wrote when it destroyed the key file, is deliberately NOT deleted: it is what makes the
       // next mint use a HIGHER generation, so pre-erasure ciphertext keeps reading as [REDACTED]
       // (KeyNotFoundException) instead of failing the GCM tag check under the re-minted key.
-      // A tombstone with no .generation file is a forget of
-      // a subject that never encrypted (no ciphertext exists, so the next mint is generation 1) or
-      // an operator fault — a partial restore, a key file deleted outside the engine — which this
-      // method does not repair (docs/guide/advanced/gdpr-erasure.md).
+      // A tombstone with neither a key nor a .generation file is that of a forget by 1.0.0 which
+      // found no key, or of a partial restore. The first generation is recorded for it before the
+      // tombstone goes, so values of a lost key keep reading as erased.
       Path tombstonePath = resolveTombstonePath(subjectId.value());
+      if (exists(tombstonePath) && !exists(resolveKeyPath(subjectId.value()))) {
+        recordLostGeneration(subjectId, true);
+      }
       Files.deleteIfExists(tombstonePath);
       // The removal is durable before reinstate reports success. A power loss before
       // this force can bring the tombstone back — fail-closed: encrypt keeps refusing, and no
@@ -543,6 +740,8 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
       Path shard = tombstonePath.getParent();
       if (exists(shard)) {
         durability.forceDirectory(shard);
+      } else if (storeExpected) {
+        requireKeyStore();
       }
     } catch (CryptoOperationException e) {
       throw e;
@@ -559,7 +758,13 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
       throw new IllegalArgumentException("subjectId must not be null");
     }
     try {
-      return exists(resolveKeyPath(subjectId.value()));
+      if (exists(resolveKeyPath(subjectId.value()))) {
+        return true;
+      }
+      if (storeExpected) {
+        requireKeyStore(); // "no key" is no answer while the store itself is away
+      }
+      return false;
     } catch (CryptoOperationException e) {
       throw e;
     } catch (RuntimeException e) {
@@ -592,14 +797,15 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
    *       [REDACTED]} blobs into wrong-key GCM failures.
    * </ul>
    *
-   * <p>An unreadable parent directory (an ops permission change, an SELinux relabel) or an
-   * unavailable network volume (ESTALE/EIO) produces exactly that swallowed error while the process
-   * keeps running. Failing closed here matches every sibling backend: {@code PostgresCryptoEngine}
-   * throws {@link KeyNotFoundException} only on an empty {@code ResultSet} and maps every {@code
-   * SQLException} to {@link CryptoOperationException}; {@code AwsKmsCryptoEngine} refuses to map
-   * any KMS-reported key state to {@link KeyNotFoundException}; {@code VaultCryptoEngine} answers
-   * {@code false} only on a definitive 404 because "callers may treat 'no key' as 'already
-   * crypto-shredded'".
+   * <p>An unreadable parent directory (an ops permission change, an SELinux relabel) or a network
+   * volume that answers with an error (ESTALE/EIO) produces exactly that swallowed error while the
+   * process keeps running. A volume that is not mounted is not such an error: its files are simply
+   * absent, and {@link #loadKeyForDecrypt} and {@link #requireKeyStore} cover it. Failing closed
+   * here matches every sibling backend: {@code PostgresCryptoEngine} throws {@link
+   * KeyNotFoundException} only for a recorded erasure and maps every {@code SQLException} to {@link
+   * CryptoOperationException}; {@code AwsKmsCryptoEngine} refuses to map any KMS-reported key state
+   * to {@link KeyNotFoundException}; {@code VaultCryptoEngine} answers {@code false} only on a
+   * definitive 404 because "callers may treat 'no key' as 'already crypto-shredded'".
    *
    * <p>The message names the path, whose file name is the subject's SHA-256 hash — never the raw
    * subject id.
@@ -665,11 +871,15 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
       String content = Files.readString(generationPath, StandardCharsets.US_ASCII).trim();
       int value = Integer.parseInt(content);
       if (value < 1 || value > AesGcmV1Format.MAX_KEY_VERSION) {
-        throw new CryptoOperationException(
-            "Corrupt key-generation record " + generationPath + ": out-of-range value " + value);
+        throw new CorruptRecordException(
+            "Corrupt key-generation record " + generationPath + ": out-of-range value " + value,
+            null);
       }
       return value;
-    } catch (IOException | NumberFormatException e) {
+    } catch (NumberFormatException | CharacterCodingException e) {
+      throw new CorruptRecordException(
+          "Corrupt key-generation record " + generationPath + ": not a number", e);
+    } catch (IOException e) {
       throw new CryptoOperationException(
           "Failed to read key-generation record " + generationPath, e);
     }
@@ -681,18 +891,25 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
    * Idempotent: re-running an erasure re-records the same maximum. {@link #deleteKey} forces the
    * renamed entry (or an already-present record) before it unlinks the key.
    */
-  private void recordErasedGeneration(SubjectId subjectId, int erasedVersion) {
+  private void recordErasedGeneration(SubjectId subjectId, int erasedVersion, boolean repeated) {
     Path generationPath = resolveGenerationPath(subjectId.value());
     try {
       boolean recordReadable = true;
       int current;
       try {
         current = readMaxErasedGeneration(subjectId.value());
-      } catch (CryptoOperationException _) {
+      } catch (CorruptRecordException _) {
         // A corrupt generation record must never block a GDPR erasure — its true value is
         // unknowable, so burn the counter (record the maximum): no future mint can collide with
-        // any destroyed generation. A transient WRITE failure below still fails the erasure
-        // loudly, and the idempotent re-run converges.
+        // any destroyed generation. A failed write below fails the erasure loudly, and the
+        // idempotent re-run converges.
+        current = AesGcmV1Format.MAX_KEY_VERSION;
+        recordReadable = false;
+      } catch (CryptoOperationException e) {
+        // Not readable: the first run fails, a repeated one finishes as over a corrupt record.
+        if (!repeated) {
+          throw unfinishedErasure(subjectId, e);
+        }
         current = AesGcmV1Format.MAX_KEY_VERSION;
         recordReadable = false;
       }
@@ -796,6 +1013,19 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
     }
   }
 
+  /**
+   * A key file or generation record that was read and holds something the engine never writes. An
+   * erasure goes on over one; a file that could not be read stays a plain {@link
+   * CryptoOperationException}, which fails its first run.
+   */
+  private static final class CorruptRecordException extends CryptoOperationException {
+    private static final long serialVersionUID = 1L;
+
+    CorruptRecordException(String message, Throwable cause) {
+      super(message, cause);
+    }
+  }
+
   /** A subject's AES key together with its generation (the ciphertext key-version byte). */
   private record VersionedKey(SecretKey key, int version) {}
 
@@ -832,15 +1062,15 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
         if (bytes.length == KEY_LENGTH + 1) {
           int version = bytes[KEY_LENGTH];
           if (version < 2 || version > AesGcmV1Format.MAX_KEY_VERSION) {
-            throw new CryptoOperationException(
-                "Corrupt key file " + path + ": invalid key generation byte " + version);
+            throw new CorruptRecordException(
+                "Corrupt key file " + path + ": invalid key generation byte " + version, null);
           }
           return new LoadedKey(
               new VersionedKey(new SecretKeySpec(bytes, 0, KEY_LENGTH, "AES"), version),
               fingerprint);
         }
-        throw new CryptoOperationException(
-            "Corrupt key file " + path + ": unexpected length " + bytes.length);
+        throw new CorruptRecordException(
+            "Corrupt key file " + path + ": unexpected length " + bytes.length, null);
       } finally {
         java.util.Arrays.fill(bytes, (byte) 0);
       }
@@ -909,10 +1139,9 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
           // another process that died between createLink and its post-mint re-check. Erasure is
           // the governing intent: refuse to write fresh PII under the leftover key. This check is
           // also what keeps a crashed-post-link orphan key inert — no encrypt path ever returns
-          // it, so nothing is ever encrypted under it. decrypt() stays deliberately un-gated
-          // (pre-erasure ciphertext remains readable until a re-run of the forget removes the key
-          // file — the documented crashed-deleteKey semantics), and for the same reason the
-          // refusal here does NOT delete the key file; only deleteKey does.
+          // it, so nothing is ever encrypted under it. decrypt() reads the subject as erased for
+          // the same reason. The refusal here does NOT delete the key file, because reinstate may
+          // still revive it; only deleteKey does.
           throw new SubjectForgottenException(
               "Subject was crypto-shredded (GDPR erasure) and cannot be re-encrypted: "
                   + subjectId.redacted()
@@ -938,6 +1167,7 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
         }
         return loaded.key();
       }
+      requireKeyStore();
       // No key file: either the subject is brand new, or it was crypto-shredded. Terminal erasure
       // refuses to mint a fresh key for a forgotten subject; reinstate(subjectId) is the only way
       // to lift that.
@@ -1355,6 +1585,26 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
     private int keyDurabilityMemoCapacity = DEFAULT_KEY_DURABILITY_MEMO_CAPACITY;
     private StreamRuneMetrics metrics = StreamRuneMetrics.NOOP;
     private VerifiedCipher.CipherFactory cipherFactory = VerifiedCipher.FRESH_CIPHERS;
+    private boolean existingStoreRequired;
+
+    /**
+     * Whether the key directory must hold a key store already. With {@code true}, {@link #build()}
+     * throws an {@link IllegalStateException} when the directory is missing or empty, so an
+     * application whose volume is not mounted does not start and cannot write keys or erasures into
+     * the mount point. With {@code false}, the default, the engine starts a new store there at its
+     * first write and logs a {@code WARN}.
+     *
+     * <p>Turn it on from the second deployment on. A key store is recognized by a subdirectory
+     * named by two hex digits, which every version of the engine creates with its first key or
+     * tombstone. For a first start with the option on, create the subdirectory {@code 00}.
+     *
+     * @param required whether a missing or empty key directory refuses the start
+     * @return this builder
+     */
+    public Builder requireExistingKeyStore(boolean required) {
+      this.existingStoreRequired = required;
+      return this;
+    }
 
     public Builder keyDirectory(Path path) {
       this.keyDirectory = path;
@@ -1403,7 +1653,12 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
         throw new IllegalStateException("keyDirectory is required");
       }
       return new FileSystemCryptoEngine(
-          keyDirectory, durability, keyDurabilityMemoCapacity, metrics, cipherFactory);
+          keyDirectory,
+          durability,
+          keyDurabilityMemoCapacity,
+          metrics,
+          cipherFactory,
+          existingStoreRequired);
     }
   }
 }

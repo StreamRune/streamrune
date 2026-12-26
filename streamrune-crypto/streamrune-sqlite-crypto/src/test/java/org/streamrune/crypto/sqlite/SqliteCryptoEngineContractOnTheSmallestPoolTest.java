@@ -9,6 +9,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.sqlite.SqliteDatabase;
 import org.streamrune.test.CryptoKeyStoreContract;
+import org.streamrune.test.CryptoKeyStoreMissingKeyContract;
 import org.streamrune.test.CryptoKeyStoreSubjectContract;
 
 /**
@@ -49,6 +50,15 @@ class SqliteCryptoEngineContractOnTheSmallestPoolTest extends CryptoKeyStoreCont
   /** {@link CryptoKeyStoreSubjectContract} on the same engine. */
   @Nested
   class Subjects extends CryptoKeyStoreSubjectContract {
+    @Override
+    protected CryptoEngine newEngine() {
+      return SqliteCryptoEngineContractOnTheSmallestPoolTest.this.newEngine();
+    }
+  }
+
+  /** {@link CryptoKeyStoreMissingKeyContract} on the same engine. */
+  @Nested
+  class MissingKeys extends CryptoKeyStoreMissingKeyContract {
     @Override
     protected CryptoEngine newEngine() {
       return SqliteCryptoEngineContractOnTheSmallestPoolTest.this.newEngine();
