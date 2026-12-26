@@ -942,7 +942,7 @@ public final class SagaRunner<S extends SagaState> {
     for (int i = 0; i < parts.size(); i++) {
       PagePart part = parts.get(i);
       if (!part.items().isEmpty() || parts.size() == 1) {
-        stepPart(part.items(), p, parts.subList(i, parts.size()));
+        stepPart(part.items(), p, parts, i);
       }
       if (part.unroutable() != null) {
         recordUnroutable(part.unroutable(), p, events.size());
@@ -953,11 +953,14 @@ public final class SagaRunner<S extends SagaState> {
   /**
    * Steps one part of a page and returns when all of its steps ended without a failure.
    *
-   * @param notRecorded the part and those after it: their unroutable events have no record yet
+   * @param parts the parts of the page
+   * @param index which of them this one is
    * @throws RuntimeException the failure of the part, which is the page's: nothing after the part
    *     is stepped or recorded
    */
-  private void stepPart(List<SagaWorkItem> items, int p, List<PagePart> notRecorded) {
+  private void stepPart(List<SagaWorkItem> items, int p, List<PagePart> parts, int index) {
+    // The unroutable events of this part and of those behind it have no record yet.
+    List<PagePart> notRecorded = parts.subList(index, parts.size());
     if (p == 1) {
       // SagaStore (load/create/CAS) failures are NOT SagaPoisonException: they leave onEvents, the
       // subscription does not advance the offset, and the page is delivered again.
@@ -998,7 +1001,8 @@ public final class SagaRunner<S extends SagaState> {
     warnUnroutableNotRecorded(result, notRecorded);
     try {
       pageAccounting.endPage(pageGauges);
-      pageAccounting.afterPage(result, items);
+      pageAccounting.afterPage(
+          result, items, stepsOf(parts), stepsOf(parts.subList(index + 1, parts.size())));
     } catch (Error metricsOrClassifierError) {
       Throwable pageFailure = result.failure();
       if (pageFailure == null || pageFailure == metricsOrClassifierError) {
@@ -1013,6 +1017,10 @@ public final class SagaRunner<S extends SagaState> {
       throw metricsOrClassifierError;
     }
     result.rethrow();
+  }
+
+  private static int stepsOf(List<PagePart> parts) {
+    return parts.stream().mapToInt(part -> part.items().size()).sum();
   }
 
   /**

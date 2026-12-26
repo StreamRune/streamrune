@@ -569,6 +569,22 @@ class ResilientPollLoopTest {
     assertTrue(tiny.toMillis() >= 5, "floored initial backoff must not be zero: " + tiny);
   }
 
+  /** A subscription's polling interval is its first backoff, and may be as long as it likes. */
+  @Test
+  void backoffDelayTakesABackoffLongerThanALongOfMilliseconds() {
+    Duration max = Duration.ofSeconds(60);
+    for (Duration huge :
+        new Duration[] {Duration.ofSeconds(Long.MAX_VALUE), Duration.ofMillis(Long.MAX_VALUE)}) {
+      for (int failures : new int[] {1, 2, 3, 33, 1_000}) {
+        Duration capped = ResilientPollLoop.backoffDelay(huge, max, failures);
+        assertTrue(capped.compareTo(Duration.ofSeconds(30)) >= 0, () -> "too short: " + capped);
+        assertTrue(capped.compareTo(max) <= 0, () -> "above the maximum: " + capped);
+        Duration uncapped = ResilientPollLoop.backoffDelay(huge, huge, failures);
+        assertTrue(uncapped.toDays() > 365, () -> "too short: " + uncapped);
+      }
+    }
+  }
+
   @Test
   void backoffDelayRejectsNonPositiveFailureCount() {
     assertThrows(

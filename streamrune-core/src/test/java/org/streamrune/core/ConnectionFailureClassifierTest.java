@@ -6,6 +6,7 @@ import static org.streamrune.core.ConnectionFailureClassifier.GENERIC;
 import java.net.ConnectException;
 import java.sql.SQLException;
 import java.sql.SQLNonTransientConnectionException;
+import java.sql.SQLTimeoutException;
 import java.sql.SQLTransientConnectionException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -40,6 +41,16 @@ class ConnectionFailureClassifierTest {
   @Test
   void anSqlExceptionWithoutAStateIsNot() {
     assertThat(GENERIC.isConnectionFailure(new SQLException("x"))).isFalse();
+  }
+
+  /** Agroal has no exception type, state or code for it; a query timeout of that text is not it. */
+  @Test
+  void anAcquisitionTimeoutOfAgroalIsAConnectionFailure() {
+    var timeout = new SQLException("Sorry, acquisition timeout!");
+
+    assertThat(GENERIC.isConnectionFailure(new RuntimeException(timeout))).isTrue();
+    assertThat(GENERIC.isConnectionFailure(new SQLTimeoutException("acquisition timeout")))
+        .isFalse();
   }
 
   @Test

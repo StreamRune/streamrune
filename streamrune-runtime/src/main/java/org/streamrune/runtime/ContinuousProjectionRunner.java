@@ -682,9 +682,11 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     Objects.requireNonNull(projectionName, "projectionName is required");
     Objects.requireNonNull(timeout, "timeout is required");
     long begin = System.nanoTime();
+    // Saturates, for a caller that waits as long as it takes.
+    long timeoutNanos = Math.max(0, TimeUnit.NANOSECONDS.convert(timeout));
     while (true) {
       RunStart current = runStart;
-      Duration left = timeout.minusNanos(System.nanoTime() - begin);
+      Duration left = Duration.ofNanos(timeoutNanos - (System.nanoTime() - begin));
       if (current != null && current.name().equals(projectionName)) {
         return current.start().awaitBegun(left, () -> runStart != current || !isRunning());
       }
@@ -910,7 +912,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     if (interval == null || interval.isZero() || interval.isNegative()) {
       interval = DEFAULT_STANDBY_POLL_INTERVAL;
     }
-    return interval.toMillis();
+    return TimeUnit.MILLISECONDS.convert(interval);
   }
 
   /**

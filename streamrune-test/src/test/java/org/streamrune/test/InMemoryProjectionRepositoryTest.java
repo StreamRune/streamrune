@@ -165,6 +165,11 @@ class InMemoryProjectionRepositoryTest {
         () ->
             batch(
                 tx -> assertThrows(EventStoreException.class, () -> tx.save(orders, "b", escape))));
+    var name = new RawValue("{\"\\ude00\":1}");
+    assertPoison(() -> repo.save(orders, "b", name));
+    assertPoison(
+        () ->
+            batch(tx -> assertThrows(EventStoreException.class, () -> tx.save(orders, "b", name))));
     assertEquals(List.of(half), repo.findAll(orders, View.class));
   }
 

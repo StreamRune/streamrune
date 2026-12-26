@@ -10,6 +10,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import org.streamrune.core.AggregateLocker;
 import org.streamrune.core.Command;
 import org.streamrune.core.CommandBus;
 import org.streamrune.core.CommandInbox;
@@ -28,8 +29,10 @@ import org.streamrune.core.subscription.SubscriptionLifecycle;
 import org.streamrune.core.subscription.SubscriptionLifecycleState;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.SagaType;
+import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.integration.tck.ContractBeans.ContractSagaState;
+import org.streamrune.runtime.LocalStripedLocker;
 import org.streamrune.runtime.SagaRunner;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.test.FaultInjectingOffsetStore;
@@ -82,6 +85,24 @@ public final class ParityBeans {
     public <C extends Command> CommandResult execute(C command, IdempotencyKey key) {
       seen.add(command);
       return super.execute(command, key);
+    }
+  }
+
+  /** The application's own aggregate locker, an {@link OwnLocker}. */
+  public static final class ApplicationLocker implements Supplier<AggregateLocker> {
+    @Override
+    public AggregateLocker get() {
+      return new OwnLocker();
+    }
+  }
+
+  /** A locker of the application's, which locks as the default one does. */
+  static final class OwnLocker implements AggregateLocker {
+    private final AggregateLocker locks = new LocalStripedLocker(1);
+
+    @Override
+    public AutoCloseable acquireLock(StreamId streamId, Duration timeout) {
+      return locks.acquireLock(streamId, timeout);
     }
   }
 

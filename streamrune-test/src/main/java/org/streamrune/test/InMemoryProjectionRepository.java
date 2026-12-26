@@ -534,7 +534,8 @@ public final class InMemoryProjectionRepository
     JsonNode tree;
     try {
       json = fieldMapper.writeValueAsString(readModel);
-      tree = fieldReader.readTree(json);
+      // An escaped half of a surrogate pair is refused below, by name; no parser is to judge it.
+      tree = fieldReader.readTree(StorableJson.halvesAsCharacters(json));
     } catch (java.io.IOException e) {
       throw new ReadModelSerializationException(saveFailure(name, id), e);
     }

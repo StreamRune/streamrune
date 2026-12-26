@@ -365,6 +365,8 @@ public final class SubscriptionStart {
   public AwaitedStart awaitBegun(Duration timeout, BooleanSupplier stopped) {
     Objects.requireNonNull(timeout, "timeout is required");
     long begin = System.nanoTime();
+    // Saturates, for a caller that waits as long as it takes.
+    long timeoutNanos = Math.max(0, TimeUnit.NANOSECONDS.convert(timeout));
     while (true) {
       boolean ended = stopped.getAsBoolean();
       boolean decided = settled;
@@ -382,7 +384,7 @@ public final class SubscriptionStart {
       } catch (RuntimeException unanswered) {
         log.debug("The start of '{}' could not be read; reading again", shown, unanswered);
       }
-      long leftMs = timeout.minusNanos(System.nanoTime() - begin).toMillis();
+      long leftMs = TimeUnit.NANOSECONDS.toMillis(timeoutNanos - (System.nanoTime() - begin));
       if (ended) {
         return AwaitedStart.ended();
       }

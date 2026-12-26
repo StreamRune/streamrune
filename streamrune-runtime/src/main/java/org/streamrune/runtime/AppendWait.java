@@ -1,7 +1,10 @@
 package org.streamrune.runtime;
 
 import java.time.Duration;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 import org.streamrune.core.subscription.AppendSignal;
+import org.streamrune.core.subscription.SubscriptionConfig;
 
 /**
  * The idle wait of a poll loop that a committed append ends: the one of {@link
@@ -30,6 +33,17 @@ final class AppendWait {
       Thread.sleep(floor);
     }
     return signal.awaitChange(seen, interval.minus(floor));
+  }
+
+  /**
+   * The polling interval with its jitter added. An interval longer than a {@code long} of
+   * milliseconds counts as that long, for a subscription that relies on the signal alone.
+   */
+  static Duration withJitter(SubscriptionConfig config) {
+    long intervalMs = TimeUnit.MILLISECONDS.convert(config.pollingInterval());
+    long jitterMs = TimeUnit.MILLISECONDS.convert(config.pollingJitter());
+    long jitter = jitterMs > 0 ? ThreadLocalRandom.current().nextLong(jitterMs) : 0;
+    return Duration.ofMillis(intervalMs + Math.min(jitter, Long.MAX_VALUE - intervalMs));
   }
 
   /** The shortest idle wait {@code signal} leaves: its own, never more than {@code interval}. */

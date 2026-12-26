@@ -64,6 +64,23 @@ class CircuitBreakerCommandInterceptorTest {
   }
 
   @Test
+  void a_cooldown_above_292_years_keeps_the_circuit_open() {
+    var cb = new CircuitBreakerCommandInterceptor(1, Duration.ofSeconds(Long.MAX_VALUE));
+    cb.onError(CTX, new RuntimeException("fail"));
+    assertThrows(CircuitBreakerOpenException.class, () -> cb.before(CTX));
+  }
+
+  @Test
+  void a_probe_timeout_above_292_years_keeps_the_probe_slot() {
+    var cb =
+        new CircuitBreakerCommandInterceptor(
+            1, Duration.ZERO, Duration.ofSeconds(Long.MAX_VALUE), _ -> true);
+    cb.onError(CTX, new RuntimeException("fail"));
+    assertTrue(cb.before(CTX));
+    assertThrows(CircuitBreakerOpenException.class, () -> cb.before(CTX));
+  }
+
+  @Test
   void transitions_to_half_open_after_cooldown_and_allows_probe() {
     // cooldown=ZERO means cooldown is always elapsed once the circuit opened
     var cb = new CircuitBreakerCommandInterceptor(1, Duration.ZERO);

@@ -11,7 +11,6 @@ import java.lang.reflect.Modifier;
 import java.lang.reflect.RecordComponent;
 import java.lang.reflect.Type;
 import java.sql.SQLException;
-import java.sql.SQLRecoverableException;
 import java.sql.SQLTransientException;
 import java.time.Clock;
 import java.time.Duration;
@@ -39,6 +38,7 @@ import org.streamrune.core.CommandBusClosedException;
 import org.streamrune.core.CommandBusOverloadedException;
 import org.streamrune.core.CommandFailureClassification;
 import org.streamrune.core.CommandTypeRegistry;
+import org.streamrune.core.DatabaseOutage;
 import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.DeadLetterRetryPolicy;
 import org.streamrune.core.EventSchemaAheadException;
@@ -1746,38 +1746,37 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     return keyStore && !database;
   }
 
-  /**
-   * The SQLSTATE classes of a failure that passes on its own: connection, transaction rollback,
-   * insufficient resources, operator intervention (a cancelled statement included), system error.
-   */
-  private static final Set<String> PASSING_SQLSTATE_CLASSES = Set.of("08", "40", "53", "57", "58");
-
-  /** {@code lock_not_available}; the rest of its class 55 is about the state of an object. */
-  private static final String LOCK_NOT_AVAILABLE = "55P03";
+  /** {@code transaction_rollback}: a deadlock, a serialization failure. */
+  private static final String ROLLBACK_CLASS = "40";
 
   /**
-   * The primary result codes {@code SQLITE_BUSY}, {@code SQLITE_LOCKED}, {@code SQLITE_NOMEM},
-   * {@code SQLITE_IOERR}, {@code SQLITE_FULL}, {@code SQLITE_CANTOPEN}.
+   * {@code lock_not_available} (the rest of its class 55 is about the state of an object), {@code
+   * query_canceled}, {@code out_of_memory} and {@code configuration_limit_exceeded}.
    */
-  private static final Set<Integer> PASSING_SQLITE_CODES = Set.of(5, 6, 7, 10, 13, 14);
+  private static final Set<String> PASSING_STATES = Set.of("55P03", "57014", "53200", "53400");
+
+  /** The primary result codes {@code SQLITE_BUSY} and {@code SQLITE_LOCKED}. */
+  private static final Set<Integer> SQLITE_LOCKS = Set.of(5, 6);
 
   /**
    * Whether the database, the driver or the connection pool reports a failure that passes on its
-   * own. A failure without an SQLSTATE is SQLite's, whose extended result code has the primary one
-   * in its low byte, or a pool's: a pool that has no typed exception for its timeout says so in the
-   * message only.
+   * own: an outage ({@link DatabaseOutage}), or a lock, a timeout or a memory limit that this one
+   * statement met. A projection counts the latter, because its batch holds up everything behind it
+   * and may cause them itself; an entry waits behind the others and leaves the queue with its
+   * retention. A failure without an SQLSTATE is SQLite's, whose extended result code has the
+   * primary one in its low byte, or a pool's: a pool that has no typed exception for its timeout
+   * says so in the message only.
    */
   private static boolean passesOnItsOwn(SQLException e) {
-    if (e instanceof SQLTransientException || e instanceof SQLRecoverableException) {
-      return true; // SQLTimeoutException and SQLTransientConnectionException among them
+    if (DatabaseOutage.isOutage(e) || e instanceof SQLTransientException) {
+      return true; // SQLTimeoutException among them
     }
     String state = e.getSQLState();
     if (state != null && !state.isBlank()) {
-      return state.equals(LOCK_NOT_AVAILABLE)
-          || (state.length() >= 2 && PASSING_SQLSTATE_CLASSES.contains(state.substring(0, 2)));
+      return state.startsWith(ROLLBACK_CLASS) || PASSING_STATES.contains(state);
     }
     if (e.getErrorCode() != 0) {
-      return PASSING_SQLITE_CODES.contains(e.getErrorCode() & 0xff);
+      return SQLITE_LOCKS.contains(e.getErrorCode() & 0xff);
     }
     return e.getMessage() != null && e.getMessage().toLowerCase(Locale.ROOT).contains("timeout");
   }

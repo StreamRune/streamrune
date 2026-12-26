@@ -6,7 +6,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.spi.BeanManager;
-import jakarta.enterprise.util.TypeLiteral;
 import org.eclipse.microprofile.config.Config;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -15,7 +14,6 @@ import org.streamrune.core.EventStore;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.projection.Projection;
 import org.streamrune.integration.StartupSummary;
-import org.streamrune.runtime.DeciderRegistration;
 
 /**
  * Logs a single StreamRune startup summary line on {@link StartupEvent} — the Quarkus counterpart
@@ -27,9 +25,10 @@ import org.streamrune.runtime.DeciderRegistration;
  * {@code INLINE} projection registered on the integration's interceptor, also where the application
  * builds its own command bus, which runs it only with that interceptor.
  *
- * <p>{@code Locker: <class>} names the {@link org.streamrune.core.AggregateLocker} the command bus
- * takes: {@code LocalStripedLocker}, the default, locks inside one instance, {@code
- * PgAdvisoryLocker} across instances; {@code none} without a decider.
+ * <p>{@code Locker: <class>} names the {@link org.streamrune.core.AggregateLocker} bean, which the
+ * integration's command bus takes: {@code LocalStripedLocker}, the default, locks inside one
+ * instance, {@code PgAdvisoryLocker} across instances; {@code none} without such a bean. A command
+ * bus the application builds has the locker the application gives it.
  *
  * <p>Controlled by {@code streamrune.startup-log} (default {@code true}). The flag is checked at
  * runtime so it can be flipped per environment without a rebuild.
@@ -94,13 +93,9 @@ public class StreamRuneStartupLogger {
         ProjectionProducer.runningProjectionCount(projections, config, beanManager));
   }
 
-  /** The text for the locker the command bus takes: none without a decider. */
+  /** The text for the locker bean: none without one. */
   private String locker() {
-    Instance<Object> beans = beanManager.createInstance();
-    if (beans.select(new TypeLiteral<DeciderRegistration<?, ?, ?>>() {}).isUnsatisfied()) {
-      return StartupSummary.locker(null);
-    }
-    Instance<AggregateLocker> lockers = beans.select(AggregateLocker.class);
+    Instance<AggregateLocker> lockers = beanManager.createInstance().select(AggregateLocker.class);
     if (lockers.isAmbiguous()) {
       return StartupSummary.SEVERAL_LOCKERS;
     }

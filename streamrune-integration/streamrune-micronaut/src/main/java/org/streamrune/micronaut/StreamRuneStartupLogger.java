@@ -12,7 +12,6 @@ import org.streamrune.core.AggregateLocker;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.integration.StartupSummary;
-import org.streamrune.runtime.DeciderRegistration;
 
 /**
  * Logs a single StreamRune startup summary line on {@link StartupEvent} — the Micronaut counterpart
@@ -26,9 +25,10 @@ import org.streamrune.runtime.DeciderRegistration;
  * the integration's interceptor, also where the application builds its own command bus, which runs
  * it only with that interceptor.
  *
- * <p>{@code Locker: <class>} names the {@link org.streamrune.core.AggregateLocker} the command bus
- * takes: {@code LocalStripedLocker}, the default, locks inside one instance, {@code
- * PgAdvisoryLocker} across instances; {@code none} without a decider.
+ * <p>{@code Locker: <class>} names the {@link org.streamrune.core.AggregateLocker} bean, which the
+ * integration's command bus takes: {@code LocalStripedLocker}, the default, locks inside one
+ * instance, {@code PgAdvisoryLocker} across instances; {@code none} without such a bean. A command
+ * bus the application builds has the locker the application gives it.
  *
  * <p>Disabled with {@code streamrune.startup-log=false}. The event store and crypto checks use bean
  * definitions. The projection count evaluates the projection factory's bean conditions, which read
@@ -67,11 +67,8 @@ public class StreamRuneStartupLogger implements ApplicationEventListener<Startup
         ProjectionFactory.runningProjectionCount(ctx));
   }
 
-  /** The text for the locker the command bus takes: none without a decider. */
+  /** The text for the locker bean: none without one. */
   private String locker() {
-    if (!ctx.containsBean(DeciderRegistration.class)) {
-      return StartupSummary.locker(null);
-    }
     try {
       return StartupSummary.locker(ctx.findBean(AggregateLocker.class).orElse(null));
     } catch (NonUniqueBeanException _) {

@@ -5,7 +5,6 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
@@ -532,10 +531,7 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
   }
 
   private Duration sleepWithJitter() {
-    long baseMs = config.pollingInterval().toMillis();
-    long jitterMs = config.pollingJitter().toMillis();
-    long jitter = jitterMs > 0 ? ThreadLocalRandom.current().nextLong(jitterMs) : 0;
-    return Duration.ofMillis(baseMs + jitter);
+    return AppendWait.withJitter(config);
   }
 
   // Builder

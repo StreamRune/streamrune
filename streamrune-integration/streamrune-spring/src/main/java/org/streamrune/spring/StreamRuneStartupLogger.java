@@ -7,7 +7,6 @@ import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.context.ApplicationContext;
 import org.streamrune.core.AggregateLocker;
 import org.streamrune.integration.StartupSummary;
-import org.streamrune.runtime.DeciderRegistration;
 
 /**
  * Logs a single startup summary line after all StreamRune beans have been initialized. {@code
@@ -17,9 +16,10 @@ import org.streamrune.runtime.DeciderRegistration;
  * projection registered on the integration's interceptor, also where the application builds its own
  * command bus, which runs it only with that interceptor.
  *
- * <p>{@code Locker: <class>} names the {@link org.streamrune.core.AggregateLocker} the command bus
- * takes: {@code LocalStripedLocker}, the default, locks inside one instance, {@code
- * PgAdvisoryLocker} across instances; {@code none} without a decider.
+ * <p>{@code Locker: <class>} names the {@link org.streamrune.core.AggregateLocker} bean, which the
+ * integration's command bus takes: {@code LocalStripedLocker}, the default, locks inside one
+ * instance, {@code PgAdvisoryLocker} across instances; {@code none} without such a bean. A command
+ * bus the application builds has the locker the application gives it.
  *
  * <p>{@code EventStore: <backend>} names the backend of {@code streamrune.backend} ({@code
  * postgres} or {@code sqlite}) when the event store and its factory are the beans {@link
@@ -72,11 +72,8 @@ public class StreamRuneStartupLogger implements SmartInitializingSingleton {
         ProjectionAutoConfig.runningProjectionCount(ctx));
   }
 
-  /** The text for the locker the command bus takes: none without a decider. */
+  /** The text for the locker bean: none without one. */
   private static String locker(ApplicationContext ctx) {
-    if (ctx.getBeanNamesForType(DeciderRegistration.class).length == 0) {
-      return StartupSummary.locker(null);
-    }
     AggregateLocker locker = ctx.getBeanProvider(AggregateLocker.class).getIfUnique();
     return locker == null && ctx.getBeanNamesForType(AggregateLocker.class).length > 1
         ? StartupSummary.SEVERAL_LOCKERS
