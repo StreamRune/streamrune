@@ -79,9 +79,10 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     runner is started. Remove the `start()` call; call `stop()` before a `reset` and `start()`
     after.
 11. **`MultiProjectionRunner` and `ScheduledProjectionRunner` refuse a batch or fetch size below 1
-    in `build()`.** So does `SagaDeadLetterReplayer` with another `SagaStore` than its runner's:
-    two stores built over two `DataSource` objects of one database count as two. Pass it the store
-    object its `SagaRunner` was built with.
+    in `build()`.** So does `PostgresEventStore.Builder` an outbox store, a command inbox or an event
+    audit store over another database or schema than its own; and `SagaDeadLetterReplayer` another
+    `SagaStore` than its runner's: two stores built over two `DataSource` objects of one database
+    count as two. Pass it the store object its `SagaRunner` was built with.
 12. **An id with half of a surrogate pair is refused** by the id types and by the read-model
     repositories. Data `1.0.0` stored under such an id is found under the id with `?` in its place.
 13. **An `EventUpcaster` for an event type the registry does not know, or with a `currentVersion()`
@@ -294,9 +295,10 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   `SubscriptionHealth.startOffset()`. The constructors of `1.0.0` stay; a record pattern over
   `SubscriptionHealth` needs the new component. An entry's `lag` counts from its checkpoint, so one
   that began at the head reports no lag for the events before it.
-- **Contract suites for values and failures.** `streamrune-test` has four new suites beside those of
+- **Contract suites for values and failures.** `streamrune-test` has five new suites beside those of
   `1.0.0`, which ask what they asked: `EventStoreValueContract` (what a stored text and id read back
   as, and which are refused), `OutboxStoreValueContract` (a payload no store can hold is refused),
+  `DeadLetterQueueValueContract` (the same for a dead-lettered command),
   `AtomicBatchProcessorFailureContract` (a batch whose updater caught a write failure commits
   nothing, and is classified by that failure) and `CryptoKeyStoreSubjectContract` (two subjects
   never share a key). A store that passes the suites of `1.0.0` still does. Extend the new ones to
@@ -319,7 +321,10 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   `db/readmodel-migration/V002__readmodel_start_offset.sql` on PostgreSQL,
   `db/sqlite-migration/V002__subscription_start_offset.sql` and
   `db/sqlite-readmodel-migration/V002__readmodel_start_offset.sql` on SQLite. `1.0.0` starts and
-  runs on a migrated database, with a warning that the schema is ahead of it. See
+  runs on a migrated database, with a warning that the schema is ahead of it. The PostgreSQL scripts
+  need no privilege that `V001` did not. The validation on PostgreSQL refuses a `start_offset`
+  somebody added by hand with another type, a default or `NOT NULL`, and names the statement that
+  repairs it. See
   [Flyway in production](docs/guide/production.md#flyway-in-production).
 - **`RabbitMqOutboxPublisher.builder().connection(...)`** takes a connection in place of a channel. The
   publisher opens its own channel and opens a new one when the broker closed it, over an exchange
@@ -635,9 +640,12 @@ with `-Xlint:deprecation -Werror` stops at each use.
     the value is quarantined, and a timeout or a resumed compensation marks the saga `FAULTED`. The
     SQLite guide has
     [the statement that finds such rows, and the repair](docs/guide/sqlite.md#saga-state-no-store-holds).
-- **`SqliteDeadLetterQueue.publish` refuses a payload PostgreSQL's `jsonb` refuses** (U+0000, a
-  number `numeric` cannot hold, text that is not JSON) with `UnstorableValueException`, and stores
-  nothing. `1.0.0` stores the first two, and throws `EventStoreException` for text that is not JSON.
+- **The dead-letter queues refuse a payload PostgreSQL's `jsonb` refuses alike** (U+0000, a number
+  `numeric` cannot hold, half of a surrogate pair written as an escape): `publish` throws
+  `UnstorableValueException` and stores nothing. The PostgreSQL and the SQLite queue refuse text that
+  is not JSON the same way; `InMemoryDeadLetterQueue` stores it. In `1.0.0` `PostgresDeadLetterQueue`
+  throws a plain `EventStoreException`, which reads as a failure of the database, and
+  `SqliteDeadLetterQueue` stores the value, or throws `EventStoreException` for text that is not JSON.
   The command bus checks the payload first and records an entry without it, so this reaches only
   code that calls the queue itself.
 - **The timeout runner and the compensation-retry sweeper fault a saga whose state cannot be
@@ -713,6 +721,45 @@ with `-Xlint:deprecation -Werror` stops at each use.
   network timeout of a returned connection; HikariCP pools and plain data sources do not hang.
   There, give the builder a `DataSource` of its own, such as a `PGSimpleDataSource`, or let the
   `HybridEventSubscription` only poll (`SubscriptionConfig.pollingOnly`).
+- **A projection whose checkpoint row is held says so and keeps trying (PostgreSQL).** An instance
+  that freezes or loses its network inside a batch leaves a transaction on the server that holds the
+  projection's checkpoint row. In `1.0.0` the instance that takes the lease over waits for that row
+  without a limit and without a word, for more than two hours on default TCP settings. The takeover
+  stamp and the start of a batch wait for at most 10 s, or for the session's shorter `lock_timeout`
+  or `statement_timeout`;
+  then the runner logs a `WARN` that names the projection, the table and what may hold the row, and
+  tries again until the row is free. No error strategy skips, dead-letters or halts because of it.
+  **A driver `socketTimeout` has to be above those 10 s:** a shorter one cuts the connection first,
+  and that failure goes to the error strategy, as an outage of the database does. A batch that has the row runs for as long as it needs. **Set the server's TCP keepalives:** they, not
+  the lease TTL, bound the takeover from an instance that vanished inside a batch. The guide has the
+  values, a query that finds the holder and what to do about each kind:
+  [When a projection waits for its checkpoint row](docs/guide/production.md#when-a-projection-waits-for-its-checkpoint-row).
+- **A write past the batch fails instead of hanging (PostgreSQL).** An updater that writes through the
+  application's `JdbcProjectionRepository` instead of the repository it is handed, to a row the batch
+  has already changed, waits for a lock of its own batch. In `1.0.0` it waits forever and holds the
+  projection. It fails after the same 10 s with an `EventStoreException` that names the cause, and the
+  batch rolls back. That holds for a write on the updater's own thread and through the same
+  `DataSource` object. An `AT_LEAST_ONCE_IDEMPOTENT` projection, which is handed no repository, writes
+  as in `1.0.0`.
+- **`PostgresEventStore.Builder.build()` refuses a companion store over another database.** An append
+  writes the outbox entries, the command inbox and the event audit log on the event store's own
+  connection. With an outbox store built over another database or schema the relay finds no entry and
+  delivers nothing, without an error; with such a command inbox a repeated command is not recognized.
+  `build()`, and with it `PostgresEventStoreFactory.create()`, throws an `IllegalStateException` that
+  names the store. A second pool or a proxy over the same database is fine: where the `DataSource`
+  objects differ, both databases are asked for the table. The integrations build all of them over one
+  `DataSource`.
+- **A deadlock ends an append the same way with and without group commit.** PostgreSQL rolls one of
+  the transactions back (`40P01`). `PostgresEventStore` throws `OptimisticLockException` for it, which
+  the command bus retries. In `1.0.0` it throws an `EventStoreException`, and the command is
+  dead-lettered.
+- **A lease acquired while `LeaseBasedLeadership` closes is given back.** In `1.0.0` it can stay in the
+  table for its TTL with nobody to renew it, so every other instance waits that long after a clean
+  stop.
+- **A callback of `PgNotificationListener` that throws costs no connection.** Its `RuntimeException`
+  is logged as a failure of the callback, and the listener goes on. In `1.0.0` it counts as a lost
+  connection: the listener reconnects after a backoff, and with a `maxReconnectAttempts` it stops for
+  good.
 - **A pool gets a borrowed `LISTEN` connection back without its registration.** The listener runs
   `UNLISTEN` before it returns the connection, and closes a connection that cannot run it.
 - **A `LISTEN/NOTIFY` listener that waits to reconnect holds no connection and says so.**

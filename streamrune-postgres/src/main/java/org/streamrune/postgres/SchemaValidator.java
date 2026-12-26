@@ -3,6 +3,7 @@ package org.streamrune.postgres;
 import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -326,6 +327,8 @@ public final class SchemaValidator {
         }
       }
 
+      checkStartOffset(meta, schema, CheckpointTable.SUBSCRIPTION, issues);
+
       // The saga type columns hold a saga's declared name: VARCHAR(100) and the CHECK that applies
       // the SagaType syntax, so a row a hand-written statement or an older schema could store and
       // no saga type could read is refused by the database.
@@ -444,6 +447,7 @@ public final class SchemaValidator {
           }
         }
       }
+      checkStartOffset(meta, schema, CheckpointTable.READ_MODEL, issues);
     } catch (SQLException e) {
       issues.add(
           new SchemaIssue(
@@ -782,6 +786,65 @@ public final class SchemaValidator {
                       + SagaType.SYNTAX.pattern()));
         }
       }
+    }
+  }
+
+  /**
+   * Checks that {@code start_offset} is what {@code V002} creates: a nullable {@code BIGINT}
+   * without a default. {@code NULL} is how a row says that no start is recorded, and a takeover
+   * stamp inserts a row without naming the column, so a default or {@code NOT NULL} turns a
+   * consumer that has not begun into one that began at the first event. {@code V002} passes over a
+   * column that exists, whatever its shape. A missing table or column is reported elsewhere.
+   */
+  private static void checkStartOffset(
+      DatabaseMetaData meta, String schema, CheckpointTable table, List<SchemaIssue> issues)
+      throws SQLException {
+    String name = table.tableName();
+    try (ResultSet rs = meta.getColumns(null, schema, name, "start_offset")) {
+      if (!rs.next()) {
+        return;
+      }
+      boolean bigint = rs.getInt("DATA_TYPE") == Types.BIGINT;
+      boolean notNull = rs.getInt("NULLABLE") == DatabaseMetaData.columnNoNulls;
+      String defaultValue = rs.getString("COLUMN_DEF");
+      if (bigint && !notNull && defaultValue == null) {
+        return;
+      }
+      String type = rs.getString("TYPE_NAME");
+      boolean generated = "YES".equals(rs.getString("IS_GENERATEDCOLUMN"));
+      // A serial column has a default, an identity column none.
+      boolean identity = defaultValue == null && "YES".equals(rs.getString("IS_AUTOINCREMENT"));
+      String source = "DEFAULT";
+      if (generated) {
+        source = "EXPRESSION";
+      } else if (identity) {
+        source = "IDENTITY";
+      }
+      issues.add(
+          new SchemaIssue(
+              SchemaIssue.Severity.ERROR,
+              name,
+              "Column start_offset is "
+                  + switch (type) {
+                    case "int8" -> "bigint";
+                    case "int4" -> "integer";
+                    default -> type;
+                  }
+                  + (notNull ? " NOT NULL" : "")
+                  + (defaultValue == null ? "" : " DEFAULT " + defaultValue)
+                  + "; it must be a nullable BIGINT without a default, as V002 creates it, because"
+                  + " NULL means that no start is recorded. Stop every instance and run: ALTER TABLE "
+                  + name
+                  + " ALTER COLUMN start_offset DROP "
+                  + source
+                  + ", ALTER COLUMN start_offset DROP NOT"
+                  + " NULL"
+                  + (bigint
+                      ? ""
+                      : ", ALTER COLUMN start_offset TYPE BIGINT USING start_offset::text::bigint")
+                  + "; Then set start_offset to NULL on the row of every consumer that has not"
+                  + " begun, and do step 3 of \"When the script was run by hand beside a history"
+                  + " table\" in docs/guide/production.md"));
     }
   }
 

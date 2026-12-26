@@ -1222,11 +1222,11 @@ stores have no storage to fail and skip it.
 
 A released suite gets no new case in a minor release, so a backend that passes the suites of one
 version passes the same suites of the next. What a release adds is a suite of its own:
-`EventStoreValueContract`, `OutboxStoreValueContract`, `CryptoKeyStoreSubjectContract`,
-`AtomicBatchProcessorFailureContract`, `ProjectionRepositoryBulkContract` and
-`OffsetStoreStartContract` in `1.1.0`. Add a test class for each that applies to your backend. A
-`@Nested` class inside the test of the first suite can call its factory hooks, as the shipped
-stores' tests do.
+`EventStoreValueContract`, `OutboxStoreValueContract`, `DeadLetterQueueValueContract`,
+`CryptoKeyStoreSubjectContract`, `AtomicBatchProcessorFailureContract`,
+`ProjectionRepositoryBulkContract` and `OffsetStoreStartContract` in `1.1.0`. Add a test class for
+each that applies to your backend. A `@Nested` class inside the test of the first suite can call its
+factory hooks, as the shipped stores' tests do.
 
 `InMemoryEventStoreContractTest`, `InMemoryCommandInboxContractTest` and
 `InMemoryOffsetStoreContractTest` in `streamrune-test`, and their `Postgres…ContractTest`
@@ -1288,6 +1288,7 @@ Every public type of `streamrune-test` (package `org.streamrune.test`):
 | `EventStoreValueContract` | The contract suite beside `EventStoreContract`: what an `EventStore` does with half of a surrogate pair in a text or a subject, and with ids and idempotency keys that differ in one supplementary-plane character. |
 | `CommandInboxContract` | The contract suite of every `CommandInbox`, written through the keyed append of its event store: the recorded result and retention. |
 | `DeadLetterQueueContract` | The contract suite of every `DeadLetterQueue`: newest-first read, retry bookkeeping, counts, lookup by idempotency key and retention. |
+| `DeadLetterQueueValueContract` | The contract suite beside `DeadLetterQueueContract`: that a `DeadLetterQueue` refuses a payload PostgreSQL's `jsonb` cannot store with `UnstorableValueException`, and stores nothing. |
 | `CommandNamesContract` | The contract suite of the names a `VirtualThreadCommandBus` stores its commands under, over one backend's event store, command inbox and dead letter queue: inbox rows, dead-letter entries, a keyed re-send after a class rename, a replay through an alias. |
 | `StoredNamesAssertion` | Compares the command, event, state and saga names an application writes with a names file it commits, and names the pin or alias that fixes a mismatch. |
 | `AuditStoreContract`, `EventAuditStoreContract` | The contract suites of the audit sinks: what `save` accepts, the one-entry-per-`eventId` rule and the atomic `saveAll`. |

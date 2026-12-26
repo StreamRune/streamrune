@@ -2,6 +2,7 @@ package org.streamrune.postgres;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.Optional;
 import java.util.OptionalLong;
 import javax.sql.DataSource;
@@ -13,6 +14,7 @@ import org.streamrune.core.projection.ProjectionEpochRegressionException;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.runtime.jdbc.CheckpointFenceRules;
+import org.streamrune.runtime.jdbc.CheckpointRowHeldException;
 import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.StoredValues;
 
@@ -49,6 +51,15 @@ import org.streamrune.runtime.jdbc.StoredValues;
  * has. A {@link #lockForReplay} takes the same lock and checks nothing, so a dead-letter replay and
  * a live batch of one projection never interleave.
  *
+ * <p><b>Bounded waits.</b> A batch and a takeover stamp wait for the row for at most {@link
+ * LockWait#DEFAULT}. The transaction that holds it can belong to an instance that froze or lost its
+ * network inside a batch, and then lasts as long as the server keeps that session: a new leader
+ * that waited with it would hold its lease and process nothing, without a word. The wait that runs
+ * out is a {@link CheckpointRowHeldException}, and the caller tries again. The bound covers the
+ * wait only; it is taken back before the updater runs, so a batch that holds the row runs as long
+ * as it needs, under the {@code lock_timeout} of its session. {@link #lockForReplay} waits without
+ * a bound: an operator calls a replay beside a live runner, whose batches can be long.
+ *
  * <p><b>Connection discipline.</b> The {@link Connection} methods run on the caller's open
  * transaction (autocommit off) and leave committing, rolling back and restoring autocommit to the
  * caller; their {@link SQLException}s propagate unwrapped for the caller to report. The {@link
@@ -71,6 +82,16 @@ final class PostgresCheckpointFence {
 
   private static final String LOCK =
       "SELECT last_offset, epoch FROM %1$s WHERE projection_name = ? FOR UPDATE";
+
+  // LOCK, and the transaction's own lock_timeout back once the row is locked. One statement, so its
+  // row is the last result: with prepareThreshold=-1 pgjdbc reads every result of a
+  // multi-statement query with the columns of the last one. The CTE is materialized and set_config
+  // is volatile, so it runs after the lock; the outer join runs it for a missing row too.
+  private static final String LOCK_AND_RESTORE =
+      "WITH locked AS MATERIALIZED (SELECT last_offset, epoch FROM %1$s WHERE projection_name = ?"
+          + " FOR UPDATE) SELECT locked.last_offset, locked.epoch, "
+          + LockWait.RESTORE
+          + " FROM (SELECT 1) AS one LEFT JOIN locked ON true";
 
   // Monotonic guard: a backward/sideways save updates 0 rows. Intentional rewinds use the reset
   // path, never a save (see the OffsetStore javadoc). The advance also stamps the caller's fencing
@@ -136,9 +157,13 @@ final class PostgresCheckpointFence {
           + "updated_at = NOW() "
           + "WHERE EXCLUDED.last_offset > %1$s.last_offset";
 
+  private final CheckpointTable table;
+  private final LockWait lockWait;
+
   // The statements over this fence's table (package-private so a test can pin them).
   final String seedSql;
   final String lockSql;
+  final String lockWithinBoundSql;
   final String saveLockedSql;
   final String stampSql;
   final String epochSql;
@@ -155,12 +180,20 @@ final class PostgresCheckpointFence {
    * @throws IllegalArgumentException if {@code table} is {@code null}
    */
   PostgresCheckpointFence(CheckpointTable table) {
+    this(table, LockWait.DEFAULT);
+  }
+
+  /** A fence whose batches and stamps wait for the row for at most {@code lockWait}. */
+  PostgresCheckpointFence(CheckpointTable table, Duration lockWait) {
     if (table == null) {
       throw new IllegalArgumentException("table is required");
     }
+    this.table = table;
+    this.lockWait = new LockWait(lockWait);
     String name = table.tableName();
     this.seedSql = SEED.formatted(name);
     this.lockSql = LOCK.formatted(name);
+    this.lockWithinBoundSql = seedSql + "; " + LOCK_AND_RESTORE.formatted(name);
     this.saveLockedSql = SAVE_LOCKED.formatted(name);
     this.stampSql = STAMP.formatted(name);
     this.epochSql = SELECT_EPOCH.formatted(name);
@@ -189,12 +222,14 @@ final class PostgresCheckpointFence {
    * @throws ProjectionCommitFencedException with {@link
    *     ProjectionCommitFencedException.Guard#EPOCH_FENCE} on a superseded epoch, or {@link
    *     ProjectionCommitFencedException.Guard#OVERLAP} on an overlapping batch
+   * @throws CheckpointRowHeldException if another transaction held the row for longer than the
+   *     bound; nothing ran and the caller's transaction has failed
    * @throws SQLException if a statement fails
    */
   long lockForBatch(
       Connection c, ProjectionName name, long fencingEpoch, GlobalOffset firstOffsetOfBatch)
       throws SQLException {
-    Checkpoint checkpoint = lock(c, name);
+    Checkpoint checkpoint = lockWithinBound(c, name);
     CheckpointFenceRules.rejectStaleEpoch(name, fencingEpoch, checkpoint.epoch());
     CheckpointFenceRules.rejectOverlappingBatch(name, firstOffsetOfBatch, checkpoint.offset());
     return checkpoint.offset();
@@ -203,8 +238,8 @@ final class PostgresCheckpointFence {
   /**
    * Locks the projection's checkpoint row for a dead-letter replay, seeding a {@code 0} row if none
    * exists: the lock {@link #lockForBatch} takes, with no check, and the row is not written beyond
-   * the seed. A live batch of the same projection waits for the replay's transaction, and the
-   * replay waits for an open batch.
+   * the seed. A live batch of the same projection waits for the replay's transaction, within its
+   * bound, and the replay waits for an open batch, without one.
    *
    * @param c the caller's open transaction (autocommit off)
    * @param name the projection
@@ -260,45 +295,46 @@ final class PostgresCheckpointFence {
    * would have every commit fenced out. An equal stored epoch (the ordinary re-stamp) and a row
    * deleted between the two statements return quietly.
    *
-   * <p>One statement on its own pooled connection, committed whatever autocommit mode the pool
-   * hands out. A concurrent batch holding the row lock makes it wait until that batch resolves.
+   * <p>One short transaction on its own pooled connection, committed whatever autocommit mode the
+   * pool hands out. A concurrent batch holding the row lock makes it wait until that batch
+   * resolves, for at most the bound.
    *
    * @param ds the pool to borrow the connection from
    * @param name the projection
    * @param fencingEpoch the newly acquired leadership epoch; {@code 0} is a no-op
    * @throws ProjectionEpochRegressionException if the row already stores a greater epoch
+   * @throws CheckpointRowHeldException if another transaction held the row for longer than the
+   *     bound; nothing was stamped
    * @throws EventStoreException if the connection or a statement fails
    */
   void stampEpoch(DataSource ds, ProjectionName name, long fencingEpoch) {
     if (fencingEpoch == 0L) {
       return;
     }
-    // Empty when the stamp was written; otherwise the epoch the row stores, read after the commit
-    // on the same connection.
+    // Empty when the stamp was written; otherwise the epoch the row stores.
     OptionalLong unstamped;
+    var bound = new LockWait.Bound[1];
     try {
       unstamped =
-          PostgresTransactions.runAndClose(
+          PostgresTransactions.inOneTransaction(
               ds,
               log,
               "projection fencing stamp",
-              conn -> {
-                int stamped =
-                    PostgresTransactions.commitIfManual(
-                        conn,
-                        "projection fencing stamp",
-                        c -> {
-                          try (var ps = c.prepareStatement(stampSql)) {
-                            ps.setString(1, name.value());
-                            ps.setLong(2, fencingEpoch);
-                            return ps.executeUpdate();
-                          }
-                        });
-                return stamped == 0
-                    ? OptionalLong.of(readStoredEpoch(conn, name))
-                    : OptionalLong.empty();
+              c -> {
+                bound[0] = lockWait.begin(c);
+                try (var ps = c.prepareStatement(stampSql)) {
+                  ps.setString(1, name.value());
+                  ps.setLong(2, fencingEpoch);
+                  if (ps.executeUpdate() == 1) {
+                    return OptionalLong.empty();
+                  }
+                }
+                return OptionalLong.of(readStoredEpoch(c, name));
               });
     } catch (SQLException e) {
+      if (bound[0] != null && LockWait.endedByServer(e)) {
+        throw rowHeld("The takeover stamp of epoch " + fencingEpoch, name, bound[0], e);
+      }
       throw new EventStoreException(
           "Failed to stamp fencing epoch "
               + fencingEpoch
@@ -513,6 +549,71 @@ final class PostgresCheckpointFence {
         return rs.next() ? new Checkpoint(rs.getLong(1), rs.getLong(2)) : new Checkpoint(0L, 0L);
       }
     }
+  }
+
+  /**
+   * {@link #lock}, waiting for at most the bound. The bound is taken back in the round trip that
+   * takes the lock: what the updater runs afterwards waits as its session says.
+   */
+  private Checkpoint lockWithinBound(Connection conn, ProjectionName name) throws SQLException {
+    LockWait.Bound bound = lockWait.begin(conn);
+    try (var ps = conn.prepareStatement(lockWithinBoundSql)) {
+      ps.setString(1, name.value());
+      ps.setString(2, name.value());
+      ps.setString(3, bound.own());
+      ps.execute();
+      ps.getMoreResults(); // from the seed's count to the locked row
+      try (var rs = ps.getResultSet()) {
+        rs.next(); // always one row; a missing checkpoint reads as NULLs, which getLong gives as 0
+        return new Checkpoint(rs.getLong(1), rs.getLong(2));
+      }
+    } catch (SQLException e) {
+      if (LockWait.endedByServer(e)) {
+        throw rowHeld("A batch", name, bound, e);
+      }
+      throw e;
+    }
+  }
+
+  /**
+   * Runs a batch's updater. A {@link CheckpointRowHeldException} tells a runner that the batch it
+   * started never ran. One that leaves the updater is about another batch, which the updater
+   * started itself: it is wrapped, so that the runner takes it for the updater's failure and asks
+   * the error strategy.
+   *
+   * @param name the projection whose batch runs
+   * @param updater the updater; any other exception of it propagates unchanged
+   */
+  void runUpdater(ProjectionName name, Runnable updater) {
+    try {
+      updater.run();
+    } catch (CheckpointRowHeldException held) {
+      throw new EventStoreException(
+          "The updater of projection '"
+              + CheckpointFenceRules.shown(name)
+              + "' started a batch of its own, which found its checkpoint row held: "
+              + held.getMessage(),
+          held);
+    }
+  }
+
+  private CheckpointRowHeldException rowHeld(
+      String waiter, ProjectionName name, LockWait.Bound bound, SQLException cause) {
+    return new CheckpointRowHeldException(
+        waiter
+            + " of projection '"
+            + CheckpointFenceRules.shown(name)
+            + "' got no lock on its row of "
+            + table.tableName()
+            + (LockWait.ranOut(cause)
+                ? " within " + bound.inForce()
+                : " before the server canceled the statement (statement_timeout)")
+            + " and changed nothing. Another transaction holds the row: a batch of an instance that"
+            + " stopped answering or lost its connection, a batch that is still running, or a"
+            + " dead-letter replay. The projection goes on once that transaction ends; the"
+            + " production guide (\"When a projection waits for its checkpoint row\") shows how to"
+            + " find and end it",
+        cause);
   }
 
   /** The epoch stored on the row, or {@code 0} when there is none, on {@code conn}. */
