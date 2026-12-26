@@ -354,7 +354,7 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   `withCommandInbox(inbox)`. `execute(command, key)` then answers a repeated key with the recorded
   outcome and refuses a key of another command or stream, as `VirtualThreadCommandBus` does, and a
   `SagaRunner` accepts the bus (its forward fence needs `withSagaStore(sagaStore)` on the event
-  store too). Without an inbox the call throws `UnsupportedOperationException`, as in `1.0.0`. The
+  store too). The bus is not thread-safe, so build the runner with `parallelism(1)`. Without an inbox the call throws `UnsupportedOperationException`, as in `1.0.0`. The
   listener example of the testing guide, which failed with that exception, passes the inbox. See
   [Testing a listener that dispatches commands](docs/guide/testing.md#testing-a-listener-that-dispatches-commands).
 - **A guide for migrating from Axon Framework:**

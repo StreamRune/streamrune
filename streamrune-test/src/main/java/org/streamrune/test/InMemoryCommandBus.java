@@ -624,6 +624,10 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
      * event store records its keyed appends in ({@link InMemoryEventStore#withCommandInbox}).
      * Optional; without it a keyed command is refused with {@link UnsupportedOperationException}.
      *
+     * <p>With a different inbox in the event store a repeated key runs the decider again: nothing
+     * is appended twice, but a decider that rejects the command by then throws its exception where
+     * the recorded outcome belongs.
+     *
      * @param commandInbox the inbox; {@code null} for none
      * @return this builder
      */
