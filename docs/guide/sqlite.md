@@ -568,8 +568,9 @@ it. The framework's mappers write the character, which is stored as `?`
 **Rows `1.0.0` stored.** `1.0.0` keeps such an escape on SQLite, except in a read model, where it
 stores `?`. The row reads back with the half, as in `1.0.0`, unless the half is inside a field of an
 id type (`AggregateId`, `UserId` and the others): the id refuses it, so the event does not
-deserialize, the saga does not load or the command cannot be replayed. An outbox entry goes to the
-broker as it is stored. This statement lists the events that hold one:
+deserialize, the saga does not load or the command cannot be replayed. The same holds for a half in
+a property name on a Jackson version that refuses one there, such as 2.21.8. An outbox entry goes to
+the broker as it is stored. This statement lists the events that hold one:
 
 ```sql
 SELECT DISTINCT e.global_offset

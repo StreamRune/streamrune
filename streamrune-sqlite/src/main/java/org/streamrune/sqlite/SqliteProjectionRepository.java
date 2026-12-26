@@ -1197,9 +1197,11 @@ public final class SqliteProjectionRepository
     boolean exponentRefused;
     JsonNode tree = null;
     try {
-      exponentRefused = exponentBeyondNumeric(json);
+      // An escaped half of a surrogate pair is refused below, by name; no parser is to judge it.
+      String parsed = StorableJson.halvesAsCharacters(json);
+      exponentRefused = exponentBeyondNumeric(parsed);
       if (!exponentRefused) {
-        tree = JSONB.readTree(json);
+        tree = JSONB.readTree(parsed);
       }
     } catch (StreamConstraintsException e) {
       throw refused(what, constraintRefusal(e), DATA_EXCEPTION, e);
