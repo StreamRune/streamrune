@@ -700,8 +700,11 @@ Projections run after the command: the command commits its events, and the proje
 subscription applies them in a batch of its own. A read sent right after the command can therefore
 miss its effect for a moment — the `GET /orders/{id}` above can answer `404` just after the
 `POST /orders` that created the order. A client that must see its own write polls or retries the
-read; `streamrune.polling-interval` (default `5s`, plus a random `streamrune.polling-jitter` of up
-to `1s`) bounds how long the subscription waits before it looks for new events on its own.
+read. The append wakes the projection, which then usually reads within milliseconds.
+`streamrune.polling-interval` (default `5s`, plus a random `streamrune.polling-jitter` of up to
+`1s`) bounds the wait when a wake-up is lost or switched off. See
+[A read model trails the write](guide/concepts.md#cqrs-command-side-vs-query-side) for what a
+request handler can do.
 
 ### Health and validation
 
@@ -968,8 +971,8 @@ the first key, so the directory need not exist; the process must be allowed to c
 relative directory (`./keys`) is resolved against the working directory, which suits a local try.
 The engine logs a `WARN` when it starts a new key store in an empty directory. That is expected once;
 on an application that has run before, it means that the volume is not mounted or the path is wrong.
-`streamrune.crypto.filesystem.require-existing-store=true` refuses such a start; set it from the
-second deployment on.
+`streamrune.crypto.filesystem.require-existing-store=true` refuses such a start; set it once
+the directory holds its first key.
 In production keep the keys in a directory of their own; `key-directory` defaults to
 `/var/lib/streamrune/keys`.
 

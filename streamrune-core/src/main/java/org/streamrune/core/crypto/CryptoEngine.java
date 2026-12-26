@@ -66,7 +66,7 @@ public interface CryptoEngine {
    *
    * <p><b>Terminal erasure:</b> if the subject was crypto-shredded via {@link
    * #deleteKey(SubjectId)} and the backend enforces tombstones (every backend shipped with
-   * StreamRune: filesystem, PostgreSQL, Vault, AWS KMS), this throws {@link
+   * StreamRune: filesystem, PostgreSQL, SQLite, Vault, AWS KMS), this throws {@link
    * SubjectForgottenException} instead of minting a fresh key — see the class contract. Lift the
    * tombstone via {@link #reinstate(SubjectId)} to allow legitimate re-registration.
    *

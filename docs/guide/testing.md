@@ -1119,8 +1119,8 @@ it from synthetic data only, and keep it in test resources.
 ## Proving a storage backend
 
 A backend that stores events in another database implements the storage interfaces of
-`streamrune-core`. For each of them `streamrune-test` holds an abstract JUnit suite with one test per
-promise the interface's javadoc makes: a test class of the backend extends the suite, implements its
+`streamrune-core`. For each of them `streamrune-test` holds one or more abstract JUnit suites that
+test what the interface's javadoc promises: a test class of the backend extends the suite, implements its
 factory hooks, and inherits the tests. The shipped stores run the same suites, so a backend that
 passes behaves as they do: `InMemoryEventStore` (with and without a command inbox) and
 `PostgresEventStore` run `EventStoreContract`, `InMemoryCommandInbox` and `PostgresCommandInbox` run

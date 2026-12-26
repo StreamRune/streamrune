@@ -118,7 +118,8 @@ import org.streamrune.core.tracing.TraceScope;
  * {@link UnpublishableEntryException} and never reaches the channel. A broker with a lower limit
  * says so when it closes the channel; the publisher then applies the broker's limit until the
  * connection is lost. After raising the limit of a running broker, close the connection or restart
- * the application.
+ * the application. A publisher built with {@link Builder#channel(Channel)} keeps the limit when the
+ * connection recovers, so only a restart of the application lifts it.
  *
  * <p>The channel must be <b>owned exclusively by this publisher</b>: sharing it with other
  * producers would couple their failures and latencies to this one.

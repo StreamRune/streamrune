@@ -693,6 +693,10 @@ stored version above it fails the read. Register on the store
 `StreamRune.builder().upcasters(List.of(...))` together with an event store factory, or — with the
 Spring, Quarkus or Micronaut integration — as `EventUpcaster` beans.
 
+The map a step receives can be changed. A number with a fraction or an exponent is a `BigDecimal` in
+it, a whole number an `Integer`, a `Long` or a `BigInteger`. Do not cast to `Double`: use
+`new BigDecimal(value.toString())` or `((Number) value).doubleValue()`.
+
 **The stamp records the writer's chain, not the payload.** The version recorded on write is the
 `currentVersion()` the writing store's chain has for the type at that moment — 1 when it has no
 upcaster for it. An event appended by a release that already had the new field but not yet the
@@ -766,8 +770,12 @@ public interface SnapshotMigration {
     int fromVersion();
     int toVersion();
     AggregateState migrate(AggregateState state);
+    Class<? extends AggregateState> toType();   // default null: the result's class is not checked
 }
 ```
+
+Override `toType()`: a step that returns another class then fails, where it would be saved as a
+snapshot of the new version.
 
 Used when you want to migrate existing snapshots in-place rather than simply ignoring them.
 Differs from `EventUpcaster` in that it operates on already-deserialized state objects rather than
@@ -913,6 +921,23 @@ A store handed to another store of the bundle (the outbox and the inbox in `Even
 must come from the same bundle: the event store writes it in the transaction of its own append. The
 [SQLite guide](../guide/sqlite.md#plain-java) wires a whole application this way.
 
+### 4.9 Projections and their read models
+
+The guides are the reference for these types, and the Javadoc for each method:
+
+| Type | What it is | Described in |
+|---|---|---|
+| `Projection`, `BaseProjection`, `ProjectionRepository` | A projection and the store of its read models, one row (`save`, `findById`, `delete`) or many (`saveAll`, `findAllById`, `deleteAllById`) at a time | [The `Projection` interface](../guide/concepts.md#the-projection-interface) |
+| `ReadModelRows` | The rows of one batch: `loadRows`, `loadMore` and `writeRows` of `BaseProjection` | [Reading and writing a batch at once](../guide/read-model-stores.md#reading-and-writing-a-batch-at-once) |
+| `ProjectionOptions`, `ProjectionBatching` | The settings of one registration: its start and its sizes | [Batch size and fetch size](../guide/concepts.md#batch-size-and-fetch-size) |
+| `StartPosition`, `AwaitedStart`, `SubscriptionStartRefusedException` | Where a consumer that has never run begins, the wait for it, and the refusal of one that does not say | [Where a saga, a subscription or a projection starts](../guide/advanced/start-positions.md) |
+| `ProjectionErrorClassifier` | Whether `SKIP` and `DLQ` retry a failed batch or give it up | [Delivery modes](../guide/concepts.md#delivery-modes--what-a-projection-promises) |
+| `ReadModelSerializationException` | An `EventStoreException`: the `ObjectMapper` cannot write a read model | [Delivery modes](../guide/concepts.md#delivery-modes--what-a-projection-promises) |
+| `PostgresAppendSignal` | The `AppendSignal` of PostgreSQL: one `LISTEN` connection wakes every loop built with it | [Push delivery](../guide/production.md#push-delivery-listennotify) |
+
+`StoreBusyException`, an `EventStoreException` too, says that a lock or a permit was
+not granted in time. Nothing was stored, and the same call can succeed later.
+
 ---
 
 ## Section 5: Configuration — StreamRune.builder()
@@ -940,7 +965,7 @@ an application that needs one of those options builds the bus and its runners di
 | `locker(AggregateLocker)` | Overrides the default striped in-process locker (`AggregateLocker.acquireLock(StreamId, Duration)` locks one typed stream). | `LocalStripedLocker` with 1024 stripes |
 | `lockTimeout(Duration)` | Maximum wait time to acquire an aggregate lock; `null` is rejected at the builder. | `Duration.ofSeconds(5)` |
 | `stripeCount(int)` | Stripe count for the default `LocalStripedLocker`. | `1024` |
-| `retryPolicy(RetryPolicy)` | Retry policy for `OptimisticLockException`. | `RetryPolicy.DEFAULT` (3 attempts, 50 ms initial, 2× backoff, jitter) |
+| `retryPolicy(RetryPolicy)` | Retry policy for a transient failure: `OptimisticLockException` and `LockException`. | `RetryPolicy.DEFAULT` (3 attempts, 50 ms initial, 2× backoff, jitter) |
 | `snapshotPolicy(SnapshotPolicy)` | Controls when snapshots are persisted. | `SnapshotPolicy.never()` |
 | `cryptoEngine(CryptoEngine)` | Enables field-level encryption via the `@Encrypted` annotation. | none |
 | `upcasters(List<EventUpcaster>)` | Event upcasters for schema evolution. Applied on read. `null` is rejected. | none |
@@ -955,7 +980,7 @@ an application that needs one of those options builds the bus and its runners di
 | `registerProjection(ProjectionName name, Projection, ProjectionDeliveryMode)` | Deprecated: use `register(...)` of a `MultiProjectionRunner` built beside the facade. Registers a projection to run via `startProjections()` under its declared delivery mode — `TRANSACTIONAL_LOCAL`, `AT_LEAST_ONCE_IDEMPOTENT` or `EXTERNAL_EFFECT`; required, there is no default (see [Delivery modes](../guide/concepts.md#delivery-modes--what-a-projection-promises)). The runner checks the mode against its `AtomicBatchProcessor` before it reads an event. | none |
 | `registerProjection(ProjectionName, Projection, ProjectionDeliveryMode, ReadModelStore)` | Deprecated: use `register(...)` of a `MultiProjectionRunner` built beside the facade. As above, on an explicit read-model store: the projection's checkpoint is read from and committed through `store.checkpointTarget()`, so a `TRANSACTIONAL_LOCAL` projection's read models and checkpoint commit in one transaction of that store, and the runner checks the mode against the store's processor. Throws `IllegalArgumentException` if the projection's `writeTarget()` is not `store.repository()`. | none |
 | `registerProjection(ProjectionName, Projection, ProjectionDeliveryMode, CheckpointTarget)` | Deprecated: use `register(...)` of a `MultiProjectionRunner` built beside the facade. As above, on an explicit checkpoint target — typically `offsetStore.subscriptionCheckpoint()` for an `AT_LEAST_ONCE_IDEMPOTENT` projection that writes outside any read-model store. `startProjections()` calls `ProjectionRunner.run(name, projection, mode, target)`; `ContinuousProjectionRunner` and `PollingProjectionRunner` route it, and a runner that cannot route refuses it (`UnsupportedOperationException`, logged by projection name) rather than running it on its own pair. | none |
-| `registerProjection(ProjectionName, Projection, ProjectionDeliveryMode, CheckpointTarget, ProjectionOptions)` | As above, with the settings of this projection: its start position and its sizes (see [Where a projection starts](../guide/concepts.md#where-a-projection-starts)). The target can be `null` for the runner's own pair. A runner that does not implement `ProjectionRunner.run(name, projection, mode, target, options)` refuses options that state something. | none |
+| `registerProjection(ProjectionName, Projection, ProjectionDeliveryMode, CheckpointTarget, ProjectionOptions)` | For an application that keeps the deprecated methods above and has to state a start: as above, with the settings of this projection: its start position and its sizes (see [Where a projection starts](../guide/concepts.md#where-a-projection-starts)). The target can be `null` for the runner's own pair. A runner that does not implement `ProjectionRunner.run(name, projection, mode, target, options)` refuses options that state something. | none |
 | `projectionRunner(ProjectionRunner)` | Deprecated: build a `MultiProjectionRunner` beside the facade. Sets the projection runner implementation. | none |
 | `projectionRunnerFactory(ProjectionRunnerFactory)` | Deprecated: build a `MultiProjectionRunner` beside the facade. Creates one runner per registered projection. | none |
 | `subscriptionConfig(SubscriptionConfig)` | Deprecated: use `subscriptionConfig(...)` of the `MultiProjectionRunner`. Sets polling interval and jitter for live subscriptions. | `SubscriptionConfig.DEFAULT` |

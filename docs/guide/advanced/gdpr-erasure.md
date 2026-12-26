@@ -148,8 +148,8 @@ mount point. A forget is audited as `SUCCESS`, and the subject is readable again
 back. An `encrypt` for a subject that has a key on the volume creates a second one, and with the
 volume back the values under it fail with `CryptoMappingException`. Set
 `streamrune.crypto.filesystem.require-existing-store=true`, or build the engine with
-`requireExistingKeyStore(true)`, from the second deployment on: it then refuses to start on a missing
-or empty directory. Without it, watch for that `WARN` on an application that has run before. If the
+`requireExistingKeyStore(true)`, once the directory holds its first key: it then refuses to start on a
+missing or empty directory. Without it, watch for that `WARN` on an application that has run before. If the
 keys of a directory are lost for good, start a new store by creating the
 subdirectory `00` in it.
 
@@ -444,6 +444,13 @@ When the module is registered:
   deserializes to the constant `CryptoShreddingModule.REDACTED` (`"[REDACTED]"`). The ciphertext in
   the log is untouched — it is simply unrecoverable.
 
+**Your own checks must accept `[REDACTED]`.** The constructor of a record runs on every read, also
+after the subject was forgotten. One that refuses the text, for example an e-mail check, makes the
+event unreadable: commands on the aggregate fail, projections stop or give the batch up, and sagas
+are quarantined. Let the check pass `CryptoShreddingModule.REDACTED`, or check the value in the
+decider, which sees only new values. The same goes for the state of an aggregate or a saga and for
+read models.
+
 You rarely register the module by hand. The event store does it for you when it is made
 crypto-aware (below), and the saga store does the same for saga state.
 
@@ -725,6 +732,22 @@ again once it has passed the forget (see *A projection batch in flight during a 
 The request identities — `event_stream.metadata.userId`, `audit_log.user_id`,
 `event_audit_log.user_id` and `dead_letter_queue.user_id` — are outside erasure by design (see
 *Request identities are not erased* below).
+
+## Copies an erasure does not reach
+
+Besides a dead-lettered command without `@Encrypted` and the request identities (see the section
+above), two places keep a copy in the clear. `forget` does not touch them, and
+`ForgetResult.fullyErased()` can be `true` while they still hold personal data:
+
+- **The payload of an outbox entry.** Your `OutboxEventMapper` writes it, and it is stored as it is,
+  without encryption. With an integration a delivered row stays 7 days and a skipped one 30 days by
+  default; an application you wire yourself runs its own `OutboxRetentionSweeper`. A `FAILED` one
+  stays until an operator replays or skips it. Send the subject's id and let the consumer ask
+  for the data. A consumer that must get the data has a copy of its own: publish an event of the
+  erasure, so that it can delete it.
+- **The text of an exception.** The dead-letter tables, the audit table and the outbox store the
+  message of the failure, and the log has it too. A message such as `"no such customer: " + email`
+  puts the address there. Name the id in the messages of your exceptions, not the value.
 
 ## Aggregate snapshots: a forget needs a snapshot purger
 

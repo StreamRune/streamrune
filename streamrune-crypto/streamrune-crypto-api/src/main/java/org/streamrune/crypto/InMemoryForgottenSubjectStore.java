@@ -12,7 +12,8 @@ import org.streamrune.core.types.SubjectId;
  * CMK). The engines that consume a {@link ForgottenSubjectStore} therefore do <b>not</b> default to
  * this store — they fail closed unless a store is supplied — so this must be opted into explicitly
  * and only where erasure need not survive a restart. For production GDPR erasure use the durable
- * {@code JdbcForgottenSubjectStore} (in {@code streamrune-postgres-crypto}).
+ * {@code JdbcForgottenSubjectStore} (in {@code streamrune-postgres-crypto}) or {@code
+ * SqliteForgottenSubjectStore} (in {@code streamrune-sqlite-crypto}).
  */
 public final class InMemoryForgottenSubjectStore implements ForgottenSubjectStore {
 

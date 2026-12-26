@@ -977,6 +977,11 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * Projection, ProjectionDeliveryMode, CheckpointTarget, ProjectionOptions)}; a runner that does
      * not know the options refuses the projection there (logged, by projection name).
      *
+     * <p>It is for an application of {@code 1.0.0} that keeps the facade's projections and has to
+     * state a start. Like them it needs a projection runner and {@link #startProjections()}, which
+     * are deprecated; a new application registers the projection on a {@link MultiProjectionRunner}
+     * built beside the facade.
+     *
      * @param name unique projection name
      * @param projection the projection
      * @param mode the delivery guarantee this projection declares

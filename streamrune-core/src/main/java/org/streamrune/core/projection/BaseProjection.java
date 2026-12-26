@@ -44,6 +44,12 @@ import org.streamrune.core.types.ProjectionName;
  * same batch inserted, and on JDBC it opens a second connection that can wait forever on a row lock
  * the batch's own transaction holds. Use the field outside a batch, for example for the query
  * methods a projection offers its read side.
+ *
+ * <p><b>Call the helpers on the thread that runs {@code process}.</b> The batch's transaction is
+ * bound to that thread. On any other one, in {@code batch.parallelStream()} or on a thread {@code
+ * process} starts, a helper writes through the captured repository: the write commits on its own,
+ * without an error, and is applied a second time when the batch rolls back and is delivered again.
+ * Compute on other threads if you need to, and write on this one.
  */
 public abstract class BaseProjection implements Projection {
 

@@ -40,8 +40,9 @@ public abstract class CryptoKeyStoreMissingKeyContract {
 
   /**
    * Whether a subject can be registered again after an erasure and its values say which of its keys
-   * they were written under (filesystem, PostgreSQL, SQLite, in memory: yes; Vault: no). An engine
-   * that says no refuses the reinstate.
+   * they were written under (filesystem, PostgreSQL, SQLite, in memory: yes; Vault: no). Return
+   * {@code false} for an engine that refuses the reinstate or cannot tell the keys apart; the cases
+   * that reinstate a subject are then skipped.
    *
    * @return whether the reinstate cases run
    */

@@ -66,9 +66,8 @@ import org.streamrune.core.projection.WindowSink;
  *
  * <p><b>Rebuilds require a fresh process.</b> The offset fence lives in the heap alongside the
  * windows, so rewinding the checkpoint ({@code OffsetStore.reset}) and letting the same instance
- * re-read is a no-op. That path was already unusable for this class before the fence — the retained
- * watermark pushed every replayed event down the late-past-grace branch — so replay from a
- * restarted process, consistent with the cross-restart contract above.
+ * re-read is a no-op, and the retained watermark would treat every replayed event as late. Replay
+ * from a restarted process, consistent with the cross-restart contract above.
  *
  * <p><b>Per-instance state.</b> Windows, watermark and the offset fence are all per-JVM. Under
  * multi-replica leadership only the leader accumulates, so a failover starts the new leader's
