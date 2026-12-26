@@ -16,11 +16,12 @@ import org.streamrune.core.types.SubjectId;
  *
  * <p><b>Durability.</b> Erasure is only as durable as this store, so the engines that consume it
  * have <b>no default</b> and fail closed unless one is supplied. Use the durable {@code
- * JdbcForgottenSubjectStore} (in {@code streamrune-postgres-crypto}) in production — a {@code
- * forgotten_subjects} database row that survives restarts; {@link InMemoryForgottenSubjectStore} is
- * process-local — tombstones are lost on restart — so it is for tests / single-process ephemeral
- * use only. Supply the chosen store via the engine builder's {@code forgottenSubjectStore(...)}
- * method. Implementations must be safe for concurrent use.
+ * JdbcForgottenSubjectStore} (in {@code streamrune-postgres-crypto}) or, on a SQLite database,
+ * {@code SqliteForgottenSubjectStore} (in {@code streamrune-sqlite-crypto}) in production — a
+ * {@code forgotten_subjects} database row that survives restarts; {@link
+ * InMemoryForgottenSubjectStore} is process-local — tombstones are lost on restart — so it is for
+ * tests / single-process ephemeral use only. Supply the chosen store via the engine builder's
+ * {@code forgottenSubjectStore(...)} method. Implementations must be safe for concurrent use.
  *
  * <p><b>Failures.</b> An engine reports any exception a store method throws, other than the {@link
  * IllegalArgumentException} of a null argument, as a bare (transient) {@code

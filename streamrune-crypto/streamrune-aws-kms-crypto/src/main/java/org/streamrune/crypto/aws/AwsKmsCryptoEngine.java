@@ -845,9 +845,10 @@ public final class AwsKmsCryptoEngine implements CryptoEngine {
     /**
      * Sets the crypto-shredding tombstone store used for GDPR erasure. <b>Required:</b> there is no
      * default — {@link #build()} fails closed if none is supplied. Use the durable {@code
-     * JdbcForgottenSubjectStore} (in {@code streamrune-postgres-crypto}) in production so erasure
-     * survives restarts; {@link InMemoryForgottenSubjectStore} is acceptable only for tests /
-     * single-process ephemeral use.
+     * JdbcForgottenSubjectStore} (in {@code streamrune-postgres-crypto}) or, on a SQLite database,
+     * {@code SqliteForgottenSubjectStore} (in {@code streamrune-sqlite-crypto}) in production so
+     * erasure survives restarts; {@link InMemoryForgottenSubjectStore} is acceptable only for tests
+     * / single-process ephemeral use.
      *
      * @param forgottenSubjects the tombstone store; must not be null
      */

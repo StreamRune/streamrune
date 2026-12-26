@@ -1136,11 +1136,9 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
   /**
    * Returns {@code true} if drain should continue; {@code false} if it should halt (HALT strategy).
    *
-   * <p><b>Note:</b> Unlike {@code ContinuousProjectionRunner} where DLQ halts after writing, this
-   * runner's DLQ strategy advances past the bad batch and continues draining. Scheduled projections
-   * fire periodically so resilience (skip bad batch, keep processing) is preferred over halting.
-   * Advancing leaves a hole in the read model — once the cause is fixed, replay the dead-lettered
-   * range with {@link ProjectionDeadLetterReplayer} to restore completeness.
+   * <p>As in {@code ContinuousProjectionRunner}, DLQ advances past the batch it dead-lettered and
+   * goes on. Advancing leaves a hole in the read model — once the cause is fixed, replay the
+   * dead-lettered range with {@link ProjectionDeadLetterReplayer} to restore completeness.
    *
    * <p><b>Poison-vs-transient.</b> Under SKIP and DLQ the error is classified: a POISON batch is
    * skipped or dead-lettered and advanced past; a TRANSIENT infra blip is <em>rethrown</em> (batch

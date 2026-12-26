@@ -117,10 +117,9 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
   private final Instant built;
 
   private final TimeSource time;
-  // The whole run()/stop lifecycle in ONE atomic slot — see RunSlot. This replaced a bare
-  // `running` flag that a stop could only clear: a requestStop()/close() landing before run() won
-  // its start CAS was overwritten by that CAS, so the owner's stop was lost and the projection ran
-  // on through resources its owner was closing.
+  // The whole run()/stop lifecycle in ONE atomic slot — see RunSlot. A plain `running` flag would
+  // lose a stop that lands before run() wins its start CAS: the CAS would overwrite it, and the
+  // projection would run on through resources its owner is closing.
   private final AtomicReference<RunSlot> slot = new AtomicReference<>(RunSlot.IDLE);
   private final AtomicReference<ProjectionState> state =
       new AtomicReference<>(ProjectionState.PENDING);

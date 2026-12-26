@@ -1630,12 +1630,13 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
      * throws an {@link IllegalStateException} when the directory is missing or empty, so an
      * application whose volume is not mounted does not start and cannot write keys or erasures into
      * the mount point. With {@code false}, the default, the engine starts a new store there at its
-     * first write and logs a {@code WARN}.
+     * first write and logs a {@code WARN}. A path that cannot be listed, such as a file, fails
+     * {@link #build()} with a {@link CryptoOperationException}.
      *
-     * <p>Turn it on from the second deployment on. A key store is recognized by a subdirectory
-     * named by two hex digits that is empty or holds a file named by a subject's hash, which every
-     * version of the engine creates with its first key or tombstone. For a first start with the
-     * option on, create the subdirectory {@code 00}.
+     * <p>Turn it on once the directory holds its first key. A key store is recognized by a
+     * subdirectory named by two hex digits that is empty or holds a file named by a subject's hash,
+     * which every version of the engine creates with its first key or tombstone. For a first start
+     * with the option on, create the subdirectory {@code 00}.
      *
      * @param required whether a missing or empty key directory refuses the start
      * @return this builder

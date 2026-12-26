@@ -1366,7 +1366,7 @@ public final class VaultCryptoEngine implements CryptoEngine {
    * ITSELF. {@code keysutil} prefixes every shape/version/base64/length rejection with {@code
    * "invalid ciphertext"} ({@code no prefix}, {@code wrong number of fields}, {@code version number
    * could not be decoded}, {@code could not decode base64}, {@code invalid ciphertext length}) and
-   * may forward the AEAD failure text if the open itself fails ( unverified for current Vault, so
+   * may forward the AEAD failure text if the open itself fails (unverified for current Vault, so
    * treated as "if forwarded" rather than a guaranteed shape — Go's {@code cipher: message
    * authentication failed} / {@code chacha20poly1305: message authentication failed} is the text
    * observed so far). All are deterministic for the blob.
@@ -1578,13 +1578,14 @@ public final class VaultCryptoEngine implements CryptoEngine {
     }
 
     /**
-     * Sets the crypto-shredding tombstone store used for terminal GDPR erasure. <b>Required :</b>
+     * Sets the crypto-shredding tombstone store used for terminal GDPR erasure. <b>Required:</b>
      * there is no default — {@link #build()} fails closed if none is supplied. Vault's transit
      * engine re-creates a deleted key on the next {@code encrypt}, so without a durable tombstone a
      * forgotten subject's NEW PII would be silently re-encrypted. Use the durable {@code
-     * JdbcForgottenSubjectStore} (in {@code streamrune-postgres-crypto}) in production so erasure
-     * survives restarts; {@link InMemoryForgottenSubjectStore} is acceptable only for tests /
-     * single-process ephemeral use.
+     * JdbcForgottenSubjectStore} (in {@code streamrune-postgres-crypto}) or, on a SQLite database,
+     * {@code SqliteForgottenSubjectStore} (in {@code streamrune-sqlite-crypto}) in production so
+     * erasure survives restarts; {@link InMemoryForgottenSubjectStore} is acceptable only for tests
+     * / single-process ephemeral use.
      *
      * @param forgottenSubjects the tombstone store; must not be null
      */

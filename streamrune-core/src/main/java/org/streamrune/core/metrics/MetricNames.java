@@ -590,8 +590,9 @@ public final class MetricNames {
    * written for the first failed page, then at most once per 5 minutes with the number of pages
    * since. The stop tag is {@link #STOP_CONNECTION} when the failure the page stopped on (or, when
    * it did not stop, the one it threw) is connection-class — a lost database connection, a pool
-   * that handed out none in time, too many connections — {@link #STOP_THIRD_FAILURE} when three or
-   * more steps of the page failed, and {@link #STOP_NONE} otherwise.
+   * whose timeout is a connection exception of JDBC, as HikariCP's is, too many connections —
+   * {@link #STOP_THIRD_FAILURE} when three or more steps of the page failed, and {@link #STOP_NONE}
+   * otherwise.
    */
   public static final String SAGA_PAGE_FAILED = "streamrune.saga.page.failed";
 
