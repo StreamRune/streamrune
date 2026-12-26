@@ -59,6 +59,10 @@ public interface OutboxStore {
    * Persists a new outbox entry. If an entry with the same {@link OutboxEntryId} already exists,
    * this call is silently ignored.
    *
+   * <p>The entry is stored as a new one: {@code PENDING}, with no attempts, no error, no retry or
+   * delivery time and no skip record, whatever the given entry says. A database store sets the
+   * creation time itself.
+   *
    * @throws OutboxOrderingViolationException if this store is {@link
    *     OutboxOrderingMode#STRICT_PER_AGGREGATE} and the entry's {@code streamId} is {@code null} —
    *     thrown before any write, unwrapped

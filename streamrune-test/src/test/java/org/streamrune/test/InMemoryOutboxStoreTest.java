@@ -10,6 +10,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.StopSignal;
@@ -54,6 +56,27 @@ class InMemoryOutboxStoreTest {
   private void claim(OutboxEntryId id) {
     boolean found = store.loadPending(100).stream().anyMatch(e -> e.id().equals(id));
     assertTrue(found, "entry " + id + " must be claimable");
+  }
+
+  @Test
+  void all_returnsTheEntriesInTheOrderOfTheirSaves() {
+    List<OutboxEntryId> saved = new ArrayList<>();
+    for (int i = 0; i < 40; i++) {
+      var id = OutboxEntryId.of("entry-" + i);
+      saved.add(id);
+      store.save(OutboxEntry.pending(id, "{}", "T"));
+    }
+    claim(saved.get(7));
+
+    assertEquals(saved, store.all().stream().map(OutboxEntry::id).toList());
+  }
+
+  @Test
+  void save_keepsTheEntryAsGiven_whenItIsNew() {
+    var entry = OutboxEntry.pending(OutboxEntryId.of("new"), "{}", "T");
+    store.save(entry);
+
+    assertEquals(List.of(entry), store.all(), "createdAt is the caller's in this store");
   }
 
   @Test

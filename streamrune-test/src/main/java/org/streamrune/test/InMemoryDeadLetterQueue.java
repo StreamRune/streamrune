@@ -25,8 +25,9 @@ import org.streamrune.runtime.jdbc.StorableJson;
  * In-memory {@link DeadLetterQueue} for unit tests.
  *
  * <p>Thread-safe: the entries live in a {@link CopyOnWriteArrayList}, so reads see a consistent
- * snapshot, and {@link #publish} is {@code synchronized}, so its check of the stored entries and
- * its add are one step. Not suitable for production use.
+ * snapshot, and every method that changes the entries is {@code synchronized}, so finding an entry
+ * and adding, replacing or removing it are one step: an attempt counted while another thread
+ * discards an entry loses none. Not suitable for production use.
  *
  * <p>{@code publishedAt} (the sort key of {@link #read} and {@link #readRetryable}) is stamped from
  * the injected {@link Clock} — pass a {@link MutableClock} for deterministic ordering. The no-arg
@@ -172,13 +173,14 @@ public final class InMemoryDeadLetterQueue implements DeadLetterQueue {
   }
 
   @Override
-  public void discard(CommandId commandId) {
+  public synchronized void discard(CommandId commandId) {
     requireArgument(commandId, "commandId");
     entries.removeIf(e -> e.commandId().equals(commandId));
   }
 
   @Override
-  public void updateAttempts(CommandId commandId, int dlqAttempts, Instant lastAttemptAt) {
+  public synchronized void updateAttempts(
+      CommandId commandId, int dlqAttempts, Instant lastAttemptAt) {
     requireArgument(commandId, "commandId");
     requireArgument(lastAttemptAt, "lastAttemptAt");
     for (int i = 0; i < entries.size(); i++) {
@@ -247,7 +249,7 @@ public final class InMemoryDeadLetterQueue implements DeadLetterQueue {
     return RetentionBatches.deleteUntilDrainedOrStopped(stop, () -> deleteBatch(cutoff));
   }
 
-  private int deleteBatch(Instant cutoff) {
+  private synchronized int deleteBatch(Instant cutoff) {
     int[] deleted = {0};
     entries.removeIf(
         e -> {
@@ -261,7 +263,7 @@ public final class InMemoryDeadLetterQueue implements DeadLetterQueue {
     return deleted[0];
   }
 
-  /** Returns all entries regardless of order. Use in test assertions. */
+  /** Returns all entries in the order they were published. Use in test assertions. */
   public List<DeadLetterEntry> all() {
     return List.copyOf(entries);
   }
