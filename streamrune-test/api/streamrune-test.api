@@ -274,6 +274,7 @@ public abstract class org.streamrune.test.EventAuditStoreContract
 
 public final class org.streamrune.test.EventPayloadAssertions
   public static <E extends org.streamrune.core.DomainEvent> E assertRoundTrips(E)
+  public static <E extends org.streamrune.core.DomainEvent> E assertUpcastBinds(org.streamrune.core.upcasting.EventUpcaster, java.lang.String, int, java.lang.Class<E>)
   public static <E extends org.streamrune.core.DomainEvent> E assertUpcastBinds(org.streamrune.core.upcasting.EventUpcaster, java.util.Map<java.lang.String, java.lang.Object>, int, java.lang.Class<E>)
 
 public abstract class org.streamrune.test.EventStoreContract
@@ -555,6 +556,30 @@ public final class org.streamrune.test.EventStoreFixture$WhenStage
   public <init>()
   public org.streamrune.test.EventStoreFixture$ThenStage append(org.streamrune.core.types.StreamId, java.util.List<org.streamrune.core.EventEnvelope>, org.streamrune.core.types.Version)
   public org.streamrune.test.EventStoreFixture$ThenStage load(org.streamrune.core.types.StreamId)
+
+public abstract class org.streamrune.test.EventStoreUpcastingContract
+  protected <init>()
+  protected abstract org.streamrune.core.EventStore newStore(org.streamrune.test.EventStoreContract$Setup)
+  protected abstract org.streamrune.core.EventStore reopen(org.streamrune.core.EventStore, org.streamrune.test.EventStoreContract$Setup)
+  public void aComponentWithoutATypeOfItsOwnReadsAsItDoesWithoutAnUpcaster()
+  public void aCreatorThatTakesAnyValueReceivesTheOneItReceivesWithoutAnUpcaster()
+  public void aDecimalInAListAndInAMapKeepsEveryDigitAndTrailingZero()
+  public void aDecimalKeepsEveryDigitAndTrailingZero()
+  public void aDecimalReadAsAWholeNumberReadsAsItDoesWithoutAnUpcaster()
+  public void aNumberOfEveryTypeReadsAsItDoesWithoutAnUpcaster()
+  public void aNumberWithAnExponentReadsAsItDoesWithoutAnUpcaster()
+  public void aStepMayMutateItsInputAfterAStepThatReturnedAnImmutableMap()
+  public void aStepReceivesADecimalAsABigDecimalAndAWholeNumberAsAnInteger()
+  public void aStepThatReturnsNullFailsTheReadAndIsNamed()
+  public void aTimeAndADurationKeepTheirNanoseconds()
+  public void aValueAStepComputesIsBound()
+  public void aWholeNumberAStepComputesIsBoundWithEveryDigit()
+  public void aWholeNumberAStepComputesThatDoesNotFitIsRefused()
+  public void anEncryptedTextIsDecryptedAndTheValuesBesideItAreUnchanged()
+  public void anUpcasterForANameTheRegistryDoesNotKnowIsRefused()
+  public void anUpcasterForAnAliasIsAccepted()
+  public void anUpcasterWhoseCurrentVersionIsBelowOneIsRefused()
+  public void bytesAreUnchanged()
 
 public abstract class org.streamrune.test.EventStoreValueContract
   protected <init>()

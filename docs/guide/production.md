@@ -1736,9 +1736,21 @@ Choose the procedure by the kind of change:
    ```
 
    The next change of the same type raises `currentVersion()` to 3 and adds the step for
-   `fromVersion == 2` to the same upcaster: one upcaster owns every step of its type. In a test,
-   `EventPayloadAssertions.assertUpcastBinds(upcaster, oldPayload, 1, OrderPlaced.class)` from
-   `streamrune-test` checks that a step's output binds to the new class, and
+   `fromVersion == 2` to the same upcaster: one upcaster owns every step of its type. The store
+   refuses to start with an upcaster for a name the `EventTypeRegistry` does not know, or with a
+   `currentVersion()` below 1.
+
+   A step receives the values of the stored JSON. A number with a fraction or an exponent is a
+   `BigDecimal` with every digit, never a `Double`; a whole number is an `Integer`, a `Long` or a
+   `BigInteger`. Read a number as `(Number) value`, or as `new BigDecimal(value.toString())` for
+   exact arithmetic, rather than with a cast to one class.
+   A `double` of `-0.0` reads as `0.0` after an upcaster. An `@Encrypted` field is its ciphertext:
+   a step can rename or drop it, not read or split it.
+   [The API reference](../reference/api.md#44-eventupcaster) lists every type.
+
+   In a test, `EventPayloadAssertions.assertUpcastBinds(upcaster, oldJson, 1, OrderPlaced.class)`
+   from `streamrune-test` takes the old payload as JSON text, hands it to the steps as the store does
+   and checks that their output binds to the new class, and
    `EventPayloadAssertions.assertRoundTrips(event)` that the class reads what it writes. Then roll
    out replica by replica (procedure 4) or stop and switch (procedure 5).
 2. **A new event type: readers first.** Release A registers the type (its class in the

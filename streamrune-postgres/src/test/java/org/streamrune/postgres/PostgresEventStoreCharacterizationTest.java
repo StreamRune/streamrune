@@ -695,15 +695,24 @@ class PostgresEventStoreCharacterizationTest {
   // ── Serialization order ─────────────────────────────────────────────────────────────────────
 
   /**
-   * An upcaster whose {@code currentVersion()} throws: every event of the append is serialized and
-   * checked first, so a payload that cannot be serialized wins over it; with a payload that can,
-   * the upcaster's failure is the append's, unwrapped. No connection is borrowed either way.
+   * The schema version is asked when the store is built, so an upcaster whose {@code
+   * currentVersion()} throws fails the build, unwrapped, before a connection is borrowed.
    */
   @Test
-  void everyEventIsCheckedBeforeTheSchemaVersionIsAsked() {
+  void theSchemaVersionIsAskedWhenTheStoreIsBuilt() {
     var marker = new IllegalStateException("schema version asked");
-    PostgresEventStore store =
-        builder().typeRegistry(ANY_EVENT).upcasters(List.of(throwingUpcaster(marker))).build();
+    PostgresEventStore.Builder builder =
+        builder().typeRegistry(ANY_EVENT).upcasters(List.of(throwingUpcaster(marker)));
+    recorder.clear();
+
+    assertThat(catchThrowable(builder::build)).isSameAs(marker);
+    assertThat(recorder.connectionsOpened()).isZero();
+  }
+
+  /** Every event of the append is serialized and checked before a connection is borrowed. */
+  @Test
+  void everyEventIsCheckedBeforeAConnectionIsBorrowed() {
+    PostgresEventStore store = builder().typeRegistry(ANY_EVENT).build();
     recorder.clear();
     EventEnvelope serializable = envelope(A, EventStoreContract.EVENT_TYPE, new ContractEvent("x"));
     EventEnvelope unserializable = envelope(A, EventStoreContract.EVENT_TYPE, new Unserializable());
@@ -713,8 +722,6 @@ class PostgresEventStoreCharacterizationTest {
                 () -> store.append(A, List.of(serializable, unserializable), Version.initial())))
         .isExactlyInstanceOf(EventStoreException.class)
         .hasMessage("Failed to serialize event for stream: order:A");
-    assertThat(catchThrowable(() -> store.append(A, List.of(serializable), Version.initial())))
-        .isSameAs(marker);
     assertThat(recorder.connectionsOpened()).isZero();
   }
 

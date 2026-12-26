@@ -676,7 +676,9 @@ public interface EventUpcaster {
 ```
 
 Handles one event type; that one upcaster owns every version step of the type (building the event
-store refuses a second upcaster for the same type). The store applies the steps automatically: if the
+store refuses a second upcaster for the same type, one for a name its `EventTypeRegistry` does not
+resolve, and one whose `currentVersion()` is below 1). An event class whose rows carry several names,
+its canonical name and aliases, needs an upcaster for each. The store applies the steps automatically: if the
 stored `schema_version` is 1 and `currentVersion()` is 3, `upcast` is called twice (1→2, then 2→3).
 On write, the current schema version is recorded in the `schema_version` column; on read, if the
 stored version is lower than `currentVersion()`, upcasting is applied before deserialization, and a
@@ -691,6 +693,33 @@ upcaster for it. An event appended by a release that already had the new field b
 upcaster is stamped 1, and every later read runs the 1→2 step on a payload that already carries the
 field. Write every step so it keeps what the payload already has: `putIfAbsent` for a new field
 with a default, never an unconditional `put`, which would replace the real value on every read.
+
+**What a step receives.** `eventData` is a mutable map for every step, whatever the step before it
+returned, with the values of the stored JSON:
+
+| Stored value | In the map |
+|---|---|
+| a number without a fraction and an exponent | `Integer`, `Long` or `BigInteger`, the smallest that holds it |
+| any other number | `BigDecimal` with every digit and trailing zero, never `Double` |
+| an `Instant` (as the framework's mapper writes it) | `BigDecimal`, seconds with nine decimals |
+| a `LocalDate`, `LocalTime`, `LocalDateTime` or `YearMonth` (likewise) | `List<Object>` of whole numbers, `[2026, 1, 2]` |
+| a `byte[]` | `String`, its Base64 text |
+| an `@Encrypted` component | `String`, its ciphertext: decryption happens after the last step, so a step can rename or drop it and cannot read, split or convert it |
+| an object, an array | `Map<String, Object>`, `List<Object>`, both mutable as they are read from the stored JSON |
+
+PostgreSQL returns a number in plain notation (`1E+3` as `1000`), so the class can differ from the
+one written: read a number as `(Number) value` or `new BigDecimal(value.toString())`. The exponent of
+a decimal can be very large: check `scale()` before `toBigInteger()` or `toPlainString()`.
+
+The result binds to the event class as the stored JSON does: a `BigDecimal` component receives every
+digit, and a component without a type of its own (`Object`, `Map<String, Object>`, `JsonNode`) a
+`Double`, as it does without an upcaster. Two values differ: a `double` or `float` of `-0.0` reads
+as `0.0`, since a `BigDecimal` has no negative zero, and a number that binds to a `String` component
+can have another notation (`1e3` reads as `"1E+3"`).
+
+Put a whole number a step computes as an `Integer`, a `Long` or a `BigInteger`, for example with
+`value.longValueExact()`. A `BigDecimal` with decimal places, `5.00` included, binds as a decimal, to a
+`long` component through a `double`.
 
 **A stored version above the reader's is refused with `EventSchemaAheadException`.** The read
 fails closed rather than binding a newer-shaped payload to an older class. The exception

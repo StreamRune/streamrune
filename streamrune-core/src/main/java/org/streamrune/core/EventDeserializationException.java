@@ -7,9 +7,9 @@ package org.streamrune.core;
  * deterministic mapping error. Retrying the read re-fails identically, forever — the store itself
  * is healthy; the defect is in the stored bytes (or in the code that must interpret them).
  *
- * <p><b>Why this type exists:</b> on the upcast read branch, Jackson's unchecked {@code
- * IllegalArgumentException} (from {@code convertValue} on a malformed upcaster output) and any
- * user-upcaster throw arrive wrapped in this type. Raw, a top-level {@code
+ * <p><b>Why this type exists:</b> on the upcast read branch, the unchecked {@code
+ * IllegalArgumentException} of a malformed upcaster output that does not bind to the event class
+ * and any user-upcaster throw arrive wrapped in this type. Raw, a top-level {@code
  * IllegalArgumentException} would be classified as a caller-input permanent rejection ({@link
  * CommandFailureClassification#isPermanentRejection}), so a stored-data defect would be silently
  * excluded from the dead letter queue and the circuit breaker, and the caller would see an
