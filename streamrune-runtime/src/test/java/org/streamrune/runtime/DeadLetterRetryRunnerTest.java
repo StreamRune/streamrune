@@ -16,6 +16,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -1645,6 +1648,53 @@ class DeadLetterRetryRunnerTest {
     assertEquals("corr-only", ctx.correlationId().value());
     assertNull(ctx.userId());
     assertNull(ctx.traceId());
+  }
+
+  /** On a virtual thread a database call fails while the interrupt flag is set. */
+  @Test
+  void aReplayedCommandThatClosesTheRunner_resignsWithTheInterruptHeldBack() throws Exception {
+    publishTestEntry("cmd-1");
+    var interruptedInResign = new AtomicReference<Boolean>();
+    var interruptedAfterClose = new AtomicReference<Boolean>();
+    var closed = new CountDownLatch(1);
+    var closing = new AtomicReference<Runnable>();
+    SubscriptionLeadership leadership = mock(SubscriptionLeadership.class);
+    var lease = Optional.of(new SubscriptionLeadership.Lease(1L));
+    when(leadership.tryAcquire(any())).thenReturn(lease);
+    when(leadership.current(any())).thenReturn(lease);
+    doAnswer(
+            _ -> {
+              interruptedInResign.set(Thread.currentThread().isInterrupted());
+              return null;
+            })
+        .when(leadership)
+        .resign(any());
+    when(commandBus.supportsIdempotentExecution()).thenReturn(true);
+    when(commandBus.execute(any(Command.class), any(IdempotencyKey.class)))
+        .thenAnswer(
+            _ -> {
+              closing.get().run();
+              interruptedAfterClose.set(Thread.currentThread().isInterrupted());
+              closed.countDown();
+              return null;
+            });
+    var runner =
+        DeadLetterRetryRunner.builder()
+            .deadLetterQueue(dlq)
+            .commandBus(commandBus)
+            .objectMapper(objectMapper)
+            .policy(policy)
+            .pollInterval(Duration.ofMillis(10))
+            .commandTypeRegistry(typesOf(TestCmd.class))
+            .leadership(leadership)
+            .build();
+    closing.set(runner::close);
+
+    runner.start();
+
+    assertTrue(closed.await(5, TimeUnit.SECONDS), "the replayed command closes the runner");
+    assertEquals(Boolean.FALSE, interruptedInResign.get(), "interrupted in the resign");
+    assertEquals(Boolean.TRUE, interruptedAfterClose.get(), "interrupted after close()");
   }
 
   @Test

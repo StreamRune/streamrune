@@ -680,10 +680,12 @@ with `-Xlint:deprecation -Werror` stops at each use.
   for the checkpoints and 2 for the head, and sends a store one statement at a time. Give the
   readiness probe a timeout of 10 seconds.
   See [Health checks](docs/guide/production.md#health-checks).
-- **A subscription that stops gives its lease back every time.** A `pause()` or `close()` could
-  interrupt the poll thread of a subscription with a lease while its resign was running. On
-  PostgreSQL the resign then failed with the WARN `resign('...') failed; lease will expire naturally
-  at TTL`, and the next instance waited for the lease to expire. The interrupt waits for the resign.
+- **A stop does not cut a subscription's resign short.** A `pause()` or `close()` could interrupt
+  the poll thread of a subscription with a lease while its resign was running. On PostgreSQL the
+  resign then failed with the WARN `resign('...') failed; lease will expire naturally at TTL`, and
+  the next instance waited for the lease to expire. The interrupt waits for the resign. The same
+  holds for a `DeadLetterRetryRunner` or `SagaCompensationRetrySweeper` that is closed on its own
+  thread, for example by a command it replays.
 - **A projection that is being stopped gives nothing up and reports no failure.** A live batch that
   the stop cuts short is neither skipped nor dead-lettered, a scheduled runner logs no `ERROR` for
   its own interrupt, and a health call made while a live subscription closes does not read `DOWN`.

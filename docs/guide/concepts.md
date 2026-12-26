@@ -612,11 +612,12 @@ cause them itself on every attempt.
 
 A batch can also cause what looks like an outage, on every attempt: one statement that runs longer
 than the driver's `socketTimeout` (`08006`) or PgBouncer's `query_timeout` (`08P01`, off by default),
-or a transaction that a watchdog or a pooler ends (`57P01`, `08006`). Such a batch is retried
-without a limit. You recognise it by the WARN of the retry: the same projection and SQLSTATE each time, while other projections on the same database go
-on. Raise the limit above the longest statement, or give the projection a smaller `batchSize`. To
-give the batch up instead, answer `POISON` for the code in a `ProjectionErrorClassifier`, until the
-batch is through.
+or a transaction that a watchdog or a pooler ends (`57P01`, `08006`, or `08P01` from PgBouncer's
+`idle_transaction_timeout`). Such a batch is retried without a limit. You recognise it by the WARN
+of the retry: the same projection and SQLSTATE each time, while other projections on the same
+database go on. Raise the limit above the longest statement, or give the projection a smaller
+`batchSize`. To give the batch up instead, answer `POISON` for the code in a
+`ProjectionErrorClassifier`, until the batch is through.
 
 A projection that waits an outage out raises neither `streamrune.projections.skipped` nor
 `streamrune.projections.dead_lettered`. Alert on a rate of `streamrune.projections.failed` that stays

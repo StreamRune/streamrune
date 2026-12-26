@@ -153,7 +153,7 @@ final class HealthReads {
       }
     }
 
-    /** Ends this thread's turn, and the reads that were stuck when it began. */
+    /** Ends this thread's turn, and interrupts every read that began before it. */
     synchronized void end() {
       for (Thread reader : running.keySet()) {
         if (reader == Thread.currentThread()) {
