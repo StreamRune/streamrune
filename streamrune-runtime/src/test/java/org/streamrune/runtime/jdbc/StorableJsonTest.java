@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.fasterxml.jackson.annotation.JsonRawValue;
+import com.fasterxml.jackson.core.Base64Variant;
+import com.fasterxml.jackson.core.Base64Variants;
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -18,6 +20,7 @@ import com.fasterxml.jackson.databind.SerializerProvider;
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -364,6 +367,56 @@ class StorableJsonTest {
   }
 
   // ── Lengths and depth ───────────────────────────────────────────────────────────────────────
+
+  /** A value whose serializer writes its bytes from a stream of unknown length. */
+  public record Streamed(@JsonSerialize(using = FromStream.class) byte[] bytes)
+      implements DomainEvent {}
+
+  static final class FromStream extends JsonSerializer<byte[]> {
+    @Override
+    public void serialize(byte[] value, JsonGenerator gen, SerializerProvider serializers)
+        throws IOException {
+      gen.writeBinary(new ByteArrayInputStream(value), -1);
+    }
+  }
+
+  @Test
+  void bytesAreRefusedByTheLengthOfTheirBase64Text() throws Exception {
+    ObjectMapper small =
+        mapper(
+            JsonFactory.builder()
+                .streamReadConstraints(StreamReadConstraints.builder().maxStringLength(8).build())
+                .build());
+
+    assertThat(payloadOf(small, new Valued(new byte[6]))).isEqualTo("{\"value\":\"AAAAAAAA\"}");
+    assertThat(refusalOf(small, new Valued(new byte[7])))
+        .contains(
+            "the Base64 text of a binary value at /value is 12 characters long, more than the 8"
+                + " the store's ObjectMapper reads (StreamReadConstraints.maxStringLength)");
+    assertThat(refusalOf(small, new Streamed(new byte[6]))).isNull();
+    assertThat(refusalOf(small, new Streamed(new byte[7]))).contains("is 12 characters long");
+    assertThat(payloadOf(MAPPER, new Valued(new byte[0]))).isEqualTo("{\"value\":\"\"}");
+  }
+
+  @Test
+  void theBase64LengthIsThatOfTheTextJacksonWrites() throws Exception {
+    for (Base64Variant variant :
+        List.of(
+            Base64Variants.MIME_NO_LINEFEEDS,
+            Base64Variants.MIME,
+            Base64Variants.PEM,
+            Base64Variants.MODIFIED_FOR_URL)) {
+      ObjectMapper mapper = JsonMapper.builder().defaultBase64Variant(variant).build();
+      for (int length = 0; length < 200; length++) {
+        String text = mapper.readValue(mapper.writeValueAsString(new byte[length]), String.class);
+        assertThat(StorableJson.base64Length(variant, length))
+            .as("%s, %d bytes", variant, length)
+            .isEqualTo(text.length());
+      }
+    }
+    assertThat(StorableJson.base64Length(Base64Variants.MIME_NO_LINEFEEDS, Integer.MAX_VALUE))
+        .isGreaterThan(Integer.MAX_VALUE);
+  }
 
   @Test
   void aStringOrANameLongerThanTheReaderReadsIsRefused() {
@@ -780,8 +833,6 @@ class StorableJsonTest {
             "writeEndArray()",
             "writeEndObject()",
             "writeFieldId(long)",
-            "writeBinary(Base64Variant,byte[],int,int)",
-            "writeBinary(Base64Variant,InputStream,int)",
             "writeNumber(short)",
             "writeNumber(int)",
             "writeNumber(long)",

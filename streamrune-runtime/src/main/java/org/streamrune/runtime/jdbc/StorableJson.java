@@ -1,5 +1,6 @@
 package org.streamrune.runtime.jdbc;
 
+import com.fasterxml.jackson.core.Base64Variant;
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonParser;
@@ -18,6 +19,7 @@ import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectWriter;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.Reader;
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -53,8 +55,10 @@ import org.streamrune.crypto.PlaintextCheck;
  *   <li><b>The read back.</b> What the store's {@link ObjectMapper} reads ({@link
  *       StreamReadConstraints} of its factory): a number's digits as either backend returns them
  *       (PostgreSQL in plain notation: {@code 1E+999} reads back as a thousand digits, SQLite as
- *       written) within {@code maxNumberLength}, a string within {@code maxStringLength}, a
- *       property name within {@code maxNameLength}, and the nesting within {@code maxNestingDepth}.
+ *       written) within {@code maxNumberLength}, a string within {@code maxStringLength}, a {@code
+ *       byte[]} as the Base64 text it is stored as within the same limit, since an upcaster reads
+ *       it as a string, a property name within {@code maxNameLength}, and the nesting within {@code
+ *       maxNestingDepth}.
  * </ul>
  *
  * <p>The SQLite read-model store refuses the same {@code jsonb} values ({@link
@@ -631,6 +635,18 @@ public final class StorableJson {
     return null;
   }
 
+  /** The characters of {@code length} bytes as Base64 text, line feeds included. */
+  static long base64Length(Base64Variant variant, int length) {
+    long fullGroups = length / 3;
+    int rest = length % 3;
+    long characters = fullGroups * 4;
+    if (rest > 0) {
+      characters += variant.usesPadding() ? 4 : rest + 1;
+    }
+    long groupsPerLine = Math.max(1, variant.getMaxLineLength() >> 2);
+    return characters + fullGroups / groupsPerLine;
+  }
+
   private static String nameRefusal(String name, StreamReadConstraints reads) {
     if (name.indexOf('\0') >= 0) {
       return NUL;
@@ -649,7 +665,7 @@ public final class StorableJson {
         + " the store's ObjectMapper reads (StreamReadConstraints.maxStringLength)";
   }
 
-  private static String lengthRefusal(int length, int max, String constraint) {
+  private static String lengthRefusal(long length, int max, String constraint) {
     return "is "
         + length
         + " characters long, more than the "
@@ -1107,6 +1123,30 @@ public final class StorableJson {
     public void writeUTF8String(byte[] text, int offset, int length) throws IOException {
       rawWritten = true;
       delegate.writeUTF8String(text, offset, length);
+    }
+
+    // ── Binary values ──
+
+    @Override
+    public void writeBinary(Base64Variant variant, byte[] data, int offset, int length)
+        throws IOException {
+      long characters = base64Length(variant, length);
+      if (characters > reads.getMaxStringLength()
+          && refused(
+              "Base64 text of a binary value",
+              lengthRefusal(characters, reads.getMaxStringLength(), "maxStringLength"))) {
+        delegate.writeNull();
+        return;
+      }
+      delegate.writeBinary(variant, data, offset, length);
+    }
+
+    /** The length of a stream is known once it is written: the text is checked after the write. */
+    @Override
+    public int writeBinary(Base64Variant variant, InputStream data, int dataLength)
+        throws IOException {
+      rawWritten = true;
+      return delegate.writeBinary(variant, data, dataLength);
     }
 
     // ── Raw text ──
