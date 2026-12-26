@@ -25,6 +25,7 @@ import org.streamrune.core.LockMode;
 import org.streamrune.core.Page;
 import org.streamrune.core.PageRequest;
 import org.streamrune.core.ReadModelSerializationException;
+import org.streamrune.core.ScopedValueReads;
 import org.streamrune.core.Sort;
 import org.streamrune.core.SortDirection;
 import org.streamrune.core.StreamRuneMetrics;
@@ -322,7 +323,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
   }
 
   private boolean calledFromOpenTransaction() {
-    return OPEN_TRANSACTION_ON.isBound() && OPEN_TRANSACTION_ON.get() == dataSource;
+    return ScopedValueReads.valueOrNull(OPEN_TRANSACTION_ON) == dataSource;
   }
 
   private <T> T writeBounded(String transaction, PostgresTransactions.ConnectionWork<T> work)
