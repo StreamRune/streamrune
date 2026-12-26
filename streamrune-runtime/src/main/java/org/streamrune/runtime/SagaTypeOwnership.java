@@ -387,6 +387,27 @@ public final class SagaTypeOwnership {
             + " that wraps it must return the wrapped store's storageIdentity().");
   }
 
+  /**
+   * Warns of a compensation-retry sweeper that reads another store than its runner steps. It is no
+   * refusal: the integrations build the sweeper over the {@code SagaStore} bean for every runner,
+   * and different identities do not prove different rows ({@link SagaStore#storageIdentity}).
+   */
+  static void warnOfOtherRowsThanTheRunner(SagaRunner<?> runner, SagaStore sweeperStore) {
+    if (keepTheSameRows(runner.sagaStore(), sweeperStore)) {
+      return;
+    }
+    LOG.warn(
+        "The compensation-retry sweeper of saga type {} reads a {} and its SagaRunner steps a {}"
+            + " with another storageIdentity(). If the two do not keep the same rows, no stuck"
+            + " compensation of this saga type is retried and the backlog gauges count other rows."
+            + " Build the SagaRunner over the SagaStore of the sweeper (with an integration, the"
+            + " SagaStore bean); a store that wraps it returns the wrapped store's"
+            + " storageIdentity().",
+        runner.sagaType().value(),
+        sweeperStore.getClass().getName(),
+        runner.sagaStore().getClass().getName());
+  }
+
   /** A store's storage identity; the store itself for one that answers {@code null}. */
   private static Object storageOf(SagaStore store) {
     Object identity = store.storageIdentity();

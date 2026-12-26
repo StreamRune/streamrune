@@ -26,6 +26,7 @@ import org.streamrune.core.saga.LoadedSaga;
 import org.streamrune.core.saga.SagaDecider;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaState;
+import org.streamrune.core.saga.SagaStateSerializationException;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.saga.SagaTimeoutException;
@@ -72,19 +73,20 @@ import org.streamrune.core.types.SagaType;
  * commands run. A genuinely new episode (a fresh claim) gets a new version and therefore fresh
  * keys, so it never collides with a prior episode's dispatches.
  *
- * <p><b>Optimistic concurrency:</b> both the claim write and the terminal-status write use a
- * version CAS via {@link SagaStore#update}. If the event path (or another timeout replica) advances
- * the saga between our load and our claim, the claim CAS fails with an {@link
- * org.streamrune.core.OptimisticLockException}: we skip immediately, before any compensation
- * dispatch — the saga is simply left to whichever writer won. If the claim succeeds but the
- * terminal write later loses a race, the winner can be another timeout-runner replica resuming the
- * same episode, OR the event path resuming the same episode on a redelivered correlated event (it
- * does not merely defer to a claimed/{@code COMPENSATING} saga — see {@link SagaStepExecutor});
- * either way the runner skips the terminal write silently (DEBUG log), since the per-episode keys
- * mean the winning party's dispatches are the ones that count and ours were harmlessly deduped. A
- * throwing {@code compensate()} on the timeout path has no triggering event to quarantine; {@link
- * SagaStepExecutor} marks the saga {@code FAULTED} (halted — excluded from future polls) using the
- * post-claim episode version and WARN-logs the cause before the CAS-FAULT write.
+ * <p><b>Optimistic concurrency:</b> the claim write ({@link SagaStore#claimCompensating}) and the
+ * terminal-status write ({@link SagaStore#update}) are both a version CAS. If the event path (or
+ * another timeout replica) advances the saga between our load and our claim, the claim CAS fails
+ * with an {@link org.streamrune.core.OptimisticLockException}: we skip immediately, before any
+ * compensation dispatch — the saga is simply left to whichever writer won. If the claim succeeds
+ * but the terminal write later loses a race, the winner can be another timeout-runner replica
+ * resuming the same episode, OR the event path resuming the same episode on a redelivered
+ * correlated event (it does not merely defer to a claimed/{@code COMPENSATING} saga — see {@link
+ * SagaStepExecutor}); either way the runner skips the terminal write silently (DEBUG log), since
+ * the per-episode keys mean the winning party's dispatches are the ones that count and ours were
+ * harmlessly deduped. A throwing {@code compensate()} on the timeout path has no triggering event
+ * to quarantine; {@link SagaStepExecutor} marks the saga {@code FAULTED} (halted — excluded from
+ * future polls) using the post-claim episode version and WARN-logs the cause before the CAS-FAULT
+ * write.
  *
  * <p><b>It follows the runner's lease.</b> A runner built with {@link Builder#sagaRunner} from a
  * {@link SagaRunner} that carries a lease ({@link SagaRunner.Builder#leadership}) polls only while
@@ -136,10 +138,20 @@ import org.streamrune.core.types.SagaType;
  * for two more ids for each saga it passes over — one for each of the store's two populations — and
  * handles everything it reads, so both populations keep the share {@code batchSize} gives them. It
  * reads past at most {@code batchSize} such sagas: no query asks for more than three times {@code
- * batchSize} ids, and a batch repeats its query only while the previous one passed over sagas it
- * had not counted. The sagas a poll has to wait for are tried after all the others, as one page
- * after the cycle's last batch, so their waits delay no other saga's claim; at a limit above 1
- * their waits overlap, at a limit of 1 they add up.
+ * batchSize} ids for their sake, and a batch repeats its query only while the previous one passed
+ * over sagas it had not counted. The sagas a poll has to wait for are tried after all the others,
+ * as one page after the cycle's last batch, so their waits delay no other saga's claim; at a limit
+ * above 1 their waits overlap, at a limit of 1 they add up.
+ *
+ * <p><b>Nor does a saga this release cannot read.</b> A row whose stored state does not convert to
+ * the decider's state class, on a failure no retry can change, is left as it is: it is not claimed
+ * and not faulted, because another replica of a rolling deployment may read it. It stays past its
+ * deadline and selected, so the runner remembers it and asks the store for two more ids in its
+ * place, as above. Each poll loads at most one batch of the remembered sagas again, in turn, and at
+ * most {@value UnreadableSagas#NEW_BATCHES_PER_CYCLE} batches of new ones; a saga that has become
+ * readable is acted on by the poll that loads it. While there are any, a WARN names their number at
+ * most once per {@value FailureLogLimiter#INTERVAL_MINUTES} minutes and the health check reports
+ * the runner {@code DEGRADED}. At most {@value UnreadableSagas#MAX_REMEMBERED} are read past.
  *
  * <p><b>Fair batches:</b> each batch takes up to {@code batchSize} sagas from {@link
  * SagaStore#findTimedOut}, which serves forward timeouts (oldest deadline start first) and {@code
@@ -347,6 +359,11 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    */
   private final Map<SagaId, Integer> deferredClaims = new ConcurrentHashMap<>();
 
+  /**
+   * The sagas past their deadline whose state this release cannot read; the polls read past them.
+   */
+  private final UnreadableSagas unreadable;
+
   /** What {@link #claimsDeferredPastTheWait()} answers: written at the end of every poll. */
   private volatile int claimsDeferredPastTheWait;
 
@@ -413,6 +430,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     this.sagaType = sagaType;
     this.pollInterval = pollInterval;
     this.batchSize = batchSize;
+    this.unreadable = new UnreadableSagas(sagaType, "their deadlines are not enforced", batchSize);
     this.clock = clock;
     this.metrics = GuardedMetrics.of(metrics, "SagaTimeoutRunner[" + sagaType.value() + "]");
     this.maxCompensatingDwell = maxCompensatingDwell;
@@ -478,8 +496,8 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * so {@link #start()} is refused; a later {@code close()} interrupts and joins that thread again
    * and resets the guard once it has stopped.
    *
-   * <p>A started runner that follows a lease this process holds logs a WARN: while its subscription
-   * keeps the lease, no replica claims the deadlines of the saga type.
+   * <p>A started runner that follows a lease this process holds logs an INFO: while its
+   * subscription keeps the lease, no replica claims the deadlines of the saga type.
    */
   @Override
   public void close() {
@@ -497,8 +515,11 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * started guard underneath it.
    */
   private void closeSerially() {
+    // INFO, not WARN: the integration closes the runner in an order, relative to the application's
+    // saga subscription, that the application does not control, so on a normal shutdown it usually
+    // closes while the subscription still anchors the lease.
     if (started.get() && lease.isGated() && lease.isLeadingHere()) {
-      LOG.warn(
+      LOG.info(
           "The timeout runner of saga type {} stops while this process leads that saga type: no"
               + " replica claims its deadlines until the runner is started again or this process"
               + " stops leading the saga type (its subscription paused or closed)",
@@ -594,6 +615,14 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
   }
 
   /**
+   * How many sagas past their deadline this release cannot read, as the latest poll left it: their
+   * deadlines are not enforced, and the health check reports the runner {@code DEGRADED}.
+   */
+  int unreadableSagas() {
+    return unreadable.count();
+  }
+
+  /**
    * The saga type this runner polls: the name its decider declares, as every saga driver reports it
    * ({@link SagaRunner#sagaType()}, {@link SagaCompensationRetrySweeper#sagaType()}). Its {@link
    * SagaType#value() value} is the value the saga store persists in {@code saga_type}, keys the
@@ -657,6 +686,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
       // from zero.
       deferredClaims.clear();
       claimsDeferredPastTheWait = 0;
+      unreadable.clear();
       return;
     }
     Duration timeout =
@@ -700,6 +730,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    */
   private void pollCycle(Supplier<Instant> cutoffs) {
     long cycleStart = drainTicker.getAsLong();
+    unreadable.beginCycle();
     Set<SagaId> seen = new HashSet<>();
     List<SagaId> toWaitFor = new ArrayList<>();
     // The sagas the previous poll passed over are read past from the first query on.
@@ -713,7 +744,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     try {
       while (true) {
         lastCutoff = cutoffs.get();
-        Batch batch = processBatch(lastCutoff, seen, toWaitFor, readPast, batches == 1);
+        Batch batch = processBatch(lastCutoff, seen, toWaitFor, readPast, batches == 1, cycleStart);
         postponed += batch.postponed();
         if (!batch.full() || batch.acted() == 0) {
           break;
@@ -738,6 +769,9 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     // A saga this cycle did not read is not a forward saga past its deadline within the poll's
     // reach: forget how often its claim was passed over.
     deferredClaims.keySet().retainAll(seen);
+    if (goesOn && !stopRequested()) {
+      unreadable.endCycle();
+    }
     if (!goesOn || toWaitFor.isEmpty() || stopRequested() || !follower.mayAct()) {
       claimsDeferredPastTheWait = 0;
       reportPostponed(postponed);
@@ -837,7 +871,12 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * comes back full and the batch has passed over more sagas than it counted, it asks again with
    * the larger number and handles the ids it has not seen; each further query needs sagas newly
    * passed over, and the number counted stops at {@code batchSize}, so no query asks for more than
-   * three times {@code batchSize} ids.
+   * three times {@code batchSize} ids and two more for each unreadable saga.
+   *
+   * <p>A saga whose state this release cannot read takes no slot either ({@link UnreadableSagas}):
+   * the batch reads past the ones it knows, and asks again, for two ids more each, when it found
+   * new ones. Such a query can return more readable sagas than a batch holds; they run page by
+   * page, and between two pages the batch ends as a cycle does between two batches.
    *
    * <p>The new sagas of each query run as one page ({@link #claimPage}): in parallel, up to the
    * {@link SagaRunner}'s budgeted steps, each holding one of its slots. The read-past accounting is
@@ -852,13 +891,15 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * @param toWaitFor the sagas to wait for; this batch adds the ones it finds
    * @param readPast how many sagas the first query expects to read past
    * @param firstOfCycle whether the batch samples the timed-out backlog gauge
+   * @param cycleStart when the cycle started, on the drain ticker
    */
   private Batch processBatch(
       Instant cutoff,
       Set<SagaId> seen,
       List<SagaId> toWaitFor,
       int readPast,
-      boolean firstOfCycle) {
+      boolean firstOfCycle,
+      long cycleStart) {
     Set<SagaId> readThisBatch = new HashSet<>();
     int passedOver = 0;
     int acted = 0;
@@ -868,7 +909,9 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     AtomicBoolean slotsStayedHeld = new AtomicBoolean();
     boolean sample = firstOfCycle;
     while (true) {
-      int limit = batchSize + 2 * readPast;
+      int pageSize = batchSize + 2 * readPast;
+      int limit = pageSize + 2 * unreadable.count();
+      int unreadableFound = unreadable.foundThisCycle();
       List<SagaId> timedOut = sagaStore.findTimedOut(sagaType, cutoff, limit);
       if (sample) {
         sample = false;
@@ -886,6 +929,9 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
         if (!readThisBatch.add(sagaId)) {
           continue; // read by an earlier query of this batch, and counted there
         }
+        if (unreadable.readPast(sagaId)) {
+          continue; // the query asked for one row more because of it
+        }
         if (!seen.add(sagaId)) {
           passedOver++; // read in an earlier batch of the cycle
         } else if (deferredClaims.getOrDefault(sagaId, 0) >= DEFERRALS_BEFORE_WAITING) {
@@ -895,18 +941,36 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
           toClaim.add(sagaId);
         }
       }
-      PageCounts page = claimPage(toClaim, slotsStayedHeld, cutoff);
-      passedOver += page.deferred();
-      acted += page.acted();
-      postponed += page.postponed();
-      if (timedOut.size() < limit || passedOver <= readPast || readPast == batchSize) {
+      for (int from = 0; from < toClaim.size(); from += pageSize) {
+        if (from > 0) {
+          // Only a query that asked for more because of unreadable sagas returns a second page.
+          if (stopRequested() || !follower.mayAct() || !unreadable.maySearchOn()) {
+            return new Batch(false, acted, passedOver, postponed);
+          }
+          if (drainTicker.getAsLong() - cycleStart >= drainBudgetNanos) {
+            return new Batch(true, acted, passedOver, postponed);
+          }
+        }
+        PageCounts page =
+            claimPage(
+                toClaim.subList(from, Math.min(from + pageSize, toClaim.size())),
+                slotsStayedHeld,
+                cutoff);
+        passedOver += page.deferred();
+        acted += page.acted();
+        postponed += page.postponed();
+      }
+      boolean behindUnreadable =
+          unreadable.foundThisCycle() > unreadableFound && unreadable.maySearchOn();
+      if (timedOut.size() < limit
+          || (!behindUnreadable && (passedOver <= readPast || readPast == batchSize))) {
         // nothing more is selected, or every saga passed over was read past, or the bound
         return new Batch(timedOut.size() >= limit, acted, passedOver, postponed);
       }
       if (stopRequested() || !follower.mayAct()) {
         return new Batch(false, acted, passedOver, postponed);
       }
-      readPast = Math.min(passedOver, batchSize);
+      readPast = Math.max(readPast, Math.min(passedOver, batchSize));
     }
   }
 
@@ -960,7 +1024,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
         case ACTED -> acted++;
         case DEFERRED -> deferred++;
         case POSTPONED -> postponed++; // neither progress nor a saga passed over
-        case FAILED, NOT_RUN -> {
+        case FAILED, UNREADABLE, NOT_RUN -> {
           // neither progress nor a saga passed over
         }
       }
@@ -979,6 +1043,8 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     DEFERRED,
     /** Processing the saga failed; logged. */
     FAILED,
+    /** This release cannot read the saga's state; nothing was written ({@link UnreadableSagas}). */
+    UNREADABLE,
     /**
      * The claim had no slot and was not made: no slot freed within its wait (or, once a claim of
      * the batch had waited in vain, at its single ask), or, for a saga the poll waited for, its
@@ -1138,7 +1204,16 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
       // Type-scoped load so a row owned by a different saga type (a cross-type SagaId collision)
       // reads as "no saga for this type" — never deserialized, routed, or compensated from —
       // rather than relying on the downstream CAS to 0-row after dispatch.
-      Optional<LoadedSaga<S>> selected = sagaStore.load(sagaId, sagaType, decider.stateType());
+      Optional<LoadedSaga<S>> selected;
+      try {
+        selected = sagaStore.load(sagaId, sagaType, decider.stateType());
+      } catch (SagaStateSerializationException failure) {
+        if (unreadable.remember(sagaId, failure)) {
+          return ClaimOutcome.UNREADABLE;
+        }
+        throw failure;
+      }
+      unreadable.forget(sagaId);
       // HALTED GUARD: skip terminal | FAULTED before routing. The executor's ClaimTimeout case
       // guards only isEmpty(), and update() does not terminal-guard FAULTED, so a halted row
       // routed there would be CAS'd back to COMPENSATING and re-compensated.
@@ -1763,8 +1838,9 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
      * SagaRunner} of the saga type, and for an application that wants the deadline to win over a
      * step in flight. A runner built this way has no slots to share and acts on one saga at a time,
      * on its poll thread. Such a runner claims underneath a delivery that is dispatching, as a
-     * timeout runner on another node does, and the delivery's forward fence refuses its next
-     * forward command.
+     * timeout runner on another node does. The delivery's next forward command is refused when its
+     * {@code SagaRunner} fences its forward commands ({@link SagaRunner.Builder#forwardFence}), and
+     * is stored after the compensation when it does not.
      */
     public Builder<S> stepLock(SagaStepLock stepLock) {
       this.stepLock = Objects.requireNonNull(stepLock, "stepLock is required");

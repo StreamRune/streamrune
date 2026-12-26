@@ -236,7 +236,7 @@ class SagaTimeoutRunnerFollowerTest {
   }
 
   @Test
-  void stoppingALeadingRunner_warnsNamingTheConsequence() {
+  void stoppingALeadingRunner_saysSoAtInfoNamingTheConsequence() {
     leadership.grant(LEASE);
     try (var p = new SagaStepLockFixture(leadership, Duration.ZERO)) {
       SubscriptionLease.Anchor anchor = p.runner.lease().anchor();
@@ -245,7 +245,8 @@ class SagaTimeoutRunnerFollowerTest {
 
       p.timeoutRunner.close();
 
-      assertThat(stopLines(Level.WARN))
+      assertThat(stopLines(Level.WARN)).as("a normal shutdown ends like this").isEmpty();
+      assertThat(stopLines(Level.INFO))
           .singleElement()
           .satisfies(
               line ->
@@ -258,7 +259,7 @@ class SagaTimeoutRunnerFollowerTest {
   }
 
   @Test
-  void stoppingAStandbyRunner_doesNotWarn() {
+  void stoppingAStandbyRunner_saysNothing() {
     try (var p = new SagaStepLockFixture(leadership, Duration.ZERO)) {
       SubscriptionLease.Anchor anchor = p.runner.lease().anchor();
       assertThat(anchor.lead(Duration.ZERO)).isFalse();
@@ -266,13 +267,13 @@ class SagaTimeoutRunnerFollowerTest {
 
       p.timeoutRunner.close();
 
-      assertThat(stopLines(Level.WARN)).isEmpty();
+      assertThat(stopLines(Level.INFO)).isEmpty();
       anchor.close();
     }
   }
 
   @Test
-  void stoppingANeverStartedRunner_doesNotWarn() {
+  void stoppingANeverStartedRunner_saysNothing() {
     leadership.grant(LEASE);
     try (var p = new SagaStepLockFixture(leadership, Duration.ZERO)) {
       SubscriptionLease.Anchor anchor = p.runner.lease().anchor();
@@ -280,7 +281,7 @@ class SagaTimeoutRunnerFollowerTest {
 
       p.timeoutRunner.close();
 
-      assertThat(stopLines(Level.WARN)).isEmpty();
+      assertThat(stopLines(Level.INFO)).isEmpty();
       anchor.close();
     }
   }

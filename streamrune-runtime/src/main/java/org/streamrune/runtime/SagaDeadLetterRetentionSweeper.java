@@ -185,8 +185,9 @@ public final class SagaDeadLetterRetentionSweeper implements RetentionSweeper {
 
   /**
    * Reports the {@code streamrune.saga.faulted_backlog} gauge — the count of dead-letter entries
-   * whose owning saga row is still {@code FAULTED}, i.e. exactly the entries {@link
-   * SagaDeadLetterStore#deleteOlderThan} refuses to prune.
+   * {@link SagaDeadLetterStore#deleteOlderThan} refuses to prune: those whose saga is {@code
+   * FAULTED} or carries the {@code dead_letter_pending} shield, the named ones whose saga has no
+   * row, and the null-saga ones resolved to a saga.
    *
    * <p>Protecting those entries is what keeps a stranded saga replayable, but it also means the
    * population accumulates <em>silently</em>: {@code SAGA_FAULTED} fires once at fault time and is
