@@ -89,8 +89,13 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     `AnnotationAuthorizationInterceptor` enforces them: declare the annotation on the command
     itself. **A backoff multiplier of `NaN` or infinity** is refused by `RetryPolicy` and
     `DeadLetterRetryPolicy`. **`StreamRune.startProjections()`** throws when the projections run
-    already or the facade is closed. **A `switch` over `RetryOutcome` without a `default`** needs
-    the new constant `NOT_COUNTED`.
+    already or the facade is closed. **A `switch` over `RetryOutcome`** needs a `default` branch, as
+    over every public enum that may gain constants (README, *API stability*); the new
+    constant is `NOT_COUNTED`. **A command with `@RequireRole` or `@RequirePermission` that
+    implements a registered interface which is not sealed** is refused at its dispatch when no
+    `AnnotationAuthorizationInterceptor` is among the bus's interceptors. `1.0.0` executes it for
+    every caller. Provide a `UserRoleResolver` bean, register the interceptor, or remove the
+    annotations.
 13. **An `EventUpcaster` for an event type the registry does not know, or with a `currentVersion()`
     below 1**, refuses the start.
 
@@ -108,8 +113,9 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 17. **Alerts on log text.** The retry WARN of `DLQ` reads "not advancing, retrying from checkpoint"
     or "not advancing, retrying the tick" where `1.0.0` logs "not dead-lettering".
     **Alerts on `streamrune.dlq.exhausted`.** An outage, a veto and an open circuit exhaust no
-    dead-lettered command: alert on `streamrune.dlq.pending` too, and read *A dead-letter replay
-    counts when the command itself failed* under Changed.
+    dead-lettered command: alert on a rate of the new counter `streamrune.dlq.not_counted` that
+    stays above zero too, and read *A dead-letter replay counts when the command itself failed*
+    under Changed.
 18. **A denied request is answered with `403`**, not the web framework's `500`, unless a handler of
     the application matches. `streamrune.web.authorization-exception-mapping.enabled=false` keeps
     the old answer.
@@ -316,7 +322,7 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 
 - **A dead-letter replay counts when the command itself failed.** A replay ended by an open circuit
   breaker, an interceptor's veto, an outage of the store or the key store, or a payload with a field
-  or type a newer release stored counts no attempt and ends with the new
+  or type this release does not know counts no attempt and ends with the new
   `RetryOutcome.NOT_COUNTED`. In `1.0.0` each of them counts, so an outage of about half an hour
   exhausts every entry it meets, and `discardAfterMaxRetries` discards the commands. What you see:
   - Such an entry keeps its attempt count, moves behind the entries that wait and is replayed again
@@ -324,16 +330,22 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   - Its replays end when the cause is over, when a keyed entry passes
     `streamrune.inbox.retention-max-age` (`streamrune.dlq.awaiting_operator` counts it then), when
     `streamrune.dead-letter.retention-max-age` deletes it, or when an operator discards it. It never
-    appears in `streamrune.dlq.exhausted`: alert on a `streamrune.dlq.pending` that stays up.
-  - A failure of the command itself counts, also after an outage.
+    appears in `streamrune.dlq.exhausted`: alert on a rate of the new counter
+    `streamrune.dlq.not_counted` (`command.type`, `reason`) that stays above zero.
+  - A failure of the command itself counts, also after an outage, and so does a statement the
+    database refuses: a syntax error, a missing table, a trigger's `RAISE`.
+  - A `DeadLetterRetryRunner` you build yourself without `inboxRetentionMaxAge` takes the window of
+    its bus. When neither has one and the bus has an inbox, the runner logs one `WARN` at its start:
+    it can replay a keyed entry after the inbox pruned its key.
 
   See
   [What counts as an attempt](docs/guide/advanced/retry-and-resilience.md#what-counts-as-an-attempt).
-- **An annotated command that nothing enforces is named in the log.** When an implementation of a
-  registered interface that is not sealed declares `@RequireRole` or `@RequirePermission` and no
-  `AnnotationAuthorizationInterceptor` is in the chain, the command bus logs one `WARN` line at its
-  build. The start goes on, because the application can check the role in another layer. A sealed
-  or directly registered type is refused, as in `1.0.0`.
+- **An annotated command that nothing enforces is refused behind an open interface too.** When an
+  implementation of a registered interface that is not sealed declares `@RequireRole` or
+  `@RequirePermission` and no `AnnotationAuthorizationInterceptor` is in the chain, its dispatch
+  throws the `IllegalStateException` that refuses the start for a sealed or directly registered
+  type. No interceptor and no decider runs, and nothing is stored. `1.0.0` executes the command for
+  every caller.
 - **A command with two different roles at the same distance refuses the start.** When a command
   inherits two different `@RequireRole`, or two different `@RequirePermission`, from two types at the
   same distance and the interceptor enforces them, the build of the bus names the command and both
@@ -558,12 +570,19 @@ with `-Xlint:deprecation -Werror` stops at each use.
   for its next attempt loses its dead-letter entry on a pool in manual commit; with auto-commit the
   entry is stored, and the caller gets the original failure instead of
   `CommandDeadLetteredException`, beside an `ERROR` line about a failed publish. The bus finishes the
-  work of a decided command without the interrupt: the dead-letter entry, the audit row, an inline
-  projection, the snapshot, the release of the aggregate's lock and the inbox lookup after a
-  rejection. The interrupt is set again before the caller gets its answer.
+  work of a decided command without the interrupt: the dead-letter entry, every interceptor's
+  `after()` and `onError()` (the audit row, an inline projection), the snapshot, the release of the
+  aggregate's lock and the inbox lookup after a rejection. The interrupt is set again before the
+  caller gets its answer. What you see: an interrupted command, and a `close()` of the bus (30
+  seconds at most), wait for this work, each database call as long as the pool's and the driver's
+  timeouts allow. An `after()` or `onError()` of your own that waits without a bound is not woken by
+  an interrupt that was pending when it started: give the wait a timeout. An interrupt that arrives
+  while the entry is being inserted can still leave a stored entry whose caller gets the original
+  failure.
 - **A dead-letter runner that stops records what it did.** The outcome of a replay is written
   without the interrupt of `close()`, so a command that committed leaves the queue. A replay the stop
-  cut short changes nothing on its entry. In `1.0.0` it counts as a failed attempt.
+  cut short changes nothing on its entry. In `1.0.0` it counts as a failed attempt wherever the write
+  succeeds; on PostgreSQL the interrupt fails the write.
 - **A dead-letter runner whose thread dies gives its lease back.** An `Error` from a replayed command
   ends the poll thread. In `1.0.0` the instance goes on renewing the lease, and no other instance
   replays dead letters until it stops.

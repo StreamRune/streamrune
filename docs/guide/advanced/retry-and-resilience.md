@@ -115,7 +115,7 @@ entry. The entry's error message starts with why it holds no payload (`[no paylo
 command could not be serialized (…)]` or `[no payload recorded: the command's JSON cannot be
 stored: …]`, naming the rule and where in the JSON, never the value). Such an entry has no
 command to replay: the retry runner logs a WARN naming it metadata-only, never hands it to the bus,
-and records a failed attempt so it ages toward discard like an unresolvable command type. Its
+and records a failed attempt so it ages toward discard. Its
 caller is answered `AWAITING_OPERATOR`, also for a keyed command (below).
 
 **A command type must round-trip through that `ObjectMapper`.** This is the one place the framework
@@ -170,7 +170,8 @@ What a caller does with it, and how an HTTP endpoint answers it:
   window, which the integrations hand to it from the same keys; a bus you build yourself takes them
   through `VirtualThreadCommandBus.Builder.deadLetterRetryPolicy(…)` and `inboxRetentionMaxAge(…)`,
   set to what its runner takes. A `DeadLetterRetryRunner` built over a bus with a command inbox
-  whose `maxRetries` or inbox window differs from its own logs one WARN naming both.
+  whose `maxRetries` or inbox window differs from its own logs one WARN naming both. A runner that
+  is given no window takes the one of its bus.
 - **An unkeyed command waits for an operator** under the default policy (below), and is always
   answered `AWAITING_OPERATOR`: nothing pairs its replay with a send of the caller's own, so a
   caller that sends it again has it applied twice if an operator replays the entry as well. Each
@@ -259,6 +260,11 @@ retry completed it on day 0.
 The runner therefore refuses to replay a keyed entry whose command was first received
 (`firstAttemptAt`) longer ago than the inbox window it is given
 (`Builder.inboxRetentionMaxAge(Duration)`; the integrations pass `streamrune.inbox.retention-max-age`).
+A runner you build yourself without one takes the window its bus was given. When the bus has none
+either, the runner refuses nothing: an entry whose replays an outage or a veto keeps ending can then
+be replayed after the inbox pruned its key, beside a re-send that ran in the meantime. The runner
+logs one WARN at its start in that case. Set the window, or `Duration.ZERO` when nothing prunes the
+inbox.
 Nothing is executed and the entry is left unchanged. The scheduled retry does not read such an
 entry: the store leaves keyed entries with `firstAttemptAt` before `now - window` out of the page
 (the `keyedFirstAttemptAtOrAfter` cutoff of `readRetryable`), so however many there are, they take
@@ -490,18 +496,23 @@ hands the bus another command without the key makes an ordinary dispatch of it.
 
 #### What counts as an attempt
 
-A replay counts when the command itself failed: the decider threw, the payload cannot be read, the
-entry holds no payload. It ends `NOT_COUNTED` when the cause lies outside the command:
+A replay counts when the command itself failed: the decider threw (anything but one of the failures
+below), the database refuses its statement, the payload cannot be read, the entry holds no payload.
+It ends `NOT_COUNTED` when the cause lies outside the command:
 
 - the circuit breaker is open;
 - an interceptor vetoed the command (`before()` returned `false`: a maintenance mode, a kill
   switch, a rate limiter);
-- the store or the key store was not available: an `SQLException` in the cause chain that is not
-  about the data of the statement, or a `CryptoOperationException` that is not a
-  `CryptoMappingException`. The rule is the one that makes a projection's failure transient, so a
-  missing table is an outage and a violated constraint is not;
-- the stored payload has a field or a type id the command class does not know: a newer release
-  stored the entry, during a rolling deployment or before a rollback.
+- the database was not available for a reason that passes on its own: an `SQLException` in the cause
+  chain with an SQLSTATE of class `08` (connection), `40` (rollback, deadlock), `53` (resources),
+  `57` (operator intervention, a cancelled statement) or `58` (system error), or `55P03` (a lock not
+  granted); a timeout of the driver or the connection pool; on SQLite busy, locked or an I/O error.
+  A syntax error, a missing table, a limit of the program and a trigger's `RAISE` count;
+- the key store was not available: a `CryptoOperationException` that is not a
+  `CryptoMappingException`;
+- the stored payload has a field or a type id this release does not know: a newer release stored it,
+  during a rolling deployment or before a rollback, or this release dropped it. A field the command
+  class itself writes and does not read back (`isBulk()` on a record) counts: no release reads it.
 
 An outage therefore exhausts no entry, and under `discardAfterMaxRetries` it discards none. The
 first replay that the command itself fails counts, however many uncounted ones precede it, so a
@@ -510,12 +521,14 @@ command that can never succeed is exhausted after `maxRetries` such replays.
 An uncounted replay records its time. The entry moves behind the entries that wait and is due again
 after the backoff of its next attempt, so it holds none of them back for good. A replay that met an
 outage takes a slot of the poll's batch, because it can last as long as a connection timeout; the
-others take none. Each poll that meets such entries logs one `WARN` with the causes, the command
-types and the last failure.
+others take none. `streamrune.dlq.not_counted` counts these replays by `command.type` and `reason`
+(`circuit_open`, `vetoed`, `outage`, `payload`), and each poll that meets such entries logs one
+`WARN` with the causes, the command types and the last failure.
 
 **What ends the replays of an entry that never counts one.** `streamrune.dlq.exhausted` does not
-report it, so alert on a `streamrune.dlq.pending` that stays up. The replays go on until one of
-these:
+report it: **alert on a rate of `streamrune.dlq.not_counted` that stays above zero**. A cause that
+does not end by itself (a kill switch left on, a disabled key, a field this release dropped) needs
+an operator. The replays go on until one of these:
 
 - the cause is over, and the replay succeeds or counts;
 - a keyed entry is older than the inbox window ([Stale keyed entries](#stale-keyed-entries)): it is
