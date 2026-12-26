@@ -1844,16 +1844,13 @@ public final class CryptoShreddingModule extends SimpleModule {
     if (distinct >= systemicRedactionThreshold && systemicAlarmRaised.compareAndSet(false, true)) {
       metrics.systemicKeyStoreFailure();
       log.error(
-          "SYSTEMIC key-store failure suspected: {} DISTINCT subjects decrypted to \"{}\" with no"
-              + " successful decrypt in between. This is far beyond normal GDPR-erasure volume and"
-              + " indicates that the crypto engine answers \"erased\" for keys nobody erased (an"
-              + " engine that does not tell a lost key from an erased one, over an empty or wrong key"
-              + " store) —"
-              + " every @Encrypted field is being written into read models as \"{}\", silently"
-              + " corrupting them and masquerading as lawful erasure. Verify the key store"
-              + " immediately; do NOT treat these redactions as right-to-erasure.",
+          "{} DISTINCT subjects decrypted to \"{}\" with no successful decrypt in between. The"
+              + " engines of StreamRune answer that only with a record of the erasure: with them it"
+              + " is expected while events of many erased subjects are read, as in a rebuild, and"
+              + " otherwise means that tombstones name subjects nobody erased. A crypto engine of"
+              + " your own that answers KeyNotFoundException for a key it has lost turns an empty"
+              + " or wrong key store into redacted read models: check its key store at once.",
           distinct,
-          REDACTED,
           REDACTED);
     }
 

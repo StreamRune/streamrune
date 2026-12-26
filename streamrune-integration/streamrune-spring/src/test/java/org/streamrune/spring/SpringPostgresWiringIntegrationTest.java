@@ -101,7 +101,7 @@ class SpringPostgresWiringIntegrationTest {
 
     // Run Flyway migrations once for both tests. CustomerRegistered carries an @Encrypted field,
     // so CryptoConfigValidator (wired into PostgresEventStoreFactory#create) requires a
-    // CryptoEngine here too — a throwaway one, since only schema init runs through this factory;
+    // CryptoEngine here too, although only schema init runs through this factory;
     // each @Test below builds its own EventStore (with its own crypto wiring) via the
     // ApplicationContextRunner.
     new PostgresEventStoreFactory(dataSource, typeRegistry).cryptoEngine(CRYPTO).create();

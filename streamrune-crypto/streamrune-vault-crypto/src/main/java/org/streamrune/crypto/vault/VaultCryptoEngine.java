@@ -1163,12 +1163,12 @@ public final class VaultCryptoEngine implements CryptoEngine {
     return send(request, maxRetries);
   }
 
-  private HttpResponse<String> send(HttpRequest request, int maxRetries) throws IOException {
+  private HttpResponse<String> send(HttpRequest request, int retries) throws IOException {
     // The request's own timeout ends when the response's headers arrive.
     Duration bodyLimit = request.timeout().orElse(requestTimeout);
     IOException lastFailure = null;
     HttpResponse<String> lastResponse = null;
-    for (int attempt = 0; attempt <= maxRetries; attempt++) {
+    for (int attempt = 0; attempt <= retries; attempt++) {
       try {
         if (attempt > 0) {
           Thread.sleep(retryBackoff(retryDelay, attempt));
@@ -1237,6 +1237,9 @@ public final class VaultCryptoEngine implements CryptoEngine {
     public void onSubscribe(Flow.Subscription subscription) {
       this.subscription = subscription;
       text.onSubscribe(subscription);
+      if (body.toCompletableFuture().isCompletedExceptionally()) {
+        subscription.cancel(); // the limit ended before there was anything to cancel
+      }
     }
 
     @Override

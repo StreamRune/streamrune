@@ -77,11 +77,11 @@ boolean exists = engine.isKeyAvailable(subject);
 
 Transient failures — connection errors/timeouts and HTTP 429/5xx — are retried up to `maxRetries` times with exponential backoff starting at `retryDelay` and doubling per retry up to a 30s ceiling (a `retryDelay` above 30s is used as configured for every retry). All operations are idempotent against Vault transit, so retrying is safe. `isKeyAvailable` answers `false` only on a definitive HTTP 404; any other non-200 (403 token expiry, 5xx outage) throws so a live key is never misreported as absent.
 
-Before its tombstone, a forget reads the key's creation time, the evidence `reinstate` needs. It waits at most 2 s for it and does not retry: with Vault down the tombstone is recorded after that time, without the evidence, and a later `reinstate` refuses.
+Before its tombstone, a forget reads the key's creation time, the evidence `reinstate` needs. It waits at most 2 s for the response headers and 2 s for the body, and does not retry: with Vault down the tombstone is recorded after that time, without the evidence, and a later `reinstate` refuses.
 
 ## Vault Address
 
-`vaultAddress` takes an absolute `http://` or `https://` address with a host, with or without a path. Trailing slashes are ignored. `build()` throws `IllegalArgumentException` for any other address and does not repeat it in the message, because an address can carry credentials. It logs a `WARN` for an `http://` address of another host, over which the token and every plaintext travel unencrypted.
+`vaultAddress` takes an absolute `http://` or `https://` address with a host, with or without a path. Trailing slashes are ignored. An address with user info (`http://user:password@vault:8200`) is refused, because Vault takes the token and nothing else. `build()` throws `IllegalStateException` for a blank address, `IllegalArgumentException` for any other it refuses, and does not repeat it in the message, because an address can carry credentials. It logs a `WARN` for an `http://` address of another host, over which the token and every plaintext travel unencrypted.
 
 ## Token renewal
 
@@ -100,7 +100,7 @@ VaultCryptoEngine.builder()
         })
 ```
 
-White space around the token is ignored. A supplier that throws or gives no token fails the operation with `CryptoOperationException`, which readers retry. It is called by many threads at once.
+White space around the token is ignored. A token with a space or a character outside ASCII inside it fails every operation. A supplier that throws or gives no token fails the operation with `CryptoOperationException`, which readers retry. It is called by many threads at once.
 
 ## Decrypt Error Classification
 
@@ -159,7 +159,7 @@ After a forget:
 
 - `encrypt(subjectId, ...)` throws `SubjectForgottenException` — and re-checks the tombstone *after* the Vault call, so a request racing the erasure cannot slip a fresh key past it.
 - `decrypt(subjectId, oldCiphertext)` throws `KeyNotFoundException`, which `CryptoShreddingModule` maps to `"[REDACTED]"`.
-- `reinstate(subjectId)` lifts the tombstone **only** for the documented crashed-erasure residue (the tombstone was committed but the transit DELETE never landed): the surviving transit key's `creation_time` must equal the one `deleteKey` recorded with the tombstone. A key created *after* the forget is not the same subject and is refused. In an application, call it through `ForgetSubjectService.reinstate(subjectId, requester)`, which records the reinstate, or the refusal, in the audit log as `GDPR_REINSTATE`; the engine method alone writes no audit record.
+- `reinstate(subjectId)` lifts the tombstone **only** for the documented crashed-erasure residue (the tombstone was committed but the transit DELETE never landed): the surviving transit key's `creation_time` must equal the one `deleteKey` recorded with the tombstone. A key created *after* the forget is not the same subject and is refused. So is a subject whose key was lost and then forgotten: register the person under a new subject id. In an application, call it through `ForgetSubjectService.reinstate(subjectId, requester)`, which records the reinstate, or the refusal, in the audit log as `GDPR_REINSTATE`; the engine method alone writes no audit record.
 
 You do not need to enforce erasure outside this engine; the tombstone store is the enforcement.
 

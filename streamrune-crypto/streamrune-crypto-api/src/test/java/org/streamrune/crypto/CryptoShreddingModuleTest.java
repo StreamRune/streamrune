@@ -1610,7 +1610,7 @@ class CryptoShreddingModuleTest {
       assertEquals(
           1,
           moduleLogs.errors().stream()
-              .filter(e -> e.getFormattedMessage().startsWith("SYSTEMIC key-store failure"))
+              .filter(e -> e.getFormattedMessage().contains("DISTINCT subjects decrypted"))
               .count(),
           "the systemic alarm is raised although its metric throws");
       assertEquals(1, guardLogs.warnings().size());
