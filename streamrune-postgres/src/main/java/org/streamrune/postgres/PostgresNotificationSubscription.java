@@ -66,7 +66,7 @@ import org.streamrune.runtime.TracingEventListener;
  *       therefore missed) are caught up without waiting for the next notification
  *   <li>Polls periodically on {@link SubscriptionConfig#pollingInterval()} as a fallback, so a
  *       dropped/failed/coalesced best-effort NOTIFY is still recovered even if no further
- *       notification ever arrives
+ *       notification ever arrives, as long as the {@code LISTEN} connection stands
  *   <li>If the connection drops, automatically reconnects — including a connection whose server
  *       vanished without closing it (a crashed node, an instance replaced behind a virtual IP or a
  *       DNS name), which no wait for notifications can tell from a quiet channel: after 10 s
@@ -74,8 +74,9 @@ import org.streamrune.runtime.TracingEventListener;
  *       replaced
  * </ul>
  *
- * <p>For production, {@link HybridEventSubscription} is the recommended subscription; this class is
- * the pure LISTEN/NOTIFY variant with an equivalent drain-and-poll-fallback delivery guarantee.
+ * <p><b>Nothing is delivered without a {@code LISTEN} connection.</b> The fallback poll runs on the
+ * thread that waits for notifications. While that thread has no connection to listen on, neither a
+ * notification nor a fallback poll delivers an event; delivery goes on when it has one again.
  *
  * <p><b>A page that fails waits for its backoff.</b> A read or a delivery that fails is logged at
  * {@code ERROR} and tried again from the checkpoint after a capped exponential backoff with jitter:
@@ -137,7 +138,12 @@ import org.streamrune.runtime.TracingEventListener;
  *         .fetchSize(100)
  *         .build();
  * }</pre>
+ *
+ * @deprecated use {@link org.streamrune.runtime.PollingEventSubscription} with the application's
+ *     {@link PostgresAppendSignal}. This class delivers nothing while it has no {@code LISTEN}
+ *     connection, the fallback poll included.
  */
+@Deprecated(since = "1.1.0")
 public final class PostgresNotificationSubscription implements EventSubscription, ReadPoisonAware {
 
   private static final Logger log = LoggerFactory.getLogger(PostgresNotificationSubscription.class);

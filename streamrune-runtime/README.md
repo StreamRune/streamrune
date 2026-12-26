@@ -70,8 +70,8 @@ CommandBus.CommandResult result = streamRune.execute(new PlaceOrderCommand(order
 | `DerivedCommandTypes` | The command registry a bus derives from its decider registrations: every concrete class of a registered sealed root and every registered concrete root under its simple name, with the `CommandNames` overrides applied. A bus walks its sealed command roots every time it is built, so in a native image each sealed root must be registered for reflection |
 | `LocalStripedLocker` | Per-aggregate-ID locking with configurable stripe count (default: 1024) |
 | `ContinuousProjectionRunner` | Runs projections continuously using event subscriptions |
-| `PollingProjectionRunner` | Runs projections by polling the global event stream |
-| `MultiProjectionRunner` / `ScheduledProjectionRunner` | Run several registrations on one processor, continuously or on a cron schedule |
+| `MultiProjectionRunner` / `ScheduledProjectionRunner` | Run one registration or many, continuously or on a cron schedule |
+| `PollingProjectionRunner` | Deprecated: use `MultiProjectionRunner` |
 | `SseEventPublisher` | In-process fan-out behind the Server-Sent Events endpoint: `publish(EventEnvelope)` routes an event to the subscribers of its own stream |
 | `SseEventFeed` | Publishes every event stored after its start to an `SseEventPublisher` — a polling subscription that begins at the head of the global stream; live, best-effort, at-most-once |
 
@@ -93,7 +93,7 @@ CommandBus.CommandResult result = streamRune.execute(new PlaceOrderCommand(order
 | `snapshotPolicy(SnapshotPolicy)` | Snapshot frequency |
 | `metrics(StreamRuneMetrics)` | Metrics collector (use `MicrometerStreamRuneMetrics` from `streamrune-integration-api`) |
 | `registerProjection(ProjectionName, Projection, ProjectionDeliveryMode)` | Register a projection to run under its declared delivery mode (required, no default); requires `projectionRunnerFactory(...)` or `projectionRunner(...)`, otherwise `build()` throws |
-| `projectionRunnerFactory((store, config) -> runner)` | Creates one projection runner per registered projection |
+| `projectionRunnerFactory((store, config) -> runner)` | Deprecated: build a `MultiProjectionRunner` beside the facade. Creates one projection runner per registered projection |
 | `deadLetterQueue(DeadLetterQueue)` | Queue for failed commands after retries exhausted (requires `objectMapper(...)`) |
 
 ## Requirements

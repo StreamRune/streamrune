@@ -175,6 +175,7 @@ public final class org.streamrune.runtime.ContinuousProjectionRunner implements 
   public void run(org.streamrune.core.types.ProjectionName, org.streamrune.core.projection.Projection, org.streamrune.core.projection.ProjectionDeliveryMode, org.streamrune.core.projection.CheckpointTarget, org.streamrune.core.projection.ProjectionOptions)
 
 public static final class org.streamrune.runtime.ContinuousProjectionRunner$Builder
+  @Deprecated public org.streamrune.runtime.ContinuousProjectionRunner$Builder subscriptionFactory(org.streamrune.runtime.ContinuousProjectionRunner$SubscriptionFactory)
   public <init>()
   public org.streamrune.runtime.ContinuousProjectionRunner build()
   public org.streamrune.runtime.ContinuousProjectionRunner$Builder appendSignal(org.streamrune.core.subscription.AppendSignal)
@@ -192,10 +193,9 @@ public static final class org.streamrune.runtime.ContinuousProjectionRunner$Buil
   public org.streamrune.runtime.ContinuousProjectionRunner$Builder metrics(org.streamrune.core.StreamRuneMetrics)
   public org.streamrune.runtime.ContinuousProjectionRunner$Builder offsetStore(org.streamrune.core.projection.OffsetStore)
   public org.streamrune.runtime.ContinuousProjectionRunner$Builder subscriptionConfig(org.streamrune.core.subscription.SubscriptionConfig)
-  public org.streamrune.runtime.ContinuousProjectionRunner$Builder subscriptionFactory(org.streamrune.runtime.ContinuousProjectionRunner$SubscriptionFactory)
   public org.streamrune.runtime.ContinuousProjectionRunner$Builder tracing(org.streamrune.core.tracing.StreamRuneTracing)
 
-public static interface org.streamrune.runtime.ContinuousProjectionRunner$SubscriptionFactory
+@Deprecated public static interface org.streamrune.runtime.ContinuousProjectionRunner$SubscriptionFactory
   public abstract org.streamrune.core.subscription.EventSubscription create(org.streamrune.core.types.ProjectionName, org.streamrune.core.subscription.EventListener, int, org.streamrune.core.projection.OffsetStore)
 
 public final class org.streamrune.runtime.CronExpression
@@ -451,7 +451,7 @@ public static final class org.streamrune.runtime.PollingEventSubscription$Builde
   public org.streamrune.runtime.PollingEventSubscription$Builder subscriptionName(org.streamrune.core.types.SubscriptionName)
   public org.streamrune.runtime.PollingEventSubscription$Builder tracing(org.streamrune.core.tracing.StreamRuneTracing)
 
-public final class org.streamrune.runtime.PollingProjectionRunner implements org.streamrune.core.projection.ProjectionRunner
+@Deprecated public final class org.streamrune.runtime.PollingProjectionRunner implements org.streamrune.core.projection.ProjectionRunner
   public <init>(org.streamrune.core.EventStore, org.streamrune.core.projection.OffsetStore, int, int, org.streamrune.core.projection.AtomicBatchProcessor)
   public <init>(org.streamrune.core.EventStore, org.streamrune.core.projection.OffsetStore, int, int, org.streamrune.core.projection.AtomicBatchProcessor, org.streamrune.core.StreamRuneMetrics)
   public void reset(org.streamrune.core.types.ProjectionName)
@@ -816,7 +816,7 @@ public static final class org.streamrune.runtime.SseEventPublisher$SlowConsumerE
 public static interface org.streamrune.runtime.SseEventPublisher$SseSubscriber
   public abstract void send(org.streamrune.core.EventEnvelope)
 
-public final class org.streamrune.runtime.StreamEventSubscription implements org.streamrune.core.subscription.StreamSubscription, org.streamrune.runtime.ReadPoisonAware
+@Deprecated public final class org.streamrune.runtime.StreamEventSubscription implements org.streamrune.core.subscription.StreamSubscription, org.streamrune.runtime.ReadPoisonAware
   public boolean isRunning()
   public int consecutiveFailures()
   public java.util.Optional<org.streamrune.runtime.SubscriptionStartRefusedException> startRefusal()
@@ -857,6 +857,8 @@ public final class org.streamrune.runtime.StreamRune implements org.streamrune.c
   public void stopProjections()
 
 public static final class org.streamrune.runtime.StreamRune$Builder
+  @Deprecated public org.streamrune.runtime.StreamRune$Builder projectionRunner(org.streamrune.core.projection.ProjectionRunner)
+  @Deprecated public org.streamrune.runtime.StreamRune$Builder projectionRunnerFactory(org.streamrune.runtime.StreamRune$ProjectionRunnerFactory)
   public <C extends org.streamrune.core.Command> org.streamrune.runtime.StreamRune$Builder register(org.streamrune.core.types.AggregateType, java.lang.Class<C>, java.util.function.Function<C, org.streamrune.core.types.AggregateId>, org.streamrune.core.Decider<C, ?, ?>)
   public org.streamrune.runtime.StreamRune build()
   public org.streamrune.runtime.StreamRune$Builder asyncTaskWrapper(java.util.function.UnaryOperator<java.lang.Runnable>)
@@ -877,8 +879,6 @@ public static final class org.streamrune.runtime.StreamRune$Builder
   public org.streamrune.runtime.StreamRune$Builder locker(org.streamrune.core.AggregateLocker)
   public org.streamrune.runtime.StreamRune$Builder metrics(org.streamrune.core.StreamRuneMetrics)
   public org.streamrune.runtime.StreamRune$Builder objectMapper(com.fasterxml.jackson.databind.ObjectMapper)
-  public org.streamrune.runtime.StreamRune$Builder projectionRunner(org.streamrune.core.projection.ProjectionRunner)
-  public org.streamrune.runtime.StreamRune$Builder projectionRunnerFactory(org.streamrune.runtime.StreamRune$ProjectionRunnerFactory)
   public org.streamrune.runtime.StreamRune$Builder registerEventType(java.lang.String, java.lang.Class<?>)
   public org.streamrune.runtime.StreamRune$Builder registerProjection(org.streamrune.core.types.ProjectionName, org.streamrune.core.projection.Projection, org.streamrune.core.projection.ProjectionDeliveryMode)
   public org.streamrune.runtime.StreamRune$Builder registerProjection(org.streamrune.core.types.ProjectionName, org.streamrune.core.projection.Projection, org.streamrune.core.projection.ProjectionDeliveryMode, org.streamrune.core.projection.CheckpointTarget)
@@ -909,7 +909,7 @@ public static final record org.streamrune.runtime.StreamRune$EventStoreSettings
   public org.streamrune.core.crypto.CryptoEngine cryptoEngine()
   public org.streamrune.core.tracing.StreamRuneTracing tracing()
 
-public static interface org.streamrune.runtime.StreamRune$ProjectionRunnerFactory
+@Deprecated public static interface org.streamrune.runtime.StreamRune$ProjectionRunnerFactory
   public abstract org.streamrune.core.projection.ProjectionRunner create(org.streamrune.core.EventStore, org.streamrune.core.subscription.SubscriptionConfig)
 
 public final class org.streamrune.runtime.SubscriptionHealthContributor
@@ -1043,7 +1043,7 @@ public static final class org.streamrune.runtime.VirtualThreadCommandBus$Builder
   public org.streamrune.runtime.VirtualThreadCommandBus$Builder tracing(org.streamrune.core.tracing.StreamRuneTracing)
   public org.streamrune.runtime.VirtualThreadCommandBus$Builder unboundRequestContext(java.util.function.Supplier<org.streamrune.core.StreamRuneContext$RequestContext>)
 
-public final class org.streamrune.runtime.WindowedProjection<W> implements org.streamrune.core.projection.Projection
+@Deprecated public final class org.streamrune.runtime.WindowedProjection<W> implements org.streamrune.core.projection.Projection
   public boolean processDeadLetterReplay(java.util.List<org.streamrune.core.EventEnvelope>, org.streamrune.core.projection.ProjectionRepository)
   public static <W> org.streamrune.runtime.WindowedProjection$Builder<W> builder()
   public void process(java.util.List<org.streamrune.core.EventEnvelope>)

@@ -2518,9 +2518,8 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    * configured error strategy (SKIP/DLQ/HALT), the atomic offset checkpoint, the leadership
    * pre-commit gate, and health/error tracking — applies to factory-built subscriptions exactly as
    * it does to the default polling subscription. Passing the raw projection would silently
-   * downgrade the recommended-for-production Hybrid path in LIVE mode: a poison batch would spin
-   * forever, a crash would double-apply, and a split-brain leader would have no pre-commit
-   * re-check.
+   * downgrade the subscription in LIVE mode: a poison batch would spin forever, a crash would
+   * double-apply, and a split-brain leader would have no pre-commit re-check.
    *
    * <p>{@code readPoisonBound} is the owning runner's configured max consecutive deterministic
    * read-poison retries. A factory building a poison-bounded subscription — {@code
@@ -2550,8 +2549,12 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    * health contributor of its own: the runner registers the projection's entry and records its
    * batches, and a subscription that registers itself as well replaces that entry and records the
    * runner's batches a second time.
+   *
+   * @deprecated pass the signal of the event store's appends to {@link Builder#appendSignal}: it
+   *     wakes the subscription the runner builds itself.
    */
   @FunctionalInterface
+  @Deprecated(since = "1.1.0")
   public interface SubscriptionFactory {
     /**
      * Builds the live subscription for one run.
@@ -2697,6 +2700,16 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       return this;
     }
 
+    /**
+     * Sets the factory of the live subscription, instead of the {@link PollingEventSubscription}
+     * the runner builds.
+     *
+     * @param factory the factory
+     * @return this builder
+     * @deprecated pass the signal of the event store's appends to {@link #appendSignal}: it wakes
+     *     the subscription the runner builds itself.
+     */
+    @Deprecated(since = "1.1.0")
     public Builder subscriptionFactory(SubscriptionFactory factory) {
       this.subscriptionFactory = factory;
       return this;

@@ -6,7 +6,7 @@ Use the outbox pattern when you need to reliably publish events or notifications
 
 Use it when your downstream system must see each change effectively once: the outbox delivers at-least-once, and a receiver that dedups by the outbox entry id (`X-Outbox-Entry-Id`) turns that into one effect per change.
 
-Do **not** use the outbox for internal event subscriptions within the same StreamRune instance — `PollingEventSubscription` / `HybridEventSubscription` handles that.
+Do **not** use the outbox for internal event subscriptions within the same StreamRune instance — `PollingEventSubscription` handles that.
 
 Do **not** use the outbox if you can tolerate eventual delivery failures without retries — a direct HTTP call is simpler.
 

@@ -15,7 +15,11 @@ import org.streamrune.core.types.StreamId;
  *
  * <p><b>Provided by StreamRune.</b> StreamRune implements it; applications call it and do not
  * implement it, and it may gain abstract methods in a minor release.
+ *
+ * @deprecated use {@code SseEventFeed} to follow single streams live, or {@link
+ *     org.streamrune.core.EventStore#readStream} to read one.
  */
+@Deprecated(since = "1.1.0")
 public interface StreamSubscription extends AutoCloseable {
 
   /** Returns the stream ID this subscription is for. */

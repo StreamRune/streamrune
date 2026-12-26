@@ -573,11 +573,15 @@ AssertJ (`org.assertj:assertj-core`, test scope), which `streamrune-test` does n
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.projection.BaseProjection;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
+import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
@@ -586,7 +590,7 @@ import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
-import org.streamrune.runtime.PollingProjectionRunner;
+import org.streamrune.runtime.MultiProjectionRunner;
 import org.streamrune.test.EventStoreFixture;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryProjectionRepository;
@@ -611,7 +615,7 @@ class OrderProjection extends BaseProjection {
 }
 
 @Test
-void transactionalLocal_commitsTheRowAndTheCheckpointTogether() {
+void transactionalLocal_commitsTheRowAndTheCheckpointTogether() throws Exception {
   var eventStore = new InMemoryEventStore(TYPES);
   var streamId = StreamId.of(ORDER, AggregateId.of("ord-1"));
   eventStore.append(streamId, List.of(EventStoreFixture.event(streamId, new Version(1),
@@ -620,11 +624,33 @@ void transactionalLocal_commitsTheRowAndTheCheckpointTogether() {
 
   var repo = new InMemoryProjectionRepository();           // ProjectionRepository + AtomicBatchProcessor + OffsetStore
   var projection = new OrderProjection(repo);               // extends BaseProjection
-  var runner = new PollingProjectionRunner(eventStore, repo, 100, 50, repo);
-  runner.run(ProjectionName.of("orders"), projection, ProjectionDeliveryMode.TRANSACTIONAL_LOCAL);
+  try (var runner = runnerOf(eventStore, repo, projection)) {
+    runner.start();                                        // the projection runs on its own thread
+    waitUntil(() -> repo.committedOffset(ProjectionName.of("orders")).equals(GlobalOffset.of(1)));
+  }
 
   assertThat(repo.findById(ProjectionName.of("orders"), "ord-1", OrderView.class)).isPresent();
-  assertThat(repo.committedOffset(ProjectionName.of("orders"))).isEqualTo(GlobalOffset.of(1));
+}
+
+static MultiProjectionRunner runnerOf(
+    InMemoryEventStore eventStore, InMemoryProjectionRepository repo, BaseProjection projection) {
+  return MultiProjectionRunner.builder()
+      .eventStore(eventStore)
+      .offsetStore(repo)
+      .atomicProcessor(repo)
+      .register(ProjectionName.of("orders"), projection, ProjectionErrorStrategy.HALT,
+          ProjectionDeliveryMode.TRANSACTIONAL_LOCAL)
+      .build();
+}
+
+static void waitUntil(BooleanSupplier reached) throws InterruptedException {
+  long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+  while (!reached.getAsBoolean()) {
+    if (System.nanoTime() > deadline) {
+      throw new AssertionError("not reached within 10 s");
+    }
+    Thread.sleep(10);
+  }
 }
 ```
 
@@ -632,21 +658,23 @@ The rollback: a projection that throws mid-batch leaves neither the row nor the 
 
 ```java
 @Test
-void transactionalLocal_rollsBackTheRowAndTheCheckpointTogether() {
+void transactionalLocal_rollsBackTheRowAndTheCheckpointTogether() throws Exception {
   // eventStore holds the OrderCreated event of ord-1, appended as above
   var repo = new InMemoryProjectionRepository();
+  var attempted = new AtomicBoolean();
   var failing = new BaseProjection(repo, "orders") {
     @Override
     public void process(List<EventEnvelope> batch) {
       save("ord-1", new OrderView("ord-1", "NEW"));         // written in the batch's transaction ...
+      attempted.set(true);
       throw new IllegalStateException("projection bug");    // ... and rolled back with it
     }
   };
-  var runner = new PollingProjectionRunner(eventStore, repo, 100, 50, repo);
+  try (var runner = runnerOf(eventStore, repo, failing)) {
+    runner.start();
+    waitUntil(attempted::get);                             // the runner tries the batch again and again
+  }                                                       // close() waits for the batch in flight
 
-  assertThatThrownBy(() -> runner.run(
-          ProjectionName.of("orders"), failing, ProjectionDeliveryMode.TRANSACTIONAL_LOCAL))
-      .isInstanceOf(IllegalStateException.class);
   assertThat(repo.findById(ProjectionName.of("orders"), "ord-1", OrderView.class)).isEmpty();
   assertThat(repo.committedOffset(ProjectionName.of("orders"))).isEqualTo(GlobalOffset.initial());
 }
@@ -655,7 +683,8 @@ void transactionalLocal_rollsBackTheRowAndTheCheckpointTogether() {
 The same runner refuses the projection when the pairing cannot keep the promise — a second
 `InMemoryProjectionRepository` as the processor is another store, and
 `AtomicBatchProcessor.nonAtomicAtLeastOnce()` cannot hold a transaction — so a test of that wiring
-is an `assertThatThrownBy(...).isInstanceOf(IllegalArgumentException.class)` on `run`. Use
+is an `assertThatThrownBy(...).isInstanceOf(IllegalArgumentException.class)` on the builder's
+`build()`. Use
 `org.streamrune.test.InMemoryOffsetStore` beside `nonAtomicAtLeastOnce()` for an
 `AT_LEAST_ONCE_IDEMPOTENT` projection; with `InMemoryProjectionRepository` as the processor, pass the
 repository itself as the offset store, because its checkpoint is the one it advances.

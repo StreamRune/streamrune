@@ -35,7 +35,8 @@ mails.awaitBegun(Duration.ofSeconds(30)).orElseThrow(); // then accept commands
 ```
 
 `PollingEventSubscription`, `HybridEventSubscription`, `PostgresNotificationSubscription` and
-`StreamEventSubscription` take the option.
+`StreamEventSubscription` take the option. The last three are deprecated: use
+`PollingEventSubscription`, on PostgreSQL with a `PostgresAppendSignal`.
 
 The Spring Boot, Quarkus and Micronaut integrations create no subscription for a saga or for a
 listener of yours. The application builds it, with an integration too, and states the start on its

@@ -54,7 +54,11 @@ import org.streamrune.core.types.ProjectionName;
  * applied ({@link ProjectionCheckpointSaveException}) is retried inside {@code run()}: the runner
  * backs off (100 ms doubling to 60 s) and re-reads from the un-advanced checkpoint, so the
  * idempotent projection applies the batch again. It is never skipped and never dead-lettered.
+ *
+ * @deprecated use {@link MultiProjectionRunner}, which runs one registration or many. A test waits
+ *     for the checkpoint in {@link MultiProjectionRunner#status()}.
  */
+@Deprecated(since = "1.1.0")
 public final class PollingProjectionRunner implements ProjectionRunner {
 
   private static final Logger logger = LoggerFactory.getLogger(PollingProjectionRunner.class);

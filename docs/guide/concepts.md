@@ -523,7 +523,8 @@ takes the same declaration: `StreamRune.Builder.registerProjection(name, project
 (a `ReadModelStore`) or `(…, target)` (a `CheckpointTarget`), which `startProjections()` hands to
 `ProjectionRunner.run(name, projection, mode, target)`; `ContinuousProjectionRunner` and
 `PollingProjectionRunner` route it, and a runner that cannot route refuses it instead of running
-the projection on its own pair.
+the projection on its own pair. The facade's runner options are deprecated: build a
+`MultiProjectionRunner` beside the facade, as above.
 
 **Integration recipe:** with a `DataSource`, the integrations create the default read-model store
 `postgres` (a `PostgresReadModelStore` on the primary `DataSource`, which applies the read-model
@@ -787,8 +788,7 @@ runner.awaitBegun(ProjectionName.of("order_mails"), Duration.ofSeconds(30)).orEl
 ```
 
 `ProjectionOptions` holds the settings of one projection that have a default: its start and its
-sizes. `ScheduledProjectionRunner.Builder.register`, `StreamRune.Builder.registerProjection` and
-`ProjectionRunner.run` take them too.
+sizes. `ScheduledProjectionRunner.Builder.register` takes them too.
 
 `HEAD` applies once, to a projection that has never begun; every later start goes on from the
 checkpoint. An `EXTERNAL_EFFECT` projection that states no start is refused on an event store with

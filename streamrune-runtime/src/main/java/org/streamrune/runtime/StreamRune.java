@@ -533,8 +533,11 @@ public final class StreamRune implements CommandBus, AutoCloseable {
    * Builder#subscriptionConfig(SubscriptionConfig)}. This is the seam through which the
    * subscription config reaches the subscription the runner creates, and the only way to reference
    * the event store when it is itself created by a factory inside {@link Builder#build()}.
+   *
+   * @deprecated build a {@link MultiProjectionRunner} beside the facade.
    */
   @FunctionalInterface
+  @Deprecated(since = "1.1.0")
   public interface ProjectionRunnerFactory {
 
     /**
@@ -959,7 +962,13 @@ public final class StreamRune implements CommandBus, AutoCloseable {
       return this;
     }
 
-    /** Sets the projection runner to use. Mutually exclusive with projectionRunnerFactory(). */
+    /**
+     * Sets the projection runner to use. Mutually exclusive with projectionRunnerFactory().
+     *
+     * @deprecated build a {@link MultiProjectionRunner} beside the facade and register the
+     *     projections there.
+     */
+    @Deprecated(since = "1.1.0")
     public Builder projectionRunner(ProjectionRunner runner) {
       this.projectionRunner = runner;
       return this;
@@ -1009,7 +1018,11 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * capable of multiplexing distinct projection names itself only if you want to share ONE
      * instance across registrations yourself — via {@link #projectionRunner(ProjectionRunner)}, not
      * this method.
+     *
+     * @deprecated build a {@link MultiProjectionRunner} beside the facade and register the
+     *     projections there.
      */
+    @Deprecated(since = "1.1.0")
     public Builder projectionRunnerFactory(ProjectionRunnerFactory factory) {
       this.projectionRunnerFactory = factory;
       return this;

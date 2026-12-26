@@ -395,6 +395,27 @@ here. Read them in this order.
   `AtomicBatchProcessorContract`, and fails `aCaughtWriteFailureCommitsNothing` of
   `AtomicBatchProcessorFailureContract`.
 
+### Deprecated
+
+These types and methods work in all of 1.x and are marked `@Deprecated(since = "1.1.0")`. A build
+with `-Xlint:deprecation -Werror` stops at each use.
+
+- **`HybridEventSubscription` and `PostgresNotificationSubscription`.** Use `PollingEventSubscription`
+  with a `PostgresAppendSignal`: one `LISTEN` connection wakes every subscription of the
+  application. `PostgresNotificationSubscription` delivers nothing while it has no `LISTEN`
+  connection, the fallback poll included.
+- **`ContinuousProjectionRunner.SubscriptionFactory` and `Builder.subscriptionFactory(...)`.** Pass
+  the signal to `appendSignal(...)` of the runner builders.
+- **`StreamSubscription` and `StreamEventSubscription`.** They read the whole global stream to
+  deliver one stream. Use `SseEventFeed` to follow single streams live, or `EventStore.readStream`
+  to read one.
+- **`ProjectionRunner`, `PollingProjectionRunner`, `StreamRune.ProjectionRunnerFactory`,
+  `StreamRune.Builder.projectionRunner(...)` and `projectionRunnerFactory(...)`.** Build a
+  `MultiProjectionRunner` beside the facade; it runs one registration or many.
+- **`WindowedProjection`, `Window`, `WindowResult`, `WindowSink` and `LateDataPolicy`.** Keep a read
+  model with the window in its id. A `WindowedProjection` holds its open windows in memory only:
+  after a restart or a failover the final result of a window covers only the events since then.
+
 ### Fixed
 
 - **A Micronaut application gives its leases back when it stops.** In `1.0.0` the connection pool of

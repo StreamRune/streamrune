@@ -765,7 +765,8 @@ stateDiagram-v2
 
 State machine: `CREATED → RUNNING → PAUSED → RUNNING → STOPPED`. The `STOPPED` state is terminal;
 once stopped, a subscription cannot be restarted. Implemented by `PollingEventSubscription` (pure
-polling) and `HybridEventSubscription` (PostgreSQL LISTEN/NOTIFY + polling fallback). Use
+polling, woken by an `AppendSignal` when it has one). `HybridEventSubscription` implements it too and
+is deprecated. Use
 `pause()` / `resume()` to temporarily halt event delivery during backpressure or maintenance
 windows without losing position — the next `resume()` continues from the last committed offset.
 
@@ -920,7 +921,8 @@ an application that needs one of those options builds the bus and its runners di
 | `registerProjection(ProjectionName, Projection, ProjectionDeliveryMode, ReadModelStore)` | As above, on an explicit read-model store: the projection's checkpoint is read from and committed through `store.checkpointTarget()`, so a `TRANSACTIONAL_LOCAL` projection's read models and checkpoint commit in one transaction of that store, and the runner checks the mode against the store's processor. Throws `IllegalArgumentException` if the projection's `writeTarget()` is not `store.repository()`. | none |
 | `registerProjection(ProjectionName, Projection, ProjectionDeliveryMode, CheckpointTarget)` | As above, on an explicit checkpoint target — typically `offsetStore.subscriptionCheckpoint()` for an `AT_LEAST_ONCE_IDEMPOTENT` projection that writes outside any read-model store. `startProjections()` calls `ProjectionRunner.run(name, projection, mode, target)`; `ContinuousProjectionRunner` and `PollingProjectionRunner` route it, and a runner that cannot route refuses it (`UnsupportedOperationException`, logged by projection name) rather than running it on its own pair. | none |
 | `registerProjection(ProjectionName, Projection, ProjectionDeliveryMode, CheckpointTarget, ProjectionOptions)` | As above, with the settings of this projection: its start position and its sizes (see [Where a projection starts](../guide/concepts.md#where-a-projection-starts)). The target can be `null` for the runner's own pair. A runner that does not implement `ProjectionRunner.run(name, projection, mode, target, options)` refuses options that state something. | none |
-| `projectionRunner(ProjectionRunner)` | Sets the projection runner implementation. | none |
+| `projectionRunner(ProjectionRunner)` | Deprecated: build a `MultiProjectionRunner` beside the facade. Sets the projection runner implementation. | none |
+| `projectionRunnerFactory(ProjectionRunnerFactory)` | Deprecated: build a `MultiProjectionRunner` beside the facade. Creates one runner per registered projection. | none |
 | `subscriptionConfig(SubscriptionConfig)` | Sets polling interval and jitter for live subscriptions. | `SubscriptionConfig.DEFAULT` |
 | `build()` | Builds the `StreamRune` instance. Throws `IllegalStateException` if neither `eventStore` nor `eventStoreFactory` is configured, or if a registered command type declares `@RequireRole`/`@RequirePermission` and no `AnnotationAuthorizationInterceptor` is among the interceptors (see [Authorization](../guide/advanced/authorization.md#annotation-based-authorization)). | — |
 

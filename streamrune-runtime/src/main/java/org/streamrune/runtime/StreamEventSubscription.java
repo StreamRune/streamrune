@@ -62,7 +62,11 @@ import org.streamrune.core.types.SubscriptionName;
  * the sibling runners apply ({@link PollingEventSubscription#close()}, {@code
  * PgNotificationListener}, {@link OutboxPoller}, {@code SagaTimeoutRunner}, the projection
  * runners); see {@link #close()} and {@link #start()} for why each half is needed here.
+ *
+ * @deprecated it reads the whole global stream to deliver one stream. Use {@link SseEventFeed} to
+ *     follow single streams live, or {@link EventStore#readStream} to read one.
  */
+@Deprecated(since = "1.1.0")
 public final class StreamEventSubscription implements StreamSubscription, ReadPoisonAware {
 
   private static final Logger logger = LoggerFactory.getLogger(StreamEventSubscription.class);

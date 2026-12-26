@@ -70,8 +70,12 @@ import org.streamrune.runtime.TracingEventListener;
  * restarted with the same name resumes after the last checkpointed offset. Changing the name
  * re-delivers the full event history under the new key and leaves the old checkpoint row behind.
  *
- * <p>This is the recommended subscription for production use with PostgreSQL.
+ * @deprecated use {@link PollingEventSubscription} with the application's {@link
+ *     PostgresAppendSignal} ({@link PollingEventSubscription.Builder#appendSignal}): one {@code
+ *     LISTEN} connection then wakes every subscription, where each instance of this class holds one
+ *     of its own.
  */
+@Deprecated(since = "1.1.0")
 public final class HybridEventSubscription
     implements SubscriptionLifecycle,
         ReadPoisonAware,

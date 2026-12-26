@@ -415,7 +415,7 @@ The details are:
   lease at its first fire and reads `STANDBY` until then, on the only replica too. A standby is `RUNNING` and shares the
   leader's lag: with no errors of its own it reads `UP` while a replica leads, and every replica
   reads `DEGRADED` once the shared lag crosses the threshold. A subscription you build yourself reaches this list through `.healthContributor(contributor)` on
-  `PollingEventSubscription.builder()` or `HybridEventSubscription.builder()`: it registers on
+  `PollingEventSubscription.builder()`: it registers on
   `start()` and unregisters on `close()`, and it records each page its listener throws on as a
   delivery error (`errorCount`, `DEGRADED`) and clears the errors when a page is delivered, so do
   not wrap the listener in `HealthTrackingEventListener` as well. Its `errorCount` also counts the
@@ -1040,7 +1040,8 @@ settings cannot be read lends one of its own connections for the life of the app
 with a `WARN` at startup: size that pool one connection larger. However many projections and sagas
 an instance runs, it holds one `LISTEN` connection, so count one server connection per instance in
 `max_connections` (one more with the crypto forget channel). A `HybridEventSubscription` you build
-yourself holds a `LISTEN` connection of its own; prefer the bean for many subscriptions.
+yourself holds a `LISTEN` connection of its own and is deprecated: use a `PollingEventSubscription`
+with the bean.
 
 **What a wake-up does, and what it never does.** A notification ends the idle wait of a poll loop
 and nothing else: the loop reads on its own thread from its checkpoint, so a duplicate or spurious
@@ -2468,7 +2469,7 @@ multiProjectionRunner.stop();
 multiProjectionRunner.reset(ProjectionName.of("order_summary"));
 multiProjectionRunner.start();
 
-// Name the target: a ContinuousProjectionRunner or PollingProjectionRunner, whatever it has run...
+// Name the target on a ContinuousProjectionRunner, whatever it has run...
 continuousRunner.reset(ProjectionName.of("order_summary"), store.checkpointTarget());
 // ...or the store's checkpoints directly.
 store.checkpoints().reset(ProjectionName.of("order_summary"));       // readmodel_checkpoint
