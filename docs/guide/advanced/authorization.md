@@ -216,6 +216,11 @@ Each integration **auto-produces** a native `*SecurityUserRoleResolver` (reading
 | Quarkus | `QuarkusSecurityUserRoleResolver` (reads `SecurityIdentity`) | produced when a `UserRoleResolver` is available |
 | Micronaut | `MicronautSecurityUserRoleResolver` (reads `SecurityService`) | produced when a `UserRoleResolver` bean is available |
 
+**The default resolvers do not know permissions alike.** Spring's takes an authority `ROLE_x` as the
+role `x` and every other authority as a permission. Quarkus' and Micronaut's read roles only and
+return no permission, so every `@RequirePermission` command is denied until you supply a resolver
+that returns permissions.
+
 **To override**, supply your own `UserRoleResolver` bean — a database lookup, an external authorization service, whatever fits. The native resolvers are registered `@ConditionalOnMissingBean` (Spring) / `@DefaultBean` (Quarkus) / `@Requires(missingBeans = ...)` (Micronaut), so your bean takes precedence and the interceptor uses it instead.
 
 ```java

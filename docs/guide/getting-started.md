@@ -520,7 +520,8 @@ projections.stop();
 streamRune.close();
 ```
 
-Once the runner has read the stream to its end, it reads again every 5 seconds. `.subscriptionConfig(...)` sets another interval, and `.appendSignal(...)` wakes it after each
+Once the runner has read the stream to its end, it reads again every 5 seconds.
+`.subscriptionConfig(...)` sets another interval, and `.appendSignal(...)` wakes it after each
 append, on PostgreSQL with a `PostgresAppendSignal`.
 
 ---

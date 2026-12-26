@@ -685,6 +685,20 @@ data is in the quick start's [Auto-Configuration](../QUICKSTART.md#auto-configur
 - **Reads that may trail writes.** Projections apply events after the command has committed; see
   [Reading your own write](../QUICKSTART.md#reading-your-own-write).
 
+## Where the three differ
+
+| | Spring Boot | Quarkus | Micronaut |
+|---|---|---|---|
+| Switches read when the application is built | none | `streamrune.query-cache.enabled`, `streamrune.sse.enabled` and `streamrune.crypto.<engine>.enabled`: set them in `application.properties`, not in the environment of the running application | none |
+| Several beans of one type | `@Primary` picks one | `@Alternative` with a `@Priority` picks one | `@Primary` picks one |
+| `@RequirePermission` with the default resolver | authorities without the prefix `ROLE_` are the permissions | denied: the resolver knows roles only | denied: the resolver knows roles only |
+| Health check | needs a `DataSource` bean; not part of the readiness group until you add it | part of readiness; works without a `DataSource` | needs a `DataSource` bean; part of readiness |
+| Details in the health answer | nested | flat keys such as `subscription.orders.lag` | nested |
+| Runners started by the application itself | no switch | no switch | a property, see [Lifecycle](../../streamrune-integration/streamrune-micronaut/README.md#lifecycle) |
+
+On all three, call StreamRune outside a transaction of the framework
+([why](production.md#postgresql-setup)).
+
 The [configuration reference](configuration.md) lists every `streamrune.*` property, and the
 [ecommerce demo](https://github.com/StreamRune/streamrune-ecommerce-demo) (a separate repository)
 runs one application on all three frameworks.

@@ -55,6 +55,30 @@ stateDiagram-v2
     HALF_OPEN --> OPEN : probe command fails
 ```
 
+### How long each part retries
+
+The same failure reaches several parts of the framework, and each has a limit of its own. The values
+are the defaults:
+
+| Part | Retries a passing failure | Then |
+|---|---|---|
+| Command bus | a conflict or a lock timeout: 3 attempts, about 150 ms; anything else: not at all | dead-letters the command and throws |
+| Circuit breaker | 5 failed commands in a row | refuses every command for 30 s, then lets one try |
+| Dead-letter replay | keyed commands: 5 replays that fail for the command's own sake; an outage does not count | keeps the entry for an operator |
+| Projection, `HALT` | 50 failures in a row, about 45 minutes; an outage counts | stops until a restart, health `DOWN` |
+| Projection, `SKIP` or `DLQ` | 50 failures in a row, about 45 minutes; an outage does not count | skips or dead-letters the batch |
+| Read of the event stream | without a limit | (an event nobody can read stops a projection) |
+| Event listener of a subscription | without a limit | the subscription stays where it is |
+| Forward command of a saga | without a limit, until the saga's `timeout()` | compensates |
+| Compensation of a saga | 1 hour | the saga is `FAULTED` and waits for an operator |
+| Outbox, broker unavailable | without a limit | (the entries wait) |
+| Outbox, entry refused | 10 attempts | the entry is `FAILED` and waits for an operator |
+
+An outage of the database longer than 45 minutes therefore stops the `HALT` projections, the default:
+restart the application afterwards. See [Delivery modes](../concepts.md#delivery-modes--what-a-projection-promises),
+[Sagas](saga.md#forward-command-dispatch-failures-are-classified-before-anything-is-undone) and
+[Outbox](outbox.md#retry-transport-outages-vs-per-entry-rejections) for what counts as which failure.
+
 ### Dead-letter queue
 
 `VirtualThreadCommandBus` publishes a command to the `DeadLetterQueue` (if one is configured)
@@ -602,7 +626,9 @@ cause is fixed, an operator re-reads each dead-lettered range from the event sto
 through the projection. There is no background loop — replay is explicit and operator-driven,
 because a batch that failed deterministically would only re-fail on a schedule. Entries are not
 deleted by age either: they stay in `projection_dead_letters` until a replay or `discard` removes
-them.
+them. An entry says that the range was given up, not that it is missing: when the checkpoint could
+not be moved past the range, the runner reads it again and may apply it, and the entry stays. A
+replay then applies the range once more.
 
 Construct it directly (no builder) with the event store, the dead-letter store and **the
 checkpoint target of each projection's runner registration**: a

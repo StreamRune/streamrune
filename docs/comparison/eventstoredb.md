@@ -6,7 +6,7 @@
 
 - EventStoreDB / KurrentDB is a purpose-built event store database; StreamRune is a Java framework that uses PostgreSQL as its event store (or, for a single-instance service, one SQLite file through `streamrune-sqlite`). They operate at different layers of the stack.
 - EventStoreDB has a built-in server-side projection engine (JavaScript); StreamRune runs projections in-process using plain Java.
-- EventStoreDB provides competing consumers and persistent subscriptions natively; StreamRune has polling-based subscriptions (`PollingEventSubscription`) and hybrid subscriptions, but no competing consumer protocol.
+- EventStoreDB provides competing consumers and persistent subscriptions natively; StreamRune has polling subscriptions (`PollingEventSubscription`) that a PostgreSQL `NOTIFY` wakes, but no competing consumer protocol.
 - EventStoreDB uses its own wire protocol (gRPC); StreamRune uses JDBC/SQL — any Java application that can reach PostgreSQL can use StreamRune without a new network protocol.
 - StreamRune adds aggregate locking, snapshotting, saga orchestration, and outbox — features that EventStoreDB does not provide, leaving them to application code.
 

@@ -247,10 +247,11 @@ a generated subclass of the bean (an interceptor subclass in Quarkus or Micronau
 declares the two-argument `process` whether or not the projection does. A `TRANSACTIONAL_LOCAL` or
 `EXTERNAL_EFFECT` projection that does not declare it is refused at startup.
 
-Inside `process`, write only through these helpers: the `repository` field is the repository the
-projection was constructed with, outside the checkpoint transaction, so a `repository.delete(...)`
-there misses a row the same batch inserted and, on JDBC, can wait forever on a row lock the batch
-holds.
+Inside `process`, call the helpers on the thread that runs it, because the handed repository belongs
+to that thread's transaction, and write only through them: the `repository` field is the repository
+the projection was constructed with, outside the checkpoint transaction, so a
+`repository.delete(...)` there misses a row the same batch inserted and, on JDBC, can wait forever
+on a row lock the batch holds.
 
 **Many rows in one call.** `findAllById(ids, type)`, `saveAll(readModelsById)` and
 `deleteAllById(ids)` are helpers of `BaseProjection` and, with the projection name in front, methods
@@ -318,15 +319,16 @@ The runners check the name a projection is registered under through
 `AtomicBatchProcessor.checkProjectionName` when they are built (`MultiProjectionRunner`,
 `ScheduledProjectionRunner`) or when `run()` starts (`ContinuousProjectionRunner`,
 `PollingProjectionRunner`), so a bad name fails at startup, in the three integrations too. Through
-the `StreamRune` facade, `startProjections()` runs each `ContinuousProjectionRunner` on a thread of
-its own, so there a bad name is logged at ERROR when that thread starts (still before any event is
-read) and `startProjections()` itself returns normally. The name a `BaseProjection` saves under is
-the one given to its constructor (`super(repository, "orders")`), checked on its first write; it is
-never derived from the class, so renaming or moving a projection class leaves its read models where
-they are. The runner builders and the integrations refuse a name
-registered twice within one runner or one application context. As long as each projection saves
-under the name it is registered under, that also refuses two projections that would write one
-table; a projection that saves under another name, or two runners in one JVM, are not covered.
+the deprecated projections of the `StreamRune` facade, `startProjections()` runs each
+`ContinuousProjectionRunner` on a thread of its own, so there a bad name is logged at ERROR when
+that thread starts (still before any event is read) and `startProjections()` itself returns
+normally. The name a `BaseProjection` saves under is the one given to its constructor
+(`super(repository, "orders")`), checked on its first write; it is never derived from the class, so
+renaming or moving a projection class leaves its read models where they are. The runner builders and
+the integrations refuse a name registered twice within one runner or one application context. As
+long as each projection saves under the name it is registered under, that also refuses two
+projections that would write one table; a projection that saves under another name, or two runners
+in one JVM, are not covered.
 
 **Wrapping a projection.** A decorator around another projection (tracing, validation, cache
 invalidation) must forward more than `process`: it must also override `writesThroughRepository()`,
@@ -888,6 +890,16 @@ by a query.
    │
    └─── Query   ──► ProjectionRepository.findById() ──► Projection table
 ```
+
+**A read model trails the write.** A command returns when its events are stored; the projection
+applies them afterwards. With push delivery that usually takes well under a second, without it up to
+one polling interval, and longer while the projection catches up or retries a failure. Nothing in the
+framework waits until a projection has reached an offset. So a request that writes and then reads
+should not depend on the read model:
+
+- answer from what the command returned and what the request carried, or answer `202` with the id;
+- let the client show its own change until the read model has it, or read again after a moment;
+- check a rule in the decider, against the aggregate's state, never against a read model.
 
 The CQRS split is optional for simple domains. If a system has very few read patterns a
 single `Decider` plus an in-memory query over recent events may suffice. The separation
