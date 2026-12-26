@@ -60,9 +60,9 @@ public @interface ProjectionConfig {
    *
    * <p>{@link Start#NOT_STATED}, the default, begins at the first event. Except for an {@link
    * ProjectionDeliveryMode#EXTERNAL_EFFECT} projection: when it has never begun and the oldest
-   * stored event was recorded more than an hour before the process started, the application refuses
-   * to start, because the projection would repeat its effects for all of history. State {@link
-   * Start#HEAD} or {@link Start#BEGINNING} for such a projection.
+   * stored event was recorded more than an hour before the application started, the application
+   * refuses to start, because the projection would repeat its effects for all of history. State
+   * {@link Start#HEAD} or {@link Start#BEGINNING} for such a projection.
    *
    * <p>An {@link Mode#INLINE} projection has no checkpoint and so no start: a value given there
    * refuses the start of the application.

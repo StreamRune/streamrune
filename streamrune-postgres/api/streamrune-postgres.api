@@ -1,13 +1,13 @@
 # The public API of :streamrune-postgres. verifyApiSurface (part of check) compares the build with this file;
 # after a deliberate change to the public API, ./gradlew apiDump rewrites it.
-public final class org.streamrune.postgres.HybridEventSubscription implements org.streamrune.core.subscription.SubscriptionLifecycle, org.streamrune.runtime.ReadPoisonAware, org.streamrune.runtime.PushHealthAware, org.streamrune.runtime.LeaseRoleAware, org.streamrune.runtime.ReadFailureAware
+@Deprecated public final class org.streamrune.postgres.HybridEventSubscription implements org.streamrune.core.subscription.SubscriptionLifecycle, org.streamrune.runtime.ReadPoisonAware, org.streamrune.runtime.PushHealthAware, org.streamrune.runtime.LeaseRoleAware, org.streamrune.runtime.ReadFailureAware
   public boolean isRunning()
   public boolean pushHealthy()
   public int consecutiveReadFailures()
-  public java.util.Optional<org.streamrune.core.types.GlobalOffset> awaitBegun(java.time.Duration)
   public java.util.Optional<org.streamrune.runtime.SubscriptionStartRefusedException> startRefusal()
   public org.streamrune.core.subscription.LeaseRole leaseRole()
   public org.streamrune.core.subscription.SubscriptionLifecycleState state()
+  public org.streamrune.runtime.AwaitedStart awaitBegun(java.time.Duration)
   public org.streamrune.runtime.ProjectionReadPoisonException readPoisonError()
   public org.streamrune.runtime.PushHealthAware$PushPathStatus pushPathStatus()
   public static org.streamrune.postgres.HybridEventSubscription$Builder builder()
@@ -113,7 +113,7 @@ public static final class org.streamrune.postgres.PgNotificationListener$Builder
   public org.streamrune.postgres.PgNotificationListener$Builder metrics(org.streamrune.core.StreamRuneMetrics)
   public org.streamrune.postgres.PgNotificationListener$Builder onNotification(java.lang.Runnable)
 
-public final class org.streamrune.postgres.PostgresAppendSignal implements org.streamrune.core.subscription.AppendSignal, org.streamrune.runtime.PacedWakeSignal, org.streamrune.runtime.PushListenerAware, java.lang.AutoCloseable
+public final class org.streamrune.postgres.PostgresAppendSignal implements org.streamrune.core.subscription.AppendSignal, org.streamrune.runtime.PushListenerAware, java.lang.AutoCloseable
   public boolean awaitChange(long, java.time.Duration) throws java.lang.InterruptedException
   public java.time.Duration minWakeInterval()
   public long current()
@@ -250,10 +250,10 @@ public final class org.streamrune.postgres.PostgresEventStoreFactory implements 
   public org.streamrune.postgres.PostgresEventStoreFactory validateSchema(boolean)
   public org.streamrune.postgres.PostgresReadModelStore createReadModelStore()
 
-public final class org.streamrune.postgres.PostgresNotificationSubscription implements org.streamrune.core.subscription.EventSubscription, org.streamrune.runtime.ReadPoisonAware
+@Deprecated public final class org.streamrune.postgres.PostgresNotificationSubscription implements org.streamrune.core.subscription.EventSubscription, org.streamrune.runtime.ReadPoisonAware
   public boolean isRunning()
-  public java.util.Optional<org.streamrune.core.types.GlobalOffset> awaitBegun(java.time.Duration)
   public java.util.Optional<org.streamrune.runtime.SubscriptionStartRefusedException> startRefusal()
+  public org.streamrune.runtime.AwaitedStart awaitBegun(java.time.Duration)
   public org.streamrune.runtime.ProjectionReadPoisonException readPoisonError()
   public static org.streamrune.postgres.ListenDataSource createListenDataSource(javax.sql.DataSource)
   public static org.streamrune.postgres.PostgresNotificationSubscription$Builder builder(org.streamrune.core.types.SubscriptionName)

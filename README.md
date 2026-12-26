@@ -213,6 +213,8 @@ and they may gain abstract methods in a minor release. They are `StreamRuneBacke
 `BackendStores`, `CryptoBackend`, `StreamSubscription`, `RetentionSweeper` and `ListenDataSource`;
 the javadoc of each says so.
 
+A type or method marked `@Deprecated` keeps working in 1.x. Its javadoc names what to use instead.
+
 Within 1.x, these changes are compatible as well:
 
 - A record of the API may gain components. The constructors it has stay, as overloads, and its

@@ -1,5 +1,6 @@
 package org.streamrune.test;
 
+import org.junit.jupiter.api.Nested;
 import org.streamrune.core.EventStore;
 
 /**
@@ -31,5 +32,24 @@ class InMemoryEventStoreWithoutInboxContractTest extends EventStoreContract {
   @Override
   protected boolean supportsMultipleInstances() {
     return false;
+  }
+
+  /** {@link EventStoreValueContract} on the same store. */
+  @Nested
+  class StoredValues extends EventStoreValueContract {
+    @Override
+    protected EventStore newStore(Setup setup) {
+      return InMemoryEventStoreWithoutInboxContractTest.this.newStore(setup);
+    }
+
+    @Override
+    protected EventStore reopen(EventStore store, Setup setup) {
+      return InMemoryEventStoreWithoutInboxContractTest.this.reopen(store, setup);
+    }
+
+    @Override
+    protected boolean supportsIdempotentAppend() {
+      return InMemoryEventStoreWithoutInboxContractTest.this.supportsIdempotentAppend();
+    }
   }
 }

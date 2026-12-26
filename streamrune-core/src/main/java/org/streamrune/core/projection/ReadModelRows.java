@@ -6,6 +6,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import org.streamrune.core.types.LogSanitizer;
@@ -125,14 +126,13 @@ public final class ReadModelRows<T> {
    *
    * @param id the id of the row
    * @param readModel the new value
-   * @throws IllegalArgumentException if {@code id} is {@code null} or blank, or {@code readModel}
-   *     is {@code null}; use {@link #remove} to delete a row
+   * @throws IllegalArgumentException if {@code id} is {@code null} or blank
+   * @throws NullPointerException if {@code readModel} is {@code null}; use {@link #remove} to
+   *     delete a row
    */
   public void put(String id, T readModel) {
     requireId(id);
-    if (readModel == null) {
-      throw new IllegalArgumentException("readModel cannot be null; use remove to delete a row");
-    }
+    Objects.requireNonNull(readModel, "readModel is required; use remove to delete a row");
     rows.put(id, Optional.of(readModel));
     written.add(id);
   }

@@ -172,7 +172,7 @@ public class OrderSummaryProjection extends BaseProjection {
 }
 ```
 
-In plain Java you pass the projection to `registerProjection(...)` with a name and a delivery mode. With Spring Boot, Quarkus and Micronaut you put both into a `@ProjectionConfig` annotation on the class. A projection bean without it is not started.
+In plain Java you pass the projection to `register(...)` of a `MultiProjectionRunner` with a name and a delivery mode. With Spring Boot, Quarkus and Micronaut you put both into a `@ProjectionConfig` annotation on the class. A projection bean without it is not started.
 
 ### Unit testing
 

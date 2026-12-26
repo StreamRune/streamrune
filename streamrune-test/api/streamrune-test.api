@@ -12,8 +12,6 @@ public abstract class org.streamrune.test.AtomicBatchProcessorContract
   protected org.streamrune.core.projection.ProjectionRepository repository()
   protected org.streamrune.core.types.ProjectionName freshName()
   protected static java.util.List<org.streamrune.core.EventEnvelope> batch(long, long)
-  public void aCaughtRefusalIsClassifiedAsIfItHadPropagated()
-  public void aCaughtWriteFailureCommitsNothing()
   public void aFailingAfterCommitActionLeavesTheBatchCommitted()
   public void afterCommitRunsAfterTheCommit_andIsDroppedOnRollback()
   public void anUpdatersExceptionReachesTheCallerAsTheSameInstance()
@@ -46,6 +44,16 @@ public static final record org.streamrune.test.AtomicBatchProcessorContract$Cont
   public final java.lang.String toString()
   public java.lang.String id()
   public java.lang.String value()
+
+public abstract class org.streamrune.test.AtomicBatchProcessorFailureContract
+  protected <init>()
+  protected abstract java.util.Optional<org.streamrune.test.AtomicBatchProcessorContract$ContractView> readFromOutside(org.streamrune.core.types.ProjectionName, java.lang.String)
+  protected abstract org.streamrune.core.projection.AtomicBatchProcessor processor()
+  protected abstract org.streamrune.core.projection.OffsetStore offsetStore()
+  protected abstract org.streamrune.core.types.GlobalOffset committedOffset(org.streamrune.core.types.ProjectionName)
+  protected org.streamrune.core.types.ProjectionName freshName()
+  public void aCaughtRefusalIsClassifiedAsIfItHadPropagated()
+  public void aCaughtWriteFailureCommitsNothing()
 
 public abstract class org.streamrune.test.AuditStoreContract
   protected abstract org.streamrune.core.audit.AuditStore newStore()
@@ -222,6 +230,11 @@ public abstract class org.streamrune.test.CryptoKeyStoreContract
   protected abstract org.streamrune.core.crypto.CryptoEngine sameKeysNewInstance(org.streamrune.core.crypto.CryptoEngine)
   protected boolean durable()
   public <init>()
+
+public abstract class org.streamrune.test.CryptoKeyStoreSubjectContract
+  protected <init>()
+  protected abstract org.streamrune.core.crypto.CryptoEngine newEngine()
+  public void subjectsThatDifferInOneSupplementaryCharacterHaveKeysOfTheirOwn()
 
 public abstract class org.streamrune.test.DeadLetterQueueContract
   protected abstract org.streamrune.core.DeadLetterQueue newQueue()
@@ -405,7 +418,6 @@ public abstract class org.streamrune.test.EventStoreContract
   public void anAppendUnderAnotherClassesNameIsRefusedAndStoresNothing()
   public void anEmptyAppendStoresNothingAndReturnsTheExpectedVersion()
   public void anEmptyAppendToAnExistingStreamStoresNothing()
-  public void anEncryptedFieldOfASubjectHoldingHalfASurrogatePairIsRefusedAndStoresNothing()
   public void anEncryptedTypeWithACryptoEngineIsAccepted()
   public void anEncryptedTypeWithoutACryptoEngineIsRefusedWhenTheStoreIsBuilt()
   public void anEncryptedValueStoredLongerThanTheMapperReadsIsRefusedAndCreatesNoSubjectKey()
@@ -437,11 +449,7 @@ public abstract class org.streamrune.test.EventStoreContract
   public void eventsStoredAfterTheHeadWasReadLieAboveIt()
   public void everyMetadataFieldRoundTripsOnEveryReadPath()
   public void globalOffsetsIncreaseAcrossStreamsInAppendOrder()
-  public void halfASurrogatePairInATextIsStoredAsAQuestionMark()
-  public void halfASurrogatePairWrittenAsAnEscapeIsRefusedAndStoresNothing()
   public void idsAsLongAsTheCoreTypesAllowAreStoredReadAndSnapshotted()
-  public void idsThatDifferInOneSupplementaryCharacterAreStreamsOfTheirOwn()
-  public void keysThatDifferInOneSupplementaryCharacterAreRecordedApart()
   public void loadIgnoringSnapshotsReadsEveryEvent()
   public void loadOfAnUnknownStreamIsEmpty()
   public void loadRefusesANullStream()
@@ -547,6 +555,19 @@ public final class org.streamrune.test.EventStoreFixture$WhenStage
   public <init>()
   public org.streamrune.test.EventStoreFixture$ThenStage append(org.streamrune.core.types.StreamId, java.util.List<org.streamrune.core.EventEnvelope>, org.streamrune.core.types.Version)
   public org.streamrune.test.EventStoreFixture$ThenStage load(org.streamrune.core.types.StreamId)
+
+public abstract class org.streamrune.test.EventStoreValueContract
+  protected <init>()
+  protected abstract org.streamrune.core.EventStore newStore(org.streamrune.test.EventStoreContract$Setup)
+  protected abstract org.streamrune.core.EventStore reopen(org.streamrune.core.EventStore, org.streamrune.test.EventStoreContract$Setup)
+  protected boolean supportsIdempotentAppend()
+  protected boolean supportsLastGlobalOffset()
+  protected boolean supportsSnapshots()
+  public void anEncryptedFieldOfASubjectHoldingHalfASurrogatePairIsRefusedAndStoresNothing()
+  public void halfASurrogatePairInATextIsStoredAsAQuestionMark()
+  public void halfASurrogatePairWrittenAsAnEscapeIsRefusedAndStoresNothing()
+  public void idsThatDifferInOneSupplementaryCharacterAreStreamsOfTheirOwn()
+  public void keysThatDifferInOneSupplementaryCharacterAreRecordedApart()
 
 public final class org.streamrune.test.EventStreamFixtures
   public static java.util.List<org.streamrune.test.EventStreamFixtures$StoredEvent> read(java.nio.file.Path) throws java.io.IOException
@@ -1066,6 +1087,11 @@ public abstract class org.streamrune.test.OutboxStoreContract
   public void transientFailureOnTheHeadHoldsTheWholeAggregate_bothModes()
   public void twoStreamsSharingAnIdValue_haveIndependentHeads_strict()
 
+public abstract class org.streamrune.test.OutboxStoreValueContract
+  protected <init>()
+  protected abstract org.streamrune.core.outbox.OutboxStore newStore(org.streamrune.core.outbox.OutboxOrderingMode)
+  public void halfASurrogatePairWrittenAsAnEscapeIsRefusedAndNothingIsStored()
+
 public abstract class org.streamrune.test.ProjectionDeadLetterStoreContract
   protected abstract org.streamrune.core.projection.ProjectionDeadLetterStore newStore()
   protected boolean supportsStorageOutage()
@@ -1108,6 +1134,7 @@ public abstract class org.streamrune.test.ProjectionRepositoryBulkContract
   protected org.streamrune.core.types.ProjectionName freshName()
   protected void forgetSubject(java.lang.String)
   protected void inBatch(org.streamrune.core.types.ProjectionName, java.util.function.Consumer<org.streamrune.core.projection.ProjectionRepository>)
+  public void aBatchCanCallTheRepositoryItWasNotHanded()
   public void aCallTakesThousandsOfRows()
   public void aFailedSaveAllCanBeRepeated()
   public void aForgottenSubjectIsRedactedInItsOwnRowOnly()
@@ -1117,6 +1144,7 @@ public abstract class org.streamrune.test.ProjectionRepositoryBulkContract
   public void aStorageOutageIsAStoreFailure_whenTheDataSourceThrowsUnchecked()
   public void aStorageOutageIsAStoreFailure_whenTheStorageThrowsAnSqlException()
   public void anAfterCommitActionRunsOnceAndSeesTheBulkWrites()
+  public void anIdHoldingUPlus0000NeverStandsForAnotherRow()
   public void bulkAndSingleCallsOfABatchSeeEachOthersWrites()
   public void bulkCallsLeaveWhatTheSingleCallsLeave()
   public void bulkCallsStayWithinTheirProjection()

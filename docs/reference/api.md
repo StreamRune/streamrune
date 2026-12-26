@@ -765,19 +765,22 @@ stateDiagram-v2
 
 State machine: `CREATED → RUNNING → PAUSED → RUNNING → STOPPED`. The `STOPPED` state is terminal;
 once stopped, a subscription cannot be restarted. Implemented by `PollingEventSubscription` (pure
-polling) and `HybridEventSubscription` (PostgreSQL LISTEN/NOTIFY + polling fallback). Use
+polling, woken by an `AppendSignal` when it has one). `HybridEventSubscription` implements it too and
+is deprecated. Use
 `pause()` / `resume()` to temporarily halt event delivery during backpressure or maintenance
 windows without losing position — the next `resume()` continues from the last committed offset.
 
 `startAt(StartPosition)` on the builders says where a subscription that has never run begins, at the
-first event or at the head of the stream; `awaitBegun(Duration)` waits until that start is recorded.
+first event or at the head of the stream; `awaitBegun(Duration)` waits until that start is recorded
+and returns an `AwaitedStart`: the offset, or why there is none.
 See [Where a saga, a subscription or a projection starts](../guide/advanced/start-positions.md).
 
 `PollingEventSubscription.Builder.appendSignal(AppendSignal)` has an event store's appends wake the
 subscription from its idle wait (`ContinuousProjectionRunner` and `MultiProjectionRunner` take it
 too). `AppendSignal` (`org.streamrune.core.subscription`) is a value that every signalled append
 changes: the subscription takes `current()` before it reads and `awaitChange(seen, timeout)` after
-an empty read, so no append falls between the two. `OutboxPoller.Builder.appendSignal(AppendSignal)`
+an empty read, so no append falls between the two. `minWakeInterval()` (10 ms by
+default) is the shortest time a woken loop leaves between two reads; a decorator forwards it. `OutboxPoller.Builder.appendSignal(AppendSignal)`
 wakes the outbox relay the same way, after a cycle that delivered everything it claimed.
 
 ### 4.7 Server-Sent Events: `SseEventPublisher` and `SseEventFeed`
@@ -914,12 +917,13 @@ an application that needs one of those options builds the bus and its runners di
 | `objectMapper(ObjectMapper)` | The Jackson `ObjectMapper` that writes a command as JSON when the bus dead-letters it. Required when `deadLetterQueue` is set. The retry runner rebuilds the command from that JSON on replay, so a command type must round-trip through Jackson (records do by default; see [Dead-letter queue](../guide/advanced/retry-and-resilience.md#dead-letter-queue)). `DeadLetterRetryRunner.createObjectMapper(cryptoEngine)` builds a mapper for both sides. | none (the framework integrations supply one) |
 | `deadLetterQueue(DeadLetterQueue)` | Persists commands that fail after all retries. Once a command's entry is stored, `execute` throws `CommandDeadLetteredException` (`commandId()`, `streamId()`, `idempotencyKey()`, `pendingOutcome()`, the failure as its cause): the outcome is pending, not final (see [A dead-lettered command's caller is told so](../guide/advanced/retry-and-resilience.md#a-dead-lettered-commands-caller-is-told-so)). | none |
 | `metrics(StreamRuneMetrics)` | Metrics collector (e.g., `MicrometerStreamRuneMetrics`). `null` is rejected. | `StreamRuneMetrics.NOOP` |
-| `registerProjection(ProjectionName name, Projection, ProjectionDeliveryMode)` | Registers a projection to run via `startProjections()` under its declared delivery mode — `TRANSACTIONAL_LOCAL`, `AT_LEAST_ONCE_IDEMPOTENT` or `EXTERNAL_EFFECT`; required, there is no default (see [Delivery modes](../guide/concepts.md#delivery-modes--what-a-projection-promises)). The runner checks the mode against its `AtomicBatchProcessor` before it reads an event. | none |
-| `registerProjection(ProjectionName, Projection, ProjectionDeliveryMode, ReadModelStore)` | As above, on an explicit read-model store: the projection's checkpoint is read from and committed through `store.checkpointTarget()`, so a `TRANSACTIONAL_LOCAL` projection's read models and checkpoint commit in one transaction of that store, and the runner checks the mode against the store's processor. Throws `IllegalArgumentException` if the projection's `writeTarget()` is not `store.repository()`. | none |
-| `registerProjection(ProjectionName, Projection, ProjectionDeliveryMode, CheckpointTarget)` | As above, on an explicit checkpoint target — typically `offsetStore.subscriptionCheckpoint()` for an `AT_LEAST_ONCE_IDEMPOTENT` projection that writes outside any read-model store. `startProjections()` calls `ProjectionRunner.run(name, projection, mode, target)`; `ContinuousProjectionRunner` and `PollingProjectionRunner` route it, and a runner that cannot route refuses it (`UnsupportedOperationException`, logged by projection name) rather than running it on its own pair. | none |
+| `registerProjection(ProjectionName name, Projection, ProjectionDeliveryMode)` | Deprecated: use `register(...)` of a `MultiProjectionRunner` built beside the facade. Registers a projection to run via `startProjections()` under its declared delivery mode — `TRANSACTIONAL_LOCAL`, `AT_LEAST_ONCE_IDEMPOTENT` or `EXTERNAL_EFFECT`; required, there is no default (see [Delivery modes](../guide/concepts.md#delivery-modes--what-a-projection-promises)). The runner checks the mode against its `AtomicBatchProcessor` before it reads an event. | none |
+| `registerProjection(ProjectionName, Projection, ProjectionDeliveryMode, ReadModelStore)` | Deprecated: use `register(...)` of a `MultiProjectionRunner` built beside the facade. As above, on an explicit read-model store: the projection's checkpoint is read from and committed through `store.checkpointTarget()`, so a `TRANSACTIONAL_LOCAL` projection's read models and checkpoint commit in one transaction of that store, and the runner checks the mode against the store's processor. Throws `IllegalArgumentException` if the projection's `writeTarget()` is not `store.repository()`. | none |
+| `registerProjection(ProjectionName, Projection, ProjectionDeliveryMode, CheckpointTarget)` | Deprecated: use `register(...)` of a `MultiProjectionRunner` built beside the facade. As above, on an explicit checkpoint target — typically `offsetStore.subscriptionCheckpoint()` for an `AT_LEAST_ONCE_IDEMPOTENT` projection that writes outside any read-model store. `startProjections()` calls `ProjectionRunner.run(name, projection, mode, target)`; `ContinuousProjectionRunner` and `PollingProjectionRunner` route it, and a runner that cannot route refuses it (`UnsupportedOperationException`, logged by projection name) rather than running it on its own pair. | none |
 | `registerProjection(ProjectionName, Projection, ProjectionDeliveryMode, CheckpointTarget, ProjectionOptions)` | As above, with the settings of this projection: its start position and its sizes (see [Where a projection starts](../guide/concepts.md#where-a-projection-starts)). The target can be `null` for the runner's own pair. A runner that does not implement `ProjectionRunner.run(name, projection, mode, target, options)` refuses options that state something. | none |
-| `projectionRunner(ProjectionRunner)` | Sets the projection runner implementation. | none |
-| `subscriptionConfig(SubscriptionConfig)` | Sets polling interval and jitter for live subscriptions. | `SubscriptionConfig.DEFAULT` |
+| `projectionRunner(ProjectionRunner)` | Deprecated: build a `MultiProjectionRunner` beside the facade. Sets the projection runner implementation. | none |
+| `projectionRunnerFactory(ProjectionRunnerFactory)` | Deprecated: build a `MultiProjectionRunner` beside the facade. Creates one runner per registered projection. | none |
+| `subscriptionConfig(SubscriptionConfig)` | Deprecated: use `subscriptionConfig(...)` of the `MultiProjectionRunner`. Sets polling interval and jitter for live subscriptions. | `SubscriptionConfig.DEFAULT` |
 | `build()` | Builds the `StreamRune` instance. Throws `IllegalStateException` if neither `eventStore` nor `eventStoreFactory` is configured, or if a registered command type declares `@RequireRole`/`@RequirePermission` and no `AnnotationAuthorizationInterceptor` is among the interceptors (see [Authorization](../guide/advanced/authorization.md#annotation-based-authorization)). | — |
 
 **Optional collaborators take no `null`.** Across the framework's builders and constructors,

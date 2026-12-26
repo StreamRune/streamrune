@@ -195,7 +195,10 @@ public final class StreamRune implements CommandBus, AutoCloseable {
    * and {@link ContinuousProjectionRunner#lastError()}) or wire a health contributor into it.
    *
    * @see #stopProjections()
+   * @deprecated build a {@link MultiProjectionRunner} beside the facade and call its {@link
+   *     MultiProjectionRunner#start()}.
    */
+  @Deprecated(since = "1.1.0")
   public void startProjections() {
     if (projectionRunner != null) {
       for (var reg : projections) {
@@ -260,7 +263,11 @@ public final class StreamRune implements CommandBus, AutoCloseable {
    * closing one runner does not skip the others, and threads are still joined afterward even if a
    * close failed) — the first failure is thrown, every later one attached to it as a suppressed
    * exception.
+   *
+   * @deprecated build a {@link MultiProjectionRunner} beside the facade and call its {@link
+   *     MultiProjectionRunner#stop()} before {@link #close()}.
    */
+  @Deprecated(since = "1.1.0")
   public void stopProjections() {
     RuntimeException failure = closeProjectionRunners();
     joinProjectionThreads();
@@ -533,8 +540,13 @@ public final class StreamRune implements CommandBus, AutoCloseable {
    * Builder#subscriptionConfig(SubscriptionConfig)}. This is the seam through which the
    * subscription config reaches the subscription the runner creates, and the only way to reference
    * the event store when it is itself created by a factory inside {@link Builder#build()}.
+   *
+   * @deprecated build a {@link MultiProjectionRunner} beside the facade. It needs the event store:
+   *     where a factory given to the builder creates it, create it yourself instead and pass it to
+   *     both.
    */
   @FunctionalInterface
+  @Deprecated(since = "1.1.0")
   public interface ProjectionRunnerFactory {
 
     /**
@@ -827,7 +839,12 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * checkpoint lives instead, use {@link #registerProjection(ProjectionName, Projection,
      * ProjectionDeliveryMode, ReadModelStore)} or {@link #registerProjection(ProjectionName,
      * Projection, ProjectionDeliveryMode, CheckpointTarget)}.
+     *
+     * @deprecated build a {@link MultiProjectionRunner} beside the facade and register the
+     *     projection there. It needs the event store: where a factory given to this builder creates
+     *     it, create it yourself instead and pass it to both.
      */
+    @Deprecated(since = "1.1.0")
     public Builder registerProjection(
         ProjectionName name, Projection projection, ProjectionDeliveryMode mode) {
       return addProjection(name, projection, mode, null, ProjectionOptions.DEFAULT);
@@ -846,7 +863,11 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * @throws IllegalArgumentException if {@code name}, {@code mode} or {@code store} is {@code
      *     null}, or the projection exposes a {@link Projection#writeTarget()} that is not {@code
      *     store}'s repository (the declaration and the code disagree)
+     * @deprecated build a {@link MultiProjectionRunner} beside the facade and register the
+     *     projection there. It needs the event store: where a factory given to this builder creates
+     *     it, create it yourself instead and pass it to both.
      */
+    @Deprecated(since = "1.1.0")
     public Builder registerProjection(
         ProjectionName name,
         Projection projection,
@@ -892,7 +913,11 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      *
      * @throws IllegalArgumentException if {@code name}, {@code mode} or {@code target} is {@code
      *     null}
+     * @deprecated build a {@link MultiProjectionRunner} beside the facade and register the
+     *     projection there. It needs the event store: where a factory given to this builder creates
+     *     it, create it yourself instead and pass it to both.
      */
+    @Deprecated(since = "1.1.0")
     public Builder registerProjection(
         ProjectionName name,
         Projection projection,
@@ -959,7 +984,14 @@ public final class StreamRune implements CommandBus, AutoCloseable {
       return this;
     }
 
-    /** Sets the projection runner to use. Mutually exclusive with projectionRunnerFactory(). */
+    /**
+     * Sets the projection runner to use. Mutually exclusive with projectionRunnerFactory().
+     *
+     * @deprecated build a {@link MultiProjectionRunner} beside the facade and register the
+     *     projections there. It needs the event store: where a factory given to this builder
+     *     creates it, create it yourself instead and pass it to both.
+     */
+    @Deprecated(since = "1.1.0")
     public Builder projectionRunner(ProjectionRunner runner) {
       this.projectionRunner = runner;
       return this;
@@ -1009,7 +1041,12 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * capable of multiplexing distinct projection names itself only if you want to share ONE
      * instance across registrations yourself — via {@link #projectionRunner(ProjectionRunner)}, not
      * this method.
+     *
+     * @deprecated build a {@link MultiProjectionRunner} beside the facade and register the
+     *     projections there. It needs the event store: where a factory given to this builder
+     *     creates it, create it yourself instead and pass it to both.
      */
+    @Deprecated(since = "1.1.0")
     public Builder projectionRunnerFactory(ProjectionRunnerFactory factory) {
       this.projectionRunnerFactory = factory;
       return this;
@@ -1019,7 +1056,11 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * Sets the subscription config for live projections. Honored only when the projection runner is
      * created via {@link #projectionRunnerFactory(ProjectionRunnerFactory)} — {@link #build()}
      * throws otherwise, because the facade cannot inject the config into a pre-built runner.
+     *
+     * @deprecated give it to {@link MultiProjectionRunner.Builder#subscriptionConfig} of a runner
+     *     built beside the facade.
      */
+    @Deprecated(since = "1.1.0")
     public Builder subscriptionConfig(SubscriptionConfig config) {
       this.subscriptionConfig = config;
       this.subscriptionConfigSet = true;
@@ -1374,9 +1415,9 @@ public final class StreamRune implements CommandBus, AutoCloseable {
       if (subscriptionConfigSet) {
         throw new IllegalStateException(
             "subscriptionConfig was configured but cannot be honored: the facade only threads it "
-                + "into projection runners it constructs. Use projectionRunnerFactory(...) — it "
-                + "receives the config — or configure the runner passed to projectionRunner(...) "
-                + "directly (e.g. ContinuousProjectionRunner.builder().subscriptionConfig(...)).");
+                + "into projection runners it constructs. Build a MultiProjectionRunner "
+                + "beside the facade and give it the config "
+                + "(MultiProjectionRunner.builder().subscriptionConfig(...)).");
       }
       if (projectionRunner == null && !projections.isEmpty()) {
         throw new IllegalStateException(
@@ -1384,8 +1425,9 @@ public final class StreamRune implements CommandBus, AutoCloseable {
                 + projections.size()
                 + " projection(s), but no projection runner is configured: startProjections() "
                 + "would silently do nothing and the registered projection(s) would never run, "
-                + "leaving their read models permanently stale. Configure projectionRunner(...) "
-                + "or projectionRunnerFactory(...).");
+                + "leaving their read models permanently stale. Register them on a "
+                + "MultiProjectionRunner built beside the facade over the same event store, and "
+                + "call its start().");
       }
       return new ResolvedProjectionRunners(projectionRunner, null);
     }

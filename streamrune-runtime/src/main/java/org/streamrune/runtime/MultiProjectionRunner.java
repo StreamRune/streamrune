@@ -8,7 +8,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
@@ -29,7 +28,6 @@ import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.tracing.StreamRuneTracing;
-import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
 
@@ -136,7 +134,8 @@ public final class MultiProjectionRunner implements AutoCloseable {
                         reg.options().startAt().orElse(null),
                         reg.deliveryMode(),
                         eventStore,
-                        checkpoints.get(reg.name()).checkpoints()))
+                        checkpoints.get(reg.name()).checkpoints(),
+                        TimeSource.of(clock).instant()))
             .toList());
   }
 
@@ -231,8 +230,8 @@ public final class MultiProjectionRunner implements AutoCloseable {
   /**
    * Waits until the start of {@code name} is recorded, by this instance or another one. {@link
    * #start()} returns before that: an event appended in between may lie at or before the head the
-   * projection begins at, and is then not processed. Every event appended after this method
-   * returned a value is.
+   * projection begins at, and is then not processed. Every event appended after an answer that
+   * {@link AwaitedStart#orElseThrow()} passes is.
    *
    * <p>Call it after {@link #start()}: before, it does not wait, it looks once and returns what is
    * recorded.
@@ -241,20 +240,20 @@ public final class MultiProjectionRunner implements AutoCloseable {
    *
    * @param name the registered projection
    * @param timeout how long to wait at most; zero looks once
-   * @return the global offset the projection began after. Empty after the timeout, when the
-   *     projection has ended without a start or the runner is not started, when the waiting thread
-   *     is interrupted (its interrupt status stays set), and for a projection whose checkpoint
-   *     store records no start
+   * @return {@link AwaitedStart.Status#BEGUN} with the global offset it began after, or why there
+   *     is none
    * @throws IllegalArgumentException if no projection of that name is registered
    */
-  public Optional<GlobalOffset> awaitBegun(ProjectionName name, Duration timeout) {
+  public AwaitedStart awaitBegun(ProjectionName name, Duration timeout) {
     RegistrationCheckpoints pair = checkpoints.get(name);
     if (pair == null) {
       throw new IllegalArgumentException(
           "No projection registered as '" + LogSanitizer.sanitizeForLog(name.value()) + "'");
     }
     ContinuousProjectionRunner runner = started.get() ? runners.get(name) : null;
-    return runner != null ? runner.awaitBegun(name, timeout) : pair.checkpoints().startOffset(name);
+    return runner != null
+        ? runner.awaitBegun(name, timeout)
+        : AwaitedStart.recorded(pair.checkpoints().startOffset(name));
   }
 
   /**

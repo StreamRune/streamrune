@@ -18,7 +18,7 @@
 | Global `$all` stream | `EventStore.readGlobalStream(afterOffset, maxCount)` | StreamRune uses a monotonic `global_offset` column in PostgreSQL |
 | Persistent subscriptions | Not available | StreamRune has no competing-consumer subscriptions |
 | Catchup subscriptions | `PollingEventSubscription` | StreamRune polls `readGlobalStream()` on a virtual thread |
-| Live phase of a catch-up subscription (the server pushes new events) | `HybridEventSubscription` | Hybrid uses PostgreSQL LISTEN/NOTIFY then falls back to polling |
+| Live phase of a catch-up subscription (the server pushes new events) | `PollingEventSubscription` with a `PostgresAppendSignal` | A PostgreSQL `NOTIFY` wakes the subscription, and the polling interval is the fallback |
 | Server-side projections (JavaScript) | `BaseProjection` (Java, in-process) | StreamRune projections run in the same JVM, not the database |
 | EventStoreDB cluster | PostgreSQL (primary + replicas) | StreamRune inherits PostgreSQL's HA story |
 | `@json` content type | Jackson-serialized JSON in `payload` column | Both store events as JSON; StreamRune uses Jackson |
@@ -30,7 +30,7 @@
 EventStoreDB is a database. You deploy it as a server process (or cluster), connect your application via a gRPC client, and call its API to append and read events. StreamRune is a Java framework: it runs inside your JVM and persists events to a PostgreSQL schema it manages (via Flyway migrations). Choosing EventStoreDB means adding a new stateful service to operate, monitor, back up, and scale. Choosing StreamRune means extending your existing PostgreSQL operational footprint.
 
 **2. Projection execution model.**
-EventStoreDB's projection engine is built into the server and runs JavaScript. It can compute derived state across streams server-side without any client application. StreamRune projections (`BaseProjection`, `ProjectionRunner`) are Java classes that run in-process inside the application. This means StreamRune projections benefit from the full Java type system and your existing domain model classes — but they require the application to be running to process events.
+EventStoreDB's projection engine is built into the server and runs JavaScript. It can compute derived state across streams server-side without any client application. StreamRune projections (`BaseProjection`, `MultiProjectionRunner`) are Java classes that run in-process inside the application. This means StreamRune projections benefit from the full Java type system and your existing domain model classes — but they require the application to be running to process events.
 
 **3. Subscription models.**
 EventStoreDB supports competing consumers (persistent subscriptions): multiple consumer instances each claim a slot and process events in parallel, with acknowledgement and retry built into the server protocol. StreamRune does not implement competing consumers. `PollingEventSubscription` runs a single consumer per projection. For horizontal scaling of event consumption, teams must partition by stream or use the outbox pattern to fan out to a message broker.

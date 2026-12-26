@@ -559,8 +559,8 @@ public interface StreamRuneQuarkusProperties {
        * {@code NOTIFY} on one connection and wakes the projection runners, the saga subscriptions,
        * the outbox relay and the SSE feed with it; {@code false} leaves them to their polling
        * interval. Text, read only through {@link
-       * org.streamrune.integration.ListenNotifySetting#enabled}, with the spellings Spring and
-       * Micronaut accept; an unknown spelling fails startup naming the property. Default true.
+       * org.streamrune.integration.ListenNotifySetting#enabled}: {@code true} or {@code false}, and
+       * any other spelling fails startup naming the property. Default true.
        */
       @WithDefault("true")
       String enabled();
@@ -670,8 +670,8 @@ public interface StreamRuneQuarkusProperties {
        * matches is answered with {@code 403} and the text {@code Forbidden} (Quarkus REST
        * applications). {@code false} leaves it to Quarkus, which answers {@code 500}. Read when a
        * request ends with a denial. Text, parsed by {@link
-       * org.streamrune.integration.AuthorizationExceptionMapping#enabled} with the spellings Spring
-       * and Micronaut accept; an unknown spelling fails startup naming the property.
+       * org.streamrune.integration.AuthorizationExceptionMapping#enabled}: {@code true} or {@code
+       * false}, and any other spelling fails startup naming the property.
        */
       @WithDefault("true")
       String enabled();

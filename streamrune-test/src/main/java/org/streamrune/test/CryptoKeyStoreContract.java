@@ -16,7 +16,6 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.locks.LockSupport;
-import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -43,7 +42,8 @@ import org.streamrune.core.types.SubjectId;
  * documents other outcomes there and is not run against it.
  *
  * <p>Every test uses subject ids of its own, so the engines behind {@link #newEngine()} may share
- * their storage between tests.
+ * their storage between tests. {@link CryptoKeyStoreSubjectContract} holds which subjects must not
+ * share a key.
  */
 public abstract class CryptoKeyStoreContract {
 
@@ -163,39 +163,6 @@ public abstract class CryptoKeyStoreContract {
 
     assertThrows(CryptoOperationException.class, () -> engine.decrypt(other, ciphertext));
     assertArrayEquals(bytes("owner pii"), engine.decrypt(owner, ciphertext));
-  }
-
-  /**
-   * Subjects that differ only in a character UTF-16 writes as a surrogate pair, or that hold the
-   * {@code ?} an encoder writes for a character it cannot encode, have keys of their own: erasing
-   * one leaves the others readable. A subject that holds half of a pair does not reach an engine,
-   * {@link SubjectId} refuses it.
-   */
-  @Test
-  void subjectsThatDifferInOneSupplementaryCharacterHaveKeysOfTheirOwn() {
-    String prefix = subject().value();
-    List<SubjectId> subjects =
-        Stream.of("\uD83D\uDE00", "\uD83D\uDE01", "\uD83E\uDE00", "?", "??", "\uFFFD")
-            .map(last -> SubjectId.of(prefix + last))
-            .toList();
-    List<byte[]> ciphertexts =
-        subjects.stream().map(s -> engine.encrypt(s, bytes("pii of " + s))).toList();
-
-    engine.deleteKey(subjects.getFirst());
-
-    assertFalse(engine.isKeyAvailable(subjects.getFirst()));
-    for (int i = 1; i < subjects.size(); i++) {
-      SubjectId subject = subjects.get(i);
-      byte[] ciphertext = ciphertexts.get(i);
-      assertArrayEquals(bytes("pii of " + subject), engine.decrypt(subject, ciphertext));
-      assertThrows(
-          CryptoOperationException.class,
-          () -> engine.decrypt(subject, ciphertexts.getFirst()),
-          "the erased subject's text must not be readable under another key");
-    }
-    for (String half : List.of("\uD83D", "\uDE00")) {
-      assertThrows(IllegalArgumentException.class, () -> SubjectId.of(prefix + half));
-    }
   }
 
   @Test

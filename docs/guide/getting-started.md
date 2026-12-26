@@ -51,7 +51,7 @@ dependencies {
     // Core abstractions: Decider, EventStore, DomainEvent, AggregateState
     implementation("org.streamrune:streamrune-core:1.0.0")
 
-    // Runtime: StreamRune facade, VirtualThreadCommandBus, ProjectionRunner
+    // Runtime: StreamRune facade, VirtualThreadCommandBus, MultiProjectionRunner
     implementation("org.streamrune:streamrune-runtime:1.0.0")
 
     // Testing: InMemoryEventStore, EventStoreFixture
@@ -326,9 +326,7 @@ Key builder methods:
 | `.eventStore(EventStore)` | Sets the persistence backend |
 | `.eventTypeRegistry(EventTypeRegistry)` | The registry the command bus names every event through; required with `.eventStore(...)`, where it is the registry that store reads with |
 | `.register(aggregateType, commandType, idExtractor, decider)` | Maps a command class to its decider under an aggregate type; `idExtractor` is `Function<C, AggregateId>` and locates the aggregate stream. Build the id with `AggregateId.of(...)`: it refuses a blank value, one longer than 255 characters, or one containing a control character (see below) |
-| `.registerProjection(name, projection, mode)` | Registers a read-model projection under its `ProjectionDeliveryMode` — required, no default (see [Delivery modes](concepts.md#delivery-modes--what-a-projection-promises)) |
-| `.registerProjection(name, projection, mode, store \| target)` | The same, naming where its checkpoint lives: a `ReadModelStore` (read models and checkpoint in that store) or a `CheckpointTarget` such as `offsetStore.subscriptionCheckpoint()` |
-| `.projectionRunner(...)` / `.projectionRunnerFactory(...)` | Supplies the runner that drives registered projections (see below) |
+| `.registerProjection(...)`, `.projectionRunner(...)`, `.projectionRunnerFactory(...)`, `.subscriptionConfig(...)` | Deprecated: build a `MultiProjectionRunner` beside the facade (see [Add a projection](#add-a-projection)) |
 | `.build()` | Constructs and validates the facade |
 
 `AggregateId.of(...)` is the *ingress* factory for a client-supplied id. It throws `IllegalArgumentException` for a blank value, one longer than 255 characters, or one containing a control character — C0 (`U+0000`–`U+001F`, which includes CR, LF, TAB and NUL), DEL (`U+007F`) or C1 (`U+0080`–`U+009F`) — without echoing the value. An aggregate id is stored verbatim in the `aggregate_id` column of `event_stream` (beside its `aggregate_type`) and of the audit and dead-letter tables — no table holds a composed id; `order:ord-1` is only how Java and JSON show the pair — so a CR/LF there forges a line for every reader and a NUL makes the PostgreSQL write fail. The `aggregate_id` columns are `VARCHAR(255)`, so without the length check a longer id would fail the append with an SQL error instead of a client error; a stream id built from a longer id is refused before any interceptor runs. The length is counted in UTF-16 code units (`String.length()`): a character outside the Basic Multilingual Plane, such as an emoji, counts as two, so the check is slightly stricter than the column and every id it accepts fits. Called in the id extractor, `of` fails the command inside the bus before any interceptor runs: nothing is audited, appended or dead-lettered. An id that holds half of a surrogate pair (`"\ud83d"` alone in a JSON string) is refused too, by `of` and by the constructor: UTF-8 cannot write it, and a store would keep it as `?`, under the id of another stream. Map the exception to a `400`, as you would for a blank id. Bind the client value as a `String`, not as an `AggregateId` field: Jackson builds the record through its canonical constructor, which is the *decode* path and checks neither the length nor control characters, because the framework rebuilds stored ids through it. Use the constructor yourself only for an id derived from data already stored, such as a saga's state (see [Sagas](advanced/saga.md)).
@@ -470,13 +468,8 @@ public class OrderRegistry implements Projection {
 > transaction as its checkpoint in `readmodel_checkpoint`. See
 > [Delivery modes](concepts.md#delivery-modes--what-a-projection-promises).
 
-Registering a projection is not enough on its own: the builder also needs a **projection
-runner**. `build()` throws `IllegalStateException` when a projection is registered and no runner
-is configured, because that projection would never see an event. Supply one with
-`projectionRunnerFactory(...)`, which receives the built event store
-and the subscription config and returns a runner such as `ContinuousProjectionRunner`. The factory
-is called once per registered projection, so each projection gets its own runner instance, and
-`startProjections()` runs each one on its own virtual thread.
+A **projection runner** feeds the projections. `MultiProjectionRunner` takes one registration or
+many, and `start()` runs each one on its own virtual thread.
 
 Each registration names where its checkpoint lives — a `CheckpointTarget`: an `OffsetStore` that
 remembers how far it has read, paired with the `AtomicBatchProcessor` that says whether a batch's
@@ -488,33 +481,47 @@ lines yourself — `OffsetStore` is a small interface). `OrderRegistry` writes t
 is registered on `offsetStore.subscriptionCheckpoint()`, which pairs the store with
 `AtomicBatchProcessor.nonAtomicAtLeastOnce()`: `process`, then the checkpoint save, two commits.
 
-Register the projection, wire the runner, then start projections after `build()`:
+The runner stands beside the facade and reads the event store the facade writes to. The complete
+wiring, with `typeRegistry`, `ORDER` and `orderId` from
+[above](#wire-with-streamrunebuilder):
 
 ```java
 import org.streamrune.core.projection.ProjectionDeliveryMode;
+import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.types.ProjectionName;
-import org.streamrune.runtime.ContinuousProjectionRunner;
+import org.streamrune.runtime.MultiProjectionRunner;
+import org.streamrune.runtime.StreamRune;
+import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 
-var registry = new OrderRegistry();
-var offsetStore = new InMemoryOffsetStore();
-
+var eventStore = new InMemoryEventStore(typeRegistry);
 var streamRune = StreamRune.builder()
     .eventStore(eventStore)
     .eventTypeRegistry(typeRegistry)
     .register(ORDER, OrderCommand.class, orderId, new OrderDecider())
-    .registerProjection(ProjectionName.of("order_registry"), registry,
-        ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT, offsetStore.subscriptionCheckpoint())
-    // Required: build() refuses a registered projection that has no runner.
-    .projectionRunnerFactory((store, config) ->
-        ContinuousProjectionRunner.builder()
-            .eventStore(store)
-            .subscriptionConfig(config)
-            .build())
     .build();
 
-streamRune.startProjections();   // now the runner drives "order_registry"
+var registry = new OrderRegistry();
+var offsetStore = new InMemoryOffsetStore();
+
+var projections = MultiProjectionRunner.builder()
+    .eventStore(eventStore)
+    .register(ProjectionName.of("order_registry"), registry, ProjectionErrorStrategy.HALT,
+        ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT, offsetStore.subscriptionCheckpoint())
+    .build();
+
+projections.start();
+
+streamRune.execute(new OrderCommand.CreateOrder("ord-1", "cust-42"));
+// The runner applies the event a moment later: registry.statusFor("ord-1") is then "NEW".
+
+// On shutdown: the runner first, then the facade.
+projections.stop();
+streamRune.close();
 ```
+
+Once the runner has read the stream to its end, it reads again every 5 seconds. `.subscriptionConfig(...)` sets another interval, and `.appendSignal(...)` wakes it after each
+append, on PostgreSQL with a `PostgresAppendSignal`.
 
 ---
 

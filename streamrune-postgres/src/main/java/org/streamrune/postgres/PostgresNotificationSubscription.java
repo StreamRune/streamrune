@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -36,6 +37,7 @@ import org.streamrune.core.tracing.TracingArea;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.SubscriptionName;
+import org.streamrune.runtime.AwaitedStart;
 import org.streamrune.runtime.ProjectionReadPoisonException;
 import org.streamrune.runtime.ReadPoisonAware;
 import org.streamrune.runtime.ReadPoisonClassifier;
@@ -64,7 +66,7 @@ import org.streamrune.runtime.TracingEventListener;
  *       therefore missed) are caught up without waiting for the next notification
  *   <li>Polls periodically on {@link SubscriptionConfig#pollingInterval()} as a fallback, so a
  *       dropped/failed/coalesced best-effort NOTIFY is still recovered even if no further
- *       notification ever arrives
+ *       notification ever arrives, as long as the {@code LISTEN} connection stands
  *   <li>If the connection drops, automatically reconnects — including a connection whose server
  *       vanished without closing it (a crashed node, an instance replaced behind a virtual IP or a
  *       DNS name), which no wait for notifications can tell from a quiet channel: after 10 s
@@ -72,8 +74,9 @@ import org.streamrune.runtime.TracingEventListener;
  *       replaced
  * </ul>
  *
- * <p>For production, {@link HybridEventSubscription} is the recommended subscription; this class is
- * the pure LISTEN/NOTIFY variant with an equivalent drain-and-poll-fallback delivery guarantee.
+ * <p><b>Nothing is delivered without a {@code LISTEN} connection.</b> The fallback poll runs on the
+ * thread that waits for notifications. While that thread has no connection to listen on, neither a
+ * notification nor a fallback poll delivers an event; delivery goes on when it has one again.
  *
  * <p><b>A page that fails waits for its backoff.</b> A read or a delivery that fails is logged at
  * {@code ERROR} and tried again from the checkpoint after a capped exponential backoff with jitter:
@@ -135,7 +138,12 @@ import org.streamrune.runtime.TracingEventListener;
  *         .fetchSize(100)
  *         .build();
  * }</pre>
+ *
+ * @deprecated use {@link org.streamrune.runtime.PollingEventSubscription} with the application's
+ *     {@link PostgresAppendSignal}. This class delivers nothing while it has no {@code LISTEN}
+ *     connection, the fallback poll included.
  */
+@Deprecated(since = "1.1.0")
 public final class PostgresNotificationSubscription implements EventSubscription, ReadPoisonAware {
 
   private static final Logger log = LoggerFactory.getLogger(PostgresNotificationSubscription.class);
@@ -255,7 +263,8 @@ public final class PostgresNotificationSubscription implements EventSubscription
             builder.startAt,
             builder.sagaRunner != null || SubscriptionStart.isSagaListener(builder.listener),
             eventStore,
-            offsetStore);
+            offsetStore,
+            Instant.now());
     this.listener =
         TracingEventListener.traced(resolvedListener, builder.tracing, subscriptionName);
     this.lease = builder.resolvedLease();
@@ -444,7 +453,7 @@ public final class PostgresNotificationSubscription implements EventSubscription
      *
      * <p>Optional: without it a subscription begins at the first event. Except one built with
      * {@link #sagaRunner}: when it has no checkpoint and the oldest stored event was recorded more
-     * than an hour before this process started, it delivers nothing and stops ({@link
+     * than an hour before this subscription was built, it delivers nothing and stops ({@link
      * PostgresNotificationSubscription#startRefusal()}), because the saga would send its commands
      * for all of history. State one of the two for a new saga.
      *
@@ -893,16 +902,14 @@ public final class PostgresNotificationSubscription implements EventSubscription
    * Waits until the start of this subscription is recorded, by this instance or another one that
    * runs it. {@link #start()} returns before that: an event appended in between may lie at or
    * before the head a subscription built with {@link StartPosition#HEAD} begins at, and is then not
-   * delivered. Every event appended after this method returned a value is delivered. The start is
-   * decided once the LISTEN connection stands.
+   * delivered. Every event appended after an answer that {@link AwaitedStart#orElseThrow()} passes
+   * is delivered. The start is decided once the LISTEN connection stands.
    *
    * @param timeout how long to wait at most; zero looks once
-   * @return the offset the subscription began after. Empty after the timeout, when the subscription
-   *     has stopped without a start, when the waiting thread is interrupted (its interrupt status
-   *     stays set), and for a subscription that runs without a recorded start: its checkpoint comes
-   *     from a {@code saveOffset} before its first start, or its offset store records no starts
+   * @return {@link AwaitedStart.Status#BEGUN} with the global offset it began after, or why there
+   *     is none
    */
-  public Optional<GlobalOffset> awaitBegun(Duration timeout) {
+  public AwaitedStart awaitBegun(Duration timeout) {
     return start.awaitBegun(timeout, () -> closed.get() || startRefusal.get() != null);
   }
 
