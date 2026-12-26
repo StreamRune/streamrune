@@ -787,6 +787,9 @@ public abstract class org.streamrune.test.ForgottenSubjectStoreContract
 public final class org.streamrune.test.InMemoryCommandBus implements org.streamrune.core.CommandBus, java.lang.AutoCloseable
   public <C extends org.streamrune.core.Command, S extends org.streamrune.core.AggregateState, E extends org.streamrune.core.DomainEvent> org.streamrune.test.InMemoryCommandBus register(org.streamrune.test.InMemoryCommandBus$DeciderRegistration<C, S, E>)
   public <C extends org.streamrune.core.Command> org.streamrune.core.CommandBus$CommandResult execute(C)
+  public <C extends org.streamrune.core.Command> org.streamrune.core.CommandBus$CommandResult execute(C, org.streamrune.core.types.IdempotencyKey)
+  public boolean supportsIdempotentExecution()
+  public java.lang.Object sagaFenceStorageIdentity()
   public org.streamrune.core.CommandTypeRegistry commandTypes()
   public static org.streamrune.test.InMemoryCommandBus$Builder builder()
   public void close()
@@ -794,6 +797,7 @@ public final class org.streamrune.test.InMemoryCommandBus implements org.streamr
 public static final class org.streamrune.test.InMemoryCommandBus$Builder
   public <C extends org.streamrune.core.Command, S extends org.streamrune.core.AggregateState, E extends org.streamrune.core.DomainEvent> org.streamrune.test.InMemoryCommandBus$Builder register(org.streamrune.test.InMemoryCommandBus$DeciderRegistration<C, S, E>)
   public org.streamrune.test.InMemoryCommandBus build()
+  public org.streamrune.test.InMemoryCommandBus$Builder commandInbox(org.streamrune.core.CommandInbox)
   public org.streamrune.test.InMemoryCommandBus$Builder commandNames(org.streamrune.core.CommandNames)
   public org.streamrune.test.InMemoryCommandBus$Builder eventStore(org.streamrune.core.EventStore)
   public org.streamrune.test.InMemoryCommandBus$Builder eventTypeRegistry(org.streamrune.core.EventTypeRegistry)
@@ -1131,6 +1135,7 @@ public abstract class org.streamrune.test.OutboxStoreContract
 public abstract class org.streamrune.test.OutboxStoreValueContract
   protected <init>()
   protected abstract org.streamrune.core.outbox.OutboxStore newStore(org.streamrune.core.outbox.OutboxOrderingMode)
+  public void aSavedEntryStartsAsANewOneWhateverDeliveryStateItCarries()
   public void halfASurrogatePairWrittenAsAnEscapeIsRefusedAndNothingIsStored()
 
 public abstract class org.streamrune.test.ProjectionDeadLetterStoreContract
