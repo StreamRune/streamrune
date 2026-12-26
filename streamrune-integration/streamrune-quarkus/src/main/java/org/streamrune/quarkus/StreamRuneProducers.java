@@ -1145,14 +1145,8 @@ public class StreamRuneProducers {
   @DefaultBean
   public AnnotationAuthorizationInterceptor annotationAuthorizationInterceptor(
       Instance<UserRoleResolver> resolver) {
-    if (resolver.isUnsatisfied()) {
-      return null;
-    }
-    UserRoleResolver raw = resolver.get();
-    if (raw == null) {
-      return null;
-    }
-    return new AnnotationAuthorizationInterceptor(raw);
+    UserRoleResolver raw = OneBean.orNull(resolver, UserRoleResolver.class);
+    return raw == null ? null : new AnnotationAuthorizationInterceptor(raw);
   }
 
   /**

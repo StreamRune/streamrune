@@ -4,6 +4,7 @@ import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.event.ApplicationEventListener;
 import io.micronaut.context.event.StartupEvent;
+import io.micronaut.context.exceptions.NonUniqueBeanException;
 import jakarta.inject.Singleton;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -62,14 +63,19 @@ public class StreamRuneStartupLogger implements ApplicationEventListener<Startup
         version,
         ctx.containsBean(EventStore.class) ? "present" : "none",
         ctx.containsBean(CryptoEngine.class) ? "active" : "none",
-        StartupSummary.locker(locker()),
+        locker(),
         ProjectionFactory.runningProjectionCount(ctx));
   }
 
-  /** The locker the command bus takes; {@code null} without a decider or a locker. */
-  private AggregateLocker locker() {
-    return ctx.containsBean(DeciderRegistration.class)
-        ? ctx.findBean(AggregateLocker.class).orElse(null)
-        : null;
+  /** The text for the locker the command bus takes: none without a decider. */
+  private String locker() {
+    if (!ctx.containsBean(DeciderRegistration.class)) {
+      return StartupSummary.locker(null);
+    }
+    try {
+      return StartupSummary.locker(ctx.findBean(AggregateLocker.class).orElse(null));
+    } catch (NonUniqueBeanException _) {
+      return StartupSummary.SEVERAL_LOCKERS;
+    }
   }
 }

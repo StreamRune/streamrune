@@ -129,6 +129,7 @@ class QuarkusSeveralBeansOfOneTypeTest {
         TwoDeadLetterQueues.class,
         TwoInboxes.class,
         TwoMetrics.class,
+        TwoRoleResolvers.class,
         TwoSnapshotPolicies.class
       })
   void twoBeansRefuseTheCommandBus(Class<?> beans) throws Exception {

@@ -641,10 +641,8 @@ public class ProjectionProducer {
 
       ProjectionErrorStrategy strategy =
           ProjectionErrorStrategySetting.resolve(
-              config
-                  .getOptionalValue(
-                      "streamrune.projections." + name + ".error-strategy", String.class)
-                  .orElse(null),
+              ProjectionProperties.text(
+                  config, "streamrune.projections." + name + ".error-strategy"),
               pc.errorStrategy(),
               name);
 
@@ -666,9 +664,7 @@ public class ProjectionProducer {
   /** Whether {@code streamrune.projections.<name>.enabled} leaves the projection enabled. */
   private static boolean enabled(Config config, ProjectionConfig pc) {
     return org.streamrune.integration.RelaxedBoolean.parse(
-        config
-            .getOptionalValue("streamrune.projections." + pc.name() + ".enabled", String.class)
-            .orElse(null),
+        ProjectionProperties.text(config, "streamrune.projections." + pc.name() + ".enabled"),
         true);
   }
 
@@ -750,7 +746,7 @@ public class ProjectionProducer {
 
   /** The text of a property by its name, {@code null} when it is not set. */
   private static UnaryOperator<String> textOf(Config config) {
-    return key -> config.getOptionalValue(key, String.class).orElse(null);
+    return key -> ProjectionProperties.text(config, key);
   }
 
   private record DiscoveredEntry(

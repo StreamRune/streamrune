@@ -389,9 +389,10 @@ store one statement at a time, however many probes ask. The connection test befo
 seconds once the pool has given a connection. **Give the readiness probe a `timeoutSeconds` of 10:**
 with the default of 1 second a database that hangs takes every instance out of service by the
 timeout of the probe. Two waits are not in these 7 seconds: the one for a connection from the pool,
-and the read of the `eventStore.lastGlobalOffset` detail, which the statement timeout of the event
-store ends. A store with more checkpoints than it can read in 2 seconds, about 200 at 10 ms each,
-reports the last ones as `DEGRADED`.
+and, with sagas, the read behind the relay component `saga-types`, once a minute at most, for which
+StreamRune sets no timeout: a lock on `saga_state` holds one probe until it is released, and the
+other probes go on without that read. A store with more checkpoints than it can read in 2 seconds,
+about 200 at 10 ms each, reports the last ones as `DEGRADED`.
 
 A read on a connection whose peer is gone may never return. After 30 seconds the check sends the
 next one beside it, three for one store at most, and then ends the oldest by closing its connection.
@@ -425,11 +426,15 @@ streamrune.subscription.health.lag-threshold=1000
 
 The details are:
 
+- `eventStore.lastGlobalOffset` — the head of the event store, read once for this detail and for the
+  lag of every subscription. While it cannot be read, `eventStore.error` stands in its place with the
+  message of the failure, or `no answer in time`; it does not change the status.
 - `subscription.<name>` — `state`, `lag`, `errorCount`, `status`, `role`, one per registered
   subscription, and `store` for a projection: the checkpoint target its checkpoint lives in and its
   lag is measured against (the read-model store it is routed to, such as `postgres`, or
   `subscription_checkpoint`). `begun` tells whether a start is recorded, and `startOffset` is the
-  offset it began after, `0` for the first event. Quarkus reports each detail as a flat key, `subscription.<name>.<detail>`.
+  offset it began after, `0` for the first event. `reason` says in words why the entry is
+  `DEGRADED`, several causes separated by `; `, and is absent otherwise. Quarkus reports each detail as a flat key, `subscription.<name>.<detail>`.
   `role` is the subscription's role under its single-active-consumer lease:
   `UNGATED` (it takes no lease and delivers on every replica), `LEADING` (this replica holds the
   lease and delivers), `STANDBY` (another replica holds it, or none does; this one waits to take
@@ -2854,7 +2859,8 @@ the application and bring the keys back first: a write for a subject whose key i
 new key, and one of the subject's two sets of events then stays unreadable. For a subject whose key is lost for good, run `ForgetSubjectService.forget`.
 
 **A key volume that is not mounted.** From the second deployment on, build the filesystem engine
-with `FileSystemCryptoEngine.builder().requireExistingKeyStore(true)`. It then refuses to start on a
+with `streamrune.crypto.filesystem.require-existing-store=true`, or, for an engine you build
+yourself, with `FileSystemCryptoEngine.builder().requireExistingKeyStore(true)`. It then refuses to start on a
 missing or empty key directory. Without it, an application that starts while the volume is away
 writes new keys and erasures into the mount point, and a subject forgotten there is readable again
 once the volume is back.

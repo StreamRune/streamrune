@@ -199,9 +199,10 @@ public class ProjectionAutoConfig {
           routes.target(e.name()),
           ProjectionStartSetting.applyTo(
               ProjectionOptions.DEFAULT.batching(
-                  ProjectionBatchingSetting.resolve(e.config(), env::getProperty)),
+                  ProjectionBatchingSetting.resolve(
+                      e.config(), key -> ProjectionProperties.text(env, key))),
               e.config(),
-              env::getProperty));
+              key -> ProjectionProperties.text(env, key)));
     }
     return builder.build();
   }
@@ -290,9 +291,10 @@ public class ProjectionAutoConfig {
           routes.target(e.name()),
           ProjectionStartSetting.applyTo(
               ProjectionOptions.DEFAULT.batching(
-                  ProjectionBatchingSetting.resolve(e.config(), env::getProperty)),
+                  ProjectionBatchingSetting.resolve(
+                      e.config(), key -> ProjectionProperties.text(env, key))),
               e.config(),
-              env::getProperty));
+              key -> ProjectionProperties.text(env, key)));
     }
     return builder.build();
   }
@@ -358,8 +360,10 @@ public class ProjectionAutoConfig {
       // INLINE has no checkpoint to be transactional with: only AT_LEAST_ONCE_IDEMPOTENT boots.
       ProjectionStoreRouting.requireInlineMode(e.name(), e.deliveryMode());
       warnNoInlineRecoveryPath(e.name());
-      ProjectionStartSetting.requireNoneInline(e.config(), env::getProperty);
-      ProjectionBatchingSetting.warnOfInlineSizes(e.config(), env::getProperty, log::warn);
+      ProjectionStartSetting.requireNoneInline(
+          e.config(), key -> ProjectionProperties.text(env, key));
+      ProjectionBatchingSetting.warnOfInlineSizes(
+          e.config(), key -> ProjectionProperties.text(env, key), log::warn);
       log.info(ProjectionStoreRouting.INLINE_INFO, LogSanitizer.sanitizeForLog(e.name()));
       metricsProvider.ifAvailable(
           m -> m.recordProjectionDeliveryMode(ProjectionName.of(e.name()), e.deliveryMode()));
@@ -533,7 +537,7 @@ public class ProjectionAutoConfig {
 
       ProjectionErrorStrategy strategy =
           ProjectionErrorStrategySetting.resolve(
-              env.getProperty(prefix + "error-strategy"), pc.errorStrategy(), name);
+              ProjectionProperties.text(env, prefix + "error-strategy"), pc.errorStrategy(), name);
       String cron = pc.cron();
 
       entries.add(

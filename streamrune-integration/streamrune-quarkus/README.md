@@ -202,6 +202,8 @@ streamrune.crypto.cache.expire-after-write=PT5M
 # crypto engine selection is fixed at build time (see below)
 streamrune.crypto.filesystem.enabled=false
 streamrune.crypto.filesystem.key-directory=/var/lib/streamrune/keys
+# true refuses the start when the key directory holds no key store
+streamrune.crypto.filesystem.require-existing-store=false
 streamrune.crypto.postgres.enabled=false
 streamrune.crypto.postgres.table-name=encryption_keys
 # needs streamrune.backend=sqlite and org.streamrune:streamrune-sqlite-crypto

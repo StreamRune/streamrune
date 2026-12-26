@@ -968,7 +968,8 @@ the first key, so the directory need not exist; the process must be allowed to c
 relative directory (`./keys`) is resolved against the working directory, which suits a local try.
 The engine logs a `WARN` when it starts a new key store in an empty directory. That is expected once;
 on an application that has run before, it means that the volume is not mounted or the path is wrong.
-`FileSystemCryptoEngine.builder().requireExistingKeyStore(true)` refuses such a start.
+`streamrune.crypto.filesystem.require-existing-store=true` refuses such a start; set it from the
+second deployment on.
 In production keep the keys in a directory of their own; `key-directory` defaults to
 `/var/lib/streamrune/keys`.
 

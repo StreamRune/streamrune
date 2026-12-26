@@ -2,6 +2,7 @@ package org.streamrune.integration.tck;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -10,6 +11,7 @@ import java.util.Set;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.streamrune.integration.tck.ParityReferenceApplication.Rule;
@@ -20,6 +22,8 @@ import org.streamrune.integration.tck.ParityReferenceApplication.Rule;
  * contract's test of that rule then fails.
  */
 class IntegrationParityContractTest extends IntegrationParityContract {
+
+  @TempDir Path keys;
 
   private Set<Rule> broken = Set.of();
   private final List<ParityReferenceApplication> applications = new ArrayList<>();
@@ -59,6 +63,9 @@ class IntegrationParityContractTest extends IntegrationParityContract {
       case LEASES_GIVEN_UP_LAST -> this::theLeadershipClosesAfterTheCompensationSweepers;
       case REFUSED_START_STOPS_THE_SWEEPERS ->
           this::aStartRefusedAtTheSecondSweeperLeavesNoneRunning;
+      case DOTTED_NAMES_READ -> this::theSettingsOfAProjectionWithADottedNameAreRead;
+      case KEY_STORE_REQUIRED -> () -> aRequiredKeyStoreThatIsNotThereRefusesStart(keys);
+      case DEGRADED_SAYS_WHY -> this::aDegradedSubscriptionSaysWhyInTheHealth;
       case LOCKER_NAMED -> this::theStartupLineNamesTheLockerOfTheCommandBus;
     };
   }
@@ -103,5 +110,10 @@ class IntegrationParityContractTest extends IntegrationParityContract {
     protected Duration patience() {
       return Duration.ofSeconds(2);
     }
+  }
+
+  @Override
+  protected List<String> spellingsOfADottedName(String name) {
+    return List.of("." + name + ".", "." + ParityReferenceApplication.own(name) + ".");
   }
 }

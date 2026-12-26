@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.*;
 
@@ -22,6 +23,7 @@ import org.streamrune.core.subscription.SubscriptionLifecycleState;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.SubscriptionName;
+import org.streamrune.runtime.HealthReport;
 import org.streamrune.runtime.SubscriptionHealthContributor;
 import reactor.core.publisher.Mono;
 
@@ -168,7 +170,7 @@ class StreamRuneHealthIndicatorTest {
             0,
             org.streamrune.core.subscription.SubscriptionHealth.Status.UP,
             org.streamrune.core.subscription.LeaseRole.NOT_REPORTED);
-    when(contributor.health()).thenReturn(List.of(sub));
+    when(contributor.report(any())).thenReturn(new HealthReport(List.of(sub), 0, null));
     when(contributor.overallStatus())
         .thenReturn(org.streamrune.core.subscription.SubscriptionHealth.Status.UP);
 
@@ -203,7 +205,8 @@ class StreamRuneHealthIndicatorTest {
             0,
             org.streamrune.core.subscription.SubscriptionHealth.Status.UP,
             org.streamrune.core.subscription.LeaseRole.NOT_REPORTED);
-    when(contributor.health()).thenReturn(List.of(leading, notReported));
+    when(contributor.report(any()))
+        .thenReturn(new HealthReport(List.of(leading, notReported), 0, null));
 
     var indicator = new StreamRuneHealthIndicator(ds, contributor);
     HealthResult result = Mono.from(indicator.getResult()).block();
@@ -240,7 +243,8 @@ class StreamRuneHealthIndicatorTest {
             0,
             org.streamrune.core.subscription.SubscriptionHealth.Status.UP,
             org.streamrune.core.subscription.LeaseRole.NOT_REPORTED);
-    when(contributor.health()).thenReturn(List.of(routed, listener));
+    when(contributor.report(any()))
+        .thenReturn(new HealthReport(List.of(routed, listener), 0, null));
 
     var indicator = new StreamRuneHealthIndicator(ds, contributor);
     HealthResult result = Mono.from(indicator.getResult()).block();
@@ -280,7 +284,8 @@ class StreamRuneHealthIndicatorTest {
             0,
             org.streamrune.core.subscription.SubscriptionHealth.Status.UP,
             org.streamrune.core.subscription.LeaseRole.NOT_REPORTED);
-    when(contributor.health()).thenReturn(List.of(routed, listener));
+    when(contributor.report(any()))
+        .thenReturn(new HealthReport(List.of(routed, listener), 0, null));
 
     var indicator = new StreamRuneHealthIndicator(ds, contributor);
     HealthResult result = Mono.from(indicator.getResult()).block();
@@ -316,7 +321,7 @@ class StreamRuneHealthIndicatorTest {
             0,
             org.streamrune.core.subscription.SubscriptionHealth.Status.DOWN,
             org.streamrune.core.subscription.LeaseRole.NOT_REPORTED);
-    when(contributor.health()).thenReturn(List.of(sub));
+    when(contributor.report(any())).thenReturn(new HealthReport(List.of(sub), 0, null));
     when(contributor.overallStatus())
         .thenReturn(org.streamrune.core.subscription.SubscriptionHealth.Status.DOWN);
 
@@ -426,16 +431,19 @@ class StreamRuneHealthIndicatorTest {
     // The contributor computes health afresh on every call; the indicator reads it once, so it can
     // never be UP while its own details show a DOWN subscription (or the reverse).
     SubscriptionHealthContributor contributor = mock(SubscriptionHealthContributor.class);
-    when(contributor.health())
+    when(contributor.report(any()))
         .thenReturn(
-            List.of(
-                new org.streamrune.core.subscription.SubscriptionHealth(
-                    SubscriptionName.of("orders"),
-                    SubscriptionLifecycleState.STOPPED,
-                    0L,
-                    0,
-                    org.streamrune.core.subscription.SubscriptionHealth.Status.DOWN,
-                    org.streamrune.core.subscription.LeaseRole.NOT_REPORTED)));
+            new HealthReport(
+                List.of(
+                    new org.streamrune.core.subscription.SubscriptionHealth(
+                        SubscriptionName.of("orders"),
+                        SubscriptionLifecycleState.STOPPED,
+                        0L,
+                        0,
+                        org.streamrune.core.subscription.SubscriptionHealth.Status.DOWN,
+                        org.streamrune.core.subscription.LeaseRole.NOT_REPORTED)),
+                0,
+                null));
     when(contributor.overallStatus())
         .thenReturn(org.streamrune.core.subscription.SubscriptionHealth.Status.UP);
 
@@ -445,6 +453,6 @@ class StreamRuneHealthIndicatorTest {
 
     assertNotNull(result);
     assertEquals(HealthStatus.DOWN, result.getStatus());
-    verify(contributor, times(1)).health();
+    verify(contributor, times(1)).report(any());
   }
 }

@@ -23,6 +23,7 @@ import org.streamrune.crypto.filesystem.FileSystemCryptoEngine;
 import org.streamrune.crypto.postgres.PostgresCryptoBackend;
 import org.streamrune.crypto.vault.VaultCryptoEngine;
 import org.streamrune.integration.BackendSelection;
+import org.streamrune.integration.KeyStoreRequirement;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kms.KmsClient;
 
@@ -391,10 +392,14 @@ public class StreamRuneCryptoProducers {
     CryptoEngine delegate;
     try {
       delegate =
-          FileSystemCryptoEngine.builder()
-              .keyDirectory(Path.of(filesystem.keyDirectory()))
-              .metrics(metrics)
-              .build();
+          KeyStoreRequirement.build(
+              filesystem.requireExistingStore(),
+              () ->
+                  FileSystemCryptoEngine.builder()
+                      .keyDirectory(Path.of(filesystem.keyDirectory()))
+                      .requireExistingKeyStore(filesystem.requireExistingStore())
+                      .metrics(metrics)
+                      .build());
     } catch (Exception e) {
       throw new IllegalStateException(
           "Failed to build FileSystemCryptoEngine. Check streamrune.crypto.filesystem.key-directory.",

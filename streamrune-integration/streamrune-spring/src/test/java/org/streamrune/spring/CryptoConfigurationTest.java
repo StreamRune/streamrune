@@ -195,7 +195,12 @@ class CryptoConfigurationTest {
 
     var config = new FileSystemCryptoEngineConfiguration();
     CryptoEngine engine =
-        config.fileSystemCryptoEngine(mock(DataSource.class), props, null, CRYPTO_BACKEND);
+        config.fileSystemCryptoEngine(
+            mock(DataSource.class),
+            props,
+            null,
+            CRYPTO_BACKEND,
+            new org.springframework.mock.env.MockEnvironment());
     assertNotNull(engine);
   }
 
@@ -207,7 +212,13 @@ class CryptoConfigurationTest {
     IllegalStateException e =
         assertThrows(
             IllegalStateException.class,
-            () -> config.fileSystemCryptoEngine(null, props, null, CRYPTO_BACKEND));
+            () ->
+                config.fileSystemCryptoEngine(
+                    null,
+                    props,
+                    null,
+                    CRYPTO_BACKEND,
+                    new org.springframework.mock.env.MockEnvironment()));
     assertTrue(e.getMessage().contains("streamrune.crypto.filesystem.key-directory"));
   }
 
@@ -219,7 +230,13 @@ class CryptoConfigurationTest {
     IllegalStateException e =
         assertThrows(
             IllegalStateException.class,
-            () -> config.fileSystemCryptoEngine(null, props, null, CRYPTO_BACKEND));
+            () ->
+                config.fileSystemCryptoEngine(
+                    null,
+                    props,
+                    null,
+                    CRYPTO_BACKEND,
+                    new org.springframework.mock.env.MockEnvironment()));
     assertTrue(e.getMessage().contains("streamrune.crypto.filesystem.key-directory"));
   }
 
@@ -314,7 +331,12 @@ class CryptoConfigurationTest {
 
     var config = new FileSystemCryptoEngineConfiguration();
     CryptoEngine engine =
-        config.fileSystemCryptoEngine(mock(DataSource.class), props, null, CRYPTO_BACKEND);
+        config.fileSystemCryptoEngine(
+            mock(DataSource.class),
+            props,
+            null,
+            CRYPTO_BACKEND,
+            new org.springframework.mock.env.MockEnvironment());
     assertInstanceOf(
         org.streamrune.crypto.CachedCryptoEngine.class,
         engine,
@@ -331,7 +353,12 @@ class CryptoConfigurationTest {
 
     var config = new FileSystemCryptoEngineConfiguration();
     CryptoEngine engine =
-        config.fileSystemCryptoEngine(mock(DataSource.class), props, null, CRYPTO_BACKEND);
+        config.fileSystemCryptoEngine(
+            mock(DataSource.class),
+            props,
+            null,
+            CRYPTO_BACKEND,
+            new org.springframework.mock.env.MockEnvironment());
     assertFalse(
         engine instanceof org.streamrune.crypto.CachedCryptoEngine,
         "cache.enabled=false must NOT wrap in CachedCryptoEngine (no PII cached in heap)");
@@ -565,7 +592,8 @@ class CryptoConfigurationTest {
                     .cacheEnabled(false)
                     .build(),
                 metrics,
-                CRYPTO_BACKEND);
+                CRYPTO_BACKEND,
+                new org.springframework.mock.env.MockEnvironment());
     assertCountsRetriedDecryptions(fileSystem, metrics);
     CryptoEngine postgres =
         new PostgresCryptoEngineConfiguration()
