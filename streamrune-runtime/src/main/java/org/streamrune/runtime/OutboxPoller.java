@@ -186,21 +186,30 @@ public final class OutboxPoller implements AutoCloseable {
 
   /**
    * Head-room added to a publisher's {@link OutboxPublisher#inFlightHorizon() in-flight horizon}
-   * when the in-flight wiring guard reports the minimum safe claim lease. The hard guard only
-   * requires {@code lease > horizon}; this margin is added to the horizon in the recommended-lease
-   * hint so that a lease configured at the recommendation still clears the transport's horizon
-   * after allowing for relay-vs-store clock skew (the horizon is measured on the relay/producer
-   * clock, the reclaim cutoff on the store clock) and the scheduling latency between a claim being
-   * stamped and its first {@link OutboxPublisher#publish}. It is deliberately NOT sized to cover
-   * multi-entry batch accumulation — that head-room is provided <em>structurally</em> by the
-   * publish deadline, which {@link #publishDeadlineFor} caps at {@code lease - maxInFlightHorizon}:
-   * any entry a batch is allowed to START before the deadline still has at least the publisher's
-   * in-flight horizon of lease remaining, enough for its worst-case in-flight duration to resolve
-   * before the lease could expire and a reclaim fire. Sizing {@code batchSize} so a batch confirms
-   * well inside the deadline keeps throughput up (see docs/guide/advanced/outbox.md "Sizing the
-   * claim lease").
+   * when the in-flight wiring guard reports the recommended claim lease. The hard guard requires
+   * only {@link #MIN_PUBLISH_BUDGET} above the horizon; this margin is added to the horizon in the
+   * recommended-lease hint so that a lease configured at the recommendation still clears the
+   * transport's horizon after allowing for relay-vs-store clock skew (the horizon is measured on
+   * the relay/producer clock, the reclaim cutoff on the store clock) and the scheduling latency
+   * between a claim being stamped and its first {@link OutboxPublisher#publish}. It is deliberately
+   * NOT sized to cover multi-entry batch accumulation — that head-room is provided
+   * <em>structurally</em> by the publish deadline, which {@link #publishDeadlineFor} caps at {@code
+   * lease - maxInFlightHorizon}: any entry a batch is allowed to START before the deadline still
+   * has at least the publisher's in-flight horizon of lease remaining, enough for its worst-case
+   * in-flight duration to resolve before the lease could expire and a reclaim fire. Sizing {@code
+   * batchSize} so a batch confirms well inside the deadline keeps throughput up (see
+   * docs/guide/advanced/outbox.md "Sizing the claim lease").
    */
   private static final Duration CLAIM_LEASE_INFLIGHT_MARGIN = Duration.ofSeconds(30);
+
+  /**
+   * The least the claim lease must exceed the publisher's in-flight horizon by. What is left of the
+   * lease after the horizon is the time a batch has to start its publishes (see {@link
+   * #publishDeadlineFor}), and the claim statement runs inside it: with a few milliseconds the
+   * deadline has passed before the first publish, and the relay claims and releases the same
+   * entries for ever.
+   */
+  private static final Duration MIN_PUBLISH_BUDGET = Duration.ofSeconds(1);
 
   /**
    * Upper bound {@link #close()} waits to join the poll thread before proceeding. The interrupted
@@ -226,6 +235,9 @@ public final class OutboxPoller implements AutoCloseable {
    * saturation at INFO: on the first such cycle and on every tenth after it; DEBUG otherwise.
    */
   private static final int BUDGET_YIELD_LOG_EVERY = 10;
+
+  /** Keeps the sum in {@link #deliveriesFailing()} inside a {@code long} for any configuration. */
+  private static final long YEAR_NANOS = TimeUnit.DAYS.toNanos(365);
 
   /** The outcome of a batch the relay stopped before handing anything off. */
   private static final OutboxPublisher.BatchResult NOTHING_ATTEMPTED =
@@ -264,6 +276,10 @@ public final class OutboxPoller implements AutoCloseable {
   // Whether the last cycle that claimed something, or failed with a batch in hand, ended on a
   // failure.
   private volatile boolean deliveryTroubled;
+  // When the publish that is running began, on the drain ticker; null while none runs.
+  private volatile Long publishStartedNanos;
+  // The last batch that delivered nothing because of the transport; null once a batch delivers.
+  private volatile DeliveryTrouble deliveryTrouble;
   // Whether an append ended the last idle wait.
   private volatile boolean wokenByAppend;
   // When the gauges were last sampled, on the drain ticker.
@@ -276,7 +292,7 @@ public final class OutboxPoller implements AutoCloseable {
   // The running poll thread and the interrupt deferral it shares with close(); null when stopped.
   private volatile PollThread pollThread;
 
-  /** Serializes {@link #close()}. */
+  /** Serializes {@link #start()} and {@link #close()}. */
   private final ReentrantLock closeLock = new ReentrantLock();
 
   private final AtomicBoolean started = new AtomicBoolean(false);
@@ -459,11 +475,21 @@ public final class OutboxPoller implements AutoCloseable {
 
   /**
    * Starts the background virtual thread. start()/close() pairs are repeatable; may be restarted
-   * after close().
+   * after close(). A start() that runs while a close() waits for the poll thread waits for that
+   * close() first, so a close() never finds a relay that is started and has no thread yet.
    *
    * @throws IllegalStateException if already started
    */
   public void start() {
+    closeLock.lock();
+    try {
+      startSerially();
+    } finally {
+      closeLock.unlock();
+    }
+  }
+
+  private void startSerially() {
     if (!started.compareAndSet(false, true)) {
       throw new IllegalStateException("OutboxPoller already started — call start() exactly once");
     }
@@ -473,6 +499,7 @@ public final class OutboxPoller implements AutoCloseable {
         batchSize,
         pollInterval,
         claimLease);
+    deliveryTrouble = null;
     var interrupts = new InterruptDeferral();
     Thread t = Thread.ofVirtual().name("outbox-poller").unstarted(() -> loop(interrupts));
     pollThread = new PollThread(t, interrupts);
@@ -847,12 +874,12 @@ public final class OutboxPoller implements AutoCloseable {
    * when at least one entry was confirmed and marked delivered, every other claimed entry failed
    * for itself alone (an ENTRY rejection, a terminal {@code FAILED}, a lease lost to another
    * relay), and no stop was requested while it ran. A batch that delivered nothing has not
-   * resolved: rejections with no delivery beside them are no evidence of a healthy transport (an
-   * exchange missing after a deploy, a receiver answering 404 to everything), and draining would
-   * walk the whole backlog up its retry ladders. Nor has a batch with an entry the deadline or a
-   * stop left unattempted, a TRANSPORT failure, an IN_FLIGHT hand-off or an interrupted publish:
-   * claiming the next batch at once would hammer a degraded transport or outrun a stop, so the
-   * cycle ends and the relay waits its poll interval.
+   * resolved: rejections with no delivery beside them are no evidence of a healthy transport (a
+   * receiver answering 404 to everything after a deploy), and draining would walk the whole backlog
+   * up its retry ladders. Nor has a batch with an entry the deadline or a stop left unattempted, a
+   * TRANSPORT failure, an IN_FLIGHT hand-off or an interrupted publish: claiming the next batch at
+   * once would hammer a degraded transport or outrun a stop, so the cycle ends and the relay waits
+   * its poll interval.
    */
   private record BatchOutcome(
       int confirmed, CycleEnd end, Set<OutboxEntryId> failed, Set<StreamId> deliveredStreams) {}
@@ -868,7 +895,7 @@ public final class OutboxPoller implements AutoCloseable {
     var result =
         Thread.currentThread().isInterrupted()
             ? NOTHING_ATTEMPTED
-            : publisher.publishBatch(pending, publishDeadline, entrySpans);
+            : publish(pending, publishDeadline);
     // Record the outcome with close()'s interrupt held back: on a virtual thread every JDBC call
     // made with the flag set fails at the socket, which would lose the deliveries the transport
     // has already confirmed. A stop requested meanwhile is delivered once the outcome is stored.
@@ -877,6 +904,16 @@ public final class OutboxPoller implements AutoCloseable {
       return recordOutcome(pending, result, claimBase, publishDeadline, lease, stopping);
     } finally {
       interrupts.resume();
+    }
+  }
+
+  /** Hands the batch to the publisher, and says since when for {@link #publishOverdue()}. */
+  private OutboxPublisher.BatchResult publish(List<OutboxEntry> pending, Instant deadline) {
+    publishStartedNanos = drainTicker.getAsLong();
+    try {
+      return publisher.publishBatch(pending, deadline, entrySpans);
+    } finally {
+      publishStartedNanos = null;
     }
   }
 
@@ -937,6 +974,11 @@ public final class OutboxPoller implements AutoCloseable {
     int delivered = markDelivered(confirmed);
     BatchTally tally = resolveEntries(pending, result, confirmed);
     updateTransportStreak(confirmed, tally.transportFailures);
+    if (!confirmed.isEmpty()) {
+      deliveryTrouble = null;
+    } else if (tally.transportFailures + tally.inFlightFailures > 0) {
+      deliveryTrouble = new DeliveryTrouble(drainTicker.getAsLong());
+    }
     if (tally.transportFailures > 0) {
       warnTransportFailures(pending, confirmed, tally);
     }
@@ -1035,7 +1077,7 @@ public final class OutboxPoller implements AutoCloseable {
         transportFailures++;
         // A null-error failure is binned TRANSPORT, so transport does not imply a
         // non-null exception — mirror recordFailure's placeholder message for the aggregation.
-        lastTransportError = failure != null ? failure.getMessage() : "not confirmed by broker";
+        lastTransportError = failure != null ? messageOf(failure) : "not confirmed by broker";
         lastTransportEntryId = id; // representative entry for the aggregated WARN
         if (maxTransportBackoff == null
             || outcome.transportBackoff().compareTo(maxTransportBackoff) > 0) {
@@ -1043,7 +1085,7 @@ public final class OutboxPoller implements AutoCloseable {
         }
       } else if (outcome.inFlight()) {
         inFlightFailures++;
-        lastInFlightError = failure.getMessage(); // in-flight implies a non-null exception
+        lastInFlightError = messageOf(failure); // in-flight implies a non-null exception
       } else {
         // An ENTRY-ladder rejection, a terminal FAILED, or a lost-lease no-op — this entry
         // RESOLVED this batch but not as transport evidence.
@@ -1300,15 +1342,14 @@ public final class OutboxPoller implements AutoCloseable {
    * least the publisher's in-flight horizon of lease left for its worst-case in-flight duration to
    * resolve before the lease could expire and a second relay reclaim it — closing the batch-tail
    * duplicate/reorder residual. The cap reuses the SAME {@link #maxInFlightHorizon} the {@code
-   * build()} guard enforces ({@code lease > horizon}), so the two mechanisms uphold one invariant.
-   * With a zero horizon it reduces to the fraction of the lease (the unchanged common/no-Kafka
-   * case). Returns {@code null} (no deadline) when the store reports a non-positive lease, opting
-   * that store out of deadline-bounding.
+   * build()} guard enforces ({@code lease >= horizon + 1s}), so the two mechanisms uphold one
+   * invariant. With a zero horizon it reduces to the fraction of the lease (the unchanged
+   * common/no-Kafka case). Returns {@code null} (no deadline) when the store reports a non-positive
+   * lease, opting that store out of deadline-bounding.
    *
-   * <p>The {@code build()} guard already ensures {@code lease > maxInFlightHorizon}, so the capped
-   * budget is non-negative; a razor-thin lease (one barely above the horizon, against the guard's
-   * recommended margin) merely yields a near-zero budget that defers the whole batch to the next
-   * cycle — a fail-safe stall with no duplicate risk, surfaced by the deadline WARN.
+   * <p>The {@code build()} guard ensures that a publisher with a horizon leaves at least {@link
+   * #MIN_PUBLISH_BUDGET} of the lease, so the capped budget is positive. A claim that takes longer
+   * than the budget defers the whole batch to the next cycle, surfaced by the deadline WARN.
    */
   private Instant publishDeadlineFor(Instant base, Duration lease) {
     if (lease.isZero() || lease.isNegative()) {
@@ -1394,7 +1435,7 @@ public final class OutboxPoller implements AutoCloseable {
             "OutboxStore {} does not support countByStatus; outbox backlog gauges disabled",
             store.getClass().getSimpleName());
       } catch (RuntimeException e) {
-        LOG.warn("Failed to sample outbox backlog this cycle: {}", e.getMessage());
+        LOG.warn("Failed to sample outbox backlog this cycle: {}", messageOf(e));
       }
     }
     if (!blockageSamplingSupported) {
@@ -1416,7 +1457,7 @@ public final class OutboxPoller implements AutoCloseable {
           store.getClass().getSimpleName(),
           orderingMode);
     } catch (RuntimeException e) {
-      LOG.warn("Failed to sample outbox blockage this cycle: {}", e.getMessage());
+      LOG.warn("Failed to sample outbox blockage this cycle: {}", messageOf(e));
     }
   }
 
@@ -1450,7 +1491,7 @@ public final class OutboxPoller implements AutoCloseable {
       LOG.warn(
           "Could not check for legacy null-aggregate FAILED outbox entries this cycle; retrying"
               + " next cycle: {}",
-          e.getMessage());
+          messageOf(e));
     }
   }
 
@@ -1472,6 +1513,44 @@ public final class OutboxPoller implements AutoCloseable {
   public boolean isAlive() {
     PollThread running = pollThread;
     return running != null && running.thread().isAlive();
+  }
+
+  /**
+   * A batch that delivered nothing and had at least one failure of the transport: a {@code
+   * TRANSPORT} failure or an unconfirmed hand-off.
+   */
+  private record DeliveryTrouble(long atNanos) {}
+
+  /**
+   * Whether the publish that is running has taken longer than the claim lease, so the publisher
+   * broke its bound: the entries it holds may be claimed by another relay, and this one delivers
+   * nothing until the publish returns. Always {@code false} for a store without a lease.
+   */
+  boolean publishOverdue() {
+    Long since = publishStartedNanos;
+    return since != null
+        && claimLease.isPositive()
+        && drainTicker.getAsLong() - since > TimeUnit.NANOSECONDS.convert(claimLease);
+  }
+
+  /**
+   * Whether the last batch that says something about the transport delivered nothing because of it:
+   * the broker is down, an exchange or a topic is missing, no queue is bound. A batch that delivers
+   * an entry ends it. So does time: an entry that still waits is due again within the longest retry
+   * delay or the claim lease, so without another such batch in that time the entries went to
+   * another relay.
+   */
+  boolean deliveriesFailing() {
+    DeliveryTrouble trouble = deliveryTrouble;
+    if (trouble == null) {
+      return false;
+    }
+    long leaseNanos = Math.max(0, TimeUnit.NANOSECONDS.convert(claimLease));
+    long dueNanos =
+        MAX_RETRY_BACKOFF.toNanos()
+            + Math.min(leaseNanos, YEAR_NANOS)
+            + 2 * Math.min(pollIntervalNanos, YEAR_NANOS);
+    return drainTicker.getAsLong() - trouble.atNanos() <= dueNanos;
   }
 
   /**
@@ -1535,7 +1614,7 @@ public final class OutboxPoller implements AutoCloseable {
           "Outbox entry {} publish was interrupted after it started; leaving it claimed for"
               + " lease-reclaim: {}",
           LogSanitizer.sanitizeForLog(entry.id().value()),
-          error.getMessage());
+          messageOf(error));
       return FailureOutcome.STOP_INTERRUPTED;
     }
     // A failure whose delivery outcome is genuinely UNKNOWN — the message was
@@ -1570,7 +1649,7 @@ public final class OutboxPoller implements AutoCloseable {
               + " delivered); leaving it claimed for lease-reclaim rather than releasing it (avoids a"
               + " duplicate + same-aggregate reorder): {}",
           LogSanitizer.sanitizeForLog(entry.id().value()),
-          error.getMessage());
+          messageOf(error));
       return FailureOutcome.IN_FLIGHT;
     }
     // The message is persisted (outbox_events.last_error), so it is sanitized at this sink.
@@ -1716,7 +1795,7 @@ public final class OutboxPoller implements AutoCloseable {
               + " without repeating this log. Failure was: {}",
           publisher.getClass().getName(),
           LogSanitizer.sanitizeForLog(entry.id().value()),
-          error.getMessage());
+          messageOf(error));
     }
   }
 
@@ -1757,6 +1836,11 @@ public final class OutboxPoller implements AutoCloseable {
       t = cause;
     }
     return false;
+  }
+
+  /** The message of {@code failure} for a log line; a transport writes what it likes into it. */
+  private static String messageOf(Throwable failure) {
+    return LogSanitizer.sanitizeFreeText(failure.getMessage());
   }
 
   /** Clamps a retry backoff to {@link #MAX_RETRY_BACKOFF}. */
@@ -2001,8 +2085,8 @@ public final class OutboxPoller implements AutoCloseable {
     }
 
     /**
-     * Refuse to build when the store's claim lease does not STRICTLY EXCEED the publisher's {@link
-     * OutboxPublisher#inFlightHorizon() in-flight horizon}.
+     * Refuse to build when the store's claim lease does not exceed the publisher's {@link
+     * OutboxPublisher#inFlightHorizon() in-flight horizon} by at least {@link #MIN_PUBLISH_BUDGET}.
      *
      * <p>The claim lease is the point at which another relay may reclaim a still-{@code
      * IN_PROGRESS} entry (see {@link OutboxStore#claimLease()}) and re-publish it. The in-flight
@@ -2017,6 +2101,9 @@ public final class OutboxPoller implements AutoCloseable {
      * same-aggregate reorder — the one thing the ordering contract forbids. Fail loudly at wiring
      * rather than run the unsafe combination ("Zero Magic, Full Control"), matching the framework's
      * other refuse-to- boot config validators.
+     *
+     * <p>A lease above the horizon by less than {@link #MIN_PUBLISH_BUDGET} duplicates nothing and
+     * delivers nothing either: the publish deadline is over before the first publish starts.
      *
      * <p>A store that returns a non-positive lease has opted out of deadline-bounding (see {@link
      * OutboxStore#claimLease()}) — it has no reclaim window to protect — so it is skipped, as is a
@@ -2037,25 +2124,28 @@ public final class OutboxPoller implements AutoCloseable {
         // full lease.
         return;
       }
-      if (lease.compareTo(horizon) <= 0) {
+      if (lease.minus(horizon).compareTo(MIN_PUBLISH_BUDGET) < 0) {
         Duration recommended = horizon.plus(CLAIM_LEASE_INFLIGHT_MARGIN);
         throw new IllegalStateException(
             "Outbox claim lease ("
                 + lease.toMillis()
-                + "ms) does not exceed the in-flight horizon ("
+                + "ms) does not exceed by at least "
+                + MIN_PUBLISH_BUDGET.toMillis()
+                + "ms the in-flight horizon ("
                 + horizon.toMillis()
                 + "ms) of publisher "
                 + publisher.getClass().getName()
                 + ". A lease at or below the horizon lets a second relay reclaim and"
                 + " re-publish an entry whose delivery is still in flight, causing a duplicate and a"
-                + " same-aggregate reorder. Configure the outbox claim lease to at least "
+                + " same-aggregate reorder; a lease barely above it leaves no time to publish a batch."
+                + " Configure the outbox claim lease to at least "
                 + recommended.toMillis()
                 + "ms (in-flight horizon + "
                 + CLAIM_LEASE_INFLIGHT_MARGIN.toMillis()
                 + "ms margin), or lower the publisher's transport timeouts so the horizon itself"
                 + " shrinks below the lease (Kafka's horizon is max.block.ms + delivery.timeout.ms,"
                 + " and max.block.ms is usually the cheapest lever; RabbitMQ's is"
-                + " publishBlockBudget + confirmTimeout, HTTP's is the request timeout).");
+                + " publishBlockBudget + confirmTimeout, HTTP's is 12s and fixed).");
       }
     }
   }

@@ -141,7 +141,12 @@ public class BackgroundRelayHealthContributor {
   /** The engines whose plaintext cache is registered so far, in order; guarded by itself. */
   private final List<CachedCryptoEngine> cachedCryptoEngines = new ArrayList<>();
 
-  /** Registers the outbox relay to be reported on. A {@code null} is ignored. */
+  /**
+   * Registers the outbox relay to be reported on. A {@code null} is ignored. A relay whose cycles
+   * complete is still DEGRADED while it delivers nothing: while its last batch failed on the
+   * transport alone (the broker is down, an exchange is missing, no queue is bound), and while a
+   * publish has run for longer than the claim lease. The detail {@code deliveries} says which.
+   */
   public void registerOutboxPoller(OutboxPoller outboxPoller) {
     if (outboxPoller == null) {
       return;
@@ -166,6 +171,21 @@ public class BackgroundRelayHealthContributor {
           @Override
           public int consecutiveFailures() {
             return outboxPoller.consecutiveFailures();
+          }
+
+          @Override
+          public boolean leavingWorkUndone() {
+            return outboxPoller.publishOverdue() || outboxPoller.deliveriesFailing();
+          }
+
+          @Override
+          public Map<String, String> details() {
+            if (outboxPoller.publishOverdue()) {
+              return Map.of("deliveries", "a publish has run for longer than the claim lease");
+            }
+            return outboxPoller.deliveriesFailing()
+                ? Map.of("deliveries", "the last batch failed on the transport; its entries wait")
+                : Map.of();
           }
         });
   }

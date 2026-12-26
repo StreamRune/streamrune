@@ -4,8 +4,13 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxPublisher;
 import org.streamrune.core.types.LogSanitizer;
@@ -42,13 +47,24 @@ import org.streamrune.core.types.LogSanitizer;
 public final class HttpOutboxPublisher implements OutboxPublisher, AutoCloseable {
 
   /**
-   * Per-request timeout applied to every {@link #publish} exchange. This bounds the whole
-   * request/response envelope, so it is also the publisher's {@link #inFlightHorizon() in-flight
-   * horizon}: once it elapses a non-connect {@link java.net.http.HttpTimeoutException} is thrown
-   * and the request is abandoned client-side (the server may still have processed it — the {@link
-   * FailureKind#IN_FLIGHT} case).
+   * How long an exchange may take from its start to the response headers, the connect phase
+   * included. The client enforces it, and it ends an attempt that never connected with {@link
+   * java.net.http.HttpConnectTimeoutException}, which {@link #classifyFailure} tells apart from a
+   * request that was sent. It says nothing about the response body: {@link #DELIVERY_TIMEOUT}
+   * bounds that.
    */
   static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
+
+  /**
+   * How long one {@link #publish} may take in all, the response body included, and therefore the
+   * {@link #inFlightHorizon() in-flight horizon}. A receiver that sends its response headers and
+   * then stops sending the body ends here: the exchange is cancelled and a {@link
+   * java.net.http.HttpTimeoutException} is thrown (the receiver may have processed the request —
+   * the {@link FailureKind#IN_FLIGHT} case). Longer than {@link #REQUEST_TIMEOUT}, so the client's
+   * own timeout, which knows whether the request was sent, is the one that ends a slow connect or a
+   * slow answer.
+   */
+  static final Duration DELIVERY_TIMEOUT = REQUEST_TIMEOUT.plusSeconds(2);
 
   private final URI endpoint;
   private final HttpClient httpClient;
@@ -97,12 +113,12 @@ public final class HttpOutboxPublisher implements OutboxPublisher, AutoCloseable
    * supplied by the caller (see {@link #of(URI, HttpClient)}).
    *
    * <p>{@link HttpClient#close()} shuts down in an orderly fashion: it stops accepting new requests
-   * and blocks until the in-flight ones finish. That wait is bounded by {@link #REQUEST_TIMEOUT} —
-   * the same envelope as the {@link #inFlightHorizon()} — because {@link #publish} times out every
-   * exchange. Close the {@code OutboxPoller} before the publisher so no relay thread is mid-{@code
-   * publish}; a publish attempted after this call fails, and the poller's classification of that
-   * failure is the conservative {@link FailureKind#IN_FLIGHT} one (the claim is held until
-   * lease-reclaim rather than re-armed), which never duplicates.
+   * and blocks until the in-flight ones finish. That wait is bounded by {@link #DELIVERY_TIMEOUT} —
+   * the same envelope as the {@link #inFlightHorizon()} — because {@link #publish} cancels every
+   * exchange that takes longer. Close the {@code OutboxPoller} before the publisher so no relay
+   * thread is mid-{@code publish}; a publish attempted after this call fails, and the poller's
+   * classification of that failure is the conservative {@link FailureKind#IN_FLIGHT} one (the claim
+   * is held until lease-reclaim rather than re-armed), which never duplicates.
    *
    * <p>Idempotent: {@code HttpClient.close()} on an already-closed client returns immediately.
    */
@@ -113,6 +129,10 @@ public final class HttpOutboxPublisher implements OutboxPublisher, AutoCloseable
     }
   }
 
+  /**
+   * POSTs the entry and waits for the whole answer, at most {@link #inFlightHorizon()}. The
+   * response body is read and discarded, never kept in memory.
+   */
   @Override
   public void publish(OutboxEntry entry) throws Exception {
     HttpRequest request =
@@ -124,7 +144,7 @@ public final class HttpOutboxPublisher implements OutboxPublisher, AutoCloseable
             .header("X-Outbox-Payload-Type", entry.payloadType())
             .POST(HttpRequest.BodyPublishers.ofString(entry.payload()))
             .build();
-    HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+    HttpResponse<Void> response = exchange(request);
     if (response.statusCode() < 200 || response.statusCode() >= 300) {
       throw new HttpDeliveryException(
           response.statusCode(),
@@ -134,6 +154,31 @@ public final class HttpOutboxPublisher implements OutboxPublisher, AutoCloseable
               + endpoint
               + ", entry="
               + LogSanitizer.sanitizeForLog(entry.id().value()));
+    }
+  }
+
+  /**
+   * Sends the request and waits for its whole response, at most {@link #DELIVERY_TIMEOUT}. An
+   * exchange this call does not wait for to its end is cancelled, so it leaves no open connection.
+   */
+  private HttpResponse<Void> exchange(HttpRequest request) throws Exception {
+    CompletableFuture<HttpResponse<Void>> exchange =
+        httpClient.sendAsync(request, HttpResponse.BodyHandlers.discarding());
+    try {
+      return exchange.get(DELIVERY_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+    } catch (TimeoutException _) {
+      exchange.cancel(true);
+      throw new HttpTimeoutException(
+          "no complete response within " + DELIVERY_TIMEOUT.toMillis() + "ms");
+    } catch (InterruptedException e) {
+      exchange.cancel(true);
+      throw e;
+    } catch (ExecutionException e) {
+      // The cause carries the phase the exchange failed in; classifyFailure reads its type.
+      if (e.getCause() instanceof Exception cause) {
+        throw cause;
+      }
+      throw e;
     }
   }
 
@@ -158,8 +203,13 @@ public final class HttpOutboxPublisher implements OutboxPublisher, AutoCloseable
    *       receiver is still processing — a concurrent duplicate <em>and</em> a same-aggregate
    *       reorder. Holding is the conservative side: it costs one claim lease of recovery latency,
    *       never a duplicate.
-   *   <li>A {@code 5xx}/{@code 429} response is a transient, endpoint-wide condition — the request
-   *       is fully resolved (the endpoint answered), so {@link FailureKind#TRANSPORT}. So is {@link
+   *   <li><b>A gateway's answer about the receiver</b> — {@code 502 Bad Gateway} and {@code 504
+   *       Gateway Timeout}: the gateway forwarded the request, or may have, and did not get a
+   *       usable answer. The receiver may be processing it: {@link FailureKind#IN_FLIGHT}, as for a
+   *       connection lost while waiting for the response.
+   *   <li>Any other {@code 5xx} and {@code 429} is a transient, endpoint-wide condition — the
+   *       request is fully resolved (the endpoint answered), so {@link FailureKind#TRANSPORT}. A
+   *       load balancer with no backend to forward to answers {@code 503}. So is {@link
    *       #isFleetWideStatus a credential rejection} ({@code 401}/{@code 407}), which is a property
    *       of the relay rather than of the message. Any other non-2xx status — including {@code
    *       403}, see {@link #isFleetWideStatus} for that decision — is a per-entry rejection the
@@ -182,6 +232,9 @@ public final class HttpOutboxPublisher implements OutboxPublisher, AutoCloseable
     Throwable c = failure;
     for (int depth = 0; c != null && depth < 50; depth++, c = c.getCause()) {
       if (c instanceof HttpDeliveryException h) {
+        if (h.statusCode() == 502 || h.statusCode() == 504) {
+          return FailureKind.IN_FLIGHT;
+        }
         return h.statusCode() >= 500 || h.statusCode() == 429 || isFleetWideStatus(h.statusCode())
             ? FailureKind.TRANSPORT
             : FailureKind.ENTRY;
@@ -238,7 +291,7 @@ public final class HttpOutboxPublisher implements OutboxPublisher, AutoCloseable
    *
    * <p>Both are fully <em>resolved</em> exchanges — the endpoint answered, and answering "you are
    * not authenticated" means it did not act on the request — so re-arming cannot duplicate, exactly
-   * as for the {@code 5xx}/{@code 429} statuses already in this bin.
+   * as for the {@code 503}/{@code 429} statuses already in this bin.
    *
    * <p><b>403 Forbidden is deliberately NOT a member.</b> RFC 9110 lets a 403 depend on the
    * request's <em>content</em> (a tenant id or a resource reference in the body), so unlike 401 it
@@ -328,24 +381,24 @@ public final class HttpOutboxPublisher implements OutboxPublisher, AutoCloseable
   }
 
   /**
-   * In-flight horizon = the {@link #REQUEST_TIMEOUT request timeout}. {@link #publish} bounds each
-   * exchange with this timeout, so after a non-connect {@code HttpTimeoutException} fires the
-   * client abandons the request and cannot observe or retry it until lease-reclaim; the request
-   * timeout is the client-side envelope on how long the attempt may still be resolving. The same
-   * envelope bounds the other {@link FailureKind#IN_FLIGHT} flavour: a post-hand-off connection
-   * reset/EOF ends the client's view of the exchange no later than this timeout would have. Neither
-   * flavour bounds how long the <em>receiver</em> keeps executing a request it already accepted —
-   * no client-side value can — so receivers must stay idempotent on {@code X-Outbox-Entry-Id}. The
-   * claim lease must strictly exceed this.
+   * In-flight horizon = the longest one {@link #publish} takes: 12 s, which is the 10 s the
+   * response headers may take plus 2 s of margin for the rest of the response. After it the client
+   * has cancelled the exchange and cannot observe it until lease-reclaim. The same envelope bounds
+   * the other {@link FailureKind#IN_FLIGHT} flavours: a post-hand-off connection reset/EOF or a
+   * gateway's {@code 502}/{@code 504} ends the client's view of the exchange no later. No flavour
+   * bounds how long the <em>receiver</em> keeps executing a request it already accepted — no
+   * client-side value can — so receivers must stay idempotent on {@code X-Outbox-Entry-Id}. The
+   * claim lease must exceed this.
    */
   @Override
   public Duration inFlightHorizon() {
-    return REQUEST_TIMEOUT;
+    return DELIVERY_TIMEOUT;
   }
 
   /**
    * A non-2xx HTTP response. Carries the status code so {@link #classifyFailure} can split
-   * retryable {@code 5xx}/{@code 429} (transport) from a permanent {@code 4xx} rejection (entry).
+   * retryable {@code 5xx}/{@code 429} (transport) and a gateway's {@code 502}/{@code 504} (in
+   * flight) from a permanent {@code 4xx} rejection (entry).
    */
   static final class HttpDeliveryException extends RuntimeException {
     private final int statusCode;
