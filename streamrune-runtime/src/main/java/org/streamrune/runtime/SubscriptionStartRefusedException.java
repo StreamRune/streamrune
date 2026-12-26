@@ -8,8 +8,8 @@ package org.streamrune.runtime;
  * <ul>
  *   <li>a saga subscription without a checkpoint whose builder states no {@link
  *       org.streamrune.core.subscription.StartPosition}, on an event store whose oldest event was
- *       recorded more than an hour before this process started: beginning at the first event would
- *       run the saga's commands for all of history;
+ *       recorded more than an hour before the subscription was built, or cannot be read: beginning
+ *       at the first event would run the saga's commands for all of history;
  *   <li>a subscription that states {@link org.streamrune.core.subscription.StartPosition#HEAD} on
  *       an event store that cannot report its head, or on an offset store that cannot record a
  *       start.
@@ -18,7 +18,7 @@ package org.streamrune.runtime;
  * <p>The subscription is {@code STOPPED} and its health entry reads {@code DOWN}; the message says
  * what to change.
  */
-public final class SubscriptionStartRefusedException extends RuntimeException {
+public final class SubscriptionStartRefusedException extends IllegalStateException {
 
   SubscriptionStartRefusedException(String message, Throwable cause) {
     super(message, cause);

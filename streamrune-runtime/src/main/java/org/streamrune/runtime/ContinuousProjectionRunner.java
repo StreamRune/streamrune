@@ -4,6 +4,7 @@ import static org.streamrune.runtime.RunnerLeaseRole.consumerName;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -109,6 +110,10 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
   // The clock the builder was given (null: none), handed on to the live subscription, and the time
   // it gives: a dead-letter entry's timestamp, a batch's duration.
   private final Clock clock;
+
+  /** What counts as history for a projection that states no start is older than this. */
+  private final Instant built;
+
   private final TimeSource time;
   // The whole run()/stop lifecycle in ONE atomic slot — see RunSlot. This replaced a bare
   // `running` flag that a stop could only clear: a requestStop()/close() landing before run() won
@@ -252,6 +257,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     this.errorBackoffUnit = errorBackoffUnit;
     this.clock = clock;
     this.time = TimeSource.of(clock);
+    this.built = time.instant();
     this.appendSignal = Objects.requireNonNull(appendSignal, "appendSignal is required");
   }
 
@@ -391,7 +397,8 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
                   options.startAt().orElse(null),
                   mode,
                   eventStore,
-                  runPair.checkpoints()));
+                  runPair.checkpoints(),
+                  built));
       // A rejection the previous run recorded was against its own pair's checkpoint; counting it
       // here could take this run's first rejection for a repeat and halt it.
       commitRejections.reset();
@@ -643,18 +650,17 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    * Waits until the start of {@code projectionName} is recorded, by this instance or another one. A
    * {@code run} on another thread returns no sign of it, and an event appended before the start is
    * recorded may lie at or before the head the projection begins at, which is then not processed.
-   * Every event appended after this method returned a value is.
+   * Every event appended after an answer that {@link AwaitedStart#orElseThrow()} passes is.
    *
    * <p>May be called before the thread of {@code run} has reached the runner. A projection that
    * states no start records it once it leads.
    *
    * @param projectionName the projection {@code run} is called with
    * @param timeout how long to wait at most; zero looks once
-   * @return the global offset the projection began after. Empty after the timeout, when the run
-   *     ended without a start, when the waiting thread is interrupted (its interrupt status stays
-   *     set), and for a projection whose checkpoint store records no start
+   * @return {@link AwaitedStart.Status#BEGUN} with the global offset it began after, or why there
+   *     is none
    */
-  public Optional<GlobalOffset> awaitBegun(ProjectionName projectionName, Duration timeout) {
+  public AwaitedStart awaitBegun(ProjectionName projectionName, Duration timeout) {
     Objects.requireNonNull(projectionName, "projectionName is required");
     Objects.requireNonNull(timeout, "timeout is required");
     long begin = System.nanoTime();
@@ -665,7 +671,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
         return current.start().awaitBegun(left, () -> runStart != current || !isRunning());
       }
       if (!left.isPositive() || !sleepQuietly(Math.min(left.toMillis() + 1, 50))) {
-        return Optional.empty();
+        return AwaitedStart.timedOut();
       }
     }
   }

@@ -770,14 +770,16 @@ polling) and `HybridEventSubscription` (PostgreSQL LISTEN/NOTIFY + polling fallb
 windows without losing position — the next `resume()` continues from the last committed offset.
 
 `startAt(StartPosition)` on the builders says where a subscription that has never run begins, at the
-first event or at the head of the stream; `awaitBegun(Duration)` waits until that start is recorded.
+first event or at the head of the stream; `awaitBegun(Duration)` waits until that start is recorded
+and returns an `AwaitedStart`: the offset, or why there is none.
 See [Where a saga, a subscription or a projection starts](../guide/advanced/start-positions.md).
 
 `PollingEventSubscription.Builder.appendSignal(AppendSignal)` has an event store's appends wake the
 subscription from its idle wait (`ContinuousProjectionRunner` and `MultiProjectionRunner` take it
 too). `AppendSignal` (`org.streamrune.core.subscription`) is a value that every signalled append
 changes: the subscription takes `current()` before it reads and `awaitChange(seen, timeout)` after
-an empty read, so no append falls between the two. `OutboxPoller.Builder.appendSignal(AppendSignal)`
+an empty read, so no append falls between the two. `minWakeInterval()` (10 ms by
+default) is the shortest time a woken loop leaves between two reads; a decorator forwards it. `OutboxPoller.Builder.appendSignal(AppendSignal)`
 wakes the outbox relay the same way, after a cycle that delivered everything it claimed.
 
 ### 4.7 Server-Sent Events: `SseEventPublisher` and `SseEventFeed`

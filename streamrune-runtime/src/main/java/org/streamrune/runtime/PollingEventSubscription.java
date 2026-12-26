@@ -43,13 +43,12 @@ import org.streamrune.core.types.SubscriptionName;
  * polling thread: the appending thread only wakes it. The interval stays as the safety net. A
  * signal ends nothing but the idle wait: it does not shorten the backoff after a failed poll, and a
  * subscription that is paused, closed or standing by for its lease is not woken. Two polls are at
- * least {@value AppendWait#MIN_IDLE_MS} ms apart however many appends are signalled, or the longer
- * {@link PacedWakeSignal#minWakeInterval()} of a signal that names one, as PostgreSQL's {@code
- * PostgresAppendSignal} does, so a steady stream of appends is read, and its checkpoint saved, in
- * batches. {@code HybridEventSubscription} hands its LISTEN/NOTIFY notifications to the polling
- * subscription inside it the same way, as an {@link ImmediateWakeSignal}, which leaves no minimum
- * idle time (the notifications pace themselves); a notification never delivers a failed page again
- * before its backoff is over.
+ * least the signal's {@link AppendSignal#minWakeInterval()} apart however many appends are
+ * signalled: 10 ms unless it names another, as PostgreSQL's {@code PostgresAppendSignal} does, so a
+ * steady stream of appends is read, and its checkpoint saved, in batches. {@code
+ * HybridEventSubscription} hands its LISTEN/NOTIFY notifications to the polling subscription inside
+ * it the same way, as a signal whose minimum is zero (the notifications pace themselves); a
+ * notification never delivers a failed page again before its backoff is over.
  *
  * <p><b>A read that fails.</b> A read of the event stream that fails is retried by the poll loop
  * with capped exponential backoff, like a page whose listener throws, and the subscription stays
@@ -220,7 +219,8 @@ public final class PollingEventSubscription
                 || builder.sagaRunner != null
                 || SubscriptionStart.isSagaListener(builder.listener),
             eventStore,
-            offsetStore);
+            offsetStore,
+            time.instant());
     // The span covers the health tracking, so a listener that already tracks health for this
     // contributor and name is still recognized by tracking() and counted once.
     this.listener =
@@ -564,7 +564,7 @@ public final class PollingEventSubscription
       endReadFailures();
       return 0;
     }
-    if (orStop(start::decideUnderLease) && anchor != null && !anchor.stillLeads()) {
+    if (countingFailures(start::decideUnderLease) && anchor != null && !anchor.stillLeads()) {
       return 0; // the lease left during the decision: the next leader reads
     }
     ProjectionName name = ProjectionName.of(subscriptionName.value());
@@ -605,23 +605,28 @@ public final class PollingEventSubscription
     }
   }
 
-  /**
-   * Decides a start the builder states, before the lease is asked for. Until it is recorded this
-   * subscription delivers nothing, so a decision that fails counts as a failed read for its health.
-   */
+  /** Decides a start the builder states, before the lease is asked for. */
   private void decideStatedStart() {
     if (!start.pendingBeforeLease()) {
       return;
     }
+    countingFailures(start::decideBeforeLease);
+    endReadFailures();
+  }
+
+  /**
+   * Runs a decision about the start. Until it is made this subscription delivers nothing, so one
+   * that fails counts as a failed read for its health.
+   */
+  private boolean countingFailures(BooleanSupplier decision) {
     try {
-      orStop(start::decideBeforeLease);
+      return orStop(decision);
     } catch (RuntimeException failed) {
       if (!Thread.currentThread().isInterrupted() && mayContinueDraining()) {
         readFailures.incrementAndGet();
       }
       throw failed;
     }
-    endReadFailures();
   }
 
   /**
@@ -654,15 +659,14 @@ public final class PollingEventSubscription
    * Waits until the start of this subscription is recorded, by this instance or another one that
    * runs it. {@link #start()} returns before that: an event appended in between may lie at or
    * before the head a subscription built with {@link StartPosition#HEAD} begins at, and is then not
-   * delivered. Every event appended after this method returned a value is delivered.
+   * delivered. Every event appended after an answer that {@link AwaitedStart#orElseThrow()} passes
+   * is delivered.
    *
    * @param timeout how long to wait at most; zero looks once
-   * @return the offset the subscription began after. Empty after the timeout, when the subscription
-   *     has stopped without a start, when the waiting thread is interrupted (its interrupt status
-   *     stays set), and for a subscription that runs without a recorded start: its checkpoint comes
-   *     from a {@code saveOffset} before its first start, or its offset store records no starts
+   * @return {@link AwaitedStart.Status#BEGUN} with the global offset it began after, or why there
+   *     is none
    */
-  public Optional<GlobalOffset> awaitBegun(Duration timeout) {
+  public AwaitedStart awaitBegun(Duration timeout) {
     return start.awaitBegun(
         timeout, () -> lifecycleState.get() == SubscriptionLifecycleState.STOPPED);
   }
@@ -895,8 +899,8 @@ public final class PollingEventSubscription
 
   /**
    * The idle wait: {@code interval}, or until an append is signalled after the last read that found
-   * the stream's end, but at least {@link AppendWait#MIN_IDLE_MS}. A standby waits the whole
-   * interval: its poll reads nothing, so a signal has nothing to bring forward.
+   * the stream's end, but at least {@link AppendSignal#minWakeInterval()}. A standby waits the
+   * whole interval: its poll reads nothing, so a signal has nothing to bring forward.
    */
   private void awaitNextPoll(Duration interval) throws InterruptedException {
     AppendSignal signal = appendSignal.get();
@@ -1099,7 +1103,8 @@ public final class PollingEventSubscription
      * streamrune.subscriptions.delivery.latency}). Optional; without one, or with a system clock
      * such as {@link Clock#systemUTC()}, the subscription times its deliveries with {@link
      * System#nanoTime()}, which no step of the wall clock disturbs. A test passes a {@code
-     * MutableClock} to decide the latency it records.
+     * MutableClock} to decide the latency it records. The clock also says when this subscription
+     * was built, which decides what is history for {@link #startAt}.
      *
      * @param clock the clock; not {@code null}
      * @return this builder
@@ -1133,7 +1138,7 @@ public final class PollingEventSubscription
      *
      * <p>Optional: without it a subscription begins at the first event. Except one built with
      * {@link #sagaRunner}: when it has no checkpoint and the oldest stored event was recorded more
-     * than an hour before this process started, it delivers nothing and stops ({@link
+     * than an hour before this subscription was built, it delivers nothing and stops ({@link
      * PollingEventSubscription#startRefusal()}, health {@code DOWN}), because the saga would send
      * its commands for all of history. State one of the two for a new saga.
      *

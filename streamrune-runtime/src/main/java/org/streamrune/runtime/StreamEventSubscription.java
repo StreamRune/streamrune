@@ -166,7 +166,13 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
     this.eventStore = builder.eventStore;
     this.offsetStore = builder.offsetStore;
     this.start =
-        new SubscriptionStart(subscriptionName, builder.startAt, false, eventStore, offsetStore);
+        new SubscriptionStart(
+            subscriptionName,
+            builder.startAt,
+            SubscriptionStart.isSagaListener(builder.listener),
+            eventStore,
+            offsetStore,
+            time.instant());
     this.listener = traced;
     this.config = builder.config;
     this.fetchSize = builder.fetchSize;
@@ -375,22 +381,20 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
    * Waits until the start of this subscription is recorded, by this instance or another one that
    * runs it. {@link #start()} returns before that: an event appended in between may lie at or
    * before the head a subscription built with {@link StartPosition#HEAD} begins at, and is then not
-   * delivered. Every event of the stream appended after this method returned a value is delivered.
+   * delivered. Every event of the stream appended after an answer that {@link
+   * AwaitedStart#orElseThrow()} passes is delivered.
    *
    * @param timeout how long to wait at most; zero looks once
-   * @return the global offset the subscription began after. Empty after the timeout, when the
-   *     subscription has stopped without a start, when the waiting thread is interrupted (its
-   *     interrupt status stays set), and for a subscription that runs without a recorded start: its
-   *     checkpoint comes from a {@code saveOffset} before its first start, or its offset store
-   *     records no starts
+   * @return {@link AwaitedStart.Status#BEGUN} with the global offset it began after, or why there
+   *     is none
    */
-  public Optional<GlobalOffset> awaitBegun(Duration timeout) {
+  public AwaitedStart awaitBegun(Duration timeout) {
     return start.awaitBegun(timeout, () -> closed.get() || startRefusal.get() != null);
   }
 
   /**
-   * Why this subscription ended itself before its first event: {@link StartPosition#HEAD} cannot be
-   * recorded. Empty when it did not.
+   * Why this subscription ended itself before its first event: it drives a saga and has no start
+   * position, or {@link StartPosition#HEAD} cannot be recorded. Empty when it did not.
    */
   public Optional<SubscriptionStartRefusedException> startRefusal() {
     return Optional.ofNullable(startRefusal.get());
@@ -627,7 +631,8 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
      * streamrune.subscriptions.delivery.latency}). Optional; without one, or with a system clock
      * such as {@link Clock#systemUTC()}, the subscription times its deliveries with {@link
      * System#nanoTime()}, which no step of the wall clock disturbs. A test passes a {@code
-     * MutableClock} to decide the latency it records.
+     * MutableClock} to decide the latency it records. The clock also says when this subscription
+     * was built, which decides what is history for {@link #startAt}.
      *
      * @param clock the clock; not {@code null}
      * @return this builder

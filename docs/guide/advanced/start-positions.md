@@ -31,7 +31,7 @@ PollingEventSubscription mails = PollingEventSubscription.builder()
     .build();
 
 mails.start();
-GlobalOffset begun = mails.awaitBegun(Duration.ofSeconds(30)).orElseThrow();
+mails.awaitBegun(Duration.ofSeconds(30)).orElseThrow(); // then accept commands
 ```
 
 `PollingEventSubscription`, `HybridEventSubscription`, `PostgresNotificationSubscription` and
@@ -83,8 +83,16 @@ backoff.
 **Wait for the start before you accept commands.** The head is read after `start()` returned. An
 event appended before that is below the head and is not handled. `awaitBegun(timeout)` of a
 subscription, and `awaitBegun(name, timeout)` of a runner that is started, wait until a start is
-recorded, by this instance or another one, and return its offset. They return empty after the
-timeout, and when the consumer stopped or runs without a recorded start. A runner records a stated
+recorded, by this instance or another one. They return an `AwaitedStart` with one of four answers:
+
+| `status()` | Meaning | `orElseThrow()` |
+|---|---|---|
+| `BEGUN` | The start is recorded; `offset()` holds it | Returns |
+| `RUNS_WITHOUT_RECORD` | The consumer runs from a checkpoint without a recorded start, for example one saved with `saveOffset` | Returns |
+| `TIMED_OUT` | Nothing is recorded yet: the time is up, or the waiting thread was interrupted | Throws `IllegalStateException` |
+| `ENDED` | The consumer has stopped without a start | Throws `IllegalStateException` |
+
+A runner records a stated
 start when it starts, on a standby too, and a scheduled one does not wait for its first fire.
 `PollingProjectionRunner` records it in its first `run`, which returns after that. With an
 integration, the runners start before the web server on Spring Boot; to be sure that the head is
@@ -115,14 +123,21 @@ its commands for each. An `EXTERNAL_EFFECT` projection repeats its effects. So o
 start, has no recorded start and no checkpoint above 0 does not begin on history. One that has run
 before is not affected.
 
-**History is an event recorded before this process started, by more than one hour.** The oldest
-stored event is compared with the start of the process. Events that the application itself appends
+**History is an event recorded more than one hour before the application built the consumer.** The
+oldest stored event is compared with the moment the subscription, or the runner of the projection, was
+built, on the clock of its builder. Events that the application itself appends
 while it starts are therefore not history, in whatever order its parts start: they are handled from
 the first one, and one `WARN` asks for a stated start. The hour covers clocks that differ between
 instances and a job that fills a new system shortly before the application starts; it is not
 configurable, because `startAt` is the setting. A new consumer on a store younger than that hour
 begins at the first event with the `WARN`. An event with a timestamp in the future is not history;
 one with a placeholder such as `1970-01-01` is.
+
+A consumer that the application builds later, for example when a saga is switched on in a process that
+has run for days, is measured from that moment: the events of those days are history for it. A saga is
+refused too when its replica cannot read the oldest event, because the type is not registered or the
+payload does not fit its class: how old it is, is then not known. An event store that does not answer
+is asked again, and the subscription's health entry counts each attempt as a failed read.
 
 - **New in a running system:** `HEAD`. An event that correlates to a saga which would have started
   before the head finds no saga state. It is dropped and counted in `streamrune.saga.event_dropped`.
@@ -131,7 +146,8 @@ one with a placeholder such as `1970-01-01` is.
 - **A restored database without its checkpoints:** see
   [Restarting after a restore](../production.md#backup-restore-and-disaster-recovery).
 
-The rule covers a subscription built with `.listener(runner.asEventListener())` too. A listener of
+The rule covers a subscription built with `.listener(runner.asEventListener())` too, a `StreamEventSubscription`
+included. A listener of
 your own that wraps it is a plain listener: it is not refused and begins at the first event.
 
 ### What a refusal looks like

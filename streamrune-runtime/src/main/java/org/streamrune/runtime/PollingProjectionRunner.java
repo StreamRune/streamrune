@@ -1,6 +1,7 @@
 package org.streamrune.runtime;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -69,6 +70,10 @@ public final class PollingProjectionRunner implements ProjectionRunner {
   private static final String RUNNER_NAME = "PollingProjectionRunner";
 
   private final EventStore eventStore;
+
+  /** What counts as history for a projection that states no start is older than this. */
+  private final Instant built = Instant.now();
+
   // The runner's own pair: the offset store and processor it was built with.
   private final RegistrationCheckpoints ownPair;
   private final int fetchSize;
@@ -236,7 +241,12 @@ public final class PollingProjectionRunner implements ProjectionRunner {
         options.batching().orElseGet(() -> new ProjectionBatching(batchSize, fetchSize));
     var start =
         SubscriptionStart.ofProjection(
-            projectionName, options.startAt().orElse(null), mode, eventStore, pair.checkpoints());
+            projectionName,
+            options.startAt().orElse(null),
+            mode,
+            eventStore,
+            pair.checkpoints(),
+            built);
     if (seen.add(projectionName)) {
       options.batching().ifPresent(own -> ProjectionBatchingWarning.log(logger, RUNNER_NAME, own));
     } else {

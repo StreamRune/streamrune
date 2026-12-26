@@ -9,9 +9,10 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
-import java.lang.reflect.Modifier;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
@@ -23,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventStore;
+import org.streamrune.core.UnknownEventTypeException;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.subscription.SubscriptionConfig;
@@ -50,11 +52,10 @@ class SagaSubscriptionStartTest {
   private static final SubscriptionName NAME = SubscriptionName.of("order-saga");
   private static final ProjectionName KEY = ProjectionName.of("order-saga");
 
-  private static final Instant PROCESS_START = SubscriptionStart.processStart(Instant.now());
+  private static final Instant NOW = Instant.now().truncatedTo(ChronoUnit.MILLIS);
 
-  /** An event of history: older than this process by more than the margin. */
-  private static final Instant BEFORE =
-      PROCESS_START.minus(Duration.ofHours(2)).truncatedTo(ChronoUnit.MILLIS);
+  /** An event of history: older than every subscription of this test by more than the margin. */
+  private static final Instant BEFORE = NOW.minus(Duration.ofHours(2));
 
   private final Logger log = (Logger) LoggerFactory.getLogger(SubscriptionStart.class);
   private final Logger subscriptionLog =
@@ -314,20 +315,94 @@ class SagaSubscriptionStartTest {
 
   @Test
   void anEventInsideTheMargin_isNoHistory() {
-    process.append(
-        new Opened("1"), PROCESS_START.minus(SubscriptionStart.HISTORY_MARGIN).plusSeconds(1));
+    process.append(new Opened("1"), NOW.minus(SubscriptionStart.HISTORY_MARGIN).plusSeconds(1));
 
-    subscription(process, offsets, b -> b).pollOnce();
+    subscription(process, offsets, b -> b.clock(Clock.fixed(NOW, ZoneOffset.UTC))).pollOnce();
 
     assertThat(process.storedOrder("1")).containsExactly("Reserved");
   }
 
   @Test
   void anEventJustPastTheMargin_isHistory() {
-    process.append(
-        new Opened("1"), PROCESS_START.minus(SubscriptionStart.HISTORY_MARGIN).minusSeconds(1));
+    process.append(new Opened("1"), NOW.minus(SubscriptionStart.HISTORY_MARGIN).minusSeconds(1));
 
-    refused(process, offsets, b -> b);
+    refused(process, offsets, b -> b.clock(Clock.fixed(NOW, ZoneOffset.UTC)));
+  }
+
+  @Test
+  void aSubscriptionBuiltLateInTheProcess_isNotStartedOnWhatTheProcessAppendedBefore() {
+    process.append(new Opened("1"), NOW);
+    var twoHoursLater = Clock.fixed(NOW.plus(Duration.ofHours(2)), ZoneOffset.UTC);
+
+    refused(process, offsets, b -> b.clock(twoHoursLater));
+
+    assertThat(process.storedOrder("1")).isEmpty();
+  }
+
+  @Test
+  void anApplicationOnAClockOfThePast_startsOnItsOwnEvents() {
+    Instant past = Instant.parse("2020-01-01T00:00:00Z");
+    process.append(new Opened("1"), past);
+
+    subscription(process, offsets, b -> b.clock(Clock.fixed(past, ZoneOffset.UTC))).pollOnce();
+
+    assertThat(process.storedOrder("1")).containsExactly("Reserved");
+  }
+
+  @Test
+  void aFirstEventThisReplicaCannotRead_isRefused_andTheMessageNamesTheChoice() {
+    process.append(new Opened("1"));
+    var unreadable =
+        failingRead(new UnknownEventTypeException("event type", "order-opened", List.of()));
+    var subscription = subscription(process, unreadable, offsets, b -> b);
+
+    assertThatThrownBy(subscription::pollOnce)
+        .isInstanceOf(SubscriptionStartRefusedException.class)
+        .hasMessageContaining("cannot read the first stored event")
+        .hasMessageContaining("startAt(StartPosition.HEAD)")
+        .hasMessageContaining("startAt(StartPosition.BEGINNING)")
+        .hasCauseInstanceOf(UnknownEventTypeException.class);
+    assertThat(subscription.state()).isEqualTo(SubscriptionLifecycleState.STOPPED);
+    assertThat(offsets.startOffset(KEY)).isEmpty();
+  }
+
+  @Test
+  void aDecisionThatFails_countsAsAFailedRead_untilOneSucceeds() {
+    process.append(new Opened("1"));
+    var outage = FaultSchedule.none().failOnce("readGlobalStream");
+    var subscription =
+        subscription(
+            process, new FaultInjectingEventStore(process.eventStore, outage), offsets, b -> b);
+
+    assertThatThrownBy(subscription::pollOnce).isInstanceOf(InjectedFaultException.class);
+    assertThat(subscription.consecutiveReadFailures()).isEqualTo(1);
+
+    subscription.pollOnce();
+    assertThat(subscription.consecutiveReadFailures()).isZero();
+    assertThat(process.storedOrder("1")).containsExactly("Reserved");
+  }
+
+  @Test
+  void aSagaBehindAStreamSubscription_isRefusedToo() {
+    process.append(new Opened("1"), BEFORE);
+    var subscription =
+        StreamEventSubscription.builder()
+            .subscriptionName(NAME)
+            .streamId(
+                process
+                    .eventStore
+                    .readGlobalStream(GlobalOffset.initial(), 1)
+                    .getFirst()
+                    .streamId())
+            .eventStore(process.eventStore)
+            .offsetStore(offsets)
+            .listener(process.runner.asEventListener())
+            .build();
+    opened.add(subscription);
+
+    assertThatThrownBy(subscription::pollOnce)
+        .isInstanceOf(SubscriptionStartRefusedException.class);
+    assertThat(process.storedOrder("1")).isEmpty();
   }
 
   @Test
@@ -423,21 +498,6 @@ class SagaSubscriptionStartTest {
   }
 
   @Test
-  void theProcessStart_isKeptInNoStaticField() {
-    // A native image can run static initialisers when it is built.
-    assertThat(SubscriptionStart.class.getDeclaredFields())
-        .filteredOn(field -> field.getType() == Instant.class)
-        .isNotEmpty()
-        .noneMatch(field -> Modifier.isStatic(field.getModifiers()));
-  }
-
-  @Test
-  void theProcessStart_isTheFallback_whenThePlatformGivesNone_orALaterOne() {
-    assertThat(SubscriptionStart.processStart(Instant.EPOCH)).isEqualTo(Instant.EPOCH);
-    assertThat(SubscriptionStart.processStart(Instant.now())).isBefore(Instant.now());
-  }
-
-  @Test
   void aRunnerWiredAsAListener_isASagaToo() {
     process.append(new Opened("1"), BEFORE);
     var subscription =
@@ -451,6 +511,15 @@ class SagaSubscriptionStartTest {
 
     assertThatThrownBy(subscription::pollOnce)
         .isInstanceOf(SubscriptionStartRefusedException.class);
+  }
+
+  private EventStore failingRead(RuntimeException failure) {
+    return new FaultInjectingEventStore(process.eventStore) {
+      @Override
+      public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
+        throw failure;
+      }
+    };
   }
 
   private List<String> lines(Level level) {

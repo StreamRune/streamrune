@@ -977,7 +977,7 @@ PollingEventSubscription orderPayment = PollingEventSubscription.builder()
 Finish the import, then start the application. The head is the last event stored when the
 subscription first runs, and it is recorded once: an event imported after that is delivered to the
 saga, and an event a command appends before that is not. So wait for
-`orderPayment.awaitBegun(timeout)` before you accept commands. A saga that states no start is refused
+`orderPayment.awaitBegun(timeout).orElseThrow()` before you accept commands. A saga that states no start is refused
 on the imported history, so a forgotten one sends nothing. See
 [Where a saga, a subscription or a projection starts](advanced/start-positions.md).
 
