@@ -379,4 +379,28 @@ class PostgresCryptoForgetSignalIntegrationTest {
       return false;
     }
   }
+
+  /** TLS set as a driver property applies to the LISTEN connection as to the application's. */
+  @Test
+  void theListenPoolItOpensKeepsTheDriverSettingsOfTheApplicationsPool() {
+    try (var application = new HikariDataSource()) {
+      application.setJdbcUrl("jdbc:postgresql://db.invalid/app");
+      application.setDriverClassName("org.postgresql.Driver");
+      application.addDataSourceProperty("sslmode", "verify-full");
+      application.addDataSourceProperty("tcpKeepAlive", "false");
+      application.addDataSourceProperty("ApplicationName", "shop");
+
+      try (HikariDataSource pool = PostgresCryptoForgetSignal.createListenDataSource(application)) {
+        assertEquals("verify-full", pool.getDataSourceProperties().getProperty("sslmode"));
+        assertEquals("false", pool.getDataSourceProperties().getProperty("tcpKeepAlive"));
+        assertEquals("org.postgresql.Driver", pool.getDriverClassName());
+        assertEquals(
+            "jdbc:postgresql://db.invalid/app"
+                + "?ApplicationName=shop-streamrune-crypto-forget-listen",
+            pool.getJdbcUrl());
+        assertEquals(null, pool.getDataSourceProperties().getProperty("ApplicationName"));
+      }
+      assertEquals("shop", application.getDataSourceProperties().getProperty("ApplicationName"));
+    }
+  }
 }

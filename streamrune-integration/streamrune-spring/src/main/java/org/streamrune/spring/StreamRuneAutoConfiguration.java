@@ -2106,7 +2106,7 @@ public class StreamRuneAutoConfiguration {
   public org.streamrune.core.subscription.SubscriptionLeadership streamRuneSubscriptionLeadership(
       org.streamrune.core.backend.BackendStores stores, StreamRuneProperties properties) {
     // Memoized by the bundle, which closes it when it is closed; the lifecycle below closes it
-    // earlier, in the runners' shutdown phase. Closing twice is harmless (idempotent).
+    // earlier, one phase after the runners. Closing twice is harmless (idempotent).
     return stores.leadership(properties.subscription().singleActiveConsumer().leaseTtl());
   }
 

@@ -438,9 +438,9 @@ The auto-configuration refuses the start, naming the projection. Inject `ObjectP
 
 The framework's runners and its retention and compensation-retry sweepers are started and stopped by
 `SmartLifecycle` beans in the phase `RunnerLifecycle.PHASE`. The subscription leadership it creates
-closes one phase later, in `RunnerLifecycle.PHASE - 1`, after everything that holds a lease. When the context closes, Spring stops lifecycle beans from the highest phase
-down, and all of them before it destroys any singleton, so the command bus and the `DataSource` are
-still there while they stop.
+closes one phase later, in `RunnerLifecycle.PHASE - 1`, after everything that holds a lease. When
+the context closes, Spring stops lifecycle beans from the highest phase down, and all of them before
+it destroys any singleton, so the command bus and the `DataSource` are still there while they stop.
 
 **Stop what you start.** A subscription, a `SagaTimeoutRunner` or a runner your application builds
 is yours: the integration does not stop it. Stop it from `stop()` of a `SmartLifecycle` bean in a

@@ -66,6 +66,12 @@ import org.streamrune.sqlite.SqliteTransactions;
  * keeps reading as {@code [REDACTED]}. A subject supports at most 126 erase and re-register cycles
  * (the generation byte caps at 127).
  *
+ * <p><b>A missing key is an erasure only with a record of it.</b> Decrypt answers {@link
+ * KeyNotFoundException} for a subject without a key when the tombstone exists, or when {@code
+ * erased_key_generations} covers the value's generation. Without either it throws the bare {@link
+ * CryptoOperationException}, and readers wait instead of storing {@code [REDACTED]}. A tombstoned
+ * subject reads as erased also while a restored key row lies beside the tombstone.
+ *
  * <p><b>The write lock replaces the per-subject lock.</b> {@code PostgresCryptoEngine} serializes
  * the mint ("load the key, check the tombstone, insert a key") with an erasure and a reinstate of
  * the same subject under a per-subject advisory lock. On SQLite every write transaction holds the
@@ -244,10 +250,8 @@ public final class SqliteCryptoEngine implements CryptoEngine {
       throw new IllegalArgumentException("ciphertext must not be null");
     }
     try {
-      VersionedKey key = statements.read(conn -> keys.loadKeyOrNull(conn, subjectId));
-      if (key == null) {
-        throw new KeyNotFoundException("Key not found for subject: " + subjectId.redacted());
-      }
+      VersionedKey key =
+          statements.read(conn -> keys.loadKeyForDecrypt(conn, subjectId, ciphertext));
       AesGcmV1Format.validateHeader(subjectId.redacted(), ciphertext, key.version());
       return verified.openWithOneRetry(subjectId, () -> format.openOnce(key.key(), ciphertext));
     } catch (KeyNotFoundException | CryptoOperationException e) {

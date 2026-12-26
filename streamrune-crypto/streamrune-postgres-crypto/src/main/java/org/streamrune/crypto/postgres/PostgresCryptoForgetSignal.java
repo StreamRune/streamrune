@@ -10,6 +10,7 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Properties;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
@@ -558,17 +559,25 @@ public final class PostgresCryptoForgetSignal implements CryptoForgetSignal {
    * would silently consume a slot). Tolerant of the common {@link DataSource} shapes — {@code
    * HikariDataSource}, {@code PGSimpleDataSource}, and other beans exposing the usual accessors.
    * Hikari validates a connection that sat idle when it is borrowed, so a broken LISTEN connection
-   * is replaced on the loop's next borrow. The driver's {@code tcpKeepAlive} is on (a {@code
-   * tcpKeepAlive} parameter in the JDBC URL takes precedence), and its sessions are named by {@link
-   * #listenApplicationName(String, String)}; the liveness probe is what finds a dead connection
-   * within seconds, the operating system's keepalive only after its own idle time.
+   * is replaced on the loop's next borrow. The pool opens no connection of its own: the listen loop
+   * makes the first one, so a database that refuses it is tried again like one that is lost later.
+   *
+   * <p>The driver class and the driver properties of a {@code HikariDataSource} ({@code sslmode},
+   * {@code sslrootcert}, {@code options}) apply to the LISTEN connection too. The driver's {@code
+   * tcpKeepAlive} is on unless the JDBC URL or those properties set it, and its sessions are named
+   * by {@link #listenApplicationName(String, String)}; the liveness probe is what finds a dead
+   * connection within seconds, the operating system's keepalive only after its own idle time.
    */
   static HikariDataSource createListenDataSource(DataSource dataSource) {
     String jdbcUrl;
     String username = null;
     String password = null;
+    String driverClassName = null;
+    Properties driverProperties = new Properties();
     if (dataSource instanceof HikariDataSource hds) {
       jdbcUrl = hds.getJdbcUrl();
+      driverClassName = hds.getDriverClassName();
+      driverProperties.putAll(hds.getDataSourceProperties());
       username = hds.getUsername();
       password = hds.getPassword();
     } else {
@@ -584,12 +593,15 @@ public final class PostgresCryptoForgetSignal implements CryptoForgetSignal {
               + " DataSource exposing getJdbcUrl()/getUrl()/getURL(), or pass the LISTEN pool to"
               + " PostgresCryptoForgetSignal(DataSource, Supplier).");
     }
-    String configuredName =
-        dataSource instanceof HikariDataSource hds
-            ? hds.getDataSourceProperties().getProperty("ApplicationName")
-            : null;
+    String name = listenApplicationName(jdbcUrl, driverProperties.getProperty("ApplicationName"));
+    driverProperties.remove("ApplicationName"); // the URL carries the name of the LISTEN session
+    driverProperties.putIfAbsent("tcpKeepAlive", "true");
     HikariConfig config = new HikariConfig();
-    config.setJdbcUrl(withApplicationName(jdbcUrl, listenApplicationName(jdbcUrl, configuredName)));
+    config.setJdbcUrl(withApplicationName(jdbcUrl, name));
+    if (driverClassName != null) {
+      config.setDriverClassName(driverClassName);
+    }
+    config.setDataSourceProperties(driverProperties);
     if (username != null) {
       config.setUsername(username);
     }
@@ -597,12 +609,12 @@ public final class PostgresCryptoForgetSignal implements CryptoForgetSignal {
       config.setPassword(password);
     }
     config.setMaximumPoolSize(1);
-    config.setMinimumIdle(1);
+    config.setMinimumIdle(0); // only the listen loop connects
+    config.setInitializationFailTimeout(-1); // not here, where a refusal would throw
     config.setPoolName(LISTEN_APPLICATION_NAME);
     config.setConnectionTimeout(5000);
     config.setIdleTimeout(0); // never idle-close the LISTEN connection
     config.setMaxLifetime(0); // never recycle the LISTEN connection
-    config.addDataSourceProperty("tcpKeepAlive", "true");
     return new HikariDataSource(config);
   }
 
