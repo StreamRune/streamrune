@@ -356,6 +356,7 @@ readinessProbe:
     path: /actuator/health/readiness
     port: 8080
   initialDelaySeconds: 10
+  timeoutSeconds: 10
 ```
 
 Keep the StreamRune check out of the liveness probe: a database outage turns it `DOWN`, and a liveness failure restarts the pod, which does not bring the database back.
@@ -378,12 +379,24 @@ alert on the details and on the metrics below as well as on the check.
 every checkpoint and then, once for all subscriptions, the head of the event store. It does not fail
 when a store, a lease or a component of your application does. While a checkpoint cannot be read, its
 subscription reads `DEGRADED` with its last known `lag` (`0` when there is none); while the head
-cannot be read, every subscription does. One `WARN` of `SubscriptionHealthContributor` per episode
-names the cause. The check waits at most 2 seconds for the checkpoints and 2 seconds for the head,
-and sends each store one statement at a time, however many probes ask. The connection test, the start
-of a request thread and the stores behind the `saga-types` component have limits of their own (the
-pool's connection timeout, the statement timeout), so give the readiness probe a `timeoutSeconds`
-above the 1 second Kubernetes defaults to. `startOffset` can be a minute old after a reset.
+cannot be read, every subscription does. A `WARN` of `SubscriptionHealthContributor` names the cause
+at once, and again every 5 minutes with the number of calls. `startOffset` can be a minute old after
+a reset. A relay component that throws when it is asked reads `DEGRADED`, and its detail `failure`
+names the class of the exception.
+
+This part waits at most 2 seconds for the checkpoints and 2 seconds for the head, and sends each
+store one statement at a time, however many probes ask. The connection test before it takes up to 3
+seconds once the pool has given a connection. **Give the readiness probe a `timeoutSeconds` of 10:**
+with the default of 1 second a database that hangs takes every instance out of service by the
+timeout of the probe. Two waits are not in these 7 seconds: the one for a connection from the pool,
+and the read of the `eventStore.lastGlobalOffset` detail, which the statement timeout of the event
+store ends. A store with more checkpoints than it can read in 2 seconds, about 200 at 10 ms each,
+reports the last ones as `DEGRADED`.
+
+A read on a connection whose peer is gone may never return. After 30 seconds the check sends the
+next one beside it, three for one store at most, and then ends the oldest by closing its connection.
+So the entry recovers within about 30 seconds after the database is back. Set the driver's
+`socketTimeout` or TCP keepalives to end such reads sooner.
 
 **Lag never makes the check `DOWN`.** Lag is measured against the checkpoint every replica shares:
 a projection's own checkpoint — in `readmodel_checkpoint` for one routed to a read-model store, in
@@ -496,7 +509,7 @@ single source of truth — the table below tracks it):
 | `streamrune.projections.failed` | Counter | Projection processing failures, one per failed attempt: a batch that is retried counts once for each attempt |
 | `streamrune.projections.dead_lettered` | Counter | Projection batches dead-lettered under the DLQ error strategy, counted once the checkpoint has moved past the batch — the read model advances **past** the failed range, so **alert on this** |
 | `streamrune.projections.skipped` | Counter | Projection batches given up under the SKIP error strategy, tagged `projection.name`, counted once the checkpoint has moved past the batch. The range is recorded nowhere but in one WARN, so every increment is a hole in the read model that only a rebuild fills. **Alert on any increase** |
-| `streamrune.projections.dead_letter_backlog` | Gauge | Current projection dead-letter backlog — total un-replayed dead-letter entries across all projections, sampled every 10 seconds by the projection runners (at the next tick by a scheduled one) and at once after a dead-letter write. Unlike `projections.dead_lettered` (a counter fired once at dead-letter time), this is the standing depth: the runner advances the checkpoint **past** every dead-lettered range (read-model holes) and stays health-UP, so once a failure burst ends nothing else signals that N ranges are un-replayed. **Alert on any sustained nonzero value** — nothing but an operator removes an entry, by a replay or a discard. Fleet-wide (untagged) |
+| `streamrune.projections.dead_letter_backlog` | Gauge | Current projection dead-letter backlog — total un-replayed dead-letter entries across all projections, sampled every 10 seconds by the projection runners (at the next tick by a scheduled one) and within a second or so after a dead-letter write. Unlike `projections.dead_lettered` (a counter fired once at dead-letter time), this is the standing depth: the runner advances the checkpoint **past** every dead-lettered range (read-model holes) and stays health-UP, so once a failure burst ends nothing else signals that N ranges are un-replayed. **Alert on any sustained nonzero value** — nothing but an operator removes an entry, by a replay or a discard. Fleet-wide (untagged) |
 | `streamrune.projections.duration` | Timer | Projection processing duration |
 | `streamrune.projections.delivery_mode` | Gauge (value 1) | One sample per started projection registration, INLINE included, tagged `projection.name` and `delivery.mode` — what each projection promises (see [Delivery modes](concepts.md#delivery-modes--what-a-projection-promises)). Alert when a projection you consider authoritative reports a mode other than `TRANSACTIONAL_LOCAL` |
 | `streamrune.subscriptions.events.received` | Counter | Events received by subscriptions |
@@ -1449,7 +1462,7 @@ no replay path — a throwing `process()` is logged and swallowed by `InlineProj
 and the triggering command still reports success. If an INLINE projection needs the recovery this
 runbook describes, register the same projection logic under CONTINUOUS or SCHEDULED as well.
 
-When a projection batch fails under the DLQ error strategy, the runner classifies the error via `ProjectionErrorClassifier` (default, walking the whole cause chain: infra failures — an `SQLException` that is not about the row, a bare `CryptoOperationException`, and `EventStoreException`/`IOException`/`UncheckedIOException` frames — are `TRANSIENT`; an `SQLException` of SQLSTATE class `22`, `23`, `44` or `54` (a value the column refuses, a violated constraint or check option, a limit of the database), JSON that does not parse or bind, a `SubjectForgottenException`, a deterministic frame such as `EventDeserializationException`/`UnknownEventTypeException`/`CryptoMappingException`/`ReadModelSerializationException`, and everything else are `POISON` — see [Which failures are retried](concepts.md#delivery-modes--what-a-projection-promises), and `ProjectionErrorClassifier.DEFAULT` for the precedence). A `TRANSIENT` error is retried with capped-exponential backoff and is **not** dead-lettered if it recovers, and one that is an outage of the database or the network is retried for as long as it lasts; a `POISON` error (or a `TRANSIENT` error that exhausts the retry bound) is dead-lettered. **Both** `ContinuousProjectionRunner` and `ScheduledProjectionRunner` dead-letter and **continue** past the failed range rather than halting the projection (`state=ERROR`). Either way the failed `[fromOffset, toOffset]` range is captured in the `ProjectionDeadLetterStore` (`projection_dead_letters` table) for an operator to inspect and replay once the cause is fixed, leaving a hole in the read model behind the checkpoint in the meantime.
+When a projection batch fails under the DLQ error strategy, the runner classifies the error via `ProjectionErrorClassifier` (default, walking the whole cause chain: infra failures — an `SQLException` that is not about the row, a bare `CryptoOperationException`, and `EventStoreException`/`IOException`/`UncheckedIOException` frames — are `TRANSIENT`; an `SQLException` of SQLSTATE class `22`, `23` or `44` (a value the column refuses, a violated constraint or check option), JSON that does not parse or bind, a `SubjectForgottenException`, a deterministic frame such as `EventDeserializationException`/`UnknownEventTypeException`/`CryptoMappingException`/`ReadModelSerializationException`, and everything else are `POISON` — see [Which failures are retried](concepts.md#delivery-modes--what-a-projection-promises), and `ProjectionErrorClassifier.DEFAULT` for the precedence). A `TRANSIENT` error is retried with capped-exponential backoff and is **not** dead-lettered if it recovers, and one that is an outage of the database or the key store is retried for as long as it lasts; a `POISON` error (or a `TRANSIENT` error that exhausts the retry bound) is dead-lettered. **Both** `ContinuousProjectionRunner` and `ScheduledProjectionRunner` dead-letter and **continue** past the failed range rather than halting the projection (`state=ERROR`). Either way the failed `[fromOffset, toOffset]` range is captured in the `ProjectionDeadLetterStore` (`projection_dead_letters` table) for an operator to inspect and replay once the cause is fixed, leaving a hole in the read model behind the checkpoint in the meantime.
 
 `SKIP` classifies and retries in the same way, but a batch it gives up is recorded nowhere: the only traces are the `streamrune.projections.skipped` counter and a WARN that names the projection, the first and the last offset of the batch, its number of events and the failure, and there is no entry to replay. **Alert on any increase of `streamrune.projections.skipped`.** Rebuild the read model to fill the hole (see [Offset reset / rebuild path](#offset-reset--rebuild-path)).
 

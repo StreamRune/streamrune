@@ -574,30 +574,55 @@ with backoff, or on the next tick for `ScheduledProjectionRunner` — under ever
 range is never skipped and never dead-lettered.
 
 **When a batch fails.** The runner's `ProjectionErrorStrategy` decides. `HALT` retries the batch
-from the checkpoint and stops the runner with an error once the same batch keeps failing. `DLQ`
+from the checkpoint and stops the runner with an error once the same batch keeps failing: after 50
+failures in a row, about 45 minutes. It counts an outage of the database as well, so an outage of
+that length halts the projection, its health entry reads `DOWN`, and it goes on after a restart,
+with nothing lost. `DLQ`
 records the batch's offset range in the dead-letter store and moves the checkpoint past it; the
 [replayer](advanced/retry-and-resilience.md#projection-dead-letter-replay) applies the range later.
 `SKIP` moves the checkpoint past the batch and records nothing: one WARN names the batch's first and
 last offset and its number of events, and `streamrune.projections.skipped` counts it.
 
 `SKIP` and `DLQ` first ask the runner's `ProjectionErrorClassifier`. A `TRANSIENT` failure (a
-deadlock, a serialization failure, a lock timeout, a lost connection, an optimistic-lock conflict)
+deadlock, a serialization failure, a lock timeout, an optimistic-lock conflict, an outage)
 is retried from the checkpoint with capped exponential backoff, and the batch is given up only when
 it has failed 50 times in a row; a `POISON` failure gives it up at once. The waits add up to about 45
 minutes at most (more with a polling interval above one minute), and the projection processes
 nothing else meanwhile: its lag grows, its health entry reads `DEGRADED` and every attempt counts in
 `streamrune.projections.failed`.
 
-**An outage never gives a batch up.** A `TRANSIENT` failure that says that the database or the
-network serves nobody does not count towards the 50, and the batch is retried for as long as the
-outage lasts: a refused, lost or reset connection (SQLSTATE class `08`), a refused login (`28`), a
-pool without a connection to give, too few resources (`53`), a server that shuts down or recovers
-(`57P01` to `57P03`), a system error (`58`), a primary that became a replica (`25006`), an SQLite
-file or disk that cannot be used, an unknown host. A statement or lock timeout, a deadlock and
-`53400` do count, because a projection can cause them itself on every attempt. Alert on
-`streamrune.subscriptions.lag` or on the `DEGRADED` entry: a projection that waits an outage out
-raises neither `streamrune.projections.skipped` nor `streamrune.projections.dead_lettered`. The
-effect of an `EXTERNAL_EFFECT` projection outside the database runs again with every attempt.
+**An outage never gives a batch up.** A `TRANSIENT` failure that says that the database or the key
+store serves nobody does not count towards the 50, and the batch is retried for as long as the outage
+lasts, without a limit. For the database that is:
+
+- SQLSTATE class `08` without `08P01` (a refused, lost or reset connection), `28` (a refused login),
+  `53` without `53200` and `53400` (no disk space, too many connections), `57` without `57014` (the
+  server shuts down, recovers or ends the session), `58` (a system error) and `25006` (a primary that
+  became a replica);
+- a pool without a connection to give, when it says so by JDBC's type, as HikariCP does, or is
+  Agroal; the timeouts of DBCP2, Tomcat JDBC and c3p0 count;
+- an SQLite file or disk that cannot be used.
+
+For the key store it is a connection that is refused, reset or times out, or an unknown host, below
+the `CryptoOperationException`. **A connection of the projection's own counts:** a refused call to
+another service says nothing about the next batch, so it is given up after 50 failures. A statement
+or lock timeout, a deadlock, `08P01`, `53200` and `53400` count as well, because a projection can
+cause them itself on every attempt.
+
+A batch can also cause what looks like an outage, on every attempt: one statement that runs longer
+than the driver's `socketTimeout` (`08006`), or a transaction that a watchdog or a pooler ends
+(`57P01`, `08006`). Such a batch is retried without a limit. You recognise it by the WARN of the
+retry: the same projection and SQLSTATE each time, while other projections on the same database go
+on. Raise the limit above the longest statement, or give the projection a smaller `batchSize`. To
+give the batch up instead, answer `POISON` for the code in a `ProjectionErrorClassifier`, until the
+batch is through.
+
+A projection that waits an outage out raises neither `streamrune.projections.skipped` nor
+`streamrune.projections.dead_lettered`. Alert on a rate of `streamrune.projections.failed` that stays
+above zero, and on `streamrune.subscriptions.lag`, which does not grow while nobody appends. The
+attempts come up to a minute apart, 60 to 80 in an hour. When the failure comes after the effect of
+an `EXTERNAL_EFFECT` projection outside the database, each attempt repeats the effect, for as long as
+the outage lasts.
 
 The count is kept in memory, so a restart or a new leader starts it again, from the same checkpoint.
 A classifier that throws is logged at ERROR, and the failure is treated as `POISON`. A retry runs
@@ -615,19 +640,21 @@ an idempotent projection completes.
 row the database refuses:
 
 - An `SQLException` whose SQLSTATE class is `22` (a value too long, out of range or malformed),
-  `23` (a unique, foreign key, not-null or check constraint), `44` (a view's `WITH CHECK OPTION`) or
-  `54` (a limit of PostgreSQL, such as `54000` for a value too large for its index), or whose type
-  is `SQLDataException` or `SQLIntegrityConstraintViolationException`, is `POISON`: the same row is
-  refused again.
+  `23` (a unique, foreign key, not-null or check constraint) or `44` (a view's `WITH CHECK OPTION`),
+  or whose type is `SQLDataException` or `SQLIntegrityConstraintViolationException`, is `POISON`:
+  the same row is refused again. So are `54001`, `54011` and `54023`: the statement is too complex,
+  or has too many columns or arguments.
 - Any other `SQLException` is `TRANSIENT`: a deadlock, a serialization failure, a lock or statement
   timeout, a lost connection, a full disk, and also a missing table or privilege, which a migration
   or a `GRANT` heals. So is one without an SQLSTATE. Two codes of class `22` are about the database
   and not the row, and are `TRANSIENT` as well: `2200H`, a sequence at its limit, and `22P07`, a
   stored composite value whose row type was altered.
 - JSON that does not parse, or does not bind to its class, is `POISON`: an event the projection
-  parses itself, or a stored read model it reads back. A property or a type id the class does not
-  have is `TRANSIENT` instead, because a newer release may have written it. So is a Jackson exception
-  caused by an `IOException` of the source it read from.
+  parses itself, or a stored read model it reads back. A property, a type id or an enum constant the
+  class does not have is `TRANSIENT` instead, because a newer release may have written it. So is a
+  Jackson exception caused by an `IOException` of the source it read from. Any other change of a
+  property both releases know, such as another type, is `POISON` for the older one: deploy the
+  readers of the new form before its writers.
 - An optimistic-lock conflict, a key store that does not answer and an `IOException` are
   `TRANSIENT`; an event of a forgotten subject, a payload that cannot be read, a read model the
   `ObjectMapper` cannot write (`ReadModelSerializationException`) and any exception the classifier
@@ -639,10 +666,12 @@ had propagated: the `25P02` that PostgreSQL answers afterwards is judged by the 
 transaction, which the driver attaches as its cause. A `25P02` without a cause is `TRANSIENT`.
 
 Some failures that a retry does not clear stay `TRANSIENT` and wait all of the retries out: the
-`P0001` a trigger raises, for example. A violation of class `23` is `POISON` even when a race with
-another writer caused it and a retry would succeed. An application that knows better replaces the
-classifier, with a `ProjectionErrorClassifier` bean or `classifier(...)` on a runner's builder, and
-leaves the rest to the default. This one keeps a unique violation transient:
+`P0001` a trigger raises, for example, and the `54000` of a value too large for its index. PostgreSQL
+answers `54000` also to every writing statement while it refuses new transaction ids, until an
+operator has vacuumed, so it does not give a batch up at once. A violation of class `23` is `POISON`
+even when a race with another writer caused it and a retry would succeed. An application that knows
+better replaces the classifier, with a `ProjectionErrorClassifier` bean or `classifier(...)` on a
+runner's builder, and leaves the rest to the default. This one keeps a unique violation transient:
 
 ```java
 ProjectionErrorClassifier classifier =
