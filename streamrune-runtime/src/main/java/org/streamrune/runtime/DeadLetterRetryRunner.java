@@ -1753,8 +1753,11 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
   /** {@code lock_not_available}; the rest of its class 55 is about the state of an object. */
   private static final String LOCK_NOT_AVAILABLE = "55P03";
 
-  /** The primary result codes {@code SQLITE_BUSY}, {@code SQLITE_LOCKED}, {@code SQLITE_IOERR}. */
-  private static final Set<Integer> PASSING_SQLITE_CODES = Set.of(5, 6, 10);
+  /**
+   * The primary result codes {@code SQLITE_BUSY}, {@code SQLITE_LOCKED}, {@code SQLITE_NOMEM},
+   * {@code SQLITE_IOERR}, {@code SQLITE_FULL}, {@code SQLITE_CANTOPEN}.
+   */
+  private static final Set<Integer> PASSING_SQLITE_CODES = Set.of(5, 6, 7, 10, 13, 14);
 
   /**
    * Whether the database, the driver or the connection pool reports a failure that passes on its
@@ -1782,6 +1785,10 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
    * release does not know: a newer release stored it, during a rolling deployment or before a
    * rollback, or this release dropped it. {@code null} for any other failure to read it, and for a
    * field the class that refuses it writes itself (a derived accessor): no release reads that one.
+   *
+   * <p>Two such fields are not recognised, and their entry counts no attempt: one written by a
+   * {@code @JsonAnyGetter} without an any-setter, which has no name to look up, and one of a class
+   * read through a builder, where the builder refuses the field and writes none.
    */
   private NotCounted unknownInThisRelease(Throwable failure) {
     Throwable c = failure;
@@ -1796,16 +1803,26 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     return null;
   }
 
-  /** Whether the class that refuses the field is one this release serializes with that field. */
+  /**
+   * Whether the class that refuses the field is one this release serializes with that field. A
+   * class the mapper cannot describe answers {@code true}: the attempt is counted, and the poll
+   * goes on to the next entry.
+   */
   private boolean writesItself(UnrecognizedPropertyException unknown) {
-    return objectMapper
-        .getSerializationConfig()
-        .introspect(objectMapper.constructType(unknown.getReferringClass()))
-        .findProperties()
-        .stream()
-        .anyMatch(
-            property ->
-                property.getName().equals(unknown.getPropertyName()) && property.couldSerialize());
+    try {
+      return objectMapper
+          .getSerializationConfig()
+          .introspect(objectMapper.constructType(unknown.getReferringClass()))
+          .findProperties()
+          .stream()
+          .anyMatch(
+              property ->
+                  property.getName().equals(unknown.getPropertyName())
+                      && property.couldSerialize());
+    } catch (RuntimeException undescribed) {
+      LOG.debug("Jackson could not describe the class that refuses a stored field", undescribed);
+      return true;
+    }
   }
 
   /** Records a replay that ended for a cause outside the command, without counting an attempt. */
@@ -2990,7 +3007,11 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     /** The inbox window the runner's bus was given, or {@code null} when it names none. */
     private Duration windowOfTheBus() {
       CommandBus bus = commandBus instanceof StreamRune facade ? facade.commandBus() : commandBus;
-      return bus instanceof VirtualThreadCommandBus known ? known.inboxRetentionMaxAge() : null;
+      if (!(bus instanceof VirtualThreadCommandBus known) || !known.statesInboxRetention()) {
+        return null;
+      }
+      Duration window = known.inboxRetentionMaxAge();
+      return window == null ? Duration.ZERO : window;
     }
   }
 }

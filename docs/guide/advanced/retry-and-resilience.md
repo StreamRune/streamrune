@@ -506,13 +506,15 @@ It ends `NOT_COUNTED` when the cause lies outside the command:
 - the database was not available for a reason that passes on its own: an `SQLException` in the cause
   chain with an SQLSTATE of class `08` (connection), `40` (rollback, deadlock), `53` (resources),
   `57` (operator intervention, a cancelled statement) or `58` (system error), or `55P03` (a lock not
-  granted); a timeout of the driver or the connection pool; on SQLite busy, locked or an I/O error.
+  granted); a timeout of the driver or the connection pool; on SQLite busy, locked, full, out of
+  memory, a file that cannot be opened or an I/O error.
   A syntax error, a missing table, a limit of the program and a trigger's `RAISE` count;
 - the key store was not available: a `CryptoOperationException` that is not a
   `CryptoMappingException`;
 - the stored payload has a field or a type id this release does not know: a newer release stored it,
   during a rolling deployment or before a rollback, or this release dropped it. A field the command
-  class itself writes and does not read back (`isBulk()` on a record) counts: no release reads it.
+  class itself writes and does not read back (`isBulk()` on a record) counts: no release reads it. Two such fields are not recognised and count
+  nothing: one a `@JsonAnyGetter` writes, and one of a class that is read through a builder.
 
 An outage therefore exhausts no entry, and under `discardAfterMaxRetries` it discards none. The
 first replay that the command itself fails counts, however many uncounted ones precede it, so a

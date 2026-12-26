@@ -335,6 +335,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   private final Predicate<Throwable> dlqEligible;
   private final DeadLetterRetryPolicy deadLetterRetryPolicy;
   private final Duration inboxRetentionMaxAge;
+  private final boolean statesInboxRetention;
   // Cleared the first time the queue answers findByIdempotencyKey with
   // UnsupportedOperationException: such a queue stores an entry for every failed send, and the bus
   // does not ask again.
@@ -386,6 +387,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
             : DeadLetterRetryPolicy.DEFAULT;
     // Zero or negative is the inbox sweeper's "pruning disabled", which DeadLetterRetryRunner
     // normalizes the same way: no entry is ever too old.
+    this.statesInboxRetention = builder.inboxRetentionMaxAge != null;
     this.inboxRetentionMaxAge =
         builder.inboxRetentionMaxAge == null
                 || builder.inboxRetentionMaxAge.isZero()
@@ -438,6 +440,14 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    */
   Duration inboxRetentionMaxAge() {
     return inboxRetentionMaxAge;
+  }
+
+  /**
+   * Whether the builder was given an inbox window; zero or negative, an inbox that is never pruned,
+   * is one.
+   */
+  boolean statesInboxRetention() {
+    return statesInboxRetention;
   }
 
   /**
@@ -752,8 +762,9 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
 
   /**
    * Refuses a command that declares {@code @RequireRole}/{@code @RequirePermission} on a bus
-   * without the interceptor that enforces them. The build refuses the types it can list; an
-   * implementation of a registered type that is not sealed is met here first.
+   * without the interceptor that enforces them. The build refuses every type the command type
+   * registry lists. An application's own registry can name a class it does not list, and such a
+   * command is met here first.
    */
   private void requireAuthorizationEnforced(Class<?> commandClass) {
     if (!authorizationChecked.contains(commandClass)) {
@@ -3328,14 +3339,18 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      *
      * @throws IllegalStateException if both {@link #commandNames} and {@link #commandTypeRegistry}
      *     are set, if the given registry does not name a command the bus routes, if the derivation
-     *     refuses the names, or if a named command inherits two different {@code @RequireRole} or
-     *     {@code @RequirePermission} from the same distance and an {@link
-     *     AnnotationAuthorizationInterceptor} enforces them
+     *     refuses the names, if a named command requires authorization and no {@link
+     *     AnnotationAuthorizationInterceptor} is among the interceptors, or if a named command
+     *     inherits two different {@code @RequireRole} or {@code @RequirePermission} from the same
+     *     distance and an {@link AnnotationAuthorizationInterceptor} enforces them
      */
     CommandTypeRegistry resolveCommandTypes() {
       CommandTypeRegistry commandTypes = resolveCommandNames();
       if (AuthorizationConfigurationValidator.isEnforced(interceptors)) {
         AuthorizationConfigurationValidator.requireUnambiguous(routedTypes(commandTypes));
+      } else {
+        AuthorizationConfigurationValidator.requireEnforcement(
+            routedTypes(commandTypes), interceptors);
       }
       return commandTypes;
     }
@@ -3535,8 +3550,8 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      * command was first received longer ago than the window is one the runner refuses to replay on
      * its schedule, so a keyed command that fails again under its key is answered {@link
      * CommandDeadLetteredException.PendingOutcome#AWAITING_OPERATOR}. The age is measured on {@link
-     * #clock}. A runner built over a bus with a command inbox logs one WARN when its window differs
-     * from this one.
+     * #clock}. A runner that is given no window takes this one, zero and negative included. A
+     * runner over a bus with a command inbox logs one WARN when its window differs from this one.
      *
      * @param inboxRetentionMaxAge the window; {@code null} removes it
      * @return this builder
@@ -3826,11 +3841,12 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      * a bus built by hand is held to it exactly like one a framework integration assembles; see
      * {@code AuthorizationConfigurationValidator}. The interceptor counts only as a member of the
      * chain itself: wrapped in {@link CommandInterceptor#compose} or a decorator it is not seen. An
-     * annotated implementation of a registered type that is not sealed is refused by its dispatch
-     * instead, with the same {@link IllegalStateException}: no interceptor and no decider runs, and
-     * nothing is stored. With the interceptor in the chain, the build refuses a command that
-     * inherits two different annotations of one kind from the same distance, because nothing says
-     * which of them applies.
+     * implementation of a registered type that is not sealed is checked when the {@link
+     * CommandTypeRegistry} lists it. One that an application's own registry names without listing
+     * it is refused by its dispatch, with the same {@link IllegalStateException}: no interceptor
+     * and no decider runs, and nothing is stored. With the interceptor in the chain, the build
+     * refuses a command that inherits two different annotations of one kind from the same distance,
+     * because nothing says which of them applies.
      *
      * <p>It first runs {@code GraalJitGuard} on the running JVM, and {@code JdkUpdateCheck}, which
      * logs a {@code WARN} line on a JDK 25 before {@code 25.0.3}.

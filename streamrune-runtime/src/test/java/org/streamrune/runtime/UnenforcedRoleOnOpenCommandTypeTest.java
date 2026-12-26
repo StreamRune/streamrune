@@ -6,13 +6,17 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.AggregateState;
 import org.streamrune.core.AuthorizationException;
 import org.streamrune.core.Command;
 import org.streamrune.core.CommandInterceptor;
 import org.streamrune.core.CommandNames;
+import org.streamrune.core.CommandTypeRegistry;
 import org.streamrune.core.Decider;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventTypeRegistry;
@@ -30,9 +34,9 @@ import org.streamrune.test.InMemoryEventStore;
 /**
  * A command bus registered with an open interface, whose implementations it knows by the {@link
  * CommandNames} it is given: a role that one of them requires and that nothing enforces is refused,
- * as it is for a sealed interface. The sealed one is refused at build time, the open one when the
- * command is dispatched, with the same exception and the same ways out, before anything of the
- * command runs.
+ * as it is for a sealed interface, at build time, with the same exception and the same ways out. A
+ * command that an application's own registry names without listing it is refused when it is
+ * dispatched, before anything of the command runs.
  */
 class UnenforcedRoleOnOpenCommandTypeTest {
 
@@ -133,16 +137,44 @@ class UnenforcedRoleOnOpenCommandTypeTest {
                         new OrderDecider<SealedOrderCommand>())
                     .build());
 
-    try (var bus = busOfTheOpenInterface().build()) {
-      Throwable open = catchThrowable(() -> bus.execute(new CancelOrder("1")));
+    Throwable open = catchThrowable(() -> busOfTheOpenInterface().build());
 
-      assertThat(open).hasSameClassAs(sealed);
-      assertThat(open.getMessage())
-          .isEqualTo(
-              sealed
-                  .getMessage()
-                  .replace(SealedCancelOrder.class.getName(), CancelOrder.class.getName()));
-    }
+    assertThat(open).hasSameClassAs(sealed);
+    assertThat(open.getMessage())
+        .isEqualTo(
+            sealed
+                .getMessage()
+                .replace(SealedCancelOrder.class.getName(), CancelOrder.class.getName()));
+  }
+
+  /** An application's own registry: it names every order command and lists one. */
+  private static final CommandTypeRegistry LISTS_ONE =
+      new CommandTypeRegistry() {
+        @Override
+        public String commandTypeOf(Class<?> commandClass) {
+          return commandClass.getSimpleName();
+        }
+
+        @Override
+        public Optional<Class<?>> resolveCommandType(String commandType) {
+          return Stream.<Class<?>>of(PlaceOrder.class, CancelOrder.class)
+              .filter(type -> type.getSimpleName().equals(commandType))
+              .findFirst();
+        }
+
+        @Override
+        public boolean answersTo(Class<?> commandClass, String storedCommandType) {
+          return commandClass.getSimpleName().equals(storedCommandType);
+        }
+
+        @Override
+        public Collection<Class<?>> registeredTypes() {
+          return List.of(PlaceOrder.class);
+        }
+      };
+
+  private VirtualThreadCommandBus.Builder busOfARegistryThatListsOne() {
+    return busOfTheOpenInterface().commandNames(null).commandTypeRegistry(LISTS_ONE);
   }
 
   /** The refusal comes before the interceptors, the decider and the inbox, on every dispatch. */
@@ -166,7 +198,7 @@ class UnenforcedRoleOnOpenCommandTypeTest {
         };
     var key = IdempotencyKey.of("key-1");
     try (var bus =
-        busOfTheOpenInterface()
+        busOfARegistryThatListsOne()
             .eventStore(store.withCommandInbox(inbox))
             .commandInbox(inbox)
             .deadLetterQueue(deadLetters)
@@ -191,7 +223,7 @@ class UnenforcedRoleOnOpenCommandTypeTest {
   /** The control of the next test: the same bus executes a command without an annotation. */
   @Test
   void aCommandWithoutARoleIsExecuted() {
-    try (var bus = busOfTheOpenInterface().build()) {
+    try (var bus = busOfARegistryThatListsOne().build()) {
       bus.execute(new PlaceOrder("1"));
     }
 

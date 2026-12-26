@@ -92,10 +92,11 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     already or the facade is closed. **A `switch` over `RetryOutcome`** needs a `default` branch, as
     over every public enum that may gain constants (README, *API stability*); the new
     constant is `NOT_COUNTED`. **A command with `@RequireRole` or `@RequirePermission` that
-    implements a registered interface which is not sealed** is refused at its dispatch when no
+    implements a registered interface which is not sealed** refuses the start when no
     `AnnotationAuthorizationInterceptor` is among the bus's interceptors. `1.0.0` executes it for
     every caller. Provide a `UserRoleResolver` bean, register the interceptor, or remove the
-    annotations.
+    annotations. If your own `CommandTypeRegistry` names such a command and does not list it in
+    `registeredTypes()`, the application starts and each dispatch of the command is refused.
 13. **An `EventUpcaster` for an event type the registry does not know, or with a `currentVersion()`
     below 1**, refuses the start.
 14. **The outbox relay asks for a claim lease at least 1 second above the publisher's in-flight
@@ -371,10 +372,11 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   [What counts as an attempt](docs/guide/advanced/retry-and-resilience.md#what-counts-as-an-attempt).
 - **An annotated command that nothing enforces is refused behind an open interface too.** When an
   implementation of a registered interface that is not sealed declares `@RequireRole` or
-  `@RequirePermission` and no `AnnotationAuthorizationInterceptor` is in the chain, its dispatch
-  throws the `IllegalStateException` that refuses the start for a sealed or directly registered
-  type. No interceptor and no decider runs, and nothing is stored. `1.0.0` executes the command for
-  every caller.
+  `@RequirePermission` and no `AnnotationAuthorizationInterceptor` is in the chain, the build of the
+  bus throws the `IllegalStateException` that refuses the start for a sealed or directly registered
+  type. A command that your own `CommandTypeRegistry` names without listing it is refused at its
+  dispatch: no interceptor and no decider runs, and nothing is stored. `1.0.0` executes the command
+  for every caller.
 - **A command with two different roles at the same distance refuses the start.** When a command
   inherits two different `@RequireRole`, or two different `@RequirePermission`, from two types at the
   same distance and the interceptor enforces them, the build of the bus names the command and both

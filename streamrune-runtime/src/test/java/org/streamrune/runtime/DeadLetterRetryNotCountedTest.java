@@ -5,7 +5,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
+import com.fasterxml.jackson.annotation.JsonAnyGetter;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationConfig;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import com.fasterxml.jackson.databind.annotation.JsonPOJOBuilder;
 import java.sql.SQLException;
 import java.sql.SQLRecoverableException;
 import java.sql.SQLTimeoutException;
@@ -14,6 +18,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -328,6 +333,83 @@ class DeadLetterRetryNotCountedTest {
     assertThat(attempts(newer)).isZero();
   }
 
+  /** Writes a field by a name no property of the class has. */
+  static final class AnyGetter implements Command {
+    public String item = "S";
+
+    @JsonAnyGetter
+    public Map<String, Object> extra() {
+      return Map.of("bulk", true);
+    }
+  }
+
+  /** Read through its builder, which refuses the field the class writes. */
+  @JsonDeserialize(builder = Built.Builder.class)
+  static final class Built implements Command {
+    public String getItem() {
+      return "S";
+    }
+
+    public boolean isBulk() {
+      return true;
+    }
+
+    @JsonPOJOBuilder(withPrefix = "")
+    static final class Builder {
+      public Builder item(String item) {
+        return this;
+      }
+
+      public Built build() {
+        return new Built();
+      }
+    }
+  }
+
+  @Test
+  void aFieldTheClassWritesByAnAnyGetterOrReadsThroughABuilderIsTakenForAnUnknownOne()
+      throws Exception {
+    for (Command command : List.of(new AnyGetter(), new Built())) {
+      String type = command.getClass().getSimpleName();
+      CommandId id = entry(type, type, objectMapper.writeValueAsString(command));
+      var runner =
+          runner(new ScriptedBus(DeadLetterRetryNotCountedTest::success))
+              .commandTypeRegistry(DeadLetterRetryRunnerTest.typesOf(command.getClass()))
+              .build();
+
+      assertThat(runner.retry(id)).as(type).isEqualTo(RetryOutcome.NOT_COUNTED);
+    }
+    assertThat(notCounted("payload")).isEqualTo(2);
+  }
+
+  @Test
+  void aClassTheMapperCannotDescribeIsCounted_andThePollGoesOn() {
+    var broken = new AtomicBoolean();
+    var mapper =
+        new ObjectMapper() {
+          @Override
+          public SerializationConfig getSerializationConfig() {
+            if (broken.get()) {
+              throw new IllegalStateException("no description");
+            }
+            return super.getSerializationConfig();
+          }
+        };
+    CommandId unknown = entry("S", "{\"item\":\"S\",\"warehouse\":\"W\"}");
+    clock.advance(Duration.ofSeconds(1));
+    CommandId next = entry("T");
+    var runner =
+        runner(new ScriptedBus(DeadLetterRetryNotCountedTest::success))
+            .objectMapper(mapper)
+            .build();
+    broken.set(true);
+
+    poll(runner, 1);
+
+    assertThat(attempts(unknown)).isEqualTo(1);
+    assertThat(queue.find(next)).isEmpty();
+  }
+
   @Test
   void aFailureOfTheDatabaseThatPassesOnItsOwnCountsNoAttempt() {
     List<SQLException> passing =
@@ -344,7 +426,10 @@ class DeadLetterRetryNotCountedTest {
             new SQLRecoverableException("reconnect"),
             new SQLException("SQLITE_BUSY", null, 5),
             new SQLException("SQLITE_LOCKED_SHAREDCACHE", null, 262),
-            new SQLException("SQLITE_IOERR_READ", null, 266));
+            new SQLException("SQLITE_IOERR_READ", null, 266),
+            new SQLException("SQLITE_NOMEM", null, 7),
+            new SQLException("SQLITE_FULL", null, 13),
+            new SQLException("SQLITE_CANTOPEN", null, 14));
     for (SQLException failure : passing) {
       assertThat(outcomeOf(failure)).as("%s", failure).isEqualTo(RetryOutcome.NOT_COUNTED);
     }
@@ -527,9 +612,29 @@ class DeadLetterRetryNotCountedTest {
       var told = runner(bus).commandTypeRegistry(null);
 
       assertThat(told.build().inboxRetentionMaxAge()).isEqualTo(window);
+      assertThat(warningsDuring(() -> startAndClose(told))).isEmpty();
       assertThat(told.inboxRetentionMaxAge(Duration.ofMinutes(5)).build().inboxRetentionMaxAge())
           .isEqualTo(Duration.ofMinutes(5));
       assertThat(told.inboxRetentionMaxAge(Duration.ZERO).build().inboxRetentionMaxAge()).isNull();
+    }
+  }
+
+  @Test
+  void aBusThatIsToldItsInboxIsNeverPrunedHasStatedItsWindow() {
+    var types = SimpleEventTypeRegistry.builder().registerEvent(Reserved.class).build();
+    var inbox = new InMemoryCommandInbox();
+    var bus =
+        VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(types)
+            .eventStore(new InMemoryEventStore(types).withCommandInbox(inbox))
+            .commandInbox(inbox)
+            .deadLetterRetryPolicy(policy(3, false));
+    try (var silent = bus.build();
+        var told = bus.inboxRetentionMaxAge(Duration.ZERO).build()) {
+      assertThat(warningsDuring(() -> startAndClose(runner(told).commandTypeRegistry(null))))
+          .isEmpty();
+      assertThat(warningsDuring(() -> startAndClose(runner(silent).commandTypeRegistry(null))))
+          .hasSize(1);
     }
   }
 

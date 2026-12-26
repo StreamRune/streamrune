@@ -31,7 +31,8 @@ import org.streamrune.core.UserRoleResolver;
  * inherited from its interfaces and superclasses, via {@link AuthorizationAnnotations}) and, for
  * sealed types, every permitted subclass recursively. The implementations of a registered type that
  * is not sealed cannot be enumerated that way; the command bus runs {@link #requireEnforcement} for
- * the class of such a command when it is dispatched, before anything of the command runs. A sealed
+ * those its command type registry lists when it is built, and for a class the registry names
+ * without listing it when the command is dispatched, before anything of the command runs. A sealed
  * type whose permitted subclasses cannot be read — what a GraalVM native image reports for a sealed
  * type not registered for reflection — is refused with an {@link IllegalStateException} (see {@link
  * SealedHierarchy}).
