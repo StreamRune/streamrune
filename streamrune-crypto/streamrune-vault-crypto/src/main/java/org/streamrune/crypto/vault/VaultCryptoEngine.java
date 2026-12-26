@@ -22,7 +22,6 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
@@ -1206,22 +1205,23 @@ public final class VaultCryptoEngine implements CryptoEngine {
       this.text = HttpResponse.BodyHandlers.ofString().apply(info);
       this.body =
           text.getBody()
-              .thenApply(Function.identity())
               .toCompletableFuture()
+              .copy()
               .orTimeout(TimeUnit.NANOSECONDS.convert(limit), TimeUnit.NANOSECONDS)
-              .exceptionallyCompose(this::giveUp);
-    }
-
-    private CompletionStage<String> giveUp(Throwable failure) {
-      if (!(failure instanceof TimeoutException)) {
-        return CompletableFuture.failedStage(failure);
-      }
-      Flow.Subscription open = subscription;
-      if (open != null) {
-        open.cancel();
-      }
-      return CompletableFuture.failedStage(
-          new HttpTimeoutException("the response body was not complete in time"));
+              .exceptionallyCompose(
+                  failure ->
+                      CompletableFuture.failedStage(
+                          failure instanceof TimeoutException
+                              ? new HttpTimeoutException(
+                                  "the response body was not complete in time")
+                              : failure));
+      body.whenComplete(
+          (_, failure) -> {
+            Flow.Subscription open = subscription;
+            if (failure != null && open != null) {
+              open.cancel(); // closes the connection
+            }
+          });
     }
 
     @Override

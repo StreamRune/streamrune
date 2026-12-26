@@ -22,10 +22,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.http.HttpClient;
-import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -83,22 +88,46 @@ class VaultCryptoEngineRequestTest {
 
   // ---- time limits ------------------------------------------------------------------------------
 
-  /** The headers arrive at once and the body does not: the caller is not held. */
+  /** The headers and half of the body arrive at once, the rest never: the caller is not held. */
   @Test
-  void aResponseBodyThatStallsEndsWithTheRequestTimeout() {
-    vault.stubFor(
-        post(urlPathMatching("/v1/transit/decrypt/.*"))
-            .willReturn(okJson(PLAINTEXT_RESPONSE).withChunkedDribbleDelay(10, 60_000)));
-    var engine = builder().requestTimeout(Duration.ofMillis(300)).build();
+  void aResponseBodyThatStallsEndsWithTheRequestTimeout() throws Exception {
+    try (var server = new ServerSocket(0, 5, InetAddress.getLoopbackAddress())) {
+      List<Socket> open = new CopyOnWriteArrayList<>();
+      Thread.ofVirtual().start(() -> answerWithHalfABody(server, open));
+      var engine =
+          builder()
+              .vaultAddress("http://localhost:" + server.getLocalPort())
+              .requestTimeout(Duration.ofSeconds(1))
+              .build();
 
-    assertTimeoutPreemptively(
-        Duration.ofSeconds(20),
-        () -> {
-          var failure =
-              assertThrows(CryptoOperationException.class, () -> engine.decrypt(ALICE, CIPHERTEXT));
-          assertEquals(CryptoOperationException.class, failure.getClass(), "retried");
-          assertInstanceOf(HttpTimeoutException.class, failure.getCause());
-        });
+      assertTimeoutPreemptively(
+          Duration.ofSeconds(20),
+          () -> {
+            var failure =
+                assertThrows(
+                    CryptoOperationException.class, () -> engine.decrypt(ALICE, CIPHERTEXT));
+            assertEquals(CryptoOperationException.class, failure.getClass(), "retried");
+            var cause = assertInstanceOf(IOException.class, failure.getCause());
+            assertTrue(cause.getMessage().contains("body was not complete"), cause.toString());
+          });
+      for (Socket socket : open) {
+        socket.close();
+      }
+    }
+  }
+
+  private static void answerWithHalfABody(ServerSocket server, List<Socket> open) {
+    try {
+      Socket socket = server.accept();
+      open.add(socket);
+      socket.getInputStream().read(new byte[8192]);
+      socket
+          .getOutputStream()
+          .write("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"data\":".getBytes(UTF_8));
+      socket.getOutputStream().flush();
+    } catch (IOException _) {
+      // the test fails on the engine's answer
+    }
   }
 
   /** What the evidence is for (a later reinstate) is worth less than the erasure's record. */
