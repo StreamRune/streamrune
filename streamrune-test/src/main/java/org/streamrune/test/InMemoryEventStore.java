@@ -1,7 +1,6 @@
 package org.streamrune.test;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import java.io.IOException;
@@ -60,6 +59,7 @@ import org.streamrune.runtime.GuardedTracing;
 import org.streamrune.runtime.jdbc.EventAppendSupport;
 import org.streamrune.runtime.jdbc.StorableJson;
 import org.streamrune.runtime.jdbc.StorableJson.CheckedEvent;
+import org.streamrune.runtime.jdbc.StoreObjectMappers;
 
 /**
  * In-memory implementation of {@link EventStore} for testing and development.
@@ -153,8 +153,6 @@ import org.streamrune.runtime.jdbc.StorableJson.CheckedEvent;
  * none.
  */
 public final class InMemoryEventStore implements EventStore {
-
-  private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
 
   /**
    * Receives the post-append notification carrying only the last assigned global offset —
@@ -433,10 +431,13 @@ public final class InMemoryEventStore implements EventStore {
    *
    * @param upcasters the upcaster steps (may be {@code null} or empty for no upcasting)
    * @return this store, for chaining
-   * @throws IllegalStateException if two upcasters are registered for the same event type
+   * @throws IllegalStateException if two upcasters are registered for the same event type, one is
+   *     for a type the store's registry does not know, or one reports a current version below 1
    */
   public InMemoryEventStore withUpcasters(List<EventUpcaster> upcasters) {
-    this.upcasterChain = upcasters == null ? UpcasterChain.empty() : new UpcasterChain(upcasters);
+    UpcasterChain chain = upcasters == null ? UpcasterChain.empty() : new UpcasterChain(upcasters);
+    chain.requireRegistered(typeRegistry);
+    this.upcasterChain = chain;
     return this;
   }
 
@@ -1068,13 +1069,13 @@ public final class InMemoryEventStore implements EventStore {
       }
       // A store without upcasters binds every row directly, a schema_version below 1 included.
       if (!upcasterChain.isEmpty() && stored.schemaVersion() < currentVersion) {
-        // Deserialize to map, upcast, then bind to the target class. convertValue() binds the
-        // already-parsed map directly — no intermediate JSON string — mirroring
-        // PostgresEventStore.
-        Map<String, Object> rawData = objectMapper.readValue(stored.payloadJson(), MAP_TYPE);
+        // Deserialize to map, upcast, then bind to the target class, with the two helpers the JDBC
+        // stores use.
+        Map<String, Object> rawData =
+            StoreObjectMappers.payloadMap(objectMapper, stored.payloadJson());
         Map<String, Object> upcasted =
             upcasterChain.upcast(eventType, rawData, stored.schemaVersion());
-        event = objectMapper.convertValue(upcasted, eventClass);
+        event = StoreObjectMappers.bindPayload(objectMapper, upcasted, eventClass);
       } else {
         event = objectMapper.readValue(stored.payloadJson(), eventClass);
       }
@@ -1089,8 +1090,7 @@ public final class InMemoryEventStore implements EventStore {
     } catch (IOException | RuntimeException e) {
       // Parity with PostgresEventStore: the catch is deliberately wider than
       // JsonProcessingException, mirroring PostgresEventStore.toEnvelope. The upcast branch runs
-      // USER upcaster code bare and binds its output via objectMapper.convertValue (unchecked
-      // IllegalArgumentException), and a ROOT-level @Encrypted failure (bare
+      // USER upcaster code bare (any RuntimeException), and a ROOT-level @Encrypted failure (bare
       // CryptoOperationException / CryptoMappingException from the tree-stage decrypt) propagates
       // out of readValue unwrapped — a narrower catch would let all of them escape raw, so a unit
       // test against this double would witness classification behavior production does not have.

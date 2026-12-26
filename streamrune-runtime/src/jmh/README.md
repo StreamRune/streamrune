@@ -157,7 +157,8 @@ reader that expects version 3 — 0, 1 or 2 upcast steps per event (`upcastSteps
 events the way
 
 `PostgresEventStore` does: `readValue` for an event at the current version; for an older one
-`readValue` to a map, `UpcasterChain.upcast`, then `convertValue`.
+`readValue` to a map with `BigDecimal` for decimals, `UpcasterChain.upcast`, then a binding of the
+map to the class without JSON text in between.
 
 Two benchmarks cover upcasting, on purpose. This one is the low-noise CPU signal of the Jackson and
 upcaster-chain mechanism. `PostgresEventStoreBenchmark.loadWithUpcasting` in `streamrune-postgres` is

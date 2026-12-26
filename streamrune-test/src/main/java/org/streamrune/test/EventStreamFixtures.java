@@ -4,10 +4,12 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.core.util.DefaultIndenter;
 import com.fasterxml.jackson.core.util.DefaultPrettyPrinter;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectWriter;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
 import com.fasterxml.jackson.databind.cfg.SerializerFactoryConfig;
 import com.fasterxml.jackson.databind.ser.BasicSerializerFactory;
 import com.fasterxml.jackson.databind.ser.BeanSerializerModifier;
@@ -48,7 +50,10 @@ import org.streamrune.crypto.CryptoShreddingModule;
  * {@link EventMetadata}: the event, command and correlation ids, the timestamp in ISO-8601, the
  * baggage, the saga origin). It is written with sorted map keys, two-space indentation and {@code
  * \n} line ends, so a stream written twice is byte for byte the same file. The ids and timestamps
- * are the file's: a stream appended from it and written again reproduces it exactly.
+ * are the file's: a stream appended from it and written again reproduces it exactly. A decimal
+ * number keeps its digits and its trailing zeros in the file and in the parsed payload, whose
+ * decimals are {@link java.math.BigDecimal}s; a {@code double} of {@code -0.0} is read back as
+ * {@code 0.0}, since a {@code BigDecimal} has no negative zero.
  *
  * <p><b>Reading it back.</b> {@link #read} parses the file and keeps each payload as JSON; {@link
  * #appendTo} binds it the way the store binds a stored event — the store's {@link
@@ -101,7 +106,9 @@ public final class EventStreamFixtures {
       new ObjectMapper()
           .registerModule(new JavaTimeModule())
           .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
-          .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
+          .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
+          .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+          .configure(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES, false);
 
   private static final ObjectWriter WRITER =
       MAPPER.writer(
@@ -195,7 +202,8 @@ public final class EventStreamFixtures {
       copy.setSerializerFactory(factory.withConfig(withoutEncryption(factory.getFactoryConfig())));
     }
     return copy.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
-        .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
+        .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
+        .configure(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES, false);
   }
 
   private static boolean encrypts(SerializerFactoryConfig config) {

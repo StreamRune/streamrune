@@ -203,6 +203,7 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
       case APPENDS_WAKE_SUBSCRIPTIONS -> this::anAppendWakesTheSubscriptions;
       case APPENDS_WAKE_THE_RELAY -> this::anAppendWakesTheOutboxRelay;
       case APPLICATION_APPEND_SIGNAL_WINS -> this::anApplicationsAppendSignalReplacesTheBackends;
+      case UPCASTERS_CHECKED -> this::anUpcasterTheEventStoreRefusesRefusesStart;
       case EVENT_TYPE_REGISTRY_DECLARED -> this::decidersWithoutAnEventTypeRegistryRefuseStart;
       case COMMAND_BUS_BUILT_AT_START -> this::decidersWithARegistryThatCannotNameEventsRefuseStart;
       case COMMAND_NAMES_APPLIED -> this::aCommandNamesBeanNamesTheCommandsOfTheIntegrationsBus;

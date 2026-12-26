@@ -817,6 +817,43 @@ class EventReadPathTest {
     assertThat(EventReadPath.hasTransientCryptoCause(permanentCause)).isFalse();
   }
 
+  // ── Upcasting ─────────────────────────────────────────────────────────────────────────────────
+
+  @Test
+  void anUpcasterForATypeTheRegistryDoesNotKnow_isRefusedWhenThePathIsBuilt() {
+    UpcasterChain chain =
+        chainOf(
+            new EventUpcaster() {
+              @Override
+              public EventType eventType() {
+                return new EventType("Openned");
+              }
+
+              @Override
+              public int currentVersion() {
+                return 2;
+              }
+
+              @Override
+              public Map<String, Object> upcast(Map<String, Object> eventData, int fromVersion) {
+                return eventData;
+              }
+            });
+
+    var refused = assertThrows(IllegalStateException.class, () -> path(chain, noMigrations()));
+
+    assertThat(refused).hasMessageContaining("Openned");
+  }
+
+  /** A chain that counted its versions from 0 stamped the row; no step had run for it. */
+  @Test
+  void aRowStampedBelowVersionOneReadsAsVersionOne() {
+    var row = new RawEventRow(1, "Account", "a-1", 1, "Opened", "{\"title\":\"t\"}", META, 0);
+
+    assertThat(path(chainOf(titleToName()), noMigrations()).toEnvelope(row).event())
+        .isEqualTo(new Opened("t"));
+  }
+
   // ── Fixtures ───────────────────────────────────────────────────────────────────────────────────
 
   private EventReadPath path() {
