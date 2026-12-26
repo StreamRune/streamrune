@@ -16,6 +16,7 @@ import org.slf4j.LoggerFactory;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaState;
+import org.streamrune.core.saga.SagaStateSerializationException;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.saga.SagaUnstampedCompensationEpisodeException;
 import org.streamrune.core.subscription.SubscriptionLeadership;
@@ -68,7 +69,8 @@ import org.streamrune.core.types.SubscriptionName;
  * command-inbox retention window — after which a re-drive misses the pruned dedup key of an
  * already-succeeded compensation and re-executes it (double refund). A deterministic (business)
  * compensation failure or a throwing {@code compensate()} is bounded even sooner — the former
- * terminalizes {@code FAILED} on the first re-drive, the latter {@code FAULTED}.
+ * terminalizes {@code FAILED} on the first re-drive that leaves no other command to retry, the
+ * latter {@code FAULTED}.
  *
  * <p><b>A refused re-drive is not bounded by {@code giveUpAfter}.</b> A re-drive whose every failed
  * compensation command attempted nothing ({@code COMPENSATING_REFUSED}: refused admission by an
@@ -93,11 +95,11 @@ import org.streamrune.core.types.SubscriptionName;
  * anchor — and this deliberately overrides the first-re-drive grant.
  *
  * <p><b>A cycle drains while batches come back full.</b> After a batch that returned {@code
- * batchSize} sagas and ended at least one episode — compensated, failed, faulted or found ended by
- * another path — the sweeper queries again at once instead of waiting {@code retryInterval}. A
- * partial or empty batch ends the cycle, and so does a batch whose every re-drive failed
- * transiently, was refused or failed in the store, so the sweeper never walks a poison compensation
- * back to back; a stop or an interrupt; a lost lease; and the {@linkplain
+ * batchSize} sagas this release can read and ended at least one episode — compensated, failed,
+ * faulted or found ended by another path — the sweeper queries again at once instead of waiting
+ * {@code retryInterval}. A partial or empty batch ends the cycle, and so does a batch whose every
+ * re-drive failed transiently, was refused or failed in the store, so the sweeper never walks a
+ * poison compensation back to back; a stop or an interrupt; a lost lease; and the {@linkplain
  * #DRAIN_BUDGET_POLL_INTERVALS drain budget} of 10 retry intervals plus the batch in progress,
  * measured on {@link System#nanoTime()}. The first cycle that reaches the budget and every tenth
  * one after it log an INFO line. A saga re-driven in one batch is not re-driven again in the same
@@ -128,6 +130,16 @@ import org.streamrune.core.types.SubscriptionName;
  * single-instance behavior is unchanged. Either gate is defense-in-depth on top of the
  * shared-episode-key + terminal-CAS invariant, which already makes even a concurrent double-drive
  * safe. The backlog gauges are sampled on every replica either way.
+ *
+ * <p><b>A saga this release cannot read holds nothing up.</b> An episode whose stored state does
+ * not convert to the runner's state class, on a failure no retry can change, is neither re-driven
+ * nor given up: the row is left as it is, because another replica of a rolling deployment may read
+ * it. The sweeper remembers it and asks the store for one row more in its place. Each cycle loads
+ * at most one batch of the remembered sagas again, in turn, and at most {@value
+ * UnreadableSagas#NEW_BATCHES_PER_CYCLE} batches of new ones. While there are any, a WARN names
+ * their number at most once per {@value FailureLogLimiter#INTERVAL_MINUTES} minutes and the health
+ * check reports the sweeper {@code DEGRADED}. At most {@value UnreadableSagas#MAX_REMEMBERED} are
+ * read past; one beyond them takes a place in its batch.
  *
  * @param <S> the saga state type
  */
@@ -233,6 +245,9 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
   private volatile java.util.Set<org.streamrune.core.saga.SagaId> previouslyReDriven =
       java.util.Set.of();
 
+  /** The compensating sagas whose state this release cannot read; the cycles read past them. */
+  private final UnreadableSagas unreadable;
+
   private SagaCompensationRetrySweeper(Builder<S> b) {
     this.compensationRetryEnabled = b.compensationRetryEnabled;
     this.sagaRunner = b.sagaRunner;
@@ -266,6 +281,8 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
             ? null
             : b.inboxRetentionMaxAge;
     this.batchSize = b.batchSize;
+    this.unreadable =
+        new UnreadableSagas(sagaType, "their compensations are not retried", b.batchSize);
     this.drainTicker = b.drainTicker;
     this.drainBudgetNanos = drainBudgetNanos(b.retryInterval);
     this.clock = b.clock;
@@ -494,6 +511,14 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
     return follower != null && follower.unanchoredPastGrace();
   }
 
+  /**
+   * How many compensating sagas this release cannot read, as the latest cycle left it: their
+   * compensations are not retried, and the health check reports the sweeper {@code DEGRADED}.
+   */
+  int unreadableSagas() {
+    return unreadable.count();
+  }
+
   /** Package-private for testing — the single-active-consumer coordinator the sweep gates on. */
   SubscriptionLeadership leadership() {
     return leadership;
@@ -537,9 +562,11 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
       // delivers the saga type is the one that retries its compensations.
       if (follower != null) {
         if (!follower.mayAct()) {
+          unreadable.clear();
           return;
         }
       } else if (leadership.tryAcquire(consumerName).isEmpty()) {
+        unreadable.clear();
         return;
       }
       drain(reDrivenThisCycle);
@@ -558,6 +585,7 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
     Set<SagaId> seen = new HashSet<>();
     int batches = 1;
     boolean budgetReached = false;
+    unreadable.beginCycle();
     try {
       while (sweepBatch(seen, reDrivenThisCycle)) {
         if (stopRequested() || !stillLeads()) {
@@ -566,9 +594,13 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
         if (drainTicker.getAsLong() - cycleStart >= drainBudgetNanos) {
           budgetReached = true;
           reportDrainBudgetReached(batches);
+          unreadable.endCycle();
           return;
         }
         batches++;
+      }
+      if (!stopRequested()) {
+        unreadable.endCycle();
       }
     } finally {
       if (!budgetReached) {
@@ -582,29 +614,56 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
    * already, until a stop is requested. Each batch reads the clock again for its cutoff and its
    * give-up instant.
    *
+   * <p>A saga whose state this release cannot read takes no slot of the batch ({@link
+   * UnreadableSagas}): the query asks for one row more for each one known, and is made again while
+   * it found new ones and the batch is not full.
+   *
    * @return whether the cycle may query again at once: the batch came back full, no stop was
    *     requested and at least one of its re-drives ended the saga's episode
    */
   private boolean sweepBatch(Set<SagaId> seen, Set<SagaId> reDrivenThisCycle) {
     Instant now = clock.instant();
     Instant dueCutoff = now.minus(retryInterval);
-    List<SagaStore.CompensatingSaga> due =
-        sagaStore.findCompensating(sagaType, dueCutoff, batchSize);
     boolean ended = false;
-    for (SagaStore.CompensatingSaga cs : due) {
-      // Checked before every re-drive, not only between batches: a close() must not wait for the
-      // rest of a batch, and on a virtual thread a connection pool can swallow its interrupt.
-      if (stopRequested()) {
+    int handled = 0;
+    Set<SagaId> readThisBatch = new HashSet<>();
+    while (true) {
+      int limit = batchSize + unreadable.count();
+      int unreadableFound = unreadable.foundThisCycle();
+      List<SagaStore.CompensatingSaga> due = sagaStore.findCompensating(sagaType, dueCutoff, limit);
+      for (SagaStore.CompensatingSaga cs : due) {
+        // Checked before every re-drive, not only between batches: a close() must not wait for the
+        // rest of a batch, and on a virtual thread a connection pool can swallow its interrupt.
+        if (stopRequested()) {
+          return false;
+        }
+        if (!readThisBatch.add(cs.sagaId()) || unreadable.readPast(cs.sagaId())) {
+          continue;
+        }
+        if (handled == batchSize) {
+          return ended; // the batch is full, and the store has more
+        }
+        handled++;
+        if (!seen.add(cs.sagaId())) {
+          continue; // re-driven earlier in this cycle and left as it was: not twice in one cycle
+        }
+        if (reDrive(cs, now, reDrivenThisCycle)) {
+          ended = true;
+        }
+        if (unreadable.contains(cs.sagaId())) {
+          handled--; // its load failed just now: it takes no slot
+          if (!unreadable.maySearchOn()) {
+            return false;
+          }
+        }
+      }
+      if (due.size() < limit) {
         return false;
       }
-      if (!seen.add(cs.sagaId())) {
-        continue; // re-driven earlier in this cycle and left as it was: not twice in one cycle
-      }
-      if (reDrive(cs, now, reDrivenThisCycle)) {
-        ended = true;
+      if (handled >= batchSize || unreadable.foundThisCycle() == unreadableFound) {
+        return ended;
       }
     }
-    return due.size() >= batchSize && ended;
   }
 
   /**
@@ -790,7 +849,12 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
     StepOutcome outcome;
     try {
       outcome = sagaRunner.sweepCompensation(cs.sagaId(), giveUp);
+      unreadable.forget(cs.sagaId());
     } catch (RuntimeException infra) {
+      if (infra instanceof SagaStateSerializationException failure
+          && unreadable.remember(cs.sagaId(), failure)) {
+        return false;
+      }
       // SagaStore I/O (load/update) failed for THIS saga — log and move on to the next; the whole
       // sweep cycle is not aborted, and the row is retried next cycle. (A cycle-wide failure is
       // handled by ResilientPollLoop's backoff.)
@@ -1033,7 +1097,13 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
       return this;
     }
 
-    /** Builds the sweeper. All required fields must be set and durations must be positive. */
+    /**
+     * Builds the sweeper. All required fields must be set and durations must be positive. A saga
+     * store with another storage identity than the runner's logs a WARN.
+     *
+     * @throws NullPointerException if a required dependency is missing
+     * @throws IllegalArgumentException if a duration or the batch size is not positive
+     */
     public SagaCompensationRetrySweeper<S> build() {
       Objects.requireNonNull(sagaRunner, "sagaRunner is required");
       Objects.requireNonNull(sagaStore, "sagaStore is required");
@@ -1043,6 +1113,7 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
       if (batchSize <= 0) {
         throw new IllegalArgumentException("batchSize must be positive");
       }
+      SagaTypeOwnership.warnOfOtherRowsThanTheRunner(sagaRunner, sagaStore);
       return new SagaCompensationRetrySweeper<>(this);
     }
 

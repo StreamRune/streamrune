@@ -57,6 +57,16 @@ public class BackgroundRelayHealthContributor {
   /** The detail of the {@code saga-types} component that names the stranded saga types. */
   public static final String STRANDED_SAGA_TYPES = "strandedSagaTypes";
 
+  /**
+   * The detail of a {@code saga-timeout} and a {@code saga-compensation-retry} component that
+   * counts the sagas this release cannot read; absent while there are none.
+   */
+  static final String UNREADABLE_SAGAS = "unreadableSagas";
+
+  private static Map<String, String> unreadableSagas(int count) {
+    return count == 0 ? Map.of() : Map.of(UNREADABLE_SAGAS, Integer.toString(count));
+  }
+
   /** Aggregate health of a background relay. */
   public enum Status {
     UP,
@@ -116,8 +126,9 @@ public class BackgroundRelayHealthContributor {
     /**
      * Whether the relay, alive and with no failed cycle, is leaving work undone that it reports
      * itself: a saga timeout runner's deadline it does not enforce because a step of that saga has
-     * not returned, and a saga timeout runner's or compensation-retry sweeper's lease that no
-     * subscription of this process anchored ({@code leaseUnanchored()}).
+     * not returned, a saga timeout runner's or compensation-retry sweeper's lease that no
+     * subscription of this process anchored ({@code leaseUnanchored()}), and the sagas either of
+     * them selects and this release cannot read.
      */
     default boolean leavingWorkUndone() {
       return false;
@@ -212,7 +223,8 @@ public class BackgroundRelayHealthContributor {
    * business-critical saga drivers that strand refunds/stock when they die. A started, alive
    * sweeper is reported DEGRADED while {@link SagaCompensationRetrySweeper#leaseUnanchored()}: it
    * follows its runner's lease and no subscription of this process has anchored it, so it re-drives
-   * nothing here.
+   * nothing here. It is reported DEGRADED too while it selects sagas whose stored state this
+   * release cannot read; the detail {@code unreadableSagas} counts them.
    */
   public void registerSagaCompensationRetrySweeper(SagaCompensationRetrySweeper<?> sweeper) {
     if (sweeper == null) {
@@ -245,7 +257,12 @@ public class BackgroundRelayHealthContributor {
 
           @Override
           public boolean leavingWorkUndone() {
-            return sweeper.leaseUnanchored();
+            return sweeper.leaseUnanchored() || sweeper.unreadableSagas() > 0;
+          }
+
+          @Override
+          public Map<String, String> details() {
+            return unreadableSagas(sweeper.unreadableSagas());
           }
         });
   }
@@ -262,7 +279,9 @@ public class BackgroundRelayHealthContributor {
    * That happens only for a runner whose forward fence is off, or a timeout runner built with a
    * step lock alone: with the fence on the claim is made once the wait has passed. It is reported
    * DEGRADED too while {@link SagaTimeoutRunner#leaseUnanchored()}: it follows its runner's lease
-   * and no subscription of this process has anchored it, so it claims no deadline here.
+   * and no subscription of this process has anchored it, so it claims no deadline here; and while
+   * sagas past their deadline have a stored state this release cannot read, which the detail {@code
+   * unreadableSagas} counts.
    */
   public void registerSagaTimeoutRunner(SagaTimeoutRunner<?> runner) {
     if (runner == null) {
@@ -292,7 +311,14 @@ public class BackgroundRelayHealthContributor {
 
           @Override
           public boolean leavingWorkUndone() {
-            return runner.claimsDeferredPastTheWait() > 0 || runner.leaseUnanchored();
+            return runner.claimsDeferredPastTheWait() > 0
+                || runner.leaseUnanchored()
+                || runner.unreadableSagas() > 0;
+          }
+
+          @Override
+          public Map<String, String> details() {
+            return unreadableSagas(runner.unreadableSagas());
           }
         });
   }

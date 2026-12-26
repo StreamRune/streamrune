@@ -14,9 +14,10 @@ import org.streamrune.core.types.SagaType;
 /**
  * What a saga runner records about the pages it stepped at a parallelism above 1: the gauges of the
  * steps in flight and of the items not started, across the runner's pages, the effective
- * parallelism, and — for a page that is not acknowledged, also one whose routing phase failed — the
- * {@code page.failed} sample, every time, and the page WARN: the first, then at most once per
- * {@value FailureLogLimiter#INTERVAL_MINUTES} minutes with the number of pages since.
+ * parallelism, and — for a page that is not acknowledged, also one whose events without a saga
+ * could not be recorded — the {@code page.failed} sample, every time, and the page WARN: the first,
+ * then at most once per {@value FailureLogLimiter#INTERVAL_MINUTES} minutes with the number of
+ * pages since.
  *
  * <p>The metrics are guarded ({@link GuardedMetrics}): a backend that throws is logged by the
  * guard, the first failure and then at most once per {@value FailureLogLimiter#INTERVAL_MINUTES}
@@ -137,24 +138,26 @@ final class SagaPageAccounting {
   }
 
   /**
-   * After a page whose routing phase threw an exception, before any of its steps started (a
-   * quarantine write that failed): the {@code page.failed} sample, tagged as the stop rule tags a
-   * page that never asked it, and the page WARN as {@link #pageWarnings} allows.
+   * After a page that ended at an event without a saga that could not be recorded (a quarantine
+   * write that failed; the steps before it succeeded): the {@code page.failed} sample, tagged as
+   * the stop rule tags a page that never asked it, and the page WARN as {@link #pageWarnings}
+   * allows.
    *
-   * @param failure what routing threw; the listener throws it
+   * @param failure what the quarantine write threw; the listener throws it
    * @param events the events of the page
    */
-  void afterRoutingFailure(RuntimeException failure, int events) {
-    PageResult routingFailed = new PageResult(0, 0, 0, 0, failure, -1, null, false, 0, 0);
-    Optional<String> stop = stopTagOf(routingFailed);
+  void afterQuarantineFailure(RuntimeException failure, int events) {
+    PageResult quarantineFailed = new PageResult(0, 0, 0, 0, failure, -1, null, false, 0, 0);
+    Optional<String> stop = stopTagOf(quarantineFailed);
     if (stop.isEmpty()) {
       return;
     }
     long since = claimPageWarning();
     if (since > 0) {
       LOG.warn(
-          "Saga type {}: a page of {} event(s) was not acknowledged: routing it failed before any"
-              + " step started, {}: {}. The subscription delivers the page again.{}",
+          "Saga type {}: a page of {} event(s) was not acknowledged: the steps before an event that"
+              + " cannot be routed to a saga succeeded and recording that event failed, {}: {}. No"
+              + " step behind it was started. The subscription delivers the page again.{}",
           sagaType.value(),
           events,
           MetricNames.STOP_CONNECTION.equals(stop.get())
