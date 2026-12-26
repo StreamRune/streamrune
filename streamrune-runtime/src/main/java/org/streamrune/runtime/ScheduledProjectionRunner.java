@@ -676,7 +676,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
    * holds the checkpoint row: waiting for the next fire would put a projection with a daily cron
    * off by a day for a transaction that ends in a minute.
    *
-   * @return {@code false} when the runner is stopping or no longer holds the lease
+   * @return {@code false} when the runner is stopping or has lost the lease
    */
   private boolean stampOnceTheRowIsFree(ProjectionName projectionName, long epoch) {
     int waits = 0;

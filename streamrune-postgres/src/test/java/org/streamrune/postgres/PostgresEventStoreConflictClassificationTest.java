@@ -102,4 +102,13 @@ class PostgresEventStoreConflictClassificationTest {
     return new SQLException(
         "ERROR: duplicate key value violates unique constraint \"" + constraint + "\"", state);
   }
+
+  /** PostgreSQL rolled the append back to end a deadlock: alike with and without group commit. */
+  @Test
+  void aDeadlockIsRetryable() {
+    assertTrue(PostgresEventStore.isRetryableConflict(new SQLException("deadlock", "40P01")));
+    var batch = new BatchUpdateException("batch", null, new int[] {Statement.EXECUTE_FAILED});
+    batch.setNextException(new SQLException("deadlock detected", "40P01"));
+    assertTrue(PostgresEventStore.isRetryableConflict(batch));
+  }
 }

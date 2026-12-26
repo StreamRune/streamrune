@@ -16,6 +16,7 @@ import org.streamrune.core.subscription.SubscriptionLeadership.Lease;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.SubscriptionName;
+import org.streamrune.runtime.jdbc.CheckpointRowHeldException;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.Network;
@@ -122,10 +123,7 @@ class LeaseLeadershipPgBouncerTxModeIT {
    * (the leases) and the read-model series (the JDBC processor's {@code readmodel_checkpoint}).
    */
   private static void migrateDirectlyAgainstPostgres() {
-    var direct = new PGSimpleDataSource();
-    direct.setUrl(PG.getJdbcUrl());
-    direct.setUser(PG.getUsername());
-    direct.setPassword(PG.getPassword());
+    var direct = directDataSource();
     Flyway.configure()
         .dataSource(direct)
         .locations("classpath:db/streamrune-migration")
@@ -134,6 +132,14 @@ class LeaseLeadershipPgBouncerTxModeIT {
         .load()
         .migrate();
     ReadModelTestSchema.apply(direct);
+  }
+
+  private static PGSimpleDataSource directDataSource() {
+    var direct = new PGSimpleDataSource();
+    direct.setUrl(PG.getJdbcUrl());
+    direct.setUser(PG.getUsername());
+    direct.setPassword(PG.getPassword());
+    return direct;
   }
 
   /** Reads the epoch fencing token stamped on the projection's checkpoint row (0 if no row). */
@@ -242,6 +248,42 @@ class LeaseLeadershipPgBouncerTxModeIT {
     } finally {
       replicaA.close();
       replicaB.close();
+    }
+  }
+
+  /**
+   * The bound on the wait for a held checkpoint row belongs to the transaction: it works through
+   * the pooler, and the server connection the next client gets has the server's own setting.
+   */
+  @Test
+  void theBoundOnAHeldCheckpointRowWorksThroughThePoolerAndStaysInItsTransaction()
+      throws Exception {
+    migrateDirectlyAgainstPostgres();
+    var pooled = pooledDataSource();
+    var name = ProjectionName.of("held_behind_the_pooler");
+    var fence = new PostgresCheckpointFence(CheckpointTable.READ_MODEL, Duration.ofMillis(300));
+    fence.stampEpoch(pooled, name, 1L);
+
+    try (var holder = directDataSource().getConnection()) {
+      holder.setAutoCommit(false);
+      fence.lockForReplay(holder, name);
+      assertThrows(CheckpointRowHeldException.class, () -> fence.stampEpoch(pooled, name, 2L));
+      try (var batch = pooled.getConnection()) {
+        batch.setAutoCommit(false);
+        assertThrows(
+            CheckpointRowHeldException.class, () -> fence.lockForBatch(batch, name, 1L, null));
+        batch.rollback();
+      }
+      holder.rollback();
+    }
+
+    fence.stampEpoch(pooled, name, 2L);
+    assertEquals(2L, storedEpoch(pooled, name.value()));
+    try (var next = pooled.getConnection();
+        var st = next.createStatement();
+        var rs = st.executeQuery("SHOW lock_timeout")) {
+      rs.next();
+      assertEquals("0", rs.getString(1), "nothing is left on the shared server connection");
     }
   }
 }

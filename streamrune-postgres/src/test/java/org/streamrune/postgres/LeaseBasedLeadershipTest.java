@@ -981,4 +981,34 @@ class LeaseBasedLeadershipTest {
   void acceptsOneMillisecondTtl() {
     assertDoesNotThrow(() -> leadership(Duration.ofMillis(1)));
   }
+
+  /**
+   * A stop between the acquire's first look and its statement: the lease is given back at once, so
+   * another replica takes it without waiting for the TTL, and the closed instance holds none.
+   */
+  @Test
+  void anAcquireThatACloseOvertakesGivesItsLeaseBack() {
+    var name = SubscriptionName.of("acquire-races-close");
+    var closing = new java.util.concurrent.atomic.AtomicReference<LeaseBasedLeadership>();
+    var closesFirst =
+        (javax.sql.DataSource)
+            java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(),
+                new Class<?>[] {javax.sql.DataSource.class},
+                (proxy, method, args) -> {
+                  var leadership = closing.getAndSet(null);
+                  if (leadership != null) {
+                    leadership.close();
+                  }
+                  return method.invoke(dataSource, args);
+                });
+    var stopped = new LeaseBasedLeadership(closesFirst, Duration.ofMinutes(5));
+    closing.set(stopped);
+
+    assertTrue(stopped.tryAcquire(name).isEmpty(), "a closed instance hands out no lease");
+    assertTrue(stopped.current(name).isEmpty(), "and holds none");
+
+    var next = leadership(Duration.ofSeconds(30));
+    assertTrue(next.tryAcquire(name).isPresent(), "the next replica does not wait for the TTL");
+  }
 }

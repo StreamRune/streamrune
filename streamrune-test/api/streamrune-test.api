@@ -243,6 +243,12 @@ public abstract class org.streamrune.test.DeadLetterQueueContract
   protected org.streamrune.core.DeadLetterQueue storeWithFailingStorage(org.streamrune.test.StorageFailure)
   public <init>()
 
+public abstract class org.streamrune.test.DeadLetterQueueValueContract
+  protected <init>()
+  protected abstract org.streamrune.core.DeadLetterQueue newQueue()
+  public void aPayloadJsonbRefusesIsRefusedAndNothingIsStored()
+  public void aPayloadJsonbTakesIsStored()
+
 public final class org.streamrune.test.DeciderFixture<C extends org.streamrune.core.Command, S extends org.streamrune.core.AggregateState, E extends org.streamrune.core.DomainEvent>
   public final org.streamrune.test.DeciderFixture<C, S, E>$GivenStage given(E...)
   public final org.streamrune.test.DeciderFixture<C, S, E>$GivenStage givenEvents(E...)

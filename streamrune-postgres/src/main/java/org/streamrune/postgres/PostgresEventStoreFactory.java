@@ -553,7 +553,8 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
    * @throws IllegalStateException if no crypto engine is set and a registered event or state type
    *     carries {@code @Encrypted}, or if two upcasters are for one event type, one is for a type
    *     the registry does not know or one reports a current version below 1 — checked before the
-   *     database is touched
+   *     database is touched; or if the outbox store, the command inbox or the event audit store is
+   *     over another database or schema ({@link PostgresEventStore.Builder#build()})
    * @throws UnsupportedOperationException if no crypto engine is set and the registry does not
    *     implement {@link EventTypeRegistry#registeredTypes()}
    * @throws UnsupportedServerVersionException if the PostgreSQL server is older than {@link

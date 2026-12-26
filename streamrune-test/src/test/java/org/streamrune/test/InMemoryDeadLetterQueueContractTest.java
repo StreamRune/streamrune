@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
 import java.util.List;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.DeadLetterQueue.DeadLetterPublishRequest;
@@ -63,5 +64,14 @@ class InMemoryDeadLetterQueueContractTest extends DeadLetterQueueContract {
         null,
         null,
         null);
+  }
+
+  /** {@link DeadLetterQueueValueContract} on the same queue. */
+  @Nested
+  class StoredValues extends DeadLetterQueueValueContract {
+    @Override
+    protected DeadLetterQueue newQueue() {
+      return InMemoryDeadLetterQueueContractTest.this.newQueue();
+    }
   }
 }
