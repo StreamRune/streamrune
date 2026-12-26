@@ -369,10 +369,21 @@ not share one checkpoint — see
 a live subscription that died), or when a started background relay's thread has died; otherwise it is `UP`.
 These are the conditions that do not clear on their own. Everything that is still running but
 behind or failing is `DEGRADED`: a subscription whose lag is at or above the lag threshold, one with
-a run of consecutive delivery errors or failed reads of the event stream, a paused one, one whose LISTEN/NOTIFY push path is dead, a
+a run of consecutive delivery errors or failed reads of the event stream, one whose checkpoint or whose stream head cannot be read, a paused one, one whose LISTEN/NOTIFY push path is dead, a
 relay in backoff, and a replica whose crypto forget channel does not hear its peers' forgets.
 `DEGRADED` shows in that component's own `status` detail and never changes the overall status, so
 alert on the details and on the metrics below as well as on the check.
+
+**A store that does not answer is part of the answer.** The subscription part of the check reads
+every checkpoint and then, once for all subscriptions, the head of the event store. It does not fail
+when a store, a lease or a component of your application does. While a checkpoint cannot be read, its
+subscription reads `DEGRADED` with its last known `lag` (`0` when there is none); while the head
+cannot be read, every subscription does. One `WARN` of `SubscriptionHealthContributor` per episode
+names the cause. The check waits at most 2 seconds for the checkpoints and 2 seconds for the head,
+and sends each store one statement at a time, however many probes ask. The connection test, the start
+of a request thread and the stores behind the `saga-types` component have limits of their own (the
+pool's connection timeout, the statement timeout), so give the readiness probe a `timeoutSeconds`
+above the 1 second Kubernetes defaults to. `startOffset` can be a minute old after a reset.
 
 **Lag never makes the check `DOWN`.** Lag is measured against the checkpoint every replica shares:
 a projection's own checkpoint — in `readmodel_checkpoint` for one routed to a read-model store, in
@@ -482,9 +493,9 @@ single source of truth — the table below tracks it):
 | `streamrune.events.append.outcome.unknown` | Counter | Appends of an event store in group-commit mode whose batch lost its connection around the commit, so they may be stored; a single-flight append whose outcome is unknown is not counted. They are not sent again, and their callers get the failure; read the stream, or send the command again with its idempotency key, to learn whether it was stored. Any rise means the database or the network dropped a connection while committing. **Alert on this** |
 | `streamrune.projections.processed` | Counter | Events processed by projections |
 | `streamrune.projections.failed` | Counter | Projection processing failures, one per failed attempt: a batch that is retried counts once for each attempt |
-| `streamrune.projections.dead_lettered` | Counter | Projection batches dead-lettered under the DLQ error strategy — the read model advances **past** the failed range, so **alert on this** |
+| `streamrune.projections.dead_lettered` | Counter | Projection batches dead-lettered under the DLQ error strategy, counted once the checkpoint has moved past the batch — the read model advances **past** the failed range, so **alert on this** |
 | `streamrune.projections.skipped` | Counter | Projection batches given up under the SKIP error strategy, tagged `projection.name`, counted once the checkpoint has moved past the batch. The range is recorded nowhere but in one WARN, so every increment is a hole in the read model that only a rebuild fills. **Alert on any increase** |
-| `streamrune.projections.dead_letter_backlog` | Gauge | Current projection dead-letter backlog — total un-replayed dead-letter entries across all projections, sampled once per cycle by the projection runners. Unlike `projections.dead_lettered` (a counter fired once at dead-letter time), this is the standing depth: the runner advances the checkpoint **past** every dead-lettered range (permanent read-model holes) and stays health-UP, so once a failure burst ends nothing else signals that N ranges are un-replayed. **Alert on any sustained nonzero value** — every unit is a permanent hole awaiting an operator replay. Fleet-wide (untagged) |
+| `streamrune.projections.dead_letter_backlog` | Gauge | Current projection dead-letter backlog — total un-replayed dead-letter entries across all projections, sampled every 10 seconds by the projection runners (at the next tick by a scheduled one) and at once after a dead-letter write. Unlike `projections.dead_lettered` (a counter fired once at dead-letter time), this is the standing depth: the runner advances the checkpoint **past** every dead-lettered range (permanent read-model holes) and stays health-UP, so once a failure burst ends nothing else signals that N ranges are un-replayed. **Alert on any sustained nonzero value** — every unit is a permanent hole awaiting an operator replay. Fleet-wide (untagged) |
 | `streamrune.projections.duration` | Timer | Projection processing duration |
 | `streamrune.projections.delivery_mode` | Gauge (value 1) | One sample per started projection registration, INLINE included, tagged `projection.name` and `delivery.mode` — what each projection promises (see [Delivery modes](concepts.md#delivery-modes--what-a-projection-promises)). Alert when a projection you consider authoritative reports a mode other than `TRANSACTIONAL_LOCAL` |
 | `streamrune.subscriptions.events.received` | Counter | Events received by subscriptions |
@@ -1437,14 +1448,22 @@ no replay path — a throwing `process()` is logged and swallowed by `InlineProj
 and the triggering command still reports success. If an INLINE projection needs the recovery this
 runbook describes, register the same projection logic under CONTINUOUS or SCHEDULED as well.
 
-When a projection batch fails under the DLQ error strategy, the runner classifies the error via `ProjectionErrorClassifier` (default, walking the whole cause chain: infra failures — an `SQLException` that is not about the row, a bare `CryptoOperationException`, and `EventStoreException`/`IOException`/`UncheckedIOException` frames — are `TRANSIENT`; an `SQLException` of SQLSTATE class `22`, `23` or `44` (a value the column refuses, a violated constraint or check option), a `SubjectForgottenException`, a deterministic frame such as `EventDeserializationException`/`UnknownEventTypeException`/`CryptoMappingException`/`ReadModelSerializationException`, and everything else are `POISON` — see [Which failures are retried](concepts.md#delivery-modes--what-a-projection-promises), and `ProjectionErrorClassifier.DEFAULT` for the precedence). A `TRANSIENT` error is retried with capped-exponential backoff and is **not** dead-lettered if it recovers; a `POISON` error (or a `TRANSIENT` error that exhausts the retry bound) is dead-lettered. **Both** `ContinuousProjectionRunner` and `ScheduledProjectionRunner` dead-letter and **continue** past the failed range rather than halting the projection (`state=ERROR`). Either way the failed `[fromOffset, toOffset]` range is captured in the `ProjectionDeadLetterStore` (`projection_dead_letters` table) for an operator to inspect and replay once the cause is fixed, leaving a hole in the read model behind the checkpoint in the meantime.
+When a projection batch fails under the DLQ error strategy, the runner classifies the error via `ProjectionErrorClassifier` (default, walking the whole cause chain: infra failures — an `SQLException` that is not about the row, a bare `CryptoOperationException`, and `EventStoreException`/`IOException`/`UncheckedIOException` frames — are `TRANSIENT`; an `SQLException` of SQLSTATE class `22`, `23`, `44` or `54` (a value the column refuses, a violated constraint or check option, a limit of the database), JSON that does not parse or bind, a `SubjectForgottenException`, a deterministic frame such as `EventDeserializationException`/`UnknownEventTypeException`/`CryptoMappingException`/`ReadModelSerializationException`, and everything else are `POISON` — see [Which failures are retried](concepts.md#delivery-modes--what-a-projection-promises), and `ProjectionErrorClassifier.DEFAULT` for the precedence). A `TRANSIENT` error is retried with capped-exponential backoff and is **not** dead-lettered if it recovers, and one that is an outage of the database or the network is retried for as long as it lasts; a `POISON` error (or a `TRANSIENT` error that exhausts the retry bound) is dead-lettered. **Both** `ContinuousProjectionRunner` and `ScheduledProjectionRunner` dead-letter and **continue** past the failed range rather than halting the projection (`state=ERROR`). Either way the failed `[fromOffset, toOffset]` range is captured in the `ProjectionDeadLetterStore` (`projection_dead_letters` table) for an operator to inspect and replay once the cause is fixed, leaving a hole in the read model behind the checkpoint in the meantime.
 
 `SKIP` classifies and retries in the same way, but a batch it gives up is recorded nowhere: the only traces are the `streamrune.projections.skipped` counter and a WARN that names the projection, the first and the last offset of the batch, its number of events and the failure, and there is no entry to replay. **Alert on any increase of `streamrune.projections.skipped`.** Rebuild the read model to fill the hole (see [Offset reset / rebuild path](#offset-reset--rebuild-path)).
 
 ### Detect
 
-- **Alert on `streamrune.projections.failed`.** Every projection processing failure increments this counter, tagged with `projection.name`. A run of `TRANSIENT` failures that keeps recovering is not itself a problem (no dead-letter, the projection keeps making progress). One that does not recover holds the projection at its checkpoint while the same batch is retried, up to 50 failures and about 45 minutes of backoff under `SKIP` and `DLQ`: the health entry reads `DEGRADED` with a rising error count, and `streamrune.subscriptions.lag` grows. Alert on a sustained rate, or on this metric combined with a growing dead-letter backlog. A `ProjectionCheckpointSaveException` retry (a projection on `nonAtomicAtLeastOnce()` whose checkpoint store is unavailable) counts on `streamrune.projections.failed` and shows as growing lag; it is never dead-lettered. On a continuous runner's live path each such retry logs the runner's WARN and also the subscription poll loop's `Poll loop '…' failed (N consecutive failure(s)); retrying in … ms` ERROR with a stack trace — the projection itself is healthy; the offset store is not.
+- **Alert on `streamrune.projections.failed`.** Every projection processing failure increments this counter, tagged with `projection.name`. A run of `TRANSIENT` failures that keeps recovering is not itself a problem (no dead-letter, the projection keeps making progress). One that does not recover holds the projection at its checkpoint while the same batch is retried, up to 50 failures and about 45 minutes of backoff under `SKIP` and `DLQ`, and without a limit during an outage: the health entry reads `DEGRADED` with a rising error count, and `streamrune.subscriptions.lag` grows. Alert on a sustained rate, or on this metric combined with a growing dead-letter backlog. A `ProjectionCheckpointSaveException` retry (a projection on `nonAtomicAtLeastOnce()` whose checkpoint store is unavailable) counts on `streamrune.projections.failed` and shows as growing lag; it is never dead-lettered. On a continuous runner's live path each such retry logs the runner's WARN and also the subscription poll loop's `Poll loop '…' failed (N consecutive failure(s)); retrying in … ms` ERROR with a stack trace — the projection itself is healthy; the offset store is not.
 - **Enumerate dead letters** with `ProjectionDeadLetterStore.read(projectionName, limit)` (one projection) or `readAll(limit)` (across all projections) — both return **oldest first** (`failedAt` ascending, tie-broken by `fromOffset` ascending), so a backlog larger than `limit` still surfaces its oldest (earliest-blocking) entries first instead of stranding them behind the newest. Each `ProjectionDeadLetterEntry` carries the projection name, the failed `fromOffset`/`toOffset`, `batchSize`, the exception class name (`errorType`) and message (`errorMessage`), `attempts`, and `failedAt` — metadata only, never the event payload.
+
+**An entry says that a batch was given up, not that it is missing.** The runner writes the entry
+first and moves the checkpoint second. When the move fails or the runner stops in between, the batch
+is read again. If it goes through then, the range is applied and its entry stays; replaying it applies
+the range a second time, which `process` has to bear anyway. Nothing deletes entries by age:
+`projection_dead_letters` has no retention setting and no sweeper, because an entry is the only
+record of its hole. Replay an entry, or call `discard(projectionName, fromOffset)` once you know that
+its range is in the read model.
 
 ### Inspect
 
@@ -2474,8 +2493,8 @@ reads anything. So while one transaction holds the row, no other instance proces
 That is what keeps two leaders from applying the same batch, and it is why a takeover can last longer
 than the lease TTL.
 
-A batch and a stamp wait for the row for at most **10 seconds**, or for the `lock_timeout` or the
-`statement_timeout` of the session when that is shorter. Then they fail with nothing done, the runner logs a `WARN` that names
+A batch and a stamp wait for the row for at most **10 seconds**, or for the `lock_timeout`, the
+`statement_timeout` or the `transaction_timeout` (PostgreSQL 17 and later) of the session when that is shorter. Then they fail with nothing done, the runner logs a `WARN` that names
 the projection, the table and what may hold the row, and it tries again after a backoff. It goes on
 trying for as long as it leads. No error strategy sees the failure, so no batch is skipped,
 dead-lettered or counted towards `HALT`, and the projection goes on by itself once the row is free.
@@ -2483,8 +2502,8 @@ The bound covers the wait only: a batch that has the row runs for as long as it 
 
 **Keep the driver's `socketTimeout` above the 10 seconds**, or set a `lock_timeout` below it. A shorter
 `socketTimeout` cuts the connection before the server answers. A cut connection looks like an outage
-of the database, so that failure does go to the error strategy: it counts towards `HALT`, and `DLQ`
-can dead-letter a batch that is applied later as well. The value the event store asks for (32 s at the
+of the database, so that failure does go to the error strategy: it counts towards `HALT`, while `SKIP`
+and `DLQ` retry the batch. The value the event store asks for (32 s at the
 default statement timeout) is high enough.
 
 Who can hold the row:
