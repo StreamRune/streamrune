@@ -712,14 +712,47 @@ class StorableJsonTest {
     assertThat(StorableJson.escapeRefusal("\\ud8")).isNull();
   }
 
+  /** Jackson versions differ on such a name, so no parser sees the escape. */
+  @Test
+  void aParserIsHandedTheCharacterForAnEscapedHalfAndTheSameStrings() {
+    assertThat(StorableJson.halvesAsCharacters("{\"\\ude00\\uD83D\":\"\\\\\\ud83dx\"}"))
+        .isEqualTo("{\"\uDE00\uD83D\":\"\\\\\uD83Dx\"}");
+    assertThat(StorableJson.halvesAsCharacters("\\ud83d\\ud83d\\ude00\\u0001"))
+        .isEqualTo("\uD83D" + "\\ud83d\\ude00\\u0001");
+    for (String unchanged :
+        List.of(
+            "", "{\"a\":1}", "\"\\ud83d\\ude00\"", "\"\\\\ud83d\"", "\"\\u0000\\n\"", "\\ud8")) {
+      assertThat(StorableJson.halvesAsCharacters(unchanged)).isSameAs(unchanged);
+    }
+  }
+
   @Test
   void jsonIsOneWholeDocumentWhateverItHolds() {
     for (String json :
-        List.of("null", "1E+200000", "\"\\u0000\"", "{\"a\":[{},[]]}", " [\"\\ud83d\"] ")) {
+        List.of(
+            "null",
+            "1E+200000",
+            "\"\\u0000\"",
+            "{\"a\":[{},[]]}",
+            " [\"\\ud83d\"] ",
+            "{\"\\ud83d\":1}",
+            "{\"x\\ude00\":{\"\\ude00\\ud83d\":[]}}")) {
       assertThat(StorableJson.isJson(json)).as(json).isTrue();
     }
     for (String text :
-        List.of("", " ", "payload", "{", "[]]", "1 2", "{} {}", "NaN", "\"\\u0000\" and more")) {
+        List.of(
+            "",
+            " ",
+            "payload",
+            "{",
+            "[]]",
+            "1 2",
+            "{} {}",
+            "NaN",
+            "\"\\u0000\" and more",
+            "{\"\\ud83d\":}",
+            // Full-width digits (D83D) are no digits of an escape.
+            "\"\\u" + "\uFF24\uFF18\uFF13\uFF24" + "\"")) {
       assertThat(StorableJson.isJson(text)).as(text).isFalse();
     }
   }
@@ -731,6 +764,12 @@ class StorableJsonTest {
     assertThat(StorableJson.jsonbRefusal("[1E+200000]")).startsWith("the number at /0 ");
     assertThat(StorableJson.jsonbRefusal("[\"\\u0000\"]")).startsWith("the string at /0 ");
     assertThat(StorableJson.jsonbRefusal("[\"\\ud83d\"]")).contains("half of a surrogate pair");
+    assertThat(StorableJson.jsonbRefusal("{\"\\ud83d\":1}"))
+        .startsWith("the property name at the root holds half of a surrogate pair");
+    assertThat(StorableJson.jsonbRefusal("{\"\\ud83d\":\"\\u0000\"}"))
+        .startsWith("the string at /* holds U+0000");
+    assertThat(StorableJson.jsonbRefusal("{\"\\ud83d\":"))
+        .isEqualTo("the text is not a JSON document");
     assertThat(StorableJson.jsonbRefusal("[")).isEqualTo("the text is not a JSON document");
   }
 
@@ -746,6 +785,11 @@ class StorableJsonTest {
     assertThat(payloadOf(MAPPER, new Named("x\uD83D"))).isEqualTo("{\"name\":\"x\uD83D\"}");
     assertThat(refusalOf(new Raw("\"\\ude00\""))).contains("the string at /*", "escape");
     assertThat(new StorableJson(MAPPER).refusal("[\"\\ude00\"]")).startsWith("the string at /0");
+    assertThat(refusalOf(escaping, new Valued(Map.of("x\uD83D", 1))))
+        .contains("the property name at /*", "escape");
+    assertThat(refusalOf(new Raw("{\"\\ude00\":1}"))).contains("the property name at /*", "escape");
+    assertThat(new StorableJson(MAPPER).refusal("{\"\\ude00\":1}"))
+        .startsWith("the property name at the root");
     List<OutboxEntry> entries =
         List.of(OutboxEntry.pending(OutboxEntryId.of("o-6"), "[\"\\ud83d\"]", "Named", STREAM));
     assertThrows(UnstorableValueException.class, () -> StorableJson.requireStorable(entries));

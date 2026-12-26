@@ -573,11 +573,15 @@ AssertJ (`org.assertj:assertj-core`, test scope), which `streamrune-test` does n
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.projection.BaseProjection;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
+import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
@@ -586,7 +590,7 @@ import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
-import org.streamrune.runtime.PollingProjectionRunner;
+import org.streamrune.runtime.MultiProjectionRunner;
 import org.streamrune.test.EventStoreFixture;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryProjectionRepository;
@@ -611,7 +615,7 @@ class OrderProjection extends BaseProjection {
 }
 
 @Test
-void transactionalLocal_commitsTheRowAndTheCheckpointTogether() {
+void transactionalLocal_commitsTheRowAndTheCheckpointTogether() throws Exception {
   var eventStore = new InMemoryEventStore(TYPES);
   var streamId = StreamId.of(ORDER, AggregateId.of("ord-1"));
   eventStore.append(streamId, List.of(EventStoreFixture.event(streamId, new Version(1),
@@ -620,11 +624,33 @@ void transactionalLocal_commitsTheRowAndTheCheckpointTogether() {
 
   var repo = new InMemoryProjectionRepository();           // ProjectionRepository + AtomicBatchProcessor + OffsetStore
   var projection = new OrderProjection(repo);               // extends BaseProjection
-  var runner = new PollingProjectionRunner(eventStore, repo, 100, 50, repo);
-  runner.run(ProjectionName.of("orders"), projection, ProjectionDeliveryMode.TRANSACTIONAL_LOCAL);
+  try (var runner = runnerOf(eventStore, repo, projection)) {
+    runner.start();                                        // the projection runs on its own thread
+    waitUntil(() -> repo.committedOffset(ProjectionName.of("orders")).equals(GlobalOffset.of(1)));
+  }
 
   assertThat(repo.findById(ProjectionName.of("orders"), "ord-1", OrderView.class)).isPresent();
-  assertThat(repo.committedOffset(ProjectionName.of("orders"))).isEqualTo(GlobalOffset.of(1));
+}
+
+static MultiProjectionRunner runnerOf(
+    InMemoryEventStore eventStore, InMemoryProjectionRepository repo, BaseProjection projection) {
+  return MultiProjectionRunner.builder()
+      .eventStore(eventStore)
+      .offsetStore(repo)
+      .atomicProcessor(repo)
+      .register(ProjectionName.of("orders"), projection, ProjectionErrorStrategy.HALT,
+          ProjectionDeliveryMode.TRANSACTIONAL_LOCAL)
+      .build();
+}
+
+static void waitUntil(BooleanSupplier reached) throws InterruptedException {
+  long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+  while (!reached.getAsBoolean()) {
+    if (System.nanoTime() > deadline) {
+      throw new AssertionError("not reached within 10 s");
+    }
+    Thread.sleep(10);
+  }
 }
 ```
 
@@ -632,21 +658,23 @@ The rollback: a projection that throws mid-batch leaves neither the row nor the 
 
 ```java
 @Test
-void transactionalLocal_rollsBackTheRowAndTheCheckpointTogether() {
+void transactionalLocal_rollsBackTheRowAndTheCheckpointTogether() throws Exception {
   // eventStore holds the OrderCreated event of ord-1, appended as above
   var repo = new InMemoryProjectionRepository();
+  var attempted = new AtomicBoolean();
   var failing = new BaseProjection(repo, "orders") {
     @Override
     public void process(List<EventEnvelope> batch) {
       save("ord-1", new OrderView("ord-1", "NEW"));         // written in the batch's transaction ...
+      attempted.set(true);
       throw new IllegalStateException("projection bug");    // ... and rolled back with it
     }
   };
-  var runner = new PollingProjectionRunner(eventStore, repo, 100, 50, repo);
+  try (var runner = runnerOf(eventStore, repo, failing)) {
+    runner.start();
+    waitUntil(attempted::get);                             // the runner tries the batch again and again
+  }                                                       // close() waits for the batch in flight
 
-  assertThatThrownBy(() -> runner.run(
-          ProjectionName.of("orders"), failing, ProjectionDeliveryMode.TRANSACTIONAL_LOCAL))
-      .isInstanceOf(IllegalStateException.class);
   assertThat(repo.findById(ProjectionName.of("orders"), "ord-1", OrderView.class)).isEmpty();
   assertThat(repo.committedOffset(ProjectionName.of("orders"))).isEqualTo(GlobalOffset.initial());
 }
@@ -655,7 +683,8 @@ void transactionalLocal_rollsBackTheRowAndTheCheckpointTogether() {
 The same runner refuses the projection when the pairing cannot keep the promise — a second
 `InMemoryProjectionRepository` as the processor is another store, and
 `AtomicBatchProcessor.nonAtomicAtLeastOnce()` cannot hold a transaction — so a test of that wiring
-is an `assertThatThrownBy(...).isInstanceOf(IllegalArgumentException.class)` on `run`. Use
+is an `assertThatThrownBy(...).isInstanceOf(IllegalArgumentException.class)` on the builder's
+`build()`. Use
 `org.streamrune.test.InMemoryOffsetStore` beside `nonAtomicAtLeastOnce()` for an
 `AT_LEAST_ONCE_IDEMPOTENT` projection; with `InMemoryProjectionRepository` as the processor, pass the
 repository itself as the offset store, because its checkpoint is the one it advances.
@@ -668,6 +697,9 @@ updater's exception reaches the caller as the same instance, after-commit action
 commit and one that throws leaves the batch committed, and `writesTo` holds through a forwarding
 proxy.
 `InMemoryProjectionRepository` and `JdbcProjectionRepository` both pass it.
+`AtomicBatchProcessorFailureContract` has the cases of a write the store refuses while the updater
+catches the exception: the batch and the replay fail, commit nothing, and are classified as the
+refusal is. It takes four of the same hooks.
 
 The paged reads of `InMemoryProjectionRepository` return what `JdbcProjectionRepository` returns:
 `findAll(name, type, pageRequest)` honours the sort and `findAllBy(name, type, filter, pageRequest)`
@@ -719,15 +751,19 @@ command with `UnregisteredEventClassException` before the store is called.
 import org.streamrune.core.StreamRuneContext;
 import org.streamrune.core.subscription.EventListener;
 import org.streamrune.test.InMemoryCommandBus;
+import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.SagaEnvelopes;
 
 AggregateType PAYMENT = AggregateType.of("payment");
 StreamId payment = StreamId.of(PAYMENT, AggregateId.of("pay-1"));
 
-var eventStore = new InMemoryEventStore(paymentTypes);   // registers the payment events
+var inbox = new InMemoryCommandInbox();                  // the store writes it, the bus reads it
+var eventStore = new InMemoryEventStore(paymentTypes)    // registers the payment events
+    .withCommandInbox(inbox);
 CommandBus commandBus = InMemoryCommandBus.builder()
     .eventStore(eventStore)
+    .commandInbox(inbox)
     .register(new InMemoryCommandBus.DeciderRegistration<>(
         PAYMENT, CapturePayment.class, c -> AggregateId.of(c.paymentId()), new PaymentDecider()))
     .build();
@@ -749,12 +785,23 @@ EventEnvelope initiated = SagaEnvelopes.causedBy(
     OrderSaga.TYPE, SagaId.of("order-saga-42"), payment, new PaymentInitiated("pay-1"));
 
 processManager.onEvents(List.of(initiated));
+processManager.onEvents(List.of(initiated));             // delivered again: answered from the inbox
 
+assertEquals(1, eventStore.load(payment).events().size());
 EventMetadata captured = eventStore.load(payment).events().getLast().metadata();
 assertEquals(SagaId.of("order-saga-42"), captured.sagaOrigin().sagaId());
 assertEquals(1, captured.sagaOrigin().hop());
 assertEquals(CausationId.of(initiated.metadata().eventId().value()), captured.causationId());
 ```
+
+The listener sends its command under an idempotency key, so the bus needs a command inbox, as in
+production: the same `InMemoryCommandInbox` goes to the event store with `withCommandInbox(inbox)`,
+which records the key together with the events, and to the bus with `commandInbox(inbox)`, which
+looks the key up. A repeated key returns the recorded outcome (`idempotentReplay()`) without running
+the decider, and a key recorded for another command or stream is refused with
+`IdempotencyKeyConflictException`. A bus built without an inbox answers
+`supportsIdempotentExecution()` with `false` and refuses the keyed call with
+`UnsupportedOperationException`.
 
 `InMemoryEventSubscription` drives such a listener from the store instead of by hand: every
 append notifies it and it delivers the new events on the thread that appended. An append made by a
@@ -879,7 +926,7 @@ saga.when(order, new OrderPlaced("1"))                 // an event a request sto
 | Call | What it does |
 |---|---|
 | `given(events...)`, `when(event)`, `when(streamId, event)` | Steps: deliver stored events. `event(streamId, payload)` builds one as a request stores it (no saga origin, the fixture clock's instant) |
-| `replyingTo(sagaId, event)`, `replyingTo(sagaId, streamId, event)` | A step: delivers the reply to a command the saga dispatched (`reply(...)`, from `SagaEnvelopes`) |
+| `replyingTo(sagaId, event)`, `replyingTo(sagaId, streamId, event)` | A step: delivers the reply to a command the saga dispatched (`reply(...)`, from `SagaEnvelopes`, at the fixture clock's instant) |
 | `advance(duration)`, `runTimeouts()` | Moves the clock; one poll of the timeout runner `withTimeouts(...)` built over the same stores and clock |
 | `redeliver()` | A step: the events of the last delivery again, at the same offsets — what a subscription delivers after a crash before its checkpoint |
 | `failing(commandType, failure)` | Every later dispatch of that command type throws: a rejected command, or a compensation that cannot be dispatched |
@@ -1056,8 +1103,8 @@ EventStreamFixtures.appendTo(replayed, EventStreamFixtures.read(Path.of("src/tes
 ```
 
 The file is a JSON array of `{streamId, version, eventType, schemaVersion, payload, metadata}`,
-written with sorted keys, so the same stream is always the same file, and its ids and timestamps
-replay unchanged. `appendTo` binds each payload as the store binds a stored one: the
+written with sorted keys, so the same stream is always the same file, and its ids, timestamps and
+decimal numbers replay unchanged. `appendTo` binds each payload as the store binds a stored one: the
 store's `EventTypeRegistry` resolves the type (an unregistered one fails with
 `UnknownEventTypeException`) and its upcasters upcast a payload written at an older schema version.
 `write` serializes the payloads with a copy of the store's own `ObjectMapper`, so a type that declares its own serializer by annotation
@@ -1072,8 +1119,8 @@ it from synthetic data only, and keep it in test resources.
 ## Proving a storage backend
 
 A backend that stores events in another database implements the storage interfaces of
-`streamrune-core`. For each of them `streamrune-test` holds an abstract JUnit suite with one test per
-promise the interface's javadoc makes: a test class of the backend extends the suite, implements its
+`streamrune-core`. For each of them `streamrune-test` holds one or more abstract JUnit suites that
+test what the interface's javadoc promises: a test class of the backend extends the suite, implements its
 factory hooks, and inherits the tests. The shipped stores run the same suites, so a backend that
 passes behaves as they do: `InMemoryEventStore` (with and without a command inbox) and
 `PostgresEventStore` run `EventStoreContract`, `InMemoryCommandInbox` and `PostgresCommandInbox` run
@@ -1142,6 +1189,15 @@ class MyEventStoreContractTest extends EventStoreContract {
   again.
   `PostgresEventStoreContractTest` kills the backend from a row trigger for the points before the
   commit, and from a connection wrapper right after it.
+- `EventStoreUpcastingContract` — the same two hooks, `newStore(setup)` and `reopen(store, setup)`. It
+  covers what an `EventUpcaster` receives and what binds after it: decimals with every digit and
+  trailing zero, times to the nanosecond, bytes, `@Encrypted` text, a mutable map for every step, and
+  the upcasters a store refuses when it is built.
+- `EventStoreValueContract` — for the values and ids a backend may not store as they are, beside
+  `EventStoreContract`, with the same `newStore(setup)`, `reopen(store, setup)` and `supports…()`
+  hooks: half of a surrogate pair is stored as `?` in a text and refused as an escape or in the
+  subject of an `@Encrypted` field, and ids and idempotency keys that differ in one
+  supplementary-plane character are streams and keys of their own.
 - `CommandInboxContract` — `newStore()` returns an `Inboxed` pair: an empty `CommandInbox` and the
   event store whose `appendWithKey` writes its rows (the inbox has no write method of its own).
   `setProcessedAt(inboxed, key, processedAt)` moves a recorded row's processed time, so the
@@ -1179,6 +1235,15 @@ subtype) with an `SQLException` in its cause chain, the shape the retry classifi
 read as a failure a retry may heal. The PostgreSQL and SQLite suites implement it; the in-memory
 stores have no storage to fail and skip it.
 
+A released suite gets no new case in a minor release, so a backend that passes the suites of one
+version passes the same suites of the next. What a release adds is a suite of its own:
+`EventStoreValueContract`, `OutboxStoreValueContract`, `DeadLetterQueueValueContract`,
+`CryptoKeyStoreSubjectContract`, `CryptoKeyStoreMissingKeyContract`,
+`AtomicBatchProcessorFailureContract`, `ProjectionRepositoryBulkContract` and
+`OffsetStoreStartContract` in `1.1.0`. Add a test class for each that applies to your backend. A
+`@Nested` class inside the test of the first suite can call its factory hooks, as the shipped
+stores' tests do.
+
 `InMemoryEventStoreContractTest`, `InMemoryCommandInboxContractTest` and
 `InMemoryOffsetStoreContractTest` in `streamrune-test`, and their `Postgres…ContractTest`
 counterparts in `streamrune-postgres`, show the factory hooks for the shipped stores. A store that
@@ -1196,7 +1261,7 @@ Every public type of `streamrune-test` (package `org.streamrune.test`):
 | `InMemoryEventStore` | An `EventStore` with the semantics of `PostgresEventStore`: optimistic locking, one global order, snapshots, JSON payloads read back through an `EventTypeRegistry`, upcasting and crypto-shredding. |
 | `InMemoryEventStoreFactory` | An `EventStoreFactory` that creates `InMemoryEventStore`s over a given `EventTypeRegistry` and optional `CryptoEngine`, for wiring that asks for a factory. |
 
-| `InMemoryCommandBus` | A `CommandBus` without locks, retries or interceptors that runs each decider's `guard` before `decide`; it names events through `eventTypeRegistry(...)`, by their simple name without one. |
+| `InMemoryCommandBus` | A `CommandBus` without locks, retries or interceptors that runs each decider's `guard` before `decide`; it names events through `eventTypeRegistry(...)`, by their simple name without one, and executes keyed commands with a `commandInbox(...)`. |
 | `InMemoryQueryBus` | A `QueryBus` that dispatches by the exact query class. |
 | `InMemoryEventSubscription` | An `EventSubscription` with the at-most-once notification semantics of PostgreSQL `LISTEN`/`NOTIFY`, to test push-driven wiring without Docker. |
 | `InMemoryOffsetStore` | An `OffsetStore` with the monotonic guard of the PostgreSQL one. |
@@ -1204,7 +1269,7 @@ Every public type of `streamrune-test` (package `org.streamrune.test`):
 | `InMemoryProjectionDeadLetterStore` | A `ProjectionDeadLetterStore`; `all()` returns every entry for an assertion. |
 | `InMemoryCommandInbox` | A `CommandInbox`; the in-memory event store appends and claims under one lock. |
 | `InMemoryDeadLetterQueue` | A `DeadLetterQueue` that stamps `publishedAt` from the `Clock` it is given and refuses JSON the databases cannot store: U+0000, a number `numeric` cannot hold, half of a surrogate pair written as an escape. The PostgreSQL and SQLite queues also refuse text that is not JSON; this one stores it. |
-| `InMemoryOutboxStore` | An `OutboxStore` with the claim, lease and ordering rules of `PostgresOutboxStore`, its retry times taken from the `Clock` it is given. |
+| `InMemoryOutboxStore` | An `OutboxStore` with the claim, lease and ordering rules of `PostgresOutboxStore`, its retry times taken from the `Clock` it is given. A saved entry starts as a new one, `PENDING` without attempts, whatever state it carries: for a `FAILED` or `DELIVERED` one, claim it with `loadPending` and mark it. It keeps the `createdAt` it is given, where the databases stamp their own time. `all()` returns the entries in the order they were saved. |
 | `FaultInjectingOutboxStore` | An `OutboxStore` that forwards every call to a delegate and injects the faults of a `FaultSchedule`; or override one method to make that call fail, block or record. |
 | `FaultInjectingEventStore`, `FaultInjectingSagaStore`, `FaultInjectingSagaDeadLetterStore`, `FaultInjectingDeadLetterQueue`, `FaultInjectingOffsetStore`, `FaultInjectingProjectionDeadLetterStore` | The same for the other store ports: every method forwarded, the default methods included, each call consulting the `FaultSchedule`. |
 | `FaultInjectingCommandBus` | A `CommandBus` that forwards both `execute` methods and the wiring probes `supportsIdempotentExecution()` and `sagaFenceStorageIdentity()` to a delegate on the calling thread, each call consulting the `FaultSchedule`; the base class of a bus decorator in a test. It extends `ForwardingCommandBus` of `streamrune-core`, the base class of a bus decorator in an application. |
@@ -1213,7 +1278,7 @@ Every public type of `streamrune-test` (package `org.streamrune.test`):
 | `RecordingStreamRuneMetrics` | A `StreamRuneMetrics` that records every call under its `MetricNames` meter and tags; `assertIncremented`, `count`, `total`, `lastGauge`. |
 | `ScriptedSubscriptionLeadership` | A `SubscriptionLeadership` the test grants, denies and revokes, counting attempts, acquisitions and resignations; `granting()` starts granting, the constructor denying. |
 | `InMemorySagaStore` | A `SagaStore` that keeps the state objects themselves and stamps their times from the `Clock` it is given. It writes no JSON, so it also keeps state the PostgreSQL and SQLite stores refuse, where the runner quarantines the event: U+0000 in a string (a `char` component left at its default is one), a number `numeric` cannot hold, half of a surrogate pair written as an escape. Test a saga whose state can hold such a value on the store it runs on. |
-| `InMemorySagaDeadLetterStore` | A `SagaDeadLetterStore` whose `publish` is an upsert per saga, saga type and event offset, as in PostgreSQL. |
+| `InMemorySagaDeadLetterStore` | A `SagaDeadLetterStore` whose `publish` is an upsert per saga, saga type and event offset, as in PostgreSQL. `all()` returns the entries by event offset. |
 | `InMemoryCryptoEngine` | An AES-256-GCM `CryptoEngine` with its keys in memory and the terminal erasure of the production engines. |
 | `MutableClock` | A `Clock` the test sets and advances: retry backoff, timeouts and timestamps without sleeping. |
 | `DeciderFixture` | Given events, when a command, then events or a domain exception, for a decider. |
@@ -1224,21 +1289,28 @@ Every public type of `streamrune-test` (package `org.streamrune.test`):
 | `TestEventTypes` | `simpleNames()`: an `EventTypeRegistry` for a command bus that names any class by its simple name and resolves the names it has handed out; `simpleName(type)`: the name alone. Not for a store, whose `@Encrypted` check runs over the types its registry lists when it is built. |
 | `SagaEnvelopes` | The metadata and envelopes of the events a saga's commands, and the commands of a continuation, produce. |
 | `EventPayloadAssertions` | `assertRoundTrips(event)` and `assertUpcastBinds(...)`: an event that writes what it cannot read, or an upcaster that writes a misspelled key, fails the test instead of a read in production. |
+| `EventStoreUpcastingContract` | The contract suite of what an `EventStore` hands to an `EventUpcaster` and binds after it: exact decimals and times, `@Encrypted` text, a mutable map for every step, the upcasters a store refuses. |
 | `AtomicBatchProcessorContract` | The contract suite of a transactional, fencing `AtomicBatchProcessor` (`transactional()`, `fencesCheckpoint()`); extend it to prove a custom processor. |
+| `AtomicBatchProcessorFailureContract` | The contract suite beside `AtomicBatchProcessorContract`: that a batch or a replay whose updater catches a refused write fails, commits nothing and is classified as the refusal is. |
 | `ProjectionRepositoryQueryContract` | The contract suite of a `ProjectionRepository`'s paged reads and index declaration: filter, numbers, code-point order with the id tiebreak, paging, totals, the field rule, `@Encrypted` components. |
 | `ProjectionRepositoryBulkContract` | The contract suite of a `ProjectionRepository`'s bulk methods `findAllById`, `saveAll` and `deleteAllById`: result order, versions, refused arguments, and the commit and rollback of a batch. |
 | `CommandBusProvenanceContract` | The contract suite of where a `CommandBus` takes an event's saga origin and causation id from; extend it for a custom bus. |
 | `OutboxStoreContract` | The contract suite of every `OutboxStore`: status transitions, both ordering modes, retention and replay. |
+| `OutboxStoreValueContract` | The contract suite beside `OutboxStoreContract`: that an `OutboxStore` stores a saved entry as a new one, whatever delivery state it carries, and refuses a payload with half of a surrogate pair written as an escape. |
 | `SagaStoreContract` | The contract suite of every `SagaStore`: the recovery state a saga runner, step executor and replayer depend on. |
 | `SagaDeadLetterStoreContract` | The contract suite of every `SagaDeadLetterStore`: stored facts win, and the shield decides what retention removes. |
 | `SagaForwardFenceContract` | The contract suite of an `EventStore` that fences a saga's forward command against the rows of a `SagaStore`. |
 | `EventStoreContract` | The contract suite of every `EventStore`: versions, conflicts, atomicity, reads, the global head, snapshots and the idempotent append; extend it to prove a custom store. |
+| `EventStoreValueContract` | The contract suite beside `EventStoreContract`: what an `EventStore` does with half of a surrogate pair in a text or a subject, and with ids and idempotency keys that differ in one supplementary-plane character. |
 | `CommandInboxContract` | The contract suite of every `CommandInbox`, written through the keyed append of its event store: the recorded result and retention. |
 | `DeadLetterQueueContract` | The contract suite of every `DeadLetterQueue`: newest-first read, retry bookkeeping, counts, lookup by idempotency key and retention. |
+| `DeadLetterQueueValueContract` | The contract suite beside `DeadLetterQueueContract`: that a `DeadLetterQueue` refuses a payload PostgreSQL's `jsonb` cannot store with `UnstorableValueException`, and stores nothing. |
 | `CommandNamesContract` | The contract suite of the names a `VirtualThreadCommandBus` stores its commands under, over one backend's event store, command inbox and dead letter queue: inbox rows, dead-letter entries, a keyed re-send after a class rename, a replay through an alias. |
 | `StoredNamesAssertion` | Compares the command, event, state and saga names an application writes with a names file it commits, and names the pin or alias that fixes a mismatch. |
 | `AuditStoreContract`, `EventAuditStoreContract` | The contract suites of the audit sinks: what `save` accepts, the one-entry-per-`eventId` rule and the atomic `saveAll`. |
 | `CryptoKeyStoreContract`, `ForgottenSubjectStoreContract` | The contract suites of a crypto engine that keeps per-subject keys and tombstones itself (per-subject keys, terminal erasure, `reinstate`, the ciphertext bound `maxCiphertextLength`; a heap-only engine skips the restart cases) and of a `ForgottenSubjectStore` (idempotent tombstones, first-write-wins evidence, durability across a restart). |
+| `CryptoKeyStoreSubjectContract` | The contract suite beside `CryptoKeyStoreContract`: that subjects whose ids differ in one supplementary-plane character have keys of their own. |
+| `CryptoKeyStoreMissingKeyContract` | The contract suite beside `CryptoKeyStoreContract`: that a key missing without a record of its erasure is a `CryptoOperationException`, and an erased one a `KeyNotFoundException`. |
 | `CommandAuditQueryContract`, `EventAuditQueryContract`, `ComplianceReportQueryContract` | The contract suites of the audit reads: filters, inclusive time windows, order, paging, the causal chain and the compliance totals. |
 | `ProjectionDeadLetterStoreContract` | The contract suite of every `ProjectionDeadLetterStore`: oldest-first reads, per-projection isolation, discard and the backlog count. |
 | `OffsetStoreContract` | The contract suite of every `OffsetStore`: reads, saves, `reset` and the monotonic guard. |
@@ -1253,9 +1325,16 @@ A test that controls time passes a `MutableClock` to the store it exercises and 
 ```java
 var clock = MutableClock.startingAt(Instant.parse("2026-01-01T00:00:00Z"));
 var outbox = new InMemoryOutboxStore(clock);
-// ... an entry marked for retry 5 s from now is not pending yet ...
+outbox.save(OutboxEntry.pending(
+    OutboxEntryId.of("entry-1"), "{\"orderId\":\"1\"}", "OrderPlaced",
+    StreamId.of(AggregateType.of("order"), AggregateId.of("1"))));
+
+OutboxEntry claimed = outbox.loadPending(10).getFirst();
+outbox.markRetry(claimed.id(), 1, "timeout", Duration.ofSeconds(5), outbox.claimedBy());
+assertTrue(outbox.loadPending(10).isEmpty());            // its retry time is 5 s away
+
 clock.advance(Duration.ofSeconds(5));
-// ... and is pending now
+assertEquals(1, outbox.loadPending(10).size());          // and has come
 ```
 
 The runners, the outbox poller, the subscriptions and `StreamRune` take a clock as well:
@@ -1296,9 +1375,16 @@ A test of an event class or an upcaster binds the payload the way the event stor
 ```java
 OrderPlaced placed = new OrderPlaced("order-1", "SKU-A", 2);
 EventPayloadAssertions.assertRoundTrips(placed);
+String storedAtVersion1 = """
+    {"orderId": "order-1", "sku": "SKU-A"}
+    """;
 EventPayloadAssertions.assertUpcastBinds(
-    new OrderPlacedUpcaster(), Map.of("orderId", "order-1", "sku", "SKU-A"), 1, OrderPlaced.class);
+    new OrderPlacedUpcaster(), storedAtVersion1, 1, OrderPlaced.class);
 ```
+
+Give `assertUpcastBinds` the stored JSON as text: the steps then receive the value types they receive
+in production, a decimal as a `BigDecimal` for example, so a cast to `Double` fails in the test. The
+overload that takes a `Map` passes on the values the test put there.
 
 ---
 

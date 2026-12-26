@@ -494,6 +494,11 @@ public final class PostgresOutboxStore implements OutboxStore {
     this.claimedBy = "outbox-" + UUID.randomUUID();
   }
 
+  /** The data source this store reads through, for {@link CompanionStores}. */
+  DataSource dataSource() {
+    return dataSource;
+  }
+
   @Override
   public OutboxOrderingMode orderingMode() {
     return orderingMode;

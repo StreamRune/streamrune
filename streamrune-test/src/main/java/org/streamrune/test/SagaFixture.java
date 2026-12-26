@@ -359,8 +359,8 @@ public final class SagaFixture<S extends SagaState> {
 
   /**
    * The reply to a command the saga {@code sagaId} dispatched: {@link
-   * SagaEnvelopes#causedBy(SagaType, SagaId, StreamId, DomainEvent)}, at the initial offset, which
-   * a step replaces.
+   * SagaEnvelopes#causedBy(SagaType, SagaId, StreamId, DomainEvent)} at the fixture clock's
+   * instant, at the initial offset, which a step replaces.
    *
    * @param sagaId the saga whose command the event replies to
    * @param streamId the stream the reply belongs to
@@ -368,7 +368,7 @@ public final class SagaFixture<S extends SagaState> {
    * @return the envelope
    */
   public EventEnvelope reply(SagaId sagaId, StreamId streamId, DomainEvent event) {
-    return SagaEnvelopes.causedBy(sagaType, sagaId, streamId, event);
+    return SagaEnvelopes.causedBy(sagaType, sagaId, streamId, event, clock.instant());
   }
 
   // ==================== Expectations ====================

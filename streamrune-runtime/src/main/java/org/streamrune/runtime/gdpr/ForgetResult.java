@@ -87,8 +87,11 @@ public record ForgetResult(
    * passed the head of the global stream read after the forget (see the GDPR guide). It does not
    * cover a peer replica whose decrypt cache still holds the subject's plaintext until the forget
    * signal evicts it: a snapshot or projection page built there from that cache holds the subject's
-   * data. Request identities ({@code userId} in event metadata, the audit logs and the dead-letter
-   * queue) are outside erasure by design.
+   * data. Nor does it cover the query cache of another instance: {@code queryCacheEvicted} is about
+   * this one, and another keeps its cached answers until their TTL. Data the application wrote
+   * outside the encrypted components, such as an outbox payload or the message of an exception, is
+   * not covered either. Request identities ({@code userId} in event metadata, the audit logs and
+   * the dead-letter queue) are outside erasure by design.
    */
   public boolean fullyErased() {
     return keyDeleted

@@ -419,6 +419,34 @@ class SagaRunnerParallelTest {
         .contains("the page stopped on a connection-class failure; 4 not started.");
   }
 
+  /**
+   * The pool of Quarkus while the database is down: the page stops at the first timeout, so the
+   * steps behind it do not wait for a connection one after the other. No saga compensates, and the
+   * redelivery finishes the page.
+   */
+  @Test
+  void anAcquisitionTimeoutOfAgroalStopsThePage_andTheRedeliveryFinishesIt() throws Exception {
+    var runner = runner(2);
+    bus.failing(
+        "s1", () -> new EventStoreException("x", new SQLException("Sorry, acquisition timeout!")));
+
+    Throwable failure = sixSagasWhereS1FailsWhileS2IsHeld(runner);
+
+    assertThat(failure).isInstanceOf(EventStoreException.class);
+    assertThat(bus.sagas()).containsExactlyInAnyOrder("s1", "s2");
+    assertThat(metrics.sagaPageFailed(MetricNames.STOP_CONNECTION)).isEqualTo(1);
+    assertThat(row("s1").orElseThrow().status()).isEqualTo(SagaStatus.RUNNING);
+
+    bus.clearFailure("s1");
+    runner.asEventListener().onEvents(page(1, started(sagas("s", 6))));
+
+    for (String id : sagas("s", 6)) {
+      assertThat(row(id).orElseThrow().genesisApplied()).as(id).isTrue();
+      assertThat(row(id).orElseThrow().status()).as(id).isEqualTo(SagaStatus.RUNNING);
+    }
+    assertThat(deadLetters.findAll(10)).isEmpty();
+  }
+
   @Test
   void aStatementTimeoutOfOneSagaLetsTheOthersFinish() throws Exception {
     var runner = runner(2);
@@ -643,7 +671,7 @@ class SagaRunnerParallelTest {
   private final Thread testThread = Thread.currentThread();
 
   @Test
-  void aRoutingPoisonIsQuarantinedBeforeAnyStepStarts() {
+  void aRoutingPoisonIsQuarantinedBetweenTheStepsBeforeAndBehindIt() {
     var saga =
         sagaWith(
             d ->
@@ -692,7 +720,11 @@ class SagaRunnerParallelTest {
 
     runner.asEventListener().onEvents(page(1, started("a", "nul", "c")));
 
-    assertThat(whenQuarantined).containsExactly("0 commands, 0 step calls, delivering thread");
+    assertThat(whenQuarantined)
+        .singleElement()
+        .asString()
+        .startsWith("1 commands, ")
+        .endsWith("delivering thread");
     assertThat(row("a").orElseThrow().genesisApplied()).isTrue();
     assertThat(row("c").orElseThrow().genesisApplied()).isTrue();
   }
@@ -734,7 +766,7 @@ class SagaRunnerParallelTest {
   }
 
   @Test
-  void aPageWhoseRoutingFailsIsCountedAndLoggedAsAFailedPage() {
+  void aPageWhoseQuarantineWriteFailsIsCountedAndLoggedAsAFailedPage() {
     var deadLettersDown = new IllegalStateException("dead letters down");
     var runner =
         builder()
@@ -746,17 +778,52 @@ class SagaRunnerParallelTest {
     assertThatThrownBy(() -> runner.asEventListener().onEvents(page(1, started("a", "nul", "c"))))
         .isSameAs(deadLettersDown);
 
-    assertThat(bus.entered()).as("no step started").isZero();
+    assertThat(row("a").orElseThrow().genesisApplied()).as("the step before it ran").isTrue();
+    assertThat(row("c")).as("nothing behind the event is stepped before its record").isEmpty();
     assertThat(metrics.sagaPageFailed(MetricNames.STOP_NONE)).isEqualTo(1);
     assertThat(pageWarns())
         .singleElement()
         .asString()
-        .contains("a page of 3 event(s) was not acknowledged: routing it failed before any step")
+        .contains("a page of 3 event(s) was not acknowledged: the steps before an event")
         .contains("dead letters down");
   }
 
+  /** The page is stepped in parts around the unroutable event; the WARN is about all of them. */
   @Test
-  void aPageWhoseRoutingFailsOnAConnectionIsTaggedConnection() {
+  void theWarnOfAPageWithAnUnroutableEventCountsTheStepsBehindIt() {
+    var runner = builder().orchestrator(sagaWithARoutingPoison()).parallelism(4).build();
+    bus.failing("a", () -> new CircuitBreakerOpenException("open"));
+
+    assertThatThrownBy(
+            () -> runner.asEventListener().onEvents(page(1, started("a", "b", "nul", "c", "d"))))
+        .isInstanceOf(CircuitBreakerOpenException.class);
+
+    assertThat(bus.sagas()).containsExactlyInAnyOrder("a", "b");
+    assertThat(pageWarns())
+        .singleElement()
+        .asString()
+        .contains("a page of 4 step(s) was not acknowledged: 1 failed, first for saga a")
+        .contains("the page ended before an event that cannot be routed to a saga; 2 not started.");
+  }
+
+  @Test
+  void theWarnOfAFailureBehindAnUnroutableEventCountsTheStepsBeforeIt() {
+    var runner = builder().orchestrator(sagaWithARoutingPoison()).parallelism(4).build();
+    bus.failing("c", () -> new CircuitBreakerOpenException("open"));
+
+    assertThatThrownBy(
+            () -> runner.asEventListener().onEvents(page(1, started("a", "b", "nul", "c", "d"))))
+        .isInstanceOf(CircuitBreakerOpenException.class);
+
+    assertThat(pageWarns())
+        .singleElement()
+        .asString()
+        .contains("a page of 4 step(s) was not acknowledged: 1 failed, first for saga c")
+        .contains("the other sagas of the page ran to their end; 0 not started.");
+  }
+
+  @Test
+  void aPageWhoseQuarantineWriteFailsOnAConnectionIsTaggedConnection() {
     var connectionDown = new EventStoreException("down", new SQLException("down", "08006"));
     var runner =
         builder()
@@ -773,7 +840,7 @@ class SagaRunnerParallelTest {
   }
 
   @Test
-  void aVirtualMachineErrorOfTheMetricsBackendAfterARoutingFailureLeavesWithTheRoutingFailure() {
+  void aVirtualMachineErrorOfTheMetricsBackendAfterAQuarantineFailureLeavesWithThatFailure() {
     var deadLettersDown = new IllegalStateException("dead letters down");
     var metricsError = new OutOfMemoryError("metrics down");
     var runner =
@@ -796,7 +863,7 @@ class SagaRunnerParallelTest {
   }
 
   @Test
-  void aPageWhoseRoutingFailsAtParallelismOneRecordsAndLogsNothing() {
+  void aPageWhoseQuarantineWriteFailsAtParallelismOneRecordsAndLogsNothing() {
     var deadLettersDown = new IllegalStateException("dead letters down");
     var runner =
         builder()

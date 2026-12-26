@@ -118,14 +118,14 @@ public final class LocalStripedLocker implements AggregateLocker {
    * substitute a 30-second default and block instead. {@link Duration#ZERO} keeps the documented
    * single-attempt meaning.
    *
-   * <p>A positive SUB-MILLISECOND timeout is rejected on the same terms. {@code toMillis()} below
-   * turned it into the {@code tryLock(0, MILLISECONDS)} that the zero arm means, while {@code
+   * <p>A positive SUB-MILLISECOND timeout is rejected on the same terms. Truncated to milliseconds
+   * it is the {@code tryLock(0, MILLISECONDS)} that the zero arm means, while {@code
    * PgAdvisoryLocker} turned the identical value into an unbounded server-side wait — the same
    * knob, the same two behaviours, one band lower. Both arms go through {@link
    * AggregateLocker#requireValidTimeout}, so this locker cannot drift from the contract or from the
-   * other implementation. A {@code null} timeout still throws {@link NullPointerException} here
-   * (from {@code toMillis()}): it is unreachable from property binding and deliberately left as the
-   * programmatic-wiring bug it is.
+   * other implementation. A {@code null} timeout still throws {@link NullPointerException} here: it
+   * is unreachable from property binding and deliberately left as the programmatic-wiring bug it
+   * is.
    */
   @Override
   public AutoCloseable acquireLock(StreamId streamId, Duration timeout) {
@@ -203,7 +203,7 @@ public final class LocalStripedLocker implements AggregateLocker {
     int index = Math.floorMod(hash, stripes.length);
     Lock lock = stripes[index];
     try {
-      if (!lock.tryLock(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
+      if (!lock.tryLock(TimeUnit.MILLISECONDS.convert(timeout), TimeUnit.MILLISECONDS)) {
         throw new LockAcquisitionException(streamId, "Timeout acquiring lock");
       }
     } catch (InterruptedException e) {

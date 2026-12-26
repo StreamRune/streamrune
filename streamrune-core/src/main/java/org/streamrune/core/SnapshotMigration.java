@@ -35,6 +35,7 @@ package org.streamrune.core;
  * class AddAgeFieldMigration implements SnapshotMigration {
  *   public int fromVersion() { return 1; }
  *   public int toVersion()   { return 2; }
+ *   public Class<UserStateV2> toType() { return UserStateV2.class; }   // checked after each step
  *   public AggregateState migrate(AggregateState state) {
  *     UserState v1 = (UserState) state;
  *     return new UserStateV2(v1.name(), 0);

@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.DeserializationConfig;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.PropertyName;
 import com.fasterxml.jackson.databind.SerializationConfig;
@@ -69,12 +70,12 @@ import org.streamrune.core.types.SubjectId;
  * (transient backend outage, corrupt ciphertext) propagates so replay does not silently persist
  * corrupted state.
  *
- * <p><b>The redact fallback is observable, not silent.</b> A {@link KeyNotFoundException} is raised
- * both for a legitimately crypto-shredded subject <em>and</em> for a whole-store misconfiguration
- * (a DB restored without the key rows, a truncated key table, the engine pointed at the wrong
- * datasource) — in which case <em>every</em> {@code @Encrypted} field on <em>every</em> event
- * decrypts to {@code [REDACTED]} and is written into read models, indistinguishable from lawful
- * erasure. To keep that from being silent, each redact fallback increments the {@code
+ * <p><b>The redact fallback is observable, not silent.</b> The engines of StreamRune raise {@link
+ * KeyNotFoundException} only where the key store holds the record of an erasure; a key that is
+ * missing without one is a {@link CryptoOperationException}, which propagates. An engine that does
+ * not tell the two apart (one written for the application) turns an empty or wrong key store into
+ * {@code [REDACTED]} for every subject, and so does a store whose tombstones cover subjects nobody
+ * erased. To keep that from being silent, each redact fallback increments the {@code
  * streamrune.crypto.subject_redacted} metric (alert on its rate — a spike is a key-store outage)
  * and logs. Crucially the module distinguishes the two cases: a run of redactions for many
  * <em>distinct</em> subjects with <em>no successful decrypt in between</em> (the signature of a
@@ -112,12 +113,14 @@ import org.streamrune.core.types.SubjectId;
  * non-null {@link Encrypted} field is null — silently writing plaintext PII is never acceptable.
  *
  * <p><b>Every refusal this module raises itself is a {@link CryptoMappingException}</b> (a {@link
- * CryptoOperationException} subtype), and engine failures are <b>never</b> wrapped: a {@code
- * CryptoEngine.encrypt}/{@code decrypt} failure propagates with the engine's own type. That is what
- * lets a caller which must choose between "quarantine this event" and "retry the batch" — {@code
- * SagaRunner} classifying a {@code SagaStateSerializationException}, for one — tell a deterministic
- * mapping refusal (retrying can never succeed) from a transient key-store outage (retrying is the
- * only correct answer) without inspecting messages or stack frames.
+ * CryptoOperationException} subtype), except for a stored value that is not Base64, which is
+ * Jackson's {@link JsonMappingException} like any other value that does not bind. Engine failures
+ * are <b>never</b> wrapped: a {@code CryptoEngine.encrypt}/{@code decrypt} failure propagates with
+ * the engine's own type. That is what lets a caller which must choose between "quarantine this
+ * event" and "retry the batch" — {@code SagaRunner} classifying a {@code
+ * SagaStateSerializationException}, for one — tell a deterministic mapping refusal (retrying can
+ * never succeed) from a transient key-store outage (retrying is the only correct answer) without
+ * inspecting messages or stack frames.
  *
  * <p>When stored data carries a {@code null} subjectId at read time (e.g. events written before the
  * type gained its subjectId component, or whose subjectId an upcaster renamed or dropped — this
@@ -138,9 +141,10 @@ public final class CryptoShreddingModule extends SimpleModule {
    *
    * <p>The marker is in-band: a legitimate field whose plaintext happens to equal {@code
    * "[REDACTED]"} round-trips unchanged while its key exists, so equality with this constant alone
-   * does not prove the subject was shredded. To distinguish definitively, ask the engine — {@link
-   * CryptoEngine#isKeyAvailable(SubjectId) isKeyAvailable(subjectId)} returns {@code false} once a
-   * subject has been crypto-shredded.
+   * does not prove the subject was shredded. The proof is the record of the erasure: the subject's
+   * tombstone in the engine's key store, or the audit entry of the forget. {@link
+   * CryptoEngine#isKeyAvailable(SubjectId)} is no proof, because it is also {@code false} for a
+   * subject that never had a key and for a key that is lost.
    */
   public static final String REDACTED = "[REDACTED]";
 
@@ -1656,7 +1660,8 @@ public final class CryptoShreddingModule extends SimpleModule {
     private void decryptEncryptedFields(
         Map<String, ScalarProperty> scalars,
         Map<String, String> plaintextByJsonName,
-        List<String> forgottenComponents) {
+        List<String> forgottenComponents)
+        throws IOException {
       for (Map.Entry<String, String> entry : encryptedFields.entrySet()) {
         String encComponent = entry.getKey();
         String subjectIdComponent = entry.getValue();
@@ -1769,8 +1774,20 @@ public final class CryptoShreddingModule extends SimpleModule {
      * transient backend outage, corrupt Base64, bad ciphertext — propagates so event replay does
      * not silently turn recoverable data into tombstones.
      */
-    private String decryptValue(String subjectId, String base64Value) {
-      byte[] encrypted = Base64.getDecoder().decode(base64Value);
+    private String decryptValue(String subjectId, String base64Value) throws IOException {
+      byte[] encrypted;
+      try {
+        encrypted = Base64.getDecoder().decode(base64Value);
+      } catch (IllegalArgumentException _) {
+        // A value that does not bind, and no crypto failure: a store discards a snapshot that does
+        // not bind and replays the events, but never one the crypto engine refused. Without the
+        // cause: its message quotes a character of the stored value.
+        throw new JsonMappingException(
+            null,
+            "The stored value of an @Encrypted field is not Base64 (subject-hash="
+                + subjectHash(subjectId)
+                + "): it was corrupted, or it was stored without encryption");
+      }
       try {
         byte[] decrypted = cryptoEngine.decrypt(SubjectId.of(subjectId), encrypted);
         onDecryptSuccess();
@@ -1827,15 +1844,13 @@ public final class CryptoShreddingModule extends SimpleModule {
     if (distinct >= systemicRedactionThreshold && systemicAlarmRaised.compareAndSet(false, true)) {
       metrics.systemicKeyStoreFailure();
       log.error(
-          "SYSTEMIC key-store failure suspected: {} DISTINCT subjects decrypted to \"{}\" with no"
-              + " successful decrypt in between. This is far beyond normal GDPR-erasure volume and"
-              + " indicates the crypto key store is unavailable or empty (a DB restored without the"
-              + " key rows, a truncated key table, or the engine pointed at the wrong datasource) —"
-              + " every @Encrypted field is being written into read models as \"{}\", silently"
-              + " corrupting them and masquerading as lawful erasure. Verify the key store"
-              + " immediately; do NOT treat these redactions as right-to-erasure.",
+          "{} DISTINCT subjects decrypted to \"{}\" with no successful decrypt in between. The"
+              + " engines of StreamRune answer that only with a record of the erasure: with them it"
+              + " is expected while events of many erased subjects are read, as in a rebuild, and"
+              + " otherwise means that tombstones name subjects nobody erased. A crypto engine of"
+              + " your own that answers KeyNotFoundException for a key it has lost turns an empty"
+              + " or wrong key store into redacted read models: check its key store at once.",
           distinct,
-          REDACTED,
           REDACTED);
     }
 
@@ -1851,10 +1866,10 @@ public final class CryptoShreddingModule extends SimpleModule {
 
     if (newInThisRun) {
       log.warn(
-          "decrypt fell back to \"{}\" for subject-hash {}: its key is absent — a legitimately"
-              + " crypto-shredded (GDPR-erased) subject, OR a key the store is missing. Expected for"
-              + " a lawfully erased subject; a rising streamrune.crypto.subject_redacted rate (or an"
-              + " ERROR alarm) means the key store itself is failing, not that subjects were erased.",
+          "decrypt fell back to \"{}\" for subject-hash {}: the crypto engine reports its key as"
+              + " erased. Expected for a crypto-shredded (GDPR-erased) subject; a rising"
+              + " streamrune.crypto.subject_redacted rate (or an ERROR alarm) without as many"
+              + " erasures means that the engine or its key store is at fault.",
           REDACTED,
           subjectHash);
     }

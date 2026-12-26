@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
 import java.util.List;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.DeadLetterQueue.DeadLetterPublishRequest;
@@ -39,6 +40,20 @@ class InMemoryDeadLetterQueueContractTest extends DeadLetterQueueContract {
     assertEquals(1, queue.all().size());
   }
 
+  /** The message the PostgreSQL and SQLite queues give, on every Jackson version. */
+  @Test
+  void aPropertyNameWithAnEscapedHalfOfASurrogatePairIsRefusedByItsPlace() {
+    var queue = new InMemoryDeadLetterQueue();
+    var refused =
+        assertThrows(
+            UnstorableValueException.class, () -> queue.publish(request("{\"\\ude00\":1}")));
+    assertEquals(
+        "Failed to publish to dead letter queue: c-1: the property name at the root holds half of"
+            + " a surrogate pair written as an escape, which PostgreSQL's jsonb cannot store",
+        refused.getMessage());
+    assertEquals(List.of(), queue.all());
+  }
+
   /** The databases refuse such text; a placeholder in a test says nothing about storage. */
   @Test
   void textThatIsNotJsonIsStoredAsItIs() {
@@ -63,5 +78,14 @@ class InMemoryDeadLetterQueueContractTest extends DeadLetterQueueContract {
         null,
         null,
         null);
+  }
+
+  /** {@link DeadLetterQueueValueContract} on the same queue. */
+  @Nested
+  class StoredValues extends DeadLetterQueueValueContract {
+    @Override
+    protected DeadLetterQueue newQueue() {
+      return InMemoryDeadLetterQueueContractTest.this.newQueue();
+    }
   }
 }

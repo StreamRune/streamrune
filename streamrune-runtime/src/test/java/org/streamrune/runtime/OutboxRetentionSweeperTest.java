@@ -492,6 +492,39 @@ class OutboxRetentionSweeperTest {
   }
 
   @Test
+  void sweepOnce_sweepsSkipped_whenTheDeliveredSweepFails_andFailsTheCycle() {
+    var deliveredFailure = new IllegalStateException("delivered");
+    var skippedFailure = new IllegalStateException("skipped");
+    var store = org.mockito.Mockito.mock(OutboxStore.class);
+    org.mockito.Mockito.when(
+            store.deleteDelivered(
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+        .thenThrow(deliveredFailure);
+    org.mockito.Mockito.when(
+            store.deleteSkipped(
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+        .thenReturn(5)
+        .thenThrow(skippedFailure);
+    var metrics = new RecordingMetrics();
+    var sweeper =
+        new OutboxRetentionSweeper(
+            store,
+            Duration.ofDays(7),
+            Duration.ofDays(30),
+            Duration.ofHours(1),
+            Clock.systemUTC(),
+            metrics);
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> sweeper.sweepOnce(StopSignal.NEVER))
+        .isSameAs(deliveredFailure);
+    assertThat(metrics.outboxSkippedSwept).containsExactly(5L);
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> sweeper.sweepOnce(StopSignal.NEVER))
+        .isSameAs(deliveredFailure)
+        .hasSuppressedException(skippedFailure);
+  }
+
+  @Test
   void sweepOnce_sweepsSkipped_recordsSkippedSwept_andPassesSkippedCutoff() {
     Clock clock = Clock.fixed(Instant.parse("2026-06-21T00:00:00Z"), ZoneOffset.UTC);
     var store = new SweepRecordingStore(2, 5);

@@ -8,8 +8,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,7 +29,6 @@ import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.tracing.StreamRuneTracing;
-import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
 
@@ -101,7 +100,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
     this.batching = batching;
     this.subscriptionConfig = subscriptionConfig;
     this.deadLetterStore = deadLetterStore;
-    this.stopTimeoutMs = stopTimeout.toMillis();
+    this.stopTimeoutMs = TimeUnit.MILLISECONDS.convert(stopTimeout);
     this.metrics =
         GuardedMetrics.of(Objects.requireNonNull(metrics, "metrics is required"), RUNNER_NAME);
     this.leadership = Objects.requireNonNull(leadership, "leadership is required");
@@ -136,7 +135,8 @@ public final class MultiProjectionRunner implements AutoCloseable {
                         reg.options().startAt().orElse(null),
                         reg.deliveryMode(),
                         eventStore,
-                        checkpoints.get(reg.name()).checkpoints()))
+                        checkpoints.get(reg.name()).checkpoints(),
+                        TimeSource.of(clock).instant()))
             .toList());
   }
 
@@ -155,6 +155,8 @@ public final class MultiProjectionRunner implements AutoCloseable {
       }
     }
 
+    // One backlog for all of them: the gauge covers the whole store.
+    var deadLetterBacklog = new DeadLetterBacklog(deadLetterStore);
     for (var reg : registrations) {
       // The registration's own pair: the offset store it reads and the processor that commits it
       // always come from the same target (or both from the runner's default).
@@ -174,6 +176,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
               .checkpointTargetName(pair.targetName())
               .errorStrategy(reg.errorStrategy())
               .deadLetterStore(deadLetterStore)
+              .deadLetterBacklog(deadLetterBacklog)
               .metrics(metrics)
               // Same leadership instance threaded into every per-registration runner: the
               // projection name is the leadership consumerName, so each name is led independently
@@ -231,8 +234,8 @@ public final class MultiProjectionRunner implements AutoCloseable {
   /**
    * Waits until the start of {@code name} is recorded, by this instance or another one. {@link
    * #start()} returns before that: an event appended in between may lie at or before the head the
-   * projection begins at, and is then not processed. Every event appended after this method
-   * returned a value is.
+   * projection begins at, and is then not processed. Every event appended after an answer that
+   * {@link AwaitedStart#orElseThrow()} passes is.
    *
    * <p>Call it after {@link #start()}: before, it does not wait, it looks once and returns what is
    * recorded.
@@ -241,20 +244,20 @@ public final class MultiProjectionRunner implements AutoCloseable {
    *
    * @param name the registered projection
    * @param timeout how long to wait at most; zero looks once
-   * @return the global offset the projection began after. Empty after the timeout, when the
-   *     projection has ended without a start or the runner is not started, when the waiting thread
-   *     is interrupted (its interrupt status stays set), and for a projection whose checkpoint
-   *     store records no start
+   * @return {@link AwaitedStart.Status#BEGUN} with the global offset it began after, or why there
+   *     is none
    * @throws IllegalArgumentException if no projection of that name is registered
    */
-  public Optional<GlobalOffset> awaitBegun(ProjectionName name, Duration timeout) {
+  public AwaitedStart awaitBegun(ProjectionName name, Duration timeout) {
     RegistrationCheckpoints pair = checkpoints.get(name);
     if (pair == null) {
       throw new IllegalArgumentException(
           "No projection registered as '" + LogSanitizer.sanitizeForLog(name.value()) + "'");
     }
     ContinuousProjectionRunner runner = started.get() ? runners.get(name) : null;
-    return runner != null ? runner.awaitBegun(name, timeout) : pair.checkpoints().startOffset(name);
+    return runner != null
+        ? runner.awaitBegun(name, timeout)
+        : AwaitedStart.recorded(pair.checkpoints().startOffset(name));
   }
 
   /**
@@ -639,13 +642,13 @@ public final class MultiProjectionRunner implements AutoCloseable {
         throw new IllegalArgumentException("eventStore is required");
       }
       RegistrationCheckpoints.requireWholeDefaultPair(offsetStore, atomicProcessor);
-      // toMillis() < 1 also rejects a positive sub-millisecond value, which a
+      // Less than 1 ms also rejects a positive sub-millisecond value, which a
       // null/negative/zero check alone would let through — it truncates to stopTimeoutMs == 0, and
       // Thread.join(0) waits FOREVER, turning the tightest configurable stop bound into an
       // unbounded shutdown hang on a stuck projection thread. Same sentinel-inversion class as the
       // sub-ms lock-timeout band: reject, never round, so the runner only ever honours
       // a bound the caller actually wrote.
-      if (stopTimeout == null || stopTimeout.toMillis() < 1) {
+      if (stopTimeout == null || stopTimeout.compareTo(Duration.ofMillis(1)) < 0) {
         throw new IllegalArgumentException(
             "stopTimeout must be non-null and at least 1ms (a sub-millisecond value would truncate"
                 + " to Thread.join(0), which waits forever), got: "

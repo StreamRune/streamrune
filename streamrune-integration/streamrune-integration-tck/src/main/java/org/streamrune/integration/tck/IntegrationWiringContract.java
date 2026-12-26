@@ -159,7 +159,6 @@ import org.streamrune.runtime.DeadLetterRetryRunner;
 import org.streamrune.runtime.GraalJitGuard;
 import org.streamrune.runtime.MultiProjectionRunner;
 import org.streamrune.runtime.OutboxPoller;
-import org.streamrune.runtime.PacedWakeSignal;
 import org.streamrune.runtime.PollingEventSubscription;
 import org.streamrune.runtime.ProjectionState;
 import org.streamrune.runtime.PushListenerAware;
@@ -419,6 +418,35 @@ public abstract class IntegrationWiringContract {
           ContractCommandTypes.NAME,
           bus.commandTypes().commandTypeOf(ContractCommand.class),
           "the bus must name the contract command through the CommandTypeRegistry bean");
+    }
+  }
+
+  /**
+   * The integration hands the {@code EventUpcaster} beans to the event store it builds, which
+   * refuses one that never runs, for an event type the registry does not know, and one whose schema
+   * versions start below 1: the start is refused and names the event type.
+   */
+  @Test
+  public void anUpcasterTheEventStoreRefusesRefusesStart() {
+    try (Application application =
+        start(
+            database(),
+            Map.of(),
+            Set.of(ContractEventTypes.class, ContractBeans.UpcasterOfAnUnknownType.class))) {
+      assertRefused(
+          application,
+          "An upcaster is registered for event type " + ContractBeans.UpcasterOfAnUnknownType.TYPE,
+          "does not know");
+    }
+    try (Application application =
+        start(
+            database(),
+            Map.of(),
+            Set.of(ContractEventTypes.class, ContractBeans.UpcasterBelowVersionOne.class))) {
+      assertRefused(
+          application,
+          new ContractEventTypes().get().eventTypeOf(ContractCommandExecuted.class).value(),
+          "currentVersion() 0");
     }
   }
 
@@ -804,6 +832,8 @@ public abstract class IntegrationWiringContract {
             Map.entry("streamrune.validation-enabled", "TRUE"),
             Map.entry("streamrune.saga.enabled", "yes"),
             Map.entry("streamrune.outbox.enabled", "1"),
+            Map.entry("streamrune.subscription.listen-notify.enabled", "off"),
+            Map.entry(AuthorizationExceptionMapping.PROPERTY, "no"),
             Map.entry("streamrune.tracing.enabled", "off"))) {
       try (Application application =
           start(null, Map.of(spelling.getKey(), spelling.getValue()), Set.of())) {
@@ -1023,21 +1053,16 @@ public abstract class IntegrationWiringContract {
 
   /**
    * With {@code streamrune.web.authorization-exception-mapping.enabled=false} an unhandled denial
-   * ends as every unhandled exception of the framework does, in {@code 500}; every spelling {@code
-   * RelaxedBoolean} reads switches it off.
+   * ends as every unhandled exception of the framework does, in {@code 500}.
    */
   @Test
   public void theMappingOfDenialsCanBeSwitchedOff() {
-    for (String off : List.of("false", "off")) {
-      try (Application application =
-          startDenying(Map.of(AuthorizationExceptionMapping.PROPERTY, off))) {
-        HttpResponse response = dispatch(application);
-        assertEquals(
-            500,
-            response.status(),
-            () -> "switched off by " + off + ", the framework must answer: " + response);
-        assertGivesNothingAway(response);
-      }
+    try (Application application =
+        startDenying(Map.of(AuthorizationExceptionMapping.PROPERTY, "false"))) {
+      HttpResponse response = dispatch(application);
+      assertEquals(
+          500, response.status(), () -> "switched off, the framework must answer: " + response);
+      assertGivesNothingAway(response);
     }
   }
 
@@ -1850,7 +1875,7 @@ public abstract class IntegrationWiringContract {
               .startAt(StartPosition.HEAD)
               .build()) {
         saga.start();
-        assertEquals(Optional.of(head), saga.awaitBegun(patience()));
+        assertEquals(Optional.of(head), saga.awaitBegun(patience()).offset());
         OffsetStore checkpoints = stores.defaultReadModelStore().checkpoints();
         for (Class<?> projection :
             List.of(HeadStartProjection.class, HeadStartScheduledProjection.class)) {
@@ -2927,8 +2952,9 @@ public abstract class IntegrationWiringContract {
 
   /**
    * On PostgreSQL, {@code streamrune.subscription.listen-notify.min-interval} reaches the {@code
-   * AppendSignal} bean, which asks every loop it wakes for it ({@link PacedWakeSignal}): 250 ms
-   * when unset. On SQLite the property changes nothing, so the rule is left out.
+   * AppendSignal} bean, which asks every loop it wakes for it ({@link
+   * AppendSignal#minWakeInterval()}): 250 ms when unset. On SQLite the property changes nothing, so
+   * the rule is left out.
    */
   @Test
   public void theMinimumWakeIntervalReachesTheAppendSignal() {
@@ -2945,9 +2971,7 @@ public abstract class IntegrationWiringContract {
       try (Application application =
           start(database, configured.getKey(), Set.of(ContractEventTypes.class))) {
         assertStarted(application);
-        PacedWakeSignal signal =
-            assertInstanceOf(PacedWakeSignal.class, application.bean(AppendSignal.class));
-        assertEquals(configured.getValue(), signal.minWakeInterval());
+        assertEquals(configured.getValue(), application.bean(AppendSignal.class).minWakeInterval());
       }
     }
   }

@@ -154,7 +154,7 @@ final class ProjectionCycleGuard implements BeanPostProcessor, EnvironmentAware 
    */
   static boolean enabled(Environment env, String name) {
     return RelaxedBoolean.parse(
-        env.getProperty("streamrune.projections." + name + ".enabled"), true);
+        ProjectionProperties.text(env, "streamrune.projections." + name + ".enabled"), true);
   }
 
   /**

@@ -14,6 +14,7 @@ import java.lang.reflect.Type;
 import java.time.Duration;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -84,6 +85,7 @@ import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.UserId;
+import org.streamrune.core.upcasting.EventUpcaster;
 import org.streamrune.integration.SseAuthorizer;
 import org.streamrune.runtime.CacheAwareProjection;
 import org.streamrune.runtime.CacheInvalidator;
@@ -179,6 +181,22 @@ public final class ContractBeans {
       }
     }
     return constructors.length > 0;
+  }
+
+  /**
+   * Marks a bean class whose bean the container prefers to the other beans of its type: a
+   * {@code @Primary} bean on Spring and Micronaut, a selected alternative on Quarkus.
+   */
+  public interface Preferred {}
+
+  /**
+   * Whether an adapter declares the bean of {@code beanClass} as the preferred one of its type.
+   *
+   * @param beanClass a class of the contract's beans
+   * @return whether it is {@link Preferred}
+   */
+  public static boolean preferred(Class<?> beanClass) {
+    return Preferred.class.isAssignableFrom(beanClass);
   }
 
   /**
@@ -464,6 +482,35 @@ public final class ContractBeans {
           .registerEvent(ContractCommandExecuted.class)
           .registerState("ContractCommandState", ContractCommandState.class)
           .build();
+    }
+  }
+
+  /** An upcaster for an event type {@link ContractEventTypes} does not register. */
+  public static final class UpcasterOfAnUnknownType implements Supplier<EventUpcaster> {
+
+    /** The event type. */
+    public static final String TYPE = "ContractComandExecuted";
+
+    @Override
+    public EventUpcaster get() {
+      return new IdentityUpcaster(new EventType(TYPE), 2);
+    }
+  }
+
+  /** An upcaster for the contract command's event that counts its schema versions from 0. */
+  public static final class UpcasterBelowVersionOne implements Supplier<EventUpcaster> {
+    @Override
+    public EventUpcaster get() {
+      return new IdentityUpcaster(
+          new ContractEventTypes().get().eventTypeOf(ContractCommandExecuted.class), 0);
+    }
+  }
+
+  private record IdentityUpcaster(EventType eventType, int currentVersion)
+      implements EventUpcaster {
+    @Override
+    public Map<String, Object> upcast(Map<String, Object> eventData, int fromVersion) {
+      return eventData;
     }
   }
 
@@ -769,6 +816,12 @@ public final class ContractBeans {
    * through {@link ContractEventTypes}.
    */
   public static final class NoEventTypeRegistry {}
+
+  /**
+   * Declares nothing: an adapter whose start lists it leaves out the {@code OffsetStore} it
+   * declares for an application without a database.
+   */
+  public static final class NoOffsetStore {}
 
   /**
    * The application's audit store: the integration audits its commands into it, and it keeps them.

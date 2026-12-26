@@ -335,10 +335,9 @@ class OutboxBrokerE2EIT extends E2ETestBase {
 
   @Test
   void rabbitRelay_strict_failedHeadBlocksAggregate_skipReleases() throws Exception {
-    // n0 is unroutable (no queue bound yet) → basic.return → UnroutableException → ENTRY → the
-    // 2-attempt ladder terminal-FAILs it. n1/n2 of the same aggregate must NOT reach the broker
-    // while n0 is FAILED. Binding the queue and skipping n0 releases them, in order; n0 never
-    // arrives (a skip is not a delivery).
+    // n0 is larger than the publisher's size limit → ENTRY → the 2-attempt ladder terminal-FAILs
+    // it. n1 to n3 of the same aggregate must NOT reach the broker while n0 is FAILED. Skipping n0
+    // releases them, in order; n0 never arrives (a skip is not a delivery).
     String exchange = "outbox-e2e-strict";
     String queue = "outbox-e2e-strict-queue";
     String routingKey = "e2e-strict";
@@ -354,17 +353,23 @@ class OutboxBrokerE2EIT extends E2ETestBase {
         Channel publishChannel = connection.createChannel();
         consumeChannel.exchangeDeclare(exchange, "direct", true);
         consumeChannel.queueDeclare(queue, true, false, false, null);
-        // Deliberately NOT bound yet: every publish is returned as unroutable.
+        consumeChannel.queueBind(queue, exchange, routingKey);
 
         var store =
             new PostgresOutboxStore(
                 dataSource, Duration.ofMinutes(5), OutboxOrderingMode.STRICT_PER_AGGREGATE);
-        List<String> savedIds = seedOrderedEntries(store); // seq 1, 2, 3 of AGGREGATE_ID
+        var big = OutboxEntryId.of("ord-big-" + UUID.randomUUID());
+        store.save(
+            OutboxEntry.pending(
+                big, "{\"seq\":0,\"pad\":\"" + "x".repeat(2048) + "\"}", "OrderEvent", STREAM));
+        var savedIds = new ArrayList<String>(List.of(big.value()));
+        savedIds.addAll(seedOrderedEntries(store)); // seq 1, 2, 3 of the same aggregate
         var publisher =
             RabbitMqOutboxPublisher.builder()
                 .channel(publishChannel)
                 .exchange(exchange)
                 .routingKey(routingKey)
+                .maxMessageSize(1024)
                 .build();
         var poller =
             OutboxPoller.builder()
@@ -385,13 +390,12 @@ class OutboxBrokerE2EIT extends E2ETestBase {
           assertThat(statusOf(savedIds.get(2))).isEqualTo("PENDING");
           assertThat(store.sampleBlockage().failedAggregates()).isEqualTo(1);
 
-          consumeChannel.queueBind(queue, exchange, routingKey); // the "fix"
           var outcome =
               new OutboxFailedReplayer(store, StreamRuneMetrics.NOOP)
                   .skip(
                       OutboxEntryId.of(savedIds.getFirst()),
                       "e2e-operator",
-                      "unroutable while unbound");
+                      "payload above the broker's limit");
           assertThat(outcome).isEqualTo(OutboxFailedReplayer.SkipOutcome.SKIPPED);
 
           var bodies = new ArrayList<String>();
@@ -403,12 +407,12 @@ class OutboxBrokerE2EIT extends E2ETestBase {
                     if (response != null) {
                       bodies.add(new String(response.getBody(), StandardCharsets.UTF_8));
                     }
-                    assertThat(bodies).hasSize(2);
+                    assertThat(bodies).hasSize(3);
                   });
-          assertThat(bodies).containsExactly("{\"seq\": 2}", "{\"seq\": 3}");
+          assertThat(bodies).containsExactly("{\"seq\": 1}", "{\"seq\": 2}", "{\"seq\": 3}");
           await()
               .atMost(Duration.ofSeconds(20))
-              .untilAsserted(() -> assertAllDelivered(savedIds.subList(1, 3)));
+              .untilAsserted(() -> assertAllDelivered(savedIds.subList(1, 4)));
           assertThat(statusOf(savedIds.getFirst())).isEqualTo("SKIPPED");
           Thread.sleep(500);
           assertThat(consumeChannel.basicGet(queue, true)).as("n0 is never delivered").isNull();

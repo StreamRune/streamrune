@@ -1,6 +1,7 @@
 package org.streamrune.runtime;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -23,6 +24,7 @@ import org.streamrune.core.projection.ProjectionRunner;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
+import org.streamrune.runtime.jdbc.CheckpointRowHeldException;
 
 /**
  * A {@link ProjectionRunner} that catches up by polling the global event stream. Each fetched page
@@ -53,7 +55,13 @@ import org.streamrune.core.types.ProjectionName;
  * applied ({@link ProjectionCheckpointSaveException}) is retried inside {@code run()}: the runner
  * backs off (100 ms doubling to 60 s) and re-reads from the un-advanced checkpoint, so the
  * idempotent projection applies the batch again. It is never skipped and never dead-lettered.
+ *
+ * @deprecated use {@link MultiProjectionRunner} for a projection that keeps running; it takes one
+ *     registration or many. Nothing replaces a {@code run} that returns once the projection has
+ *     read the whole stream and throws its failure, as a one-time job or a test uses it. Keep this
+ *     class for that; it works in all of 1.x.
  */
+@Deprecated(since = "1.1.0")
 public final class PollingProjectionRunner implements ProjectionRunner {
 
   private static final Logger logger = LoggerFactory.getLogger(PollingProjectionRunner.class);
@@ -69,6 +77,10 @@ public final class PollingProjectionRunner implements ProjectionRunner {
   private static final String RUNNER_NAME = "PollingProjectionRunner";
 
   private final EventStore eventStore;
+
+  /** What counts as history for a projection that states no start is older than this. */
+  private final Instant built = Instant.now();
+
   // The runner's own pair: the offset store and processor it was built with.
   private final RegistrationCheckpoints ownPair;
   private final int fetchSize;
@@ -236,7 +248,12 @@ public final class PollingProjectionRunner implements ProjectionRunner {
         options.batching().orElseGet(() -> new ProjectionBatching(batchSize, fetchSize));
     var start =
         SubscriptionStart.ofProjection(
-            projectionName, options.startAt().orElse(null), mode, eventStore, pair.checkpoints());
+            projectionName,
+            options.startAt().orElse(null),
+            mode,
+            eventStore,
+            pair.checkpoints(),
+            built);
     if (seen.add(projectionName)) {
       options.batching().ifPresent(own -> ProjectionBatchingWarning.log(logger, RUNNER_NAME, own));
     } else {
@@ -259,24 +276,33 @@ public final class PollingProjectionRunner implements ProjectionRunner {
         try {
           processBatch(pair, projectionName, projection, mode, batch);
           consecutiveSaveFailures = 0;
+        } catch (CheckpointRowHeldException held) {
+          // Another transaction holds the checkpoint row and nothing ran: read again until it ends.
+          consecutiveSaveFailures++;
+          long backoffMillis = saveRetryBackoffMillis(consecutiveSaveFailures);
+          logger.warn(
+              "Projection '{}' waits for its checkpoint row; reading again from the checkpoint"
+                  + " after {}ms: {}",
+              LogSanitizer.sanitizeForLog(projectionName.value()),
+              backoffMillis,
+              held.getMessage());
+          if (!sleptThrough(backoffMillis)) {
+            return;
+          }
+          reReadFromCheckpoint = true;
         } catch (ProjectionCheckpointSaveException saveFailed) {
           // Applied, not checkpointed, store unavailable — back off and re-read from the
           // un-advanced checkpoint; the idempotent projection applies the batch again.
           consecutiveSaveFailures++;
-          var backoff =
-              ResilientPollLoop.backoffDelay(
-                  SAVE_RETRY_INITIAL_BACKOFF, SAVE_RETRY_MAX_BACKOFF, consecutiveSaveFailures);
+          long backoffMillis = saveRetryBackoffMillis(consecutiveSaveFailures);
           logger.warn(
               "Projection '{}' applied the batch up to {} but the checkpoint save failed; re-reading"
                   + " from the checkpoint after {}ms: {}",
               LogSanitizer.sanitizeForLog(projectionName.value()),
               saveFailed.offset().value(),
-              backoff.toMillis(),
+              backoffMillis,
               String.valueOf(saveFailed.getCause()));
-          try {
-            Thread.sleep(backoff.toMillis());
-          } catch (InterruptedException _) {
-            Thread.currentThread().interrupt();
+          if (!sleptThrough(backoffMillis)) {
             return;
           }
           reReadFromCheckpoint = true;
@@ -288,6 +314,23 @@ public final class PollingProjectionRunner implements ProjectionRunner {
       // still in flight at the tail onwards. The offset advanced past this page, so the loop reads
       // again from there and returns only when a read yields nothing (the isEmpty() check above),
       // which keeps this method's catch-up-in-a-single-call contract.
+    }
+  }
+
+  private static long saveRetryBackoffMillis(int consecutiveFailures) {
+    return ResilientPollLoop.backoffDelay(
+            SAVE_RETRY_INITIAL_BACKOFF, SAVE_RETRY_MAX_BACKOFF, consecutiveFailures)
+        .toMillis();
+  }
+
+  /** Sleeps; {@code false}, with the interrupt flag set again, when it was interrupted. */
+  private static boolean sleptThrough(long millis) {
+    try {
+      Thread.sleep(millis);
+      return true;
+    } catch (InterruptedException _) {
+      Thread.currentThread().interrupt();
+      return false;
     }
   }
 

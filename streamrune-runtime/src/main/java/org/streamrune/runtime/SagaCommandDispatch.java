@@ -623,34 +623,35 @@ final class SagaCommandDispatch {
    * issued, stock never released). A transient failure is RETRIABLE: the saga stays {@code
    * COMPENSATING} and the shared, episode-scoped resume path re-drives it — already-succeeded
    * compensations dedup in the command inbox, only the failed one re-runs — until it durably
-   * succeeds. Only a deterministic (business) compensation failure, or an empty compensation list,
-   * terminalizes {@code FAILED}.
+   * succeeds. Only an empty compensation list, or an episode whose failed commands were all
+   * rejected deterministically (a business rejection), terminalizes {@code FAILED}.
    */
   enum CompensationOutcome {
     /** At least one command, all dispatched successfully → terminal {@code COMPENSATED}. */
     COMPENSATED(SagaStatus.COMPENSATED),
     /**
-     * A deterministic/permanent compensation failure (or none to run) → terminal {@code FAILED}.
+     * Every failed compensation command failed deterministically (or there was none to run) →
+     * terminal {@code FAILED}.
      */
     FAILED(SagaStatus.FAILED),
     /**
-     * A transient/infra compensation failure (and no permanent one) → NOT terminal: the saga must
-     * be left {@code COMPENSATING} so the resume path re-drives it. Carries no terminal status. A
-     * command the bus refused for the bindings its dispatch made ({@link #isBindingRefusal}) is
-     * such a failure, and an attempt.
+     * A transient/infra compensation failure → NOT terminal, also when another command of the
+     * episode was rejected deterministically: the saga must be left {@code COMPENSATING} so the
+     * resume path re-drives it. Carries no terminal status. A command the bus refused for the
+     * bindings its dispatch made ({@link #isBindingRefusal}) is such a failure, and an attempt.
      */
     RETRY(null),
     /**
-     * Every failed compensation command attempted nothing ({@link #attemptedNothing}): it was
-     * REFUSED ADMISSION — an open circuit breaker, a closing bus, or an interceptor veto — or the
-     * event store refused to load its aggregate because this replica is behind the stored schema,
-     * so nothing can be learned about the compensation itself. Semantically {@link #RETRY} (the
-     * episode stays {@code COMPENSATING} for the resume paths), but callers that COUNT attempts
-     * toward a give-up bound ({@code SagaCompensationRetrySweeper}) must not count this one: a
-     * sweeper that recorded a refused re-drive as a real attempt would, one cycle past {@code
-     * giveUpAfter}, FAULT the saga with ZERO actual dispatches — the same class the dead-letter
-     * retry runner guards against in {@code DeadLetterRetryRunner}. A mix of refusals and genuine
-     * transient failures stays {@link #RETRY}: a real attempt happened.
+     * Every transient failure of the episode is a compensation command that attempted nothing
+     * ({@link #attemptedNothing}): it was REFUSED ADMISSION — an open circuit breaker, a closing
+     * bus, or an interceptor veto — or the event store refused to load its aggregate because this
+     * replica is behind the stored schema, so nothing can be learned about the compensation itself.
+     * Semantically {@link #RETRY} (the episode stays {@code COMPENSATING} for the resume paths),
+     * but callers that COUNT attempts toward a give-up bound ({@code SagaCompensationRetrySweeper})
+     * must not count this one: a sweeper that recorded a refused re-drive as a real attempt would,
+     * one cycle past {@code giveUpAfter}, FAULT the saga with ZERO actual dispatches — the same
+     * class the dead-letter retry runner guards against in {@code DeadLetterRetryRunner}. A mix of
+     * refusals and genuine transient failures stays {@link #RETRY}: a real attempt happened.
      */
     RETRY_REFUSED(null);
 
@@ -680,12 +681,19 @@ final class SagaCommandDispatch {
   /**
    * Dispatches each compensation command through {@link #dispatch} under {@code origin} and {@code
    * causingEvent}, swallowing+classifying individual failures into a {@link CompensationOutcome}:
-   * COMPENSATED if there was at least one command and all dispatched successfully; FAILED if a
-   * command failed <em>deterministically</em> (a business rejection) or the list was empty; RETRY
-   * if the only failures were transient/infra (so the undo must not be abandoned — the saga stays
-   * {@code COMPENSATING} for the resume path), RETRY_REFUSED when every one of them attempted
-   * nothing ({@link #attemptedNothing}). A permanent failure dominates a transient one: retrying a
-   * deterministic failure forever is worse than terminalizing.
+   * COMPENSATED if there was at least one command and all dispatched successfully; RETRY if any
+   * command failed transiently (so the undo must not be abandoned — the saga stays {@code
+   * COMPENSATING} for the resume path), RETRY_REFUSED when every transient failure attempted
+   * nothing ({@link #attemptedNothing}); FAILED if deterministic failures (business rejections) are
+   * all that is left, or the list was empty.
+   *
+   * <p>A transient failure decides over a deterministic one, because the command it hit can still
+   * undo its part. Every re-drive dispatches the whole list again: a command that was executed is
+   * answered from the command inbox under its episode-scoped key and runs no second time, and a
+   * rejected one, which stored nothing, is offered again and rejected again. Once the transient
+   * failures are over the rejection is what is left, and the episode ends FAILED. An outage that
+   * lasts ends as it does without a rejection: {@code SagaCompensationRetrySweeper} gives up and
+   * faults the saga for an operator.
    *
    * <p>A command the bus refused for the bindings its dispatch made ({@link #isBindingRefusal}) is
    * not a business rejection, although the dead letter queue reads a {@link
@@ -763,7 +771,8 @@ final class SagaCommandDispatch {
         recordCompensationFailure(scope, e);
         // Reuse the bus's DLQ-eligibility split: a business rejection
         // (DomainException/IllegalArgumentException) is deterministic and can never succeed on
-        // retry, so it terminalizes FAILED; everything else (EventStoreException, a connection/pool
+        // retry, so an episode with nothing else left to retry ends FAILED; everything else
+        // (EventStoreException, a connection/pool
         // failure, any other infra RuntimeException) is transient and must be RETRIED so the undo
         // is never dropped on a momentary blip.
         //
@@ -782,8 +791,11 @@ final class SagaCommandDispatch {
         if (verdict == CompensationOutcome.FAILED) {
           hadPermanentFailure = true;
           log.warn(
-              "Saga compensation command failed deterministically; terminalizing the episode"
-                  + " FAILED",
+              "Saga {} compensation command {} (index {}) was rejected, and no retry changes that:"
+                  + " the episode ends FAILED once none of its other commands is left to retry",
+              LogSanitizer.sanitizeForLog(origin.sagaId().value()),
+              compensations.get(i).command().getClass().getSimpleName(),
+              i,
               e);
         } else {
           hadTransientFailure = true;
@@ -796,15 +808,15 @@ final class SagaCommandDispatch {
         scope.close();
       }
     }
-    if (!hadTransientFailure && !hadPermanentFailure) {
-      return CompensationOutcome.COMPENSATED;
+    // A command that can still succeed keeps the episode, whatever became of the others: the next
+    // re-drive answers the executed ones from the command inbox and offers the rejected ones again.
+    if (hadAttemptedTransientFailure) {
+      return CompensationOutcome.RETRY;
     }
-    if (hadPermanentFailure) {
-      return CompensationOutcome.FAILED;
+    if (hadTransientFailure) {
+      return CompensationOutcome.RETRY_REFUSED;
     }
-    return hadAttemptedTransientFailure
-        ? CompensationOutcome.RETRY
-        : CompensationOutcome.RETRY_REFUSED;
+    return hadPermanentFailure ? CompensationOutcome.FAILED : CompensationOutcome.COMPENSATED;
   }
 
   /**

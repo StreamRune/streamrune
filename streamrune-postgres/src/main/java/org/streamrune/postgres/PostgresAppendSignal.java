@@ -13,7 +13,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.subscription.AppendSignal;
-import org.streamrune.runtime.PacedWakeSignal;
 import org.streamrune.runtime.PushListenerAware;
 
 /**
@@ -87,8 +86,7 @@ import org.streamrune.runtime.PushListenerAware;
  * Builder#listenDataSource(DataSource)}, which {@link #close()} closes. A waiter is unaffected by
  * the close: it waits its interval out.
  */
-public final class PostgresAppendSignal
-    implements AppendSignal, PacedWakeSignal, PushListenerAware, AutoCloseable {
+public final class PostgresAppendSignal implements AppendSignal, PushListenerAware, AutoCloseable {
 
   private static final Logger log = LoggerFactory.getLogger(PostgresAppendSignal.class);
 
@@ -97,6 +95,12 @@ public final class PostgresAppendSignal
 
   /** The shortest time between two wake-ups unless the builder sets another; see the builder. */
   public static final Duration DEFAULT_MIN_WAKE_INTERVAL = Duration.ofMillis(250);
+
+  /**
+   * The least a woken loop leaves, whatever the builder says: one {@code NOTIFY} wakes every loop
+   * of the process.
+   */
+  private static final Duration LEAST_WAKE_INTERVAL = Duration.ofMillis(10);
 
   /** The name of the HikariCP pool this signal opens for its {@code LISTEN} connection. */
   static final String LISTEN_POOL_NAME = "streamrune-events-listen";
@@ -298,7 +302,7 @@ public final class PostgresAppendSignal
   /**
    * {@inheritDoc}
    *
-   * <p>The {@link Builder#minWakeInterval minimum wake interval} of the builder.
+   * <p>The {@link Builder#minWakeInterval minimum wake interval} of the builder, at least 10 ms.
    */
   @Override
   public Duration minWakeInterval() {
@@ -401,17 +405,18 @@ public final class PostgresAppendSignal
      * and each woken loop runs its read statements (a projection its checkpoint read, its stream
      * read and its batch transaction): on a busy channel the interval bounds that load, at the
      * price of up to that much latency. A notification within the interval is not lost: the loop
-     * reads at its end. The loop's polling interval caps it. Zero or negative leaves the 10 ms
-     * every append signal leaves.
+     * reads at its end. The loop's polling interval caps it. Less than 10 ms, zero or negative
+     * leaves 10 ms.
      *
      * @param minWakeInterval the interval; not {@code null}
      * @return this builder
      */
     public Builder minWakeInterval(Duration minWakeInterval) {
-      this.minWakeInterval = Objects.requireNonNull(minWakeInterval, "minWakeInterval is required");
-      if (this.minWakeInterval.isNegative()) {
-        this.minWakeInterval = Duration.ZERO;
-      }
+      Objects.requireNonNull(minWakeInterval, "minWakeInterval is required");
+      this.minWakeInterval =
+          minWakeInterval.compareTo(LEAST_WAKE_INTERVAL) < 0
+              ? LEAST_WAKE_INTERVAL
+              : minWakeInterval;
       return this;
     }
 

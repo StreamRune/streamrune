@@ -247,10 +247,11 @@ a generated subclass of the bean (an interceptor subclass in Quarkus or Micronau
 declares the two-argument `process` whether or not the projection does. A `TRANSACTIONAL_LOCAL` or
 `EXTERNAL_EFFECT` projection that does not declare it is refused at startup.
 
-Inside `process`, write only through these helpers: the `repository` field is the repository the
-projection was constructed with, outside the checkpoint transaction, so a `repository.delete(...)`
-there misses a row the same batch inserted and, on JDBC, can wait forever on a row lock the batch
-holds.
+Inside `process`, call the helpers on the thread that runs it, because the handed repository belongs
+to that thread's transaction, and write only through them: the `repository` field is the repository
+the projection was constructed with, outside the checkpoint transaction, so a
+`repository.delete(...)` there misses a row the same batch inserted and, on JDBC, can wait forever
+on a row lock the batch holds.
 
 **Many rows in one call.** `findAllById(ids, type)`, `saveAll(readModelsById)` and
 `deleteAllById(ids)` are helpers of `BaseProjection` and, with the projection name in front, methods
@@ -318,15 +319,16 @@ The runners check the name a projection is registered under through
 `AtomicBatchProcessor.checkProjectionName` when they are built (`MultiProjectionRunner`,
 `ScheduledProjectionRunner`) or when `run()` starts (`ContinuousProjectionRunner`,
 `PollingProjectionRunner`), so a bad name fails at startup, in the three integrations too. Through
-the `StreamRune` facade, `startProjections()` runs each `ContinuousProjectionRunner` on a thread of
-its own, so there a bad name is logged at ERROR when that thread starts (still before any event is
-read) and `startProjections()` itself returns normally. The name a `BaseProjection` saves under is
-the one given to its constructor (`super(repository, "orders")`), checked on its first write; it is
-never derived from the class, so renaming or moving a projection class leaves its read models where
-they are. The runner builders and the integrations refuse a name
-registered twice within one runner or one application context. As long as each projection saves
-under the name it is registered under, that also refuses two projections that would write one
-table; a projection that saves under another name, or two runners in one JVM, are not covered.
+the deprecated projections of the `StreamRune` facade, `startProjections()` runs each
+`ContinuousProjectionRunner` on a thread of its own, so there a bad name is logged at ERROR when
+that thread starts (still before any event is read) and `startProjections()` itself returns
+normally. The name a `BaseProjection` saves under is the one given to its constructor
+(`super(repository, "orders")`), checked on its first write; it is never derived from the class, so
+renaming or moving a projection class leaves its read models where they are. The runner builders and
+the integrations refuse a name registered twice within one runner or one application context. As
+long as each projection saves under the name it is registered under, that also refuses two
+projections that would write one table; a projection that saves under another name, or two runners
+in one JVM, are not covered.
 
 **Wrapping a projection.** A decorator around another projection (tracing, validation, cache
 invalidation) must forward more than `process`: it must also override `writesThroughRepository()`,
@@ -463,8 +465,7 @@ the creation race finds the winner's index.
 ### Delivery modes — what a projection promises
 
 Every projection registration declares a `ProjectionDeliveryMode`: on a runner's `register(...)`,
-on `StreamRune.Builder.registerProjection(name, projection, mode)`, on
-`ProjectionRunner.run(name, projection, mode)` and as the required `@ProjectionConfig(deliveryMode =
+on `ContinuousProjectionRunner.run(name, projection, mode)` and as the required `@ProjectionConfig(deliveryMode =
 …)` attribute in the Spring, Quarkus and Micronaut integrations. There is no default: which value is
 right depends on where the projection writes, never on which beans exist.
 
@@ -518,12 +519,9 @@ event store's `subscription_checkpoint`. Never pair a `JdbcProjectionRepository`
 `PostgresOffsetStore`: the runner would read a table the processor never writes (see
 [a processor and an offset store that disagree](#a-processor-and-an-offset-store-that-disagree)).
 A runner-wide `offsetStore(...)` + `atomicProcessor(...)` pair still serves registrations given no
-target; set both from one pair (`store.checkpoints()` + `store.processor()`) or neither. The facade
-takes the same declaration: `StreamRune.Builder.registerProjection(name, projection, mode, store)`
-(a `ReadModelStore`) or `(…, target)` (a `CheckpointTarget`), which `startProjections()` hands to
-`ProjectionRunner.run(name, projection, mode, target)`; `ContinuousProjectionRunner` and
-`PollingProjectionRunner` route it, and a runner that cannot route refuses it instead of running
-the projection on its own pair.
+target; set both from one pair (`store.checkpoints()` + `store.processor()`) or neither. The
+projection methods of the `StreamRune` facade are deprecated: build a `MultiProjectionRunner` beside
+it, as above.
 
 **Integration recipe:** with a `DataSource`, the integrations create the default read-model store
 `postgres` (a `PostgresReadModelStore` on the primary `DataSource`, which applies the read-model
@@ -578,23 +576,62 @@ with backoff, or on the next tick for `ScheduledProjectionRunner` — under ever
 range is never skipped and never dead-lettered.
 
 **When a batch fails.** The runner's `ProjectionErrorStrategy` decides. `HALT` retries the batch
-from the checkpoint and stops the runner with an error once the same batch keeps failing. `DLQ`
-records the batch's offset range in the dead-letter store and moves the checkpoint past it; the
-[replayer](advanced/retry-and-resilience.md#projection-dead-letter-replay) applies the range later.
-`SKIP` moves the checkpoint past the batch and records nothing: one WARN names the batch's first and
-last offset and its number of events, and `streamrune.projections.skipped` counts it.
+from the checkpoint and stops the runner with an error once the same batch keeps failing: after 50
+failures in a row, about 45 minutes. It counts an outage of the database as well, so an outage of
+that length halts the projection, its health entry reads `DOWN`, and it goes on after a restart,
+with nothing lost. `DLQ` records the batch's offset range in the dead-letter store and moves the
+checkpoint past it; the [replayer](advanced/retry-and-resilience.md#projection-dead-letter-replay)
+applies the range later. `SKIP` moves the checkpoint past the batch and records nothing: one WARN
+names the batch's first and last offset and its number of events, and
+`streamrune.projections.skipped` counts it.
 
 `SKIP` and `DLQ` first ask the runner's `ProjectionErrorClassifier`. A `TRANSIENT` failure (a
-deadlock, a serialization failure, a lock timeout, a lost connection, an optimistic-lock conflict)
-is retried from the checkpoint with capped exponential backoff, and the batch is given up only when
-it has failed 50 times in a row; a `POISON` failure gives it up at once. The waits add up to about 45
-minutes at most (more with a polling interval above one minute), and the projection processes
-nothing else meanwhile: its lag grows, its health entry reads `DEGRADED` and every attempt counts in
-`streamrune.projections.failed`. The count is kept in memory, so a restart or a new leader starts it
-again, from the same checkpoint. A classifier that throws is logged at ERROR, and the failure is
-treated as `POISON`. A retry runs `process` again: under `TRANSACTIONAL_LOCAL` and `EXTERNAL_EFFECT`
-the failed attempt has rolled back, and an `AT_LEAST_ONCE_IDEMPOTENT` projection applies the same
-events again, as after a crash.
+deadlock, a serialization failure, a lock timeout, an optimistic-lock conflict) is retried from the
+checkpoint with capped exponential backoff, and the batch is given up only when it has failed 50
+times in a row; a `POISON` failure gives it up at once. The waits add up to about 45 minutes at most
+(more with a polling interval above one minute), and the projection processes nothing else
+meanwhile: its lag grows, its health entry reads `DEGRADED` and every attempt counts in
+`streamrune.projections.failed`.
+
+**An outage never gives a batch up.** A `TRANSIENT` failure that says that the database or the key
+store serves nobody does not count towards the 50, and the batch is retried for as long as the outage
+lasts, without a limit. For the database that is:
+
+- SQLSTATE class `08` (a refused, lost or reset connection, and the `08P01` with which PgBouncer
+  reports that the server behind it is down), `28` (a refused login),
+  `53` without `53200` and `53400` (no disk space, too many connections), `57` without `57014` (the
+  server shuts down, recovers or ends the session), `58` (a system error) and `25006` (a primary that
+  became a replica);
+- a pool without a connection to give, when it says so by JDBC's type, as HikariCP does, or is
+  Agroal; the timeouts of DBCP2, Tomcat JDBC and c3p0 count;
+- an SQLite file or disk that cannot be used.
+
+For the key store it is a connection that is refused, reset or times out, or an unknown host, below
+the `CryptoOperationException`. **A connection of the projection's own counts:** a refused call to
+another service says nothing about the next batch, so it is given up after 50 failures. A statement
+or lock timeout, a deadlock, `53200` and `53400` count as well, because a projection can
+cause them itself on every attempt.
+
+A batch can also cause what looks like an outage, on every attempt: one statement that runs longer
+than the driver's `socketTimeout` (`08006`) or PgBouncer's `query_timeout` (`08P01`, off by default),
+or a transaction that a watchdog or a pooler ends (`57P01`, `08006`, or `08P01` from PgBouncer's
+`idle_transaction_timeout`). Such a batch is retried without a limit. You recognise it by the WARN
+of the retry: the same projection and SQLSTATE each time, while other projections on the same
+database go on. Raise the limit above the longest statement, or give the projection a smaller
+`batchSize`. To give the batch up instead, answer `POISON` for the code in a
+`ProjectionErrorClassifier`, until the batch is through.
+
+A projection that waits an outage out raises neither `streamrune.projections.skipped` nor
+`streamrune.projections.dead_lettered`. Alert on a rate of `streamrune.projections.failed` that stays
+above zero, and on `streamrune.subscriptions.lag`, which does not grow while nobody appends. The
+attempts come up to a minute apart, 60 to 80 in an hour. When the failure comes after the effect of
+an `EXTERNAL_EFFECT` projection outside the database, each attempt repeats the effect, for as long as
+the outage lasts.
+
+The count is kept in memory, so a restart or a new leader starts it again, from the same checkpoint.
+A classifier that throws is logged at ERROR, and the failure is treated as `POISON`. A retry runs
+`process` again: under `TRANSACTIONAL_LOCAL` and `EXTERNAL_EFFECT` the failed attempt has rolled
+back, and an `AT_LEAST_ONCE_IDEMPOTENT` projection applies the same events again, as after a crash.
 
 What a skipped or dead-lettered batch leaves behind depends on the delivery mode: under
 `TRANSACTIONAL_LOCAL` and `EXTERNAL_EFFECT` the failed batch's writes roll back, so the whole batch
@@ -609,12 +646,19 @@ row the database refuses:
 - An `SQLException` whose SQLSTATE class is `22` (a value too long, out of range or malformed),
   `23` (a unique, foreign key, not-null or check constraint) or `44` (a view's `WITH CHECK OPTION`),
   or whose type is `SQLDataException` or `SQLIntegrityConstraintViolationException`, is `POISON`:
-  the same row is refused again.
+  the same row is refused again. So are `54001`, `54011` and `54023`: the statement is too complex,
+  or has too many columns or arguments.
 - Any other `SQLException` is `TRANSIENT`: a deadlock, a serialization failure, a lock or statement
   timeout, a lost connection, a full disk, and also a missing table or privilege, which a migration
   or a `GRANT` heals. So is one without an SQLSTATE. Two codes of class `22` are about the database
   and not the row, and are `TRANSIENT` as well: `2200H`, a sequence at its limit, and `22P07`, a
   stored composite value whose row type was altered.
+- JSON that does not parse, or does not bind to its class, is `POISON`: an event the projection
+  parses itself, or a stored read model it reads back. A property, a type id or an enum constant the
+  class does not have is `TRANSIENT` instead, because a newer release may have written it. So is a
+  Jackson exception caused by an `IOException` of the source it read from. Any other change of a
+  property both releases know, such as another type, is `POISON` for the older one: deploy the
+  readers of the new form before its writers.
 - An optimistic-lock conflict, a key store that does not answer and an `IOException` are
   `TRANSIENT`; an event of a forgotten subject, a payload that cannot be read, a read model the
   `ObjectMapper` cannot write (`ReadModelSerializationException`) and any exception the classifier
@@ -626,11 +670,12 @@ had propagated: the `25P02` that PostgreSQL answers afterwards is judged by the 
 transaction, which the driver attaches as its cause. A `25P02` without a cause is `TRANSIENT`.
 
 Some failures that a retry does not clear stay `TRANSIENT` and wait all of the retries out: the
-`54000` of a document over a PostgreSQL limit, and the `P0001` a trigger raises. A violation of
-class `23` is `POISON` even when a race with another writer caused it and a retry would succeed. An
-application that knows better replaces the classifier, with a `ProjectionErrorClassifier` bean or
-`classifier(...)` on a runner's builder, and leaves the rest to the default. This one keeps a unique
-violation transient:
+`P0001` a trigger raises, for example, and the `54000` of a value too large for its index. PostgreSQL
+answers `54000` also to every writing statement while it refuses new transaction ids, until an
+operator has vacuumed, so it does not give a batch up at once. A violation of class `23` is `POISON`
+even when a race with another writer caused it and a retry would succeed. An application that knows
+better replaces the classifier, with a `ProjectionErrorClassifier` bean or `classifier(...)` on a
+runner's builder, and leaves the rest to the default. This one keeps a unique violation transient:
 
 ```java
 ProjectionErrorClassifier classifier =
@@ -687,7 +732,7 @@ Every projection runs under one of three modes (`ProjectionConfig.Mode`):
 | Mode | Runs on | Ordering | Recovery |
 |---|---|---|---|
 | `CONTINUOUS` | `MultiProjectionRunner`, polling the global stream | durable checkpoint; catches up after a crash | yes — offset replay |
-| `SCHEDULED` | `ScheduledProjectionRunner`, cron-triggered drain | durable checkpoint; catches up after a crash | yes — offset replay |
+| `SCHEDULED` | `ScheduledProjectionRunner`, cron-triggered drain (the cron is read in UTC) | durable checkpoint; catches up after a crash | yes — offset replay |
 | `INLINE` | the command's own thread (`InlineProjectionInterceptor`), immediately after its events commit | per-aggregate only, same JVM (see below) | **none** |
 
 **INLINE's contract, explicitly:** post-commit (events are durable before a projection ever
@@ -787,8 +832,7 @@ runner.awaitBegun(ProjectionName.of("order_mails"), Duration.ofSeconds(30)).orEl
 ```
 
 `ProjectionOptions` holds the settings of one projection that have a default: its start and its
-sizes. `ScheduledProjectionRunner.Builder.register`, `StreamRune.Builder.registerProjection` and
-`ProjectionRunner.run` take them too.
+sizes. `ScheduledProjectionRunner.Builder.register` takes them too.
 
 `HEAD` applies once, to a projection that has never begun; every later start goes on from the
 checkpoint. An `EXTERNAL_EFFECT` projection that states no start is refused on an event store with
@@ -846,6 +890,16 @@ by a query.
    │
    └─── Query   ──► ProjectionRepository.findById() ──► Projection table
 ```
+
+**A read model trails the write.** A command returns when its events are stored; the projection
+applies them afterwards. With push delivery that usually takes well under a second, without it up to
+one polling interval, and longer while the projection catches up or retries a failure. Nothing in the
+framework waits until a projection has reached an offset. So a request that writes and then reads
+should not depend on the read model:
+
+- answer from what the command returned and what the request carried, or answer `202` with the id;
+- let the client show its own change until the read model has it, or read again after a moment;
+- check a rule in the decider, against the aggregate's state, never against a read model.
 
 The CQRS split is optional for simple domains. If a system has very few read patterns a
 single `Decider` plus an in-memory query over recent events may suffice. The separation

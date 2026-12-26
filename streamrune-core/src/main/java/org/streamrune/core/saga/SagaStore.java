@@ -12,7 +12,8 @@ import org.streamrune.core.types.SagaType;
 
 /**
  * Persistence abstraction for saga state. Implementations: {@code PostgresSagaStore} (in
- * streamrune-postgres) and {@code InMemorySagaStore} (in streamrune-test).
+ * streamrune-postgres), {@code SqliteSagaStore} (in streamrune-sqlite) and {@code
+ * InMemorySagaStore} (in streamrune-test).
  *
  * <p>Write operations use an explicit create / CAS-update split so the framework detects lost
  * updates at the persistence layer rather than relying on application-level checks.
@@ -76,11 +77,12 @@ public interface SagaStore {
 
   /**
    * What this store's backend reports when it is unreachable. The generic rules (SQLState class
-   * {@code 08} and the two JDBC connection exception types) always hold: a store over JDBC adds its
-   * backend's SQLStates to them ({@link ConnectionFailureClassifier#genericAndSqlStates}), a store
-   * over another backend adds a test of its own ({@link ConnectionFailureClassifier#or}). A store
-   * that wraps another forwards this method; one that keeps this default answers the generic rules
-   * only, whatever the wrapped store contributes.
+   * {@code 08}, the two JDBC connection exception types and a pool without a connection to give)
+   * always hold: a store over JDBC adds its backend's SQLStates to them ({@link
+   * ConnectionFailureClassifier#genericAndSqlStates}), a store over another backend adds a test of
+   * its own ({@link ConnectionFailureClassifier#or}). A store that wraps another forwards this
+   * method; one that keeps this default answers the generic rules only, whatever the wrapped store
+   * contributes.
    *
    * <p>A contribution adds what the backend reports when the database, or the connection to it, is
    * gone — never the failure of one statement: a statement timeout, a lock timeout or a
@@ -648,7 +650,8 @@ public interface SagaStore {
    *     the deadline start for {@code STARTED}/{@code RUNNING}, from the last-write instant for
    *     {@code COMPENSATING})
    * @param limit maximum number of results — the timeout runner's batch size, and two more for each
-   *     saga whose claim the runner defers (at most three times the batch size)
+   *     saga whose claim the runner defers or whose state it cannot read (at most three times the
+   *     batch size, plus two for each of up to 1,000 unreadable sagas)
    * @return the batch of saga IDs, the two populations interleaved by rank as described above
    * @throws IllegalArgumentException if {@code sagaType} or {@code cutoff} is {@code null}, or
    *     {@code limit} is not positive
@@ -679,7 +682,7 @@ public interface SagaStore {
    * <p>Optional capability: the default throws {@link UnsupportedOperationException}, and a store
    * that does not support counting degrades the gauge gracefully (the sweeper disables backlog
    * sampling on the first such throw) rather than failing. The framework's {@code
-   * PostgresSagaStore} and {@code InMemorySagaStore} override it.
+   * PostgresSagaStore}, {@code SqliteSagaStore} and {@code InMemorySagaStore} override it.
    *
    * @param sagaType the saga type to filter by
    * @param status the lifecycle status to count

@@ -43,6 +43,7 @@ public final class RunnerLifecycle implements SmartLifecycle {
   private final String runnerName;
   private final Runnable startAction;
   private final Runnable stopAction;
+  private final int phase;
   private volatile boolean running;
 
   /**
@@ -53,6 +54,11 @@ public final class RunnerLifecycle implements SmartLifecycle {
    * @param stopAction invoked once on context close, before bean destruction (required)
    */
   public RunnerLifecycle(String runnerName, Runnable startAction, Runnable stopAction) {
+    this(runnerName, startAction, stopAction, PHASE);
+  }
+
+  /** As the public constructor, in {@code phase} instead of {@link #PHASE}. */
+  RunnerLifecycle(String runnerName, Runnable startAction, Runnable stopAction, int phase) {
     if (runnerName == null || runnerName.isBlank()) {
       throw new IllegalArgumentException("runnerName is required");
     }
@@ -65,6 +71,7 @@ public final class RunnerLifecycle implements SmartLifecycle {
     this.runnerName = runnerName;
     this.startAction = startAction;
     this.stopAction = stopAction;
+    this.phase = phase;
   }
 
   @Override
@@ -94,6 +101,6 @@ public final class RunnerLifecycle implements SmartLifecycle {
 
   @Override
   public int getPhase() {
-    return PHASE;
+    return phase;
   }
 }

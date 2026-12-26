@@ -2,12 +2,14 @@ package org.streamrune.postgres;
 
 import java.time.Duration;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Nested;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.outbox.OutboxOrderingMode;
 import org.streamrune.core.outbox.OutboxStore;
 import org.streamrune.core.types.EventType;
 import org.streamrune.test.OutboxStoreContract;
+import org.streamrune.test.OutboxStoreValueContract;
 import org.streamrune.test.StorageFailure;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
@@ -89,5 +91,14 @@ class PostgresOutboxStoreContractTest extends OutboxStoreContract {
   protected OutboxStore storeWithFailingStorage(StorageFailure kind) {
     var failing = new FaultInjectingDataSource(dataSource).failEveryCall(kind);
     return new PostgresOutboxStore(failing);
+  }
+
+  /** {@link OutboxStoreValueContract} on the same store. */
+  @Nested
+  class StoredValues extends OutboxStoreValueContract {
+    @Override
+    protected OutboxStore newStore(OutboxOrderingMode mode) {
+      return PostgresOutboxStoreContractTest.this.newStore(mode);
+    }
   }
 }

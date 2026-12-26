@@ -2,6 +2,7 @@ package org.streamrune.runtime;
 
 import java.time.Duration;
 import java.util.Objects;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
 import org.slf4j.Logger;
@@ -189,7 +190,7 @@ public final class SubscriptionLease {
       }
       lostLease();
       long now = nanoTime.getAsLong();
-      if (attempted && now - lastAttemptNanos < minAttemptInterval.toNanos()) {
+      if (attempted && now - lastAttemptNanos < TimeUnit.NANOSECONDS.convert(minAttemptInterval)) {
         return false;
       }
       attempted = true;

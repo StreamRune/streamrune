@@ -3,6 +3,7 @@ package org.streamrune.core.projection;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.types.ProjectionName;
@@ -43,6 +44,12 @@ import org.streamrune.core.types.ProjectionName;
  * same batch inserted, and on JDBC it opens a second connection that can wait forever on a row lock
  * the batch's own transaction holds. Use the field outside a batch, for example for the query
  * methods a projection offers its read side.
+ *
+ * <p><b>Call the helpers on the thread that runs {@code process}.</b> The batch's transaction is
+ * bound to that thread. On any other one, in {@code batch.parallelStream()} or on a thread {@code
+ * process} starts, a helper writes through the captured repository: the write commits on its own,
+ * without an error, and is applied a second time when the batch rolls back and is delivered again.
+ * Compute on other threads if you need to, and write on this one.
  */
 public abstract class BaseProjection implements Projection {
 
@@ -198,10 +205,12 @@ public abstract class BaseProjection implements Projection {
    * @param type the class type of the read model
    * @param <T> the read-model type
    * @return the rows, for this batch only; see {@link ReadModelRows}
-   * @throws IllegalArgumentException if an argument is {@code null}, or an id is {@code null},
-   *     blank or holds an unpaired surrogate
+   * @throws NullPointerException if an argument is {@code null}
+   * @throws IllegalArgumentException if an id is {@code null}, blank or holds an unpaired surrogate
    */
   protected <T> ReadModelRows<T> loadRows(Collection<String> ids, Class<T> type) {
+    Objects.requireNonNull(ids, "ids is required");
+    Objects.requireNonNull(type, "type is required");
     Collection<String> distinct = BulkArguments.idsToFind(projectionName(), ids, type);
     var rows = new ReadModelRows<>(type);
     rows.loaded(distinct, activeRepository().findAllById(projectionName(), distinct, type));
@@ -217,11 +226,12 @@ public abstract class BaseProjection implements Projection {
    * @param rows the rows of this batch
    * @param ids the ids to add
    * @param <T> the read-model type
-   * @throws IllegalArgumentException if an argument is {@code null}, or an id is {@code null},
-   *     blank or holds an unpaired surrogate
+   * @throws NullPointerException if an argument is {@code null}
+   * @throws IllegalArgumentException if an id is {@code null}, blank or holds an unpaired surrogate
    */
   protected <T> void loadMore(ReadModelRows<T> rows, Collection<String> ids) {
-    requireRows(rows);
+    Objects.requireNonNull(rows, "rows is required");
+    Objects.requireNonNull(ids, "ids is required");
     List<String> unknown =
         rows.unknown(BulkArguments.idsToFind(projectionName(), ids, rows.type()));
     if (!unknown.isEmpty()) {
@@ -247,22 +257,16 @@ public abstract class BaseProjection implements Projection {
    *
    * @param rows the rows of this batch
    * @param <T> the read-model type
-   * @throws IllegalArgumentException if {@code rows} is {@code null}, or it holds an id with an
-   *     unpaired surrogate
+   * @throws NullPointerException if {@code rows} is {@code null}
+   * @throws IllegalArgumentException if {@code rows} holds an id with an unpaired surrogate
    * @throws IllegalStateException if {@code rows} was written
    */
   protected <T> void writeRows(ReadModelRows<T> rows) {
-    requireRows(rows);
+    Objects.requireNonNull(rows, "rows is required");
     rows.requireNotStored();
     activeRepository().saveAll(projectionName(), rows.changed());
     activeRepository().deleteAllById(projectionName(), rows.removed());
     rows.markStored();
-  }
-
-  private static void requireRows(ReadModelRows<?> rows) {
-    if (rows == null) {
-      throw new IllegalArgumentException("rows cannot be null");
-    }
   }
 
   /** Returns the projection name, the namespace of its read models in the repository. */

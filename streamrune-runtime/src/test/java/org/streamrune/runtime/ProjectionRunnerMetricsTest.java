@@ -2,15 +2,20 @@ package org.streamrune.runtime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatNullPointerException;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.streamrune.core.projection.ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -147,7 +152,7 @@ class ProjectionRunnerMetricsTest {
   @Test
   void everyRecordReachesTheSink() {
     var sink = new RecordingMetrics(false);
-    var metrics = new ProjectionRunnerMetrics(sink, null, logger);
+    var metrics = new ProjectionRunnerMetrics(sink, new DeadLetterBacklog(null), logger);
 
     metrics.recordProcessed(ORDERS, 2);
     metrics.recordProcessed(ORDERS, 0);
@@ -171,7 +176,9 @@ class ProjectionRunnerMetricsTest {
 
   @Test
   void aSinkFailureIsSwallowedAndLoggedByTheGuard() {
-    var metrics = new ProjectionRunnerMetrics(new RecordingMetrics(true), null, logger);
+    var metrics =
+        new ProjectionRunnerMetrics(
+            new RecordingMetrics(true), new DeadLetterBacklog(null), logger);
 
     try (GuardedMetricsLog guard = GuardedMetricsLog.attach()) {
       metrics.recordProcessed(ORDERS, 3);
@@ -199,7 +206,9 @@ class ProjectionRunnerMetricsTest {
   void backlogSampleRecordsTheStoresPendingCount() {
     var sink = new RecordingMetrics(false);
     var store = new CountingStore(() -> 5L);
-    var metrics = new ProjectionRunnerMetrics(sink, store, logger);
+    var metrics =
+        new ProjectionRunnerMetrics(
+            sink, new DeadLetterBacklog(store, Duration.ZERO, System::nanoTime), logger);
 
     metrics.sampleDeadLetterBacklog();
     metrics.sampleDeadLetterBacklog();
@@ -211,7 +220,8 @@ class ProjectionRunnerMetricsTest {
   @Test
   void backlogSampleIsSkippedWithoutMetrics() {
     var store = new CountingStore(() -> 5L);
-    var metrics = new ProjectionRunnerMetrics(StreamRuneMetrics.NOOP, store, logger);
+    var metrics =
+        new ProjectionRunnerMetrics(StreamRuneMetrics.NOOP, new DeadLetterBacklog(store), logger);
 
     metrics.sampleDeadLetterBacklog();
 
@@ -221,7 +231,7 @@ class ProjectionRunnerMetricsTest {
   @Test
   void backlogSampleIsSkippedWithoutADeadLetterStore() {
     var sink = new RecordingMetrics(false);
-    var metrics = new ProjectionRunnerMetrics(sink, null, logger);
+    var metrics = new ProjectionRunnerMetrics(sink, new DeadLetterBacklog(null), logger);
 
     metrics.sampleDeadLetterBacklog();
 
@@ -236,7 +246,9 @@ class ProjectionRunnerMetricsTest {
             () -> {
               throw new UnsupportedOperationException("cannot count");
             });
-    var metrics = new ProjectionRunnerMetrics(sink, store, logger);
+    var metrics =
+        new ProjectionRunnerMetrics(
+            sink, new DeadLetterBacklog(store, Duration.ZERO, System::nanoTime), logger);
 
     metrics.sampleDeadLetterBacklog();
     metrics.sampleDeadLetterBacklog();
@@ -263,7 +275,9 @@ class ProjectionRunnerMetricsTest {
               }
               return 3L;
             });
-    var metrics = new ProjectionRunnerMetrics(sink, store, logger);
+    var metrics =
+        new ProjectionRunnerMetrics(
+            sink, new DeadLetterBacklog(store, Duration.ZERO, System::nanoTime), logger);
 
     metrics.sampleDeadLetterBacklog();
     metrics.sampleDeadLetterBacklog();
@@ -278,10 +292,69 @@ class ProjectionRunnerMetricsTest {
   @Test
   void metricsAndLoggerAreRequired() {
     assertThatNullPointerException()
-        .isThrownBy(() -> new ProjectionRunnerMetrics(null, null, logger))
+        .isThrownBy(() -> new ProjectionRunnerMetrics(null, new DeadLetterBacklog(null), logger))
         .withMessage("metrics is required");
     assertThatNullPointerException()
-        .isThrownBy(() -> new ProjectionRunnerMetrics(StreamRuneMetrics.NOOP, null, null))
+        .isThrownBy(
+            () ->
+                new ProjectionRunnerMetrics(
+                    StreamRuneMetrics.NOOP, new DeadLetterBacklog(null), null))
         .withMessage("logger is required");
+  }
+
+  /** The count covers every projection, so runners over one store share it. */
+  @Test
+  void runnersOverOneStoreShareTheSample() {
+    var store = mock(ProjectionDeadLetterStore.class);
+    var backlog = new DeadLetterBacklog(store);
+    var first = new ProjectionRunnerMetrics(new RecordingMetrics(false), backlog, logger);
+    var second = new ProjectionRunnerMetrics(new RecordingMetrics(false), backlog, logger);
+
+    for (int cycle = 0; cycle < 5; cycle++) {
+      first.sampleDeadLetterBacklog();
+      second.sampleDeadLetterBacklog();
+    }
+    verify(store, times(1)).countPending();
+  }
+
+  @Test
+  void aDeadLetterIsCountedAtOnce_whenNoSampleIsRecent() {
+    var store = mock(ProjectionDeadLetterStore.class);
+    var metrics =
+        new ProjectionRunnerMetrics(
+            new RecordingMetrics(false), new DeadLetterBacklog(store), logger);
+
+    metrics.sampleDeadLetterBacklogAfterWrite();
+
+    verify(store, times(1)).countPending();
+  }
+
+  /** A run of dead letters counts the growing table once a second, and none is left uncounted. */
+  @Test
+  void aRunOfDeadLettersIsCountedOnceASecond_andAtItsEnd() {
+    var clock = new AtomicLong();
+    var store = mock(ProjectionDeadLetterStore.class);
+    var metrics =
+        new ProjectionRunnerMetrics(
+            new RecordingMetrics(false),
+            new DeadLetterBacklog(store, DeadLetterBacklog.INTERVAL, clock::get),
+            logger);
+    metrics.sampleUncountedDeadLetters();
+    verify(store, times(0)).countPending();
+    for (int i = 0; i < 100; i++) {
+      metrics.sampleDeadLetterBacklogAfterWrite();
+    }
+    verify(store, times(1)).countPending();
+
+    metrics.sampleUncountedDeadLetters();
+    metrics.sampleUncountedDeadLetters();
+    verify(store, times(2)).countPending();
+
+    metrics.sampleDeadLetterBacklogAfterWrite();
+    metrics.sampleDeadLetterBacklog();
+    verify(store, times(2)).countPending();
+    clock.addAndGet(Duration.ofSeconds(1).toNanos());
+    metrics.sampleDeadLetterBacklog();
+    verify(store, times(3)).countPending();
   }
 }

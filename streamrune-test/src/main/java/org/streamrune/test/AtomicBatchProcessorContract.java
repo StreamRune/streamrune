@@ -34,7 +34,6 @@ import org.streamrune.core.IdGenerator;
 import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.ProjectionCommitFencedException;
-import org.streamrune.core.projection.ProjectionErrorClassifier;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
@@ -57,13 +56,13 @@ import org.streamrune.core.types.Version;
  * replay applies its writes all-or-nothing, and it moves neither the offset nor the epoch; and,
  * where the lock is per projection ({@link #locksPerProjection()}), a replay of one projection does
  * not wait for an open batch of another. The updater's exception reaches the caller unchanged, the
- * same instance, from a batch and from a replay; a write failure the updater catches still fails
- * the batch or the replay; an after-commit action that throws leaves the batch committed ({@link
- * #rethrowsAfterCommitFailures()}). Run by {@code InMemoryProjectionRepositoryContractTest}
- * (streamrune-test) and {@code JdbcProjectionRepositoryContractTest} (streamrune-postgres): the
- * test-time half of "startup verifies the shared transaction" — the static {@code
- * ProjectionDeliveryPolicy} and {@code ProjectionFencingPolicy} trust the two flags, this suite is
- * what makes them honest.
+ * same instance, from a batch and from a replay; an after-commit action that throws leaves the
+ * batch committed ({@link #rethrowsAfterCommitFailures()}). Run by {@code
+ * InMemoryProjectionRepositoryContractTest} (streamrune-test) and {@code
+ * JdbcProjectionRepositoryContractTest} (streamrune-postgres): the test-time half of "startup
+ * verifies the shared transaction" — the static {@code ProjectionDeliveryPolicy} and {@code
+ * ProjectionFencingPolicy} trust the two flags, this suite is what makes them honest. {@link
+ * AtomicBatchProcessorFailureContract} holds what a write failure the updater catches does.
  */
 public abstract class AtomicBatchProcessorContract {
 
@@ -689,93 +688,6 @@ public abstract class AtomicBatchProcessorContract {
     }
     assertTrue(readFromOutside(name, "a").isEmpty(), "nothing was committed");
     assertEquals(GlobalOffset.initial(), committedOffset(name));
-  }
-
-  /**
-   * A write the store refuses fails its transaction, also when the updater catches the exception
-   * and returns: the batch and the replay throw an {@link EventStoreException} and apply nothing,
-   * so a replayer keeps the range's dead-letter entry. The refused value holds U+0000, which every
-   * store refuses as PostgreSQL's {@code jsonb} does.
-   */
-  @Test
-  public void aCaughtWriteFailureCommitsNothing() {
-    var name = freshName();
-    processor().prepareReadModel(name);
-    var caught = new AtomicInteger();
-    var afterCommitRan = new AtomicBoolean();
-    AtomicBatchProcessor.ProjectionUpdater updater =
-        repo -> {
-          repo.afterCommit(() -> afterCommitRan.set(true));
-          repo.save(name, "a", new ContractView("a", "v"));
-          try {
-            repo.save(name, "b", new ContractView("b", "refused \u0000"));
-          } catch (EventStoreException _) {
-            caught.incrementAndGet();
-          }
-        };
-
-    assertThrows(
-        EventStoreException.class,
-        () -> processor().executeReplay(name, batch(1, 1), updater),
-        "executeReplay");
-    assertThrows(
-        EventStoreException.class,
-        () ->
-            processor()
-                .executeAtomically(
-                    name, batch(1, 1), GlobalOffset.of(1), 0L, updater, offsetStore()),
-        "executeAtomically");
-
-    assertEquals(2, caught.get(), "the store refused the write");
-    assertTrue(readFromOutside(name, "a").isEmpty(), "nothing was committed");
-    assertEquals(GlobalOffset.initial(), committedOffset(name));
-    assertFalse(afterCommitRan.get(), "an after-commit action of a discarded transaction ran");
-  }
-
-  /**
-   * Catching a refused write does not change what {@code SKIP} and {@code DLQ} do: {@link
-   * ProjectionErrorClassifier#DEFAULT} classifies the batch's failure as it classifies the refusal
-   * itself. So a store keeps the refusal, or the cause that classifies it, in the cause chain of
-   * the exception the batch fails with. What the class is, is the store's matter. A write after the
-   * refusal may be refused as well or be accepted: the batch commits neither.
-   */
-  @Test
-  public void aCaughtRefusalIsClassifiedAsIfItHadPropagated() {
-    var name = freshName();
-    processor().prepareReadModel(name);
-    for (boolean goesOn : List.of(false, true)) {
-      var refusal = new AtomicReference<EventStoreException>();
-      var failure =
-          assertThrows(
-              EventStoreException.class,
-              () ->
-                  processor()
-                      .executeAtomically(
-                          name,
-                          batch(1, 1),
-                          GlobalOffset.of(1),
-                          0L,
-                          repo -> {
-                            refusal.set(
-                                assertThrows(
-                                    EventStoreException.class,
-                                    () -> repo.save(name, "b", new ContractView("b", "\u0000"))));
-                            if (goesOn) {
-                              try {
-                                repo.save(name, "c", new ContractView("c", "v"));
-                              } catch (EventStoreException _) {
-                                // A store may refuse every write after the failed one.
-                              }
-                            }
-                          },
-                          offsetStore()));
-
-      assertEquals(
-          ProjectionErrorClassifier.DEFAULT.classify(refusal.get()),
-          ProjectionErrorClassifier.DEFAULT.classify(failure));
-      assertTrue(readFromOutside(name, "c").isEmpty(), "nothing was committed");
-      assertEquals(GlobalOffset.initial(), committedOffset(name));
-    }
   }
 
   /**

@@ -24,6 +24,7 @@ import org.springframework.core.type.MethodMetadata;
 import org.springframework.core.type.classreading.MetadataReaderFactory;
 import org.springframework.core.type.classreading.SimpleMetadataReaderFactory;
 import org.streamrune.integration.ConfigurationSpelling;
+import org.streamrune.integration.KeyStoreRequirement;
 import org.streamrune.integration.ListenNotifySetting;
 
 /**
@@ -45,9 +46,10 @@ class StreamRunePropertyKeysTest {
   }
 
   @Test
-  void theSwitchesAreTheBooleanComponentsAndTheConditionSwitches() {
+  void theSwitchesAreTheBooleanComponentsTheConditionSwitchesAndTheOneReadByName() {
     Set<String> switches = new TreeSet<>(keysOfType(boolean.class));
     switches.addAll(conditionSwitches());
+    switches.add(KeyStoreRequirement.PROPERTY);
     assertEquals(switches, new TreeSet<>(StreamRunePropertyKeys.SWITCHES));
   }
 

@@ -148,7 +148,7 @@ public record StreamRuneMicronautProperties(
             name = "streamrune.outbox.retry-backoff-multiplier")
         double outboxRetryBackoffMultiplier,
     // subscription.single-active-consumer.lease-ttl: matches Spring/Quarkus. How long a granted
-    // lease stays live before another replica may take it over — the failover bound; the
+    // lease stays live before another replica may take it over; the
     // LeaseBasedLeadership renew heartbeat runs at leaseTtl/3. Not @Nullable: Micronaut binds a
     // @Nullable component to null when the key is absent and ignores its default, so these
     // durations carry their defaults only as plain components. The factory still defends against

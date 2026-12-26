@@ -179,6 +179,10 @@ public final class SimpleEventTypeRegistry implements EventTypeRegistry {
      * name by the time {@link #build()} runs. An alias lets a class be renamed without rewriting
      * the rows stored under its former name.
      *
+     * <p>An {@link org.streamrune.core.upcasting.EventUpcaster} belongs to a stored name: if the
+     * class has one under its canonical name, register one with the same steps and the same current
+     * version under {@code formerName} too.
+     *
      * @throws IllegalArgumentException if {@code formerName} is blank, longer than {@value
      *     EventType#MAX_LENGTH} characters, or contains a control character
      * @throws IllegalStateException if {@code formerName} is already registered

@@ -61,6 +61,7 @@ import org.streamrune.core.types.ProjectionName;
  * org.streamrune.core.CommandBus.CommandResult#shortCircuited()}) are skipped — nothing was
  * executed, so there is nothing to project. This also covers a successful idempotent replay: it
  * appends no new events and carries no envelopes, so a registered projection is not re-run for it.
+ * A command whose decider returns no events calls no projection either.
  */
 public final class InlineProjectionInterceptor implements CommandInterceptor {
 
@@ -84,6 +85,11 @@ public final class InlineProjectionInterceptor implements CommandInterceptor {
       return;
     }
     var envelopes = result.envelopes();
+    if (envelopes.isEmpty()) {
+      // The command decided no events. A projection is handed a non-empty batch, here as by the
+      // projection runners.
+      return;
+    }
     Exception firstFailure = null;
     for (var reg : registrations) {
       try {

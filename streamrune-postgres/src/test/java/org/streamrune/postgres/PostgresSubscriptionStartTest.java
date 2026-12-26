@@ -41,6 +41,7 @@ import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.Version;
+import org.streamrune.runtime.AwaitedStart;
 import org.streamrune.runtime.SagaRunner;
 import org.streamrune.runtime.SubscriptionHealthContributor;
 import org.streamrune.runtime.SubscriptionLease;
@@ -130,7 +131,7 @@ class PostgresSubscriptionStartTest {
     var subscription = notification(offsets, this::receive, b -> b.startAt(StartPosition.HEAD));
 
     subscription.start();
-    assertThat(subscription.awaitBegun(PATIENCE)).contains(GlobalOffset.of(head));
+    assertThat(subscription.awaitBegun(PATIENCE).offset()).contains(GlobalOffset.of(head));
     append(2);
 
     await().atMost(PATIENCE).until(() -> delivered.size() == 2);
@@ -144,7 +145,7 @@ class PostgresSubscriptionStartTest {
 
     subscription.start();
 
-    assertThat(subscription.awaitBegun(PATIENCE)).contains(GlobalOffset.initial());
+    assertThat(subscription.awaitBegun(PATIENCE).offset()).contains(GlobalOffset.initial());
     await().atMost(PATIENCE).until(() -> delivered.size() == 2);
   }
 
@@ -160,7 +161,7 @@ class PostgresSubscriptionStartTest {
 
     subscription.start();
 
-    assertThat(subscription.awaitBegun(PATIENCE)).contains(GlobalOffset.of(head()));
+    assertThat(subscription.awaitBegun(PATIENCE).offset()).contains(GlobalOffset.of(head()));
     append(1);
     await().atMost(PATIENCE).until(() -> !delivered.isEmpty());
     assertThat(delivered).containsExactly(head());
@@ -179,7 +180,7 @@ class PostgresSubscriptionStartTest {
         .get(throwable(SubscriptionStartRefusedException.class))
         .hasMessageContaining("startAt(StartPosition.HEAD)")
         .hasMessageContaining("startAt(StartPosition.BEGINNING)");
-    assertThat(subscription.awaitBegun(PATIENCE)).isEmpty();
+    assertThat(subscription.awaitBegun(PATIENCE).status()).isEqualTo(AwaitedStart.Status.ENDED);
     assertThat(delivered).isEmpty();
     assertThat(offsets.startOffset(KEY)).isEmpty();
   }
@@ -230,7 +231,7 @@ class PostgresSubscriptionStartTest {
 
     subscription.start();
 
-    assertThat(subscription.awaitBegun(PATIENCE)).contains(GlobalOffset.initial());
+    assertThat(subscription.awaitBegun(PATIENCE).offset()).contains(GlobalOffset.initial());
     subscription.close();
     assertThat(reads.calls("readGlobalStream")).isZero();
   }
@@ -242,7 +243,7 @@ class PostgresSubscriptionStartTest {
     var subscription = hybrid(b -> b.listener(this::receive).startAt(StartPosition.HEAD));
 
     subscription.start();
-    assertThat(subscription.awaitBegun(PATIENCE)).contains(GlobalOffset.of(head));
+    assertThat(subscription.awaitBegun(PATIENCE).offset()).contains(GlobalOffset.of(head));
     append(2);
 
     await().atMost(PATIENCE).until(() -> delivered.size() == 2);
@@ -350,7 +351,7 @@ class PostgresSubscriptionStartTest {
     long first = firstOffset();
     var before = hybrid(b -> b.listener(this::receive).startAt(StartPosition.HEAD));
     before.start();
-    assertThat(before.awaitBegun(PATIENCE)).contains(GlobalOffset.of(head()));
+    assertThat(before.awaitBegun(PATIENCE).offset()).contains(GlobalOffset.of(head()));
     append(1);
     await().atMost(PATIENCE).until(() -> offsets.getLastOffset(KEY).value() == head());
     before.close();

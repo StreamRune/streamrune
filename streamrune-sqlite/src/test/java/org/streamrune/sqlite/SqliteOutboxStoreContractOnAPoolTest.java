@@ -6,11 +6,13 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.io.TempDir;
 import org.streamrune.core.outbox.OutboxOrderingMode;
 import org.streamrune.core.outbox.OutboxStore;
 import org.streamrune.test.EventStoreContract;
 import org.streamrune.test.OutboxStoreContract;
+import org.streamrune.test.OutboxStoreValueContract;
 
 /**
  * The shared ordering-mode contract once more, each relay on a HikariCP pool of two connections,
@@ -65,5 +67,14 @@ class SqliteOutboxStoreContractOnAPoolTest extends OutboxStoreContract {
   @Override
   protected int retentionDeleteBatchSize() {
     return RETENTION_BATCH;
+  }
+
+  /** {@link OutboxStoreValueContract} on the same store. */
+  @Nested
+  class StoredValues extends OutboxStoreValueContract {
+    @Override
+    protected OutboxStore newStore(OutboxOrderingMode mode) {
+      return SqliteOutboxStoreContractOnAPoolTest.this.newStore(mode);
+    }
   }
 }

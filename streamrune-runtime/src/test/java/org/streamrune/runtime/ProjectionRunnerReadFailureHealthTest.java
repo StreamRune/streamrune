@@ -3,6 +3,10 @@ package org.streamrune.runtime;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.streamrune.core.projection.ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -14,6 +18,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventStore;
@@ -507,30 +512,26 @@ class ProjectionRunnerReadFailureHealthTest {
     }
   }
 
+  /** The stop's own interrupt is no failure: it is not logged, counted or waited out. */
   @Test
   void aScheduledReadThatAStopCutsShort_isNoFailedRead() throws Exception {
     append(1);
     reads.set(Reads.WAIT_FOR_INTERRUPT);
-    ScheduledProjectionRunner runner = scheduled(Duration.ofSeconds(4), batch -> {}).build();
+    var log = new ListAppender<ILoggingEvent>();
+    log.start();
+    var logger = (Logger) LoggerFactory.getLogger(ScheduledProjectionRunner.class);
+    logger.addAppender(log);
+    ScheduledProjectionRunner runner = scheduled(Duration.ofMinutes(4), batch -> {}).build();
     runner.start();
-    Thread stopping = null;
     try {
       assertThat(readBlocked.await(20, TimeUnit.SECONDS)).isTrue();
 
-      stopping = Thread.ofVirtual().start(runner::stop);
+      runner.stop();
 
-      // The cut-short read is reported as the drain's failure, and the runner then waits out its
-      // backoff before it sees the stop: the entry is still registered meanwhile.
-      Awaitility.await()
-          .atMost(PATIENCE)
-          .until(() -> "read cut short".equals(runner.status().get(ORDERS).lastError()));
-      SubscriptionHealth whileStopping = health();
-      assertThat(whileStopping).isNotNull();
-      assertThat(whileStopping.errorCount()).isZero();
+      assertThat(log.list).noneMatch(event -> event.getLevel() == Level.ERROR);
+      assertThat(runner.status().get(ORDERS).lastError()).isNull();
     } finally {
-      if (stopping != null) {
-        stopping.join(TimeUnit.SECONDS.toMillis(10));
-      }
+      logger.detachAppender(log);
       release.countDown();
       runner.stop();
     }

@@ -99,7 +99,9 @@ final class CrashingStores {
     BEFORE_HOLD_ENTRY(Store.DEAD_LETTERS, "publishShieldedIfAbsent", false, 1),
     /** A hold, after its entry and shield. */
     AFTER_HOLD_ENTRY(Store.DEAD_LETTERS, "publishShieldedIfAbsent", true, 1),
-    /** The routing phase wrote a null-saga entry; no step has started. */
+    /** Every step of the page ended; the null-saga entry of its unroutable event is not written. */
+    BEFORE_NULL_SAGA_ENTRY(Store.DEAD_LETTERS, "publish", false, 1),
+    /** Every step of the page ended and the null-saga entry is written; no checkpoint is saved. */
     AFTER_NULL_SAGA_ENTRY(Store.DEAD_LETTERS, "publish", true, 1),
     /**
      * A saga failed with a failure that does not stop the page, every other group ran to its end

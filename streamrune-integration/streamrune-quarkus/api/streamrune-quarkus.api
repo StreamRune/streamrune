@@ -129,7 +129,7 @@ public static class org.streamrune.quarkus.StreamRuneCryptoProducers$VaultCrypto
   public void closeVaultHttpClient(org.streamrune.quarkus.StreamRuneCryptoProducers$StreamRuneVaultHttpClient)
   public void disposeCryptoEngine(org.streamrune.core.crypto.CryptoEngine)
 
-public class org.streamrune.quarkus.StreamRuneDevServicesConfig
+@Deprecated public class org.streamrune.quarkus.StreamRuneDevServicesConfig
   public <init>()
   public void onStartup(io.quarkus.runtime.StartupEvent)
 
@@ -234,6 +234,7 @@ public static interface org.streamrune.quarkus.StreamRuneQuarkusCryptoProperties
 
 public static interface org.streamrune.quarkus.StreamRuneQuarkusCryptoProperties$FileSystemConfig
   public abstract boolean enabled()
+  public abstract boolean requireExistingStore()
   public abstract java.lang.String keyDirectory()
 
 public static interface org.streamrune.quarkus.StreamRuneQuarkusCryptoProperties$PostgresConfig

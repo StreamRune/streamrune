@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.types.EventType;
 
 class UpcasterChainTest {
@@ -184,6 +185,66 @@ class UpcasterChainTest {
     assertSame(data, empty.upcast(new EventType("OrderCreated"), data, 1));
     assertTrue(new UpcasterChain(List.of()).isEmpty());
     assertFalse(new UpcasterChain(List.of(new OrderCreatedUpcaster())).isEmpty());
+  }
+
+  /** An upcaster that reports the next of {@code versions} each time it is asked. */
+  private static EventUpcaster reporting(String eventType, int... versions) {
+    return new EventUpcaster() {
+      private int asked;
+
+      @Override
+      public EventType eventType() {
+        return new EventType(eventType);
+      }
+
+      @Override
+      public int currentVersion() {
+        return versions[Math.min(asked++, versions.length - 1)];
+      }
+
+      @Override
+      public Map<String, Object> upcast(Map<String, Object> eventData, int fromVersion) {
+        eventData.put("step", fromVersion);
+        return eventData;
+      }
+    };
+  }
+
+  @Test
+  void aCurrentVersionBelowOne_isRefusedWithTheEventType() {
+    for (int version : new int[] {0, -1}) {
+      var upcasters = List.of(reporting("OrderCreated", version));
+      var refused = assertThrows(IllegalStateException.class, () -> new UpcasterChain(upcasters));
+      assertTrue(refused.getMessage().contains("OrderCreated"), refused.getMessage());
+      assertTrue(refused.getMessage().contains("currentVersion() " + version));
+    }
+  }
+
+  @Test
+  void theCurrentVersionIsReadOnceWhenTheChainIsBuilt() {
+    var type = new EventType("OrderCreated");
+    var changing = new UpcasterChain(List.of(reporting("OrderCreated", 2, 5)));
+
+    assertEquals(2, changing.currentVersion(type));
+    assertEquals(Map.of("step", 1), changing.upcast(type, Map.of(), 1));
+    assertEquals(2, changing.currentVersion(type));
+  }
+
+  @Test
+  void anUpcasterForATypeTheRegistryDoesNotKnow_isRefused() {
+    var registry =
+        SimpleEventTypeRegistry.builder()
+            .registerEvent("OrderCreated", UpcasterChainTest.class)
+            .registerEventAlias("OrderPlaced", UpcasterChainTest.class)
+            .build();
+    new UpcasterChain(List.of(reporting("OrderCreated", 2), reporting("OrderPlaced", 2)))
+        .requireRegistered(registry);
+    UpcasterChain.empty().requireRegistered(registry);
+
+    var misspelled = new UpcasterChain(List.of(reporting("OrderCraeted", 2)));
+    var refused =
+        assertThrows(IllegalStateException.class, () -> misspelled.requireRegistered(registry));
+    assertTrue(refused.getMessage().contains("OrderCraeted"), refused.getMessage());
   }
 
   @Test

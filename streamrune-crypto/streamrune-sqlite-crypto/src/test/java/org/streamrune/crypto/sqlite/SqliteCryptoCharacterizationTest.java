@@ -91,7 +91,8 @@ class SqliteCryptoCharacterizationTest {
   // ── the engine's SQL, verbatim (default key table) ──────────────────────────────────────────
 
   private static final String SELECT_KEY =
-      "SELECT key_bytes, key_version FROM encryption_keys WHERE subject_id = ?";
+      "SELECT key_bytes, key_version, (SELECT COUNT(*) FROM forgotten_subjects WHERE subject_id"
+          + " = ?) AS tombstones FROM encryption_keys WHERE subject_id = ?";
   private static final String SELECT_TOMBSTONE =
       "SELECT 1 FROM forgotten_subjects WHERE subject_id = ?";
   private static final String SELECT_MAX_ERASED =
@@ -511,9 +512,25 @@ class SqliteCryptoCharacterizationTest {
   void goldenSql_deleteKeyOfASubjectWithoutAKey() {
     plainEngine.deleteKey(S);
 
-    assertEquals(List.of(SELECT_KEY_VERSION, DELETE_KEY, INSERT_TOMBSTONE), dataSource.sqlSeen());
     assertEquals(
-        writeTransactionOn(1, "COMMIT", SELECT_KEY_VERSION, DELETE_KEY, INSERT_TOMBSTONE),
+        List.of(
+            SELECT_KEY_VERSION,
+            SELECT_TOMBSTONE,
+            SELECT_MAX_ERASED,
+            UPSERT_ERASED_GENERATION,
+            DELETE_KEY,
+            INSERT_TOMBSTONE),
+        dataSource.sqlSeen());
+    assertEquals(
+        writeTransactionOn(
+            1,
+            "COMMIT",
+            SELECT_KEY_VERSION,
+            SELECT_TOMBSTONE,
+            SELECT_MAX_ERASED,
+            UPSERT_ERASED_GENERATION,
+            DELETE_KEY,
+            INSERT_TOMBSTONE),
         dataSource.transcript());
   }
 
@@ -540,8 +557,10 @@ class SqliteCryptoCharacterizationTest {
   void goldenSql_reinstate() {
     plainEngine.reinstate(S);
 
-    assertEquals(List.of(DELETE_TOMBSTONE), dataSource.sqlSeen());
-    assertEquals(writeTransactionOn(1, "COMMIT", DELETE_TOMBSTONE), dataSource.transcript());
+    assertEquals(List.of(SELECT_TOMBSTONE, DELETE_TOMBSTONE), dataSource.sqlSeen());
+    assertEquals(
+        writeTransactionOn(1, "COMMIT", SELECT_TOMBSTONE, DELETE_TOMBSTONE),
+        dataSource.transcript());
   }
 
   // ── golden SQL: the store ───────────────────────────────────────────────────────────────────

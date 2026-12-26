@@ -10,6 +10,7 @@ import org.springframework.boot.health.contributor.HealthIndicator;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.subscription.SubscriptionHealth;
 import org.streamrune.runtime.BackgroundRelayHealthContributor;
+import org.streamrune.runtime.HealthReport;
 import org.streamrune.runtime.SubscriptionHealthContributor;
 
 /**
@@ -70,7 +71,11 @@ public class StreamRuneHealthIndicator implements HealthIndicator {
       EventStore eventStore,
       BackgroundRelayHealthContributor relayHealthContributor) {
     this.dataSource = dataSource;
-    this.subscriptionHealthContributor = subscriptionHealthContributor;
+    // Without subscriptions to report, one of its own reads the head.
+    this.subscriptionHealthContributor =
+        subscriptionHealthContributor == null && eventStore != null
+            ? new SubscriptionHealthContributor(eventStore, null)
+            : subscriptionHealthContributor;
     this.eventStore = eventStore;
     this.relayHealthContributor = relayHealthContributor;
   }
@@ -85,9 +90,10 @@ public class StreamRuneHealthIndicator implements HealthIndicator {
       if (!dbUp) {
         dbError = "Connection validation timed out";
       }
-    } catch (SQLException e) {
+    } catch (SQLException | RuntimeException e) {
+      // A pool can refuse a connection with an unchecked exception, when it is closed for example.
       dbUp = false;
-      dbError = e.getMessage();
+      dbError = messageOf(e);
     }
 
     if (!dbUp) {
@@ -97,12 +103,13 @@ public class StreamRuneHealthIndicator implements HealthIndicator {
       }
       return down.build();
     }
-    addEventStoreDetails(builder);
-
     // Check subscription health. One sample: the status is derived from the very entries reported
-    // below, so the check can never be UP while its own details show a DOWN subscription.
+    // below, so the check can never be UP while its own details show a DOWN subscription. The head
+    // of the event store comes with it, read within the limits of the subscriptions' health.
     if (subscriptionHealthContributor != null) {
-      var subscriptions = subscriptionHealthContributor.health();
+      HealthReport report = subscriptionHealthContributor.report(eventStore);
+      addEventStoreDetails(builder, report);
+      var subscriptions = report.subscriptions();
       if (SubscriptionHealthContributor.overallStatus(subscriptions)
           == SubscriptionHealth.Status.DOWN) {
         builder.down();
@@ -120,6 +127,9 @@ public class StreamRuneHealthIndicator implements HealthIndicator {
         }
         if (sub.store() != null) {
           details.put("store", sub.store());
+        }
+        if (sub.reason() != null) {
+          details.put("reason", sub.reason());
         }
         builder.withDetail("subscription." + sub.name().value(), details);
       }
@@ -151,20 +161,22 @@ public class StreamRuneHealthIndicator implements HealthIndicator {
   /**
    * Adds the head of the event stream, as the application's {@link EventStore} reports it: the same
    * call on every backend. A store without a global head reports {@code 0}. A failure (the schema
-   * is not migrated yet, for example) is reported as the detail {@code eventStore.error} and does
-   * not change the status.
+   * is not migrated yet, for example, or no answer in time) is reported as the detail {@code
+   * eventStore.error} and does not change the status.
    */
-  private void addEventStoreDetails(Health.Builder builder) {
+  private void addEventStoreDetails(Health.Builder builder, HealthReport report) {
     if (eventStore == null) {
       return;
     }
-    try {
-      builder.withDetail("eventStore.lastGlobalOffset", eventStore.lastGlobalOffset().value());
-    } catch (UnsupportedOperationException _) {
-      builder.withDetail("eventStore.lastGlobalOffset", 0L);
-    } catch (Exception e) {
-      String message = e.getMessage();
-      builder.withDetail("eventStore.error", message != null ? message : e.getClass().getName());
+    if (report.headError() != null) {
+      builder.withDetail("eventStore.error", report.headError());
+    } else {
+      builder.withDetail("eventStore.lastGlobalOffset", report.head());
     }
+  }
+
+  /** The exception's message, or its class name when it has none. */
+  private static String messageOf(Exception e) {
+    return e.getMessage() != null ? e.getMessage() : e.getClass().getName();
   }
 }

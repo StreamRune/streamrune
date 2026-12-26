@@ -1,0 +1,60 @@
+name: Framework libraries
+
+# The core, the runtime and the stores on the library versions an application gets from the BOM of
+# its framework. The Build workflow tests these modules on the Jackson and Flyway of the version
+# catalog, the versions their POMs ask for; an application that imports the BOM of Spring Boot,
+# Quarkus or Micronaut runs them on the versions that BOM manages. This workflow runs the same
+# suites once per BOM (-PlibrariesOf reads the versions from the BOM, at the version of the catalog,
+# and pins them on the test runtime classpath), so an update of a framework in the catalog brings
+# its libraries here. The integration modules run on these versions in the Build workflow.
+#
+# A workflow of its own, not a job of build.yml: publish-snapshot.yml waits for the whole Build
+# workflow, so a job there would decide whether a snapshot is published.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: framework-libraries-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  framework-libraries:
+    name: framework-libraries (${{ matrix.bom }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        bom: [spring-boot, quarkus, micronaut]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      # ubuntu-latest ships a Docker daemon; the PostgreSQL suites need it for Testcontainers.
+      - name: Verify Docker available
+        run: docker info
+
+      - name: Core, runtime and store suites on the libraries of the ${{ matrix.bom }} BOM
+        run: >-
+          ./gradlew frameworkLibrariesTest -PlibrariesOf=${{ matrix.bom }}
+          --continue --no-daemon --console=plain
+
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-reports-framework-libraries-${{ matrix.bom }}
+          path: '**/build/reports/tests/'
+          if-no-files-found: ignore

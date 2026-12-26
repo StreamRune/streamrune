@@ -7,12 +7,14 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.env.Environment;
 import org.springframework.lang.Nullable;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.crypto.CachedCryptoEngine;
 import org.streamrune.crypto.CryptoBackend;
 import org.streamrune.crypto.filesystem.FileSystemCryptoEngine;
+import org.streamrune.integration.KeyStoreRequirement;
 
 @Configuration
 @ConditionalOnClass(CryptoEngine.class)
@@ -33,18 +35,27 @@ public class FileSystemCryptoEngineConfiguration {
       @Nullable DataSource dataSource,
       StreamRuneCryptoProperties props,
       @Nullable StreamRuneMetrics metrics,
-      CryptoBackend cryptoBackend) {
+      CryptoBackend cryptoBackend,
+      Environment environment) {
     String keyDirectory = props.filesystem().keyDirectory();
     if (keyDirectory == null || keyDirectory.isBlank()) {
       throw new IllegalStateException(
           "streamrune.crypto.filesystem.key-directory must be set when streamrune.crypto.filesystem.enabled is true");
     }
+    // Read by name, not bound as a component of StreamRuneCryptoProperties.FileSystem, whose
+    // constructor is public. The configuration validator holds its spelling to true or false.
+    boolean requireExistingStore =
+        environment.getProperty(KeyStoreRequirement.PROPERTY, Boolean.class, false);
     // The metrics count discarded encryptions and retried decryptions; NOOP without a bean.
     var delegate =
-        FileSystemCryptoEngine.builder()
-            .keyDirectory(Path.of(keyDirectory))
-            .metrics(metrics != null ? metrics : StreamRuneMetrics.NOOP)
-            .build();
+        KeyStoreRequirement.build(
+            requireExistingStore,
+            () ->
+                FileSystemCryptoEngine.builder()
+                    .keyDirectory(Path.of(keyDirectory))
+                    .requireExistingKeyStore(requireExistingStore)
+                    .metrics(metrics != null ? metrics : StreamRuneMetrics.NOOP)
+                    .build());
 
     var cacheProps = props.cache();
     // Honor streamrune.crypto.cache.enabled=false (parity with Quarkus) — return the bare

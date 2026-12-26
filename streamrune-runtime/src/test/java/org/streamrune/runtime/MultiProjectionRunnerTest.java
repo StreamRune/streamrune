@@ -39,6 +39,7 @@ import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.CheckpointTarget;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.Projection;
+import org.streamrune.core.projection.ProjectionDeadLetterStore;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.subscription.SubscriptionConfig;
@@ -516,6 +517,39 @@ class MultiProjectionRunnerTest {
     runner.stop();
   }
 
+  /** The gauge covers the whole store, so one count serves every projection of the runner. */
+  @Test
+  void the_projections_share_one_count_of_the_dead_letters() {
+    var store = org.mockito.Mockito.mock(ProjectionDeadLetterStore.class);
+    var first = ProjectionName.of("FirstOfTwo");
+    var second = ProjectionName.of("SecondOfTwo");
+    var runner =
+        MultiProjectionRunner.builder()
+            .atomicProcessor(AtomicBatchProcessor.nonAtomicAtLeastOnce())
+            .eventStore(eventStore)
+            .offsetStore(offsetStore)
+            .subscriptionConfig(fastConfig())
+            .deadLetterStore(store)
+            .metrics(new RecordingStreamRuneMetrics())
+            .register(first, events -> {}, AT_LEAST_ONCE_IDEMPOTENT)
+            .register(second, events -> {}, AT_LEAST_ONCE_IDEMPOTENT)
+            .build();
+
+    runner.start();
+    try {
+      org.awaitility.Awaitility.await()
+          .atMost(Duration.ofSeconds(5))
+          .until(
+              () ->
+                  runner.status().get(first).state() == ProjectionState.LIVE
+                      && runner.status().get(second).state() == ProjectionState.LIVE);
+
+      org.mockito.Mockito.verify(store, org.mockito.Mockito.times(1)).countPending();
+    } finally {
+      runner.stop();
+    }
+  }
+
   @Test
   void restart_after_clean_stop_works() throws Exception {
     StreamId s = StreamId.of(TYPE, AggregateId.of("restart-1"));
@@ -609,6 +643,24 @@ class MultiProjectionRunnerTest {
                 .stopTimeout(Duration.ZERO)
                 .register(ProjectionName.of("T"), events -> {}, AT_LEAST_ONCE_IDEMPOTENT)
                 .build());
+  }
+
+  @Test
+  void a_stop_timeout_above_a_long_of_milliseconds_waits_for_the_projections() {
+    var runner =
+        MultiProjectionRunner.builder()
+            .atomicProcessor(AtomicBatchProcessor.nonAtomicAtLeastOnce())
+            .eventStore(eventStore)
+            .offsetStore(offsetStore)
+            .subscriptionConfig(fastConfig())
+            .stopTimeout(Duration.ofSeconds(Long.MAX_VALUE))
+            .register(ProjectionName.of("T"), events -> {}, AT_LEAST_ONCE_IDEMPOTENT)
+            .build();
+    runner.start();
+    runner.stop();
+    // a stop that left a projection behind refuses the next start
+    runner.start();
+    runner.stop();
   }
 
   @Test

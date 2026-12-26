@@ -20,7 +20,8 @@ public interface Projection {
   /**
    * Processes a batch of events. Must be idempotent — see the class javadoc for why.
    *
-   * @param batch the batch of events to process, in stream order
+   * @param batch the batch of events to process, in stream order; the framework never passes an
+   *     empty one
    */
   void process(List<EventEnvelope> batch);
 

@@ -19,7 +19,7 @@ plain constructors, and the integrations use the same builders. It is one Gradle
 | `streamrune-test` | The test kit: in-memory stores and buses, fixtures, contract suites | no |
 | `streamrune-postgres` | The PostgreSQL event store and stores, the schema migrations | yes |
 | `streamrune-sqlite` | The SQLite backend: the database handle with its instance guard, every store, the schema series | no |
-| `streamrune-crypto/streamrune-crypto-api` | Encryption at rest for event payloads: the crypto-shredding Jackson module and the caching engine | no |
+| `streamrune-crypto/streamrune-crypto-api` | Encryption at rest for `@Encrypted` components in events, snapshots, saga state, read models and dead-lettered commands: the crypto-shredding Jackson module and the caching engine | no |
 | `streamrune-crypto/streamrune-filesystem-crypto` | The crypto engine with keys in a directory | no |
 | `streamrune-crypto/streamrune-postgres-crypto`, `streamrune-vault-crypto`, `streamrune-aws-kms-crypto` | Crypto engines with keys in PostgreSQL, HashiCorp Vault and AWS KMS | yes |
 | `streamrune-crypto/streamrune-sqlite-crypto` | The crypto engine with keys in a SQLite file, and the SQLite forgotten-subject store | no |
@@ -62,6 +62,7 @@ Gradle provisions the Java 25 toolchain; running Gradle itself needs JDK 17 or n
 | `./gradlew postgresTest -PpostgresImage=postgres:17-alpine` | The PostgreSQL-backed suites on another server version, as the `postgres-17` check runs them | |
 | `./gradlew :streamrune-integration:streamrune-quarkus-it:test -PquarkusTestVersion=4.0.2.1` | A Quarkus module's tests on another Quarkus version than the one `streamrune-quarkus` is compiled against, as the `quarkus-4` job runs them | |
 | `./gradlew :streamrune-integration:streamrune-micronaut:test -PmicronautTestVersion=5.3.3` | The Micronaut integration's tests on a newer micronaut-core than the one it is compiled against, as the `micronaut-5.3` job runs them | |
+| `./gradlew frameworkLibrariesTest -PlibrariesOf=quarkus` | The suites of the core, the runtime and the stores on the Jackson, Flyway, pool and driver versions the BOM of `spring-boot`, `quarkus` or `micronaut` manages, as the `framework-libraries` job runs them | about 20 minutes |
 | `./gradlew :streamrune-integration:streamrune-e2e:brokerTest` | The Kafka and RabbitMQ end-to-end suite, which is not part of `check` | |
 | `./gradlew docLintTest` | The doc-lint tests of every module (section 5); `check` and `quickCheck` run them too | seconds |
 | `./gradlew apiDump` | Rewrites each published module's `api/<module>.api` from its compiled public API, after a deliberate API change (section 3) | seconds |
@@ -224,9 +225,9 @@ Gradle provisions the Java 25 toolchain; running Gradle itself needs JDK 17 or n
   - `EventPayloadAssertions` for payload round trips and `SagaEnvelopes` for the envelopes of a
     saga's replies.
 - **Contract suites.** A new implementation of a store interface extends the matching abstract
-  suite in its test sources (`OutboxStoreContract`, `SagaStoreContract`,
-  `SagaDeadLetterStoreContract`, `SagaForwardFenceContract`, `AtomicBatchProcessorContract`,
-  `CommandBusProvenanceContract`) and so passes the tests every implementation passes.
+  suite of `streamrune-test` in its test sources (`OutboxStoreContract`, `SagaStoreContract` and the
+  others that [docs/guide/testing.md](docs/guide/testing.md) lists) and so passes the tests every
+  implementation passes.
 - **The wiring contract.** `IntegrationWiringContract` (`streamrune-integration-tck`) holds the
   rules the Spring, Quarkus and Micronaut integrations keep alike: the startup refusals, the
   fail-closed request identity, the health check's name and details, the warning for a saga runner
@@ -239,7 +240,10 @@ Gradle provisions the Java 25 toolchain; running Gradle itself needs JDK 17 or n
   routing scenarios are `MultiReadModelStoreScenario` (two PostgreSQL databases, real leases) and
   `SingleInstanceMultiReadModelStoreScenario` (two SQLite files, no leadership). A behaviour that
   crosses the three integrations gets a contract test first; the beans such a test adds are in
-  `ContractBeans`.
+  `ContractBeans`. `IntegrationParityContract` (beans in `ParityBeans`) holds further rules, among
+  them the choice between several beans of one type, refused values and names, and the stop order
+  of the sweepers; each integration's `*IntegrationParityContractTest` runs it through the hooks of
+  its wiring contract.
 - **Durable multi-step flows.** A flow that writes in more than one step (an append and an offset, a
   claim and a publish, a saga step and its command) lists its crash points, one after each write,
   and has a test per crash point that stops the flow there, runs it again and asserts that it

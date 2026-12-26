@@ -599,6 +599,14 @@ that blocks (a database call, `bus.execute`) blocks that event loop for its dura
 controllers that block with `@ExecuteOn(TaskExecutors.BLOCKING)`, or set `full_content`, which
 keeps every plain controller on the filter's blocking thread.
 
+## Transactions of the application
+
+Call the command bus, the stores and the operator APIs outside `@Transactional`. A store commits its
+own writes on the connection it borrows. A `DataSource` that hands out the connection of the
+surrounding transaction makes that commit fail, or commits what the application did on it before,
+even when the append itself is refused. Give StreamRune a `DataSource` that hands out connections of
+its own. See the [production guide](../../docs/guide/production.md#postgresql-setup).
+
 ## Returning framework types
 
 Micronaut Serde writes only types it has a compile-time introspection of. The integration imports

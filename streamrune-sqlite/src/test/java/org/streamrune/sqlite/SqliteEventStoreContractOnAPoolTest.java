@@ -7,12 +7,14 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.io.TempDir;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.outbox.OutboxStore;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubjectId;
 import org.streamrune.test.EventStoreContract;
+import org.streamrune.test.EventStoreValueContract;
 
 /**
  * The shared event-store contract once more, with the command inbox and the outbox, each store on a
@@ -90,5 +92,19 @@ class SqliteEventStoreContractOnAPoolTest extends EventStoreContract {
     new SqliteSnapshotStorePurger(database, subject -> List.of(streamId))
         .purge(SubjectId.of("contract-subject"));
     return true;
+  }
+
+  /** {@link EventStoreValueContract} on the same store. */
+  @Nested
+  class StoredValues extends EventStoreValueContract {
+    @Override
+    protected EventStore newStore(Setup setup) {
+      return SqliteEventStoreContractOnAPoolTest.this.newStore(setup);
+    }
+
+    @Override
+    protected EventStore reopen(EventStore store, Setup setup) {
+      return SqliteEventStoreContractOnAPoolTest.this.reopen(store, setup);
+    }
   }
 }

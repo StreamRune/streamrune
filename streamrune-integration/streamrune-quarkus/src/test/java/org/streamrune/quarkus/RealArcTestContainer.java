@@ -233,12 +233,23 @@ final class RealArcTestContainer implements AutoCloseable {
    * @param implementation the class the container reports as the bean's class
    * @param creator makes the instance, given {@code params}
    * @param params the creator's parameters
+   * @param preferred whether the bean is a selected alternative, chosen before others of its type
    */
   record SyntheticBean(
       java.lang.reflect.Type type,
       Class<?> implementation,
       Class<? extends io.quarkus.arc.BeanCreator<?>> creator,
-      Map<String, String> params) {}
+      Map<String, String> params,
+      boolean preferred) {
+
+    SyntheticBean(
+        java.lang.reflect.Type type,
+        Class<?> implementation,
+        Class<? extends io.quarkus.arc.BeanCreator<?>> creator,
+        Map<String, String> params) {
+      this(type, implementation, creator, params, false);
+    }
+  }
 
   /**
    * As {@link #boot(List, Map)} — the build-time conditions evaluated against {@code
@@ -470,6 +481,9 @@ final class RealArcTestContainer implements AutoCloseable {
                       .addTypeClosure(jandexType(bean.type()))
                       .scope(jakarta.inject.Singleton.class)
                       .unremovable();
+              if (bean.preferred()) {
+                configurator.alternative(true).priority(1);
+              }
               bean.params().forEach(configurator::param);
               // Arc derives a synthetic bean's identifier from its types and qualifiers: two beans
               // of one type (two command buses an application builds) need their own.

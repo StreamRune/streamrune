@@ -2,6 +2,7 @@ package org.streamrune.test;
 
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.ProjectionRepository;
@@ -46,5 +47,29 @@ class InMemoryProjectionRepositoryContractTest extends AtomicBatchProcessorContr
   @Override
   protected Optional<ContractView> readFromOutside(ProjectionName name, String id) {
     return repo.findById(name, id, ContractView.class);
+  }
+
+  /** {@link AtomicBatchProcessorFailureContract} on the same processor. */
+  @Nested
+  class CaughtFailures extends AtomicBatchProcessorFailureContract {
+    @Override
+    protected AtomicBatchProcessor processor() {
+      return InMemoryProjectionRepositoryContractTest.this.processor();
+    }
+
+    @Override
+    protected OffsetStore offsetStore() {
+      return InMemoryProjectionRepositoryContractTest.this.offsetStore();
+    }
+
+    @Override
+    protected GlobalOffset committedOffset(ProjectionName name) {
+      return InMemoryProjectionRepositoryContractTest.this.committedOffset(name);
+    }
+
+    @Override
+    protected Optional<ContractView> readFromOutside(ProjectionName name, String id) {
+      return InMemoryProjectionRepositoryContractTest.this.readFromOutside(name, id);
+    }
   }
 }

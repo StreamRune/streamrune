@@ -18,8 +18,8 @@ import org.streamrune.core.subscription.SubscriptionLifecycle;
 import org.streamrune.core.subscription.SubscriptionLifecycleState;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.tracing.TracingArea;
-import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.SubscriptionName;
+import org.streamrune.runtime.AwaitedStart;
 import org.streamrune.runtime.GuardedTracing;
 import org.streamrune.runtime.HealthTrackingEventListener;
 import org.streamrune.runtime.LeaseRoleAware;
@@ -70,8 +70,12 @@ import org.streamrune.runtime.TracingEventListener;
  * restarted with the same name resumes after the last checkpointed offset. Changing the name
  * re-delivers the full event history under the new key and leaves the old checkpoint row behind.
  *
- * <p>This is the recommended subscription for production use with PostgreSQL.
+ * @deprecated use {@link PollingEventSubscription} with the application's {@link
+ *     PostgresAppendSignal} ({@link PollingEventSubscription.Builder#appendSignal}): one {@code
+ *     LISTEN} connection then wakes every subscription, where each instance of this class holds one
+ *     of its own.
  */
+@Deprecated(since = "1.1.0")
 public final class HybridEventSubscription
     implements SubscriptionLifecycle,
         ReadPoisonAware,
@@ -292,9 +296,9 @@ public final class HybridEventSubscription
    * runs it: {@link PollingEventSubscription#awaitBegun} of the polling subscription inside.
    *
    * @param timeout how long to wait at most; zero looks once
-   * @return the offset the subscription began after, or empty as described there
+   * @return the answer described there
    */
-  public Optional<GlobalOffset> awaitBegun(Duration timeout) {
+  public AwaitedStart awaitBegun(Duration timeout) {
     return pollingSubscription.awaitBegun(timeout);
   }
 
@@ -575,7 +579,7 @@ public final class HybridEventSubscription
      *
      * <p>Optional: without it a subscription begins at the first event. Except one built with
      * {@link #sagaRunner}: when it has no checkpoint and the oldest stored event was recorded more
-     * than an hour before this process started, it delivers nothing and stops ({@link
+     * than an hour before this subscription was built, it delivers nothing and stops ({@link
      * HybridEventSubscription#startRefusal()}, health {@code DOWN}), because the saga would send
      * its commands for all of history. State one of the two for a new saga.
      *

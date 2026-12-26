@@ -476,7 +476,7 @@ class DeadLetterOneEntryPerKeyTest {
         warningsBuilding(
             bus(deadLetters).inboxRetentionMaxAge(Duration.ofDays(7)).build(),
             DeadLetterRetryPolicy.DEFAULT,
-            null);
+            Duration.ZERO);
 
     assertThat(otherWindow)
         .singleElement()

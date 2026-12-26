@@ -10,6 +10,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.Objects;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.sql.DataSource;
 import org.streamrune.core.AggregateLocker;
@@ -570,7 +571,7 @@ public final class PgAdvisoryLocker implements AggregateLocker, AutoCloseable {
    * conn}.
    */
   void acquireBlocking(Connection conn, long hash, Duration timeout) throws SQLException {
-    long timeoutMs = Math.min(timeout.toMillis(), Integer.MAX_VALUE);
+    long timeoutMs = Math.min(TimeUnit.MILLISECONDS.convert(timeout), Integer.MAX_VALUE);
     if (timeoutMs < AggregateLocker.MIN_TIMEOUT_MILLIS) {
       throw new IllegalStateException(
           "refusing to emit lock_timeout = '"

@@ -23,6 +23,7 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.BitSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.IntPredicate;
@@ -311,7 +312,7 @@ public final class StorableJson {
    * @return whether it parses as one document
    */
   public static boolean isJson(String text) {
-    try (JsonParser parser = UNBOUNDED.createParser(text)) {
+    try (JsonParser parser = UNBOUNDED.createParser(halvesAsCharacters(text))) {
       int documents = 0;
       while (parser.nextToken() != null) {
         if (parser.getParsingContext().inRoot()) {
@@ -337,10 +338,10 @@ public final class StorableJson {
    * @return the refusal with the place of the string, without its value, or {@code null}
    */
   public static String escapeRefusal(String json) {
-    if (json.indexOf("\\u") < 0 || !holdsEscapedHalf(json)) {
+    if (escapedHalf(json, 0) < 0) {
       return null;
     }
-    try (JsonParser parser = UNBOUNDED.createParser(json)) {
+    try (JsonParser parser = UNBOUNDED.createParser(halvesAsCharacters(json))) {
       for (JsonToken token = parser.nextToken(); token != null; token = parser.nextToken()) {
         if ((token == JsonToken.FIELD_NAME || token == JsonToken.VALUE_STRING)
             && holdsHalf(parser.getText())) {
@@ -358,9 +359,40 @@ public final class StorableJson {
     return "the text " + ESCAPED_HALF;
   }
 
-  /** Whether a surrogate escape of {@code json} is not half of an escaped pair. */
-  private static boolean holdsEscapedHalf(String json) {
-    int i = json.indexOf('\\');
+  /**
+   * {@code json} with each half of a surrogate pair that is written as an escape written as the
+   * character instead, for a parser that is to see the whole document. Jackson versions differ on
+   * such an escape in a property name: some return the name, others call the document malformed,
+   * and a version can do the one for text and the other for bytes. None looks at the character, and
+   * the strings and names a parser returns are the same. The result is parsed, never stored.
+   *
+   * @param json the text, JSON or not
+   * @return the text to parse; {@code json} itself when it holds no such escape
+   */
+  public static String halvesAsCharacters(String json) {
+    int half = escapedHalf(json, 0);
+    if (half < 0) {
+      return json;
+    }
+    StringBuilder text = new StringBuilder(json.length());
+    int from = 0;
+    while (half >= 0) {
+      text.append(json, from, half).append((char) escapedUnit(json, half));
+      from = half + 6;
+      half = escapedHalf(json, from);
+    }
+    return text.append(json, from, json.length()).toString();
+  }
+
+  /**
+   * The place of the first surrogate escape of {@code json} that is not half of an escaped pair, or
+   * -1; {@code from} is not inside an escape. Text without a {@code \\u} costs one search.
+   */
+  private static int escapedHalf(String json, int from) {
+    if (json.indexOf("\\u", from) < 0) {
+      return -1;
+    }
+    int i = json.indexOf('\\', from);
     while (i >= 0) {
       int unit = escapedUnit(json, i);
       if (unit < 0) {
@@ -372,10 +404,10 @@ public final class StorableJson {
           && Character.isLowSurrogate((char) Math.max(0, escapedUnit(json, i + 6)))) {
         i = json.indexOf('\\', i + 12);
       } else {
-        return true;
+        return i;
       }
     }
-    return false;
+    return -1;
   }
 
   /** The UTF-16 unit of the unicode escape that starts at {@code at}, or -1 if none does. */
@@ -385,11 +417,11 @@ public final class StorableJson {
     }
     int unit = 0;
     for (int i = at + 2; i < at + 6; i++) {
-      int digit = Character.digit(json.charAt(i), 16);
-      if (digit < 0) {
+      char digit = json.charAt(i);
+      if (!HexFormat.isHexDigit(digit)) {
         return -1;
       }
-      unit = unit << 4 | digit;
+      unit = unit << 4 | HexFormat.fromHexDigit(digit);
     }
     return unit;
   }
@@ -716,7 +748,7 @@ public final class StorableJson {
    * checked; {@code reads} is {@code null} when no mapper reads it back.
    */
   private static String textRefusal(String json, StreamReadConstraints reads) {
-    try (JsonParser parser = UNBOUNDED.createParser(json)) {
+    try (JsonParser parser = UNBOUNDED.createParser(halvesAsCharacters(json))) {
       int rootValues = 0;
       for (JsonToken token = parser.nextToken(); token != null; token = parser.nextToken()) {
         JsonStreamContext context = parser.getParsingContext();

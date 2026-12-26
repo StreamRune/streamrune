@@ -14,9 +14,10 @@ import org.streamrune.core.types.SagaType;
 /**
  * What a saga runner records about the pages it stepped at a parallelism above 1: the gauges of the
  * steps in flight and of the items not started, across the runner's pages, the effective
- * parallelism, and — for a page that is not acknowledged, also one whose routing phase failed — the
- * {@code page.failed} sample, every time, and the page WARN: the first, then at most once per
- * {@value FailureLogLimiter#INTERVAL_MINUTES} minutes with the number of pages since.
+ * parallelism, and — for a page that is not acknowledged, also one whose events without a saga
+ * could not be recorded — the {@code page.failed} sample, every time, and the page WARN: the first,
+ * then at most once per {@value FailureLogLimiter#INTERVAL_MINUTES} minutes with the number of
+ * pages since.
  *
  * <p>The metrics are guarded ({@link GuardedMetrics}): a backend that throws is logged by the
  * guard, the first failure and then at most once per {@value FailureLogLimiter#INTERVAL_MINUTES}
@@ -118,10 +119,15 @@ final class SagaPageAccounting {
    * is not acknowledged and did not end with an {@link Error} or an interrupt — the {@code
    * page.failed} sample and its WARN, the WARN as {@link #pageWarnings} allows.
    *
-   * @param result the page as it ran, its failure filled in when it failed closed
-   * @param items the work items of the page, in the executor's positions
+   * <p>A page that holds events which cannot be routed to a saga is stepped in parts, and a part
+   * that fails ends the page; the WARN counts the steps of all parts.
+   *
+   * @param result the part as it ran, its failure filled in when it failed closed
+   * @param items the work items of the part, in the executor's positions
+   * @param steps the steps of the whole page
+   * @param behind those of them in the parts behind this one
    */
-  void afterPage(PageResult result, List<SagaWorkItem> items) {
+  void afterPage(PageResult result, List<SagaWorkItem> items, int steps, int behind) {
     if (result.groups() >= 2 && result.wallNanos() > 0) {
       double effective = (double) result.stepNanos() / result.wallNanos();
       metrics.recordSagaPageEffectiveParallelism(sagaType.value(), effective);
@@ -130,31 +136,33 @@ final class SagaPageAccounting {
     if (stop.isPresent()) {
       long since = claimPageWarning();
       if (since > 0) {
-        warnNotAcknowledged(result, items, stop.get(), since);
+        warnNotAcknowledged(result, items, steps, behind, stop.get(), since);
       }
       recordPageFailed(stop.get());
     }
   }
 
   /**
-   * After a page whose routing phase threw an exception, before any of its steps started (a
-   * quarantine write that failed): the {@code page.failed} sample, tagged as the stop rule tags a
-   * page that never asked it, and the page WARN as {@link #pageWarnings} allows.
+   * After a page that ended at an event without a saga that could not be recorded (a quarantine
+   * write that failed; the steps before it succeeded): the {@code page.failed} sample, tagged as
+   * the stop rule tags a page that never asked it, and the page WARN as {@link #pageWarnings}
+   * allows.
    *
-   * @param failure what routing threw; the listener throws it
+   * @param failure what the quarantine write threw; the listener throws it
    * @param events the events of the page
    */
-  void afterRoutingFailure(RuntimeException failure, int events) {
-    PageResult routingFailed = new PageResult(0, 0, 0, 0, failure, -1, null, false, 0, 0);
-    Optional<String> stop = stopTagOf(routingFailed);
+  void afterQuarantineFailure(RuntimeException failure, int events) {
+    PageResult quarantineFailed = new PageResult(0, 0, 0, 0, failure, -1, null, false, 0, 0);
+    Optional<String> stop = stopTagOf(quarantineFailed);
     if (stop.isEmpty()) {
       return;
     }
     long since = claimPageWarning();
     if (since > 0) {
       LOG.warn(
-          "Saga type {}: a page of {} event(s) was not acknowledged: routing it failed before any"
-              + " step started, {}: {}. The subscription delivers the page again.{}",
+          "Saga type {}: a page of {} event(s) was not acknowledged: the steps before an event that"
+              + " cannot be routed to a saga succeeded and recording that event failed, {}: {}. No"
+              + " step behind it was started. The subscription delivers the page again.{}",
           sagaType.value(),
           events,
           MetricNames.STOP_CONNECTION.equals(stop.get())
@@ -205,7 +213,8 @@ final class SagaPageAccounting {
   }
 
   private void warnNotAcknowledged(
-      PageResult result, List<SagaWorkItem> items, String stop, long since) {
+      PageResult result, List<SagaWorkItem> items, int steps, int behind, String stop, long since) {
+    int notStarted = result.notStarted() + behind;
     int at = result.failurePosition();
     if (at < 0) {
       // no item failed: the page's own failure says what happened
@@ -214,9 +223,9 @@ final class SagaPageAccounting {
               + " failed: {}; {} not started. The subscription delivers the page again; finished"
               + " steps are answered from their saga rows.{}",
           sagaType.value(),
-          result.items(),
+          steps,
           result.failure().getMessage(),
-          result.notStarted(),
+          notStarted,
           limitPhrase(since));
       return;
     }
@@ -226,24 +235,28 @@ final class SagaPageAccounting {
             + " offset {}; {}; {} not started. The subscription delivers the page again; finished"
             + " steps are answered from their saga rows.{}",
         sagaType.value(),
-        result.items(),
+        steps,
         result.failed(),
         LogSanitizer.sanitizeForLog(first.sagaId().value()),
         first.event().globalOffset().value(),
-        stopPhrase(stop, result),
-        result.notStarted(),
+        stopPhrase(stop, result, behind),
+        notStarted,
         limitPhrase(since));
   }
 
   /** What the page WARN says about the rest of the page. */
-  static String stopPhrase(String stop, PageResult result) {
+  static String stopPhrase(String stop, PageResult result, int behind) {
     return switch (stop) {
       case MetricNames.STOP_CONNECTION -> "the page stopped on a connection-class failure";
       case MetricNames.STOP_THIRD_FAILURE -> "the page stopped on its third failure";
-      default ->
-          result.stoppedBy() != null
-              ? "the page stopped when its stop rule or its step observer failed"
-              : "the other sagas of the page ran to their end";
+      default -> {
+        if (result.stoppedBy() != null) {
+          yield "the page stopped when its stop rule or its step observer failed";
+        }
+        yield behind == 0
+            ? "the other sagas of the page ran to their end"
+            : "the page ended before an event that cannot be routed to a saga";
+      }
     };
   }
 }

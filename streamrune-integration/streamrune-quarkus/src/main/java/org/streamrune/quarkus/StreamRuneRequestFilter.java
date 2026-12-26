@@ -207,7 +207,7 @@ public class StreamRuneRequestFilter implements ContainerRequestFilter {
    *     trusted gateway headers, or anonymous); the {@code StreamRuneProducers} bean, shared with
    *     the SSE endpoint
    * @param userRoleResolver the configured role resolver; the caller's authority is captured at the
-   *     request edge only when it is resolvable and declares {@link
+   *     request edge only when there is one and it declares {@link
    *     UserRoleResolver#requiresRequestContext()}
    */
   @Inject
@@ -225,10 +225,10 @@ public class StreamRuneRequestFilter implements ContainerRequestFilter {
                 // The SAME resolver bean the
                 // AnnotationAuthorizationInterceptor is produced with, so the authority captured at
                 // the request edge is byte-identical to the one a synchronous execute would have
-                // computed.
-                userRoleResolver != null && userRoleResolver.isResolvable()
-                    ? userRoleResolver.get()
-                    : null);
+                // computed. Several fail the request, as they fail that interceptor.
+                userRoleResolver == null
+                    ? null
+                    : OneBean.orNull(userRoleResolver, UserRoleResolver.class));
   }
 
   StreamRuneRequestFilter(

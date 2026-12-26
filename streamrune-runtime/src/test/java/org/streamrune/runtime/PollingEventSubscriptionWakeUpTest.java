@@ -180,7 +180,7 @@ class PollingEventSubscriptionWakeUpTest {
     }
     for (int i = 1; i < 6; i++) {
       assertThat(pollStarts.get(i) - pollStarts.get(i - 1))
-          .isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(AppendWait.MIN_IDLE_MS));
+          .isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(ManualAppendSignal.MIN_IDLE_MS));
     }
   }
 
@@ -190,10 +190,15 @@ class PollingEventSubscriptionWakeUpTest {
    * notification that comes a moment after that poll is served at once.
    */
   @Test
-  void anImmediateWakeSignalIsWaitedOnAtOnce_withNoMinimumIdleTime() throws Exception {
+  void aSignalWithoutAMinimumIsWaitedOnAtOnce() throws Exception {
     List<Duration> waits = new CopyOnWriteArrayList<>();
-    ImmediateWakeSignal immediate =
-        new ImmediateWakeSignal() {
+    AppendSignal immediate =
+        new AppendSignal() {
+          @Override
+          public Duration minWakeInterval() {
+            return Duration.ZERO;
+          }
+
           @Override
           public long current() {
             return signal.current();
@@ -213,18 +218,23 @@ class PollingEventSubscriptionWakeUpTest {
     assertThat(waits).containsExactly(HOUR);
     assertThat(AppendWait.floorOf(immediate, HOUR)).isZero();
     assertThat(AppendWait.floorOf(signal, HOUR))
-        .isEqualTo(Duration.ofMillis(AppendWait.MIN_IDLE_MS));
+        .isEqualTo(Duration.ofMillis(ManualAppendSignal.MIN_IDLE_MS));
 
     appendAndSignal();
 
     awaitDelivered(1);
   }
 
-  /** With the immediate signal already changed, the wait returns without sleeping at all. */
+  /** With such a signal already changed, the wait returns without sleeping at all. */
   @Test
-  void anImmediateWakeSignalThatChangedEndsTheWaitWithoutAnySleep() throws Exception {
-    ImmediateWakeSignal changed =
-        new ImmediateWakeSignal() {
+  void aSignalWithoutAMinimumThatChangedEndsTheWaitWithoutAnySleep() throws Exception {
+    AppendSignal changed =
+        new AppendSignal() {
+          @Override
+          public Duration minWakeInterval() {
+            return Duration.ZERO;
+          }
+
           @Override
           public long current() {
             return 1;
@@ -252,11 +262,10 @@ class PollingEventSubscriptionWakeUpTest {
    */
   @Test
   void aPacedSignalLeavesItsOwnMinimumBetweenTwoWakeDrivenReads() throws Exception {
-    PacedWakeSignal paced = paced(Duration.ofMillis(200));
+    AppendSignal paced = paced(Duration.ofMillis(200));
     assertThat(AppendWait.floorOf(paced, HOUR)).isEqualTo(Duration.ofMillis(200));
     assertThat(AppendWait.floorOf(paced, Duration.ofMillis(50))).isEqualTo(Duration.ofMillis(50));
-    assertThat(AppendWait.floorOf(paced(Duration.ZERO), HOUR))
-        .isEqualTo(Duration.ofMillis(AppendWait.MIN_IDLE_MS));
+    assertThat(AppendWait.floorOf(paced(Duration.ofMillis(-1)), HOUR)).isZero();
 
     long seen = paced.current();
     signal.signal();
@@ -265,8 +274,8 @@ class PollingEventSubscriptionWakeUpTest {
     assertThat(System.nanoTime() - started).isGreaterThanOrEqualTo(150_000_000L);
   }
 
-  private PacedWakeSignal paced(Duration minWakeInterval) {
-    return new PacedWakeSignal() {
+  private AppendSignal paced(Duration minWakeInterval) {
+    return new AppendSignal() {
       @Override
       public Duration minWakeInterval() {
         return minWakeInterval;

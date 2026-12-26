@@ -9,6 +9,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.streamrune.core.EventStore;
@@ -19,6 +20,7 @@ import org.streamrune.core.types.SubjectId;
 import org.streamrune.core.types.Version;
 import org.streamrune.sqlite.SqliteCrashPoints.Kill;
 import org.streamrune.test.EventStoreContract;
+import org.streamrune.test.EventStoreValueContract;
 import org.streamrune.test.StorageFailure;
 
 /**
@@ -159,5 +161,19 @@ class SqliteEventStoreContractTest extends EventStoreContract {
             .create();
     outage.begin(kind);
     return store;
+  }
+
+  /** {@link EventStoreValueContract} on the same store. */
+  @Nested
+  class StoredValues extends EventStoreValueContract {
+    @Override
+    protected EventStore newStore(Setup setup) {
+      return SqliteEventStoreContractTest.this.newStore(setup);
+    }
+
+    @Override
+    protected EventStore reopen(EventStore store, Setup setup) {
+      return SqliteEventStoreContractTest.this.reopen(store, setup);
+    }
   }
 }

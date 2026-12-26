@@ -588,7 +588,7 @@ class OutboxPollerDrainTest {
         new RecordingPublisher(
             entries -> {
               var failed = new LinkedHashMap<OutboxEntryId, Exception>();
-              entries.forEach(e -> failed.put(e.id(), new IllegalArgumentException("unroutable")));
+              entries.forEach(e -> failed.put(e.id(), new IllegalArgumentException("too large")));
               return new OutboxPublisher.BatchResult(Set.of(), failed);
             }) {
           @Override
@@ -763,7 +763,7 @@ class OutboxPollerDrainTest {
               var failed = new LinkedHashMap<OutboxEntryId, Exception>();
               for (OutboxEntry e : entries) {
                 if (e.streamId() != null) {
-                  failed.put(e.id(), new IllegalArgumentException("unroutable"));
+                  failed.put(e.id(), new IllegalArgumentException("too large"));
                 } else {
                   confirmed.add(e.id());
                 }
@@ -802,7 +802,7 @@ class OutboxPollerDrainTest {
         new RecordingPublisher(
             entries -> {
               var failed = new LinkedHashMap<OutboxEntryId, Exception>();
-              entries.forEach(e -> failed.put(e.id(), new IllegalArgumentException("unroutable")));
+              entries.forEach(e -> failed.put(e.id(), new IllegalArgumentException("too large")));
               return new OutboxPublisher.BatchResult(Set.of(), failed);
             }) {
           @Override

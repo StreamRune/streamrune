@@ -3,6 +3,13 @@ package org.streamrune.core.projection;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
+import com.fasterxml.jackson.annotation.JsonTypeInfo;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonMappingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.exc.InvalidTypeIdException;
+import com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.sql.BatchUpdateException;
@@ -10,6 +17,8 @@ import java.sql.SQLDataException;
 import java.sql.SQLException;
 import java.sql.SQLIntegrityConstraintViolationException;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -245,6 +254,123 @@ class ProjectionErrorClassifierTest {
         .isEqualTo(ProjectionErrorClass.POISON);
   }
 
+  /** JSON that does not parse or bind fails again, whoever wraps the mapper's exception. */
+  @Test
+  void aJsonFailure_isPoison() {
+    JsonProcessingException malformed = jsonFailure("{\"id\":", Row.class);
+    JsonProcessingException mistyped = jsonFailure("{\"id\":\"one\"}", Row.class);
+
+    for (JsonProcessingException failure : List.of(malformed, mistyped)) {
+      assertThat(classifier.classify(new UncheckedIOException(failure)))
+          .isEqualTo(ProjectionErrorClass.POISON);
+      assertThat(classifier.classify(new EventStoreException("Failed to find: 1", failure)))
+          .isEqualTo(ProjectionErrorClass.POISON);
+    }
+  }
+
+  /** A field, a type or an enum constant a newer release wrote: that release reads it. */
+  @Test
+  void jsonOfANewerRelease_isTransient() {
+    JsonProcessingException unknownField = jsonFailure("{\"id\":1,\"tax\":2}", Row.class);
+    JsonProcessingException unknownType = jsonFailure("{\"type\":\"new\"}", Shape.class);
+    JsonProcessingException unknownConstant = jsonFailure("{\"state\":\"REFUNDED\"}", Order.class);
+    JsonProcessingException unknownKey = jsonFailure("{\"totals\":{\"REFUNDED\":1}}", Order.class);
+    assertThat(unknownField).isInstanceOf(UnrecognizedPropertyException.class);
+    assertThat(unknownType).isInstanceOf(InvalidTypeIdException.class);
+
+    assertThat(classifier.classify(new EventStoreException("Failed to find: 1", unknownField)))
+        .isEqualTo(ProjectionErrorClass.TRANSIENT);
+    assertThat(classifier.classify(new EventStoreException("Failed to find: 1", unknownType)))
+        .isEqualTo(ProjectionErrorClass.TRANSIENT);
+    assertThat(classifier.classify(new EventStoreException("Failed to find: 1", unknownConstant)))
+        .isEqualTo(ProjectionErrorClass.TRANSIENT);
+    assertThat(classifier.classify(new EventStoreException("Failed to find: 1", unknownKey)))
+        .isEqualTo(ProjectionErrorClass.TRANSIENT);
+  }
+
+  /** The data may hold any text, also the words Jackson has for an unknown constant. */
+  @Test
+  void aValueThatReadsLikeJacksonsMessage_isPoison() {
+    JsonProcessingException failure =
+        jsonFailure("{\"id\":\"not one of the values accepted for Enum class\"}", Row.class);
+    assertThat(failure).hasMessageContaining("not one of the values accepted for Enum class");
+
+    assertThat(classifier.classify(new EventStoreException("Failed to find: 1", failure)))
+        .isEqualTo(ProjectionErrorClass.POISON);
+  }
+
+  /** Neither is a name that a newer release could have added. */
+  @Test
+  void anEnumFromANumberOrAnEmptyText_isPoison() {
+    for (String state : List.of("7", "\"\"")) {
+      assertThat(
+              classifier.classify(
+                  new EventStoreException(
+                      "Failed to find: 1", jsonFailure("{\"state\":" + state + "}", Order.class))))
+          .isEqualTo(ProjectionErrorClass.POISON);
+    }
+  }
+
+  /** In a native image the accessors are found through this file only. */
+  @Test
+  void theNativeImageMetadataNamesTheAccessors() throws Exception {
+    var accessors = new ArrayList<String>();
+    try (var file =
+        ProjectionErrorClassifier.class.getResourceAsStream(
+            "/META-INF/native-image/org.streamrune/streamrune-core/reachability-metadata.json")) {
+      for (JsonNode entry : new ObjectMapper().readTree(file).get("reflection")) {
+        String type = entry.get("type").asText();
+        String method = entry.get("methods").get(0).get("name").asText();
+        accessors.add(type + "." + method);
+        if (type.startsWith("com.fasterxml")) {
+          assertThat(Class.forName(type).getDeclaredMethod(method)).isNotNull();
+        }
+      }
+    }
+    assertThat(accessors)
+        .containsExactlyInAnyOrder(
+            "com.fasterxml.jackson.databind.exc.MismatchedInputException.getTargetType",
+            "com.fasterxml.jackson.databind.exc.InvalidFormatException.getValue",
+            "tools.jackson.databind.exc.MismatchedInputException.getTargetType",
+            "tools.jackson.databind.exc.InvalidFormatException.getValue");
+  }
+
+  /** Jackson passes on what its source or an accessor throws; that failure decides. */
+  @Test
+  void aJsonFailureCausedByTheInfrastructure_isTransient() {
+    for (Throwable cause :
+        List.of(
+            new IOException("connection reset"),
+            new SQLException("connection lost", "08006"),
+            new CryptoOperationException("key store down"))) {
+      assertThat(
+              classifier.classify(
+                  new UncheckedIOException(new JsonMappingException(null, "mapping", cause))))
+          .isEqualTo(ProjectionErrorClass.TRANSIENT);
+    }
+  }
+
+  record Row(int id) {}
+
+  enum State {
+    OPEN,
+    PAID
+  }
+
+  record Order(State state, java.util.Map<State, Integer> totals) {}
+
+  @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "type")
+  interface Shape {}
+
+  private static JsonProcessingException jsonFailure(String json, Class<?> type) {
+    try {
+      new ObjectMapper().readValue(json, type);
+    } catch (JsonProcessingException failure) {
+      return failure;
+    }
+    throw new AssertionError("the JSON was read");
+  }
+
   private static ReadModelSerializationException unwritable(Throwable cause) {
     return new ReadModelSerializationException("Failed to save projection: orders/1", cause);
   }
@@ -298,7 +424,7 @@ class ProjectionErrorClassifierTest {
   @ValueSource(
       strings = {
         "22000", "22001", "22003", "22023", "22P02", "22P04", "22P05", "23502", "23503", "23505",
-        "23514", "44000"
+        "23514", "44000", "54001", "54011", "54023"
       })
   void anSqlStateAboutTheData_isPoison(String sqlState) {
     assertThat(classifier.classify(new SQLException("refused", sqlState)))
@@ -310,8 +436,8 @@ class ProjectionErrorClassifierTest {
   @EmptySource
   @ValueSource(
       strings = {
-        "2", "2200H", "22P07", "40001", "40002", "40P01", "55P03", "57014", "57P01", "08006",
-        "53100", "58030", "25P02", "28P01", "XX000", "42P01", "42501", "0A000", "54000", "21000",
+        "54000", "2", "2200H", "22P07", "40001", "40002", "40P01", "55P03", "57014", "57P01",
+        "08006", "53100", "58030", "25P02", "28P01", "XX000", "42P01", "42501", "0A000", "21000",
         "2F000", "P0001"
       })
   void anyOtherSqlState_isTransient(String sqlState) {

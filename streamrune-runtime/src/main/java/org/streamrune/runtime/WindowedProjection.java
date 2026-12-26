@@ -66,9 +66,8 @@ import org.streamrune.core.projection.WindowSink;
  *
  * <p><b>Rebuilds require a fresh process.</b> The offset fence lives in the heap alongside the
  * windows, so rewinding the checkpoint ({@code OffsetStore.reset}) and letting the same instance
- * re-read is a no-op. That path was already unusable for this class before the fence — the retained
- * watermark pushed every replayed event down the late-past-grace branch — so replay from a
- * restarted process, consistent with the cross-restart contract above.
+ * re-read is a no-op, and the retained watermark would treat every replayed event as late. Replay
+ * from a restarted process, consistent with the cross-restart contract above.
  *
  * <p><b>Per-instance state.</b> Windows, watermark and the offset fence are all per-JVM. Under
  * multi-replica leadership only the leader accumulates, so a failover starts the new leader's
@@ -98,7 +97,12 @@ import org.streamrune.core.projection.WindowSink;
  * sink that acquires further locks must not do so in an order that can invert against this monitor;
  * re-entering {@code process} from the sink on the same thread is safe (the monitor is reentrant)
  * but re-enters the batch state mid-mutation and is not supported.
+ *
+ * @deprecated keep a read model with the window in its id, which is stored with its checkpoint. A
+ *     {@code WindowedProjection} holds its open windows in memory only: after a restart or a
+ *     failover the final result of a window covers only the events since then.
  */
+@Deprecated(since = "1.1.0")
 public final class WindowedProjection<W> implements Projection {
 
   private static final Logger logger = LoggerFactory.getLogger(WindowedProjection.class);

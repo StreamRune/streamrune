@@ -40,7 +40,14 @@ here. Read them in this order.
    Flyway history table; the guide has the way out if you did. The entry *The migration `V002`*
    under Added has the details. `1.0.0` runs on the migrated database, so a rolling deployment needs
    no downtime. On PostgreSQL the migration waits for the open projection batches and pauses the
-   projections of all instances until it is done.
+   projections of all instances until it is done, for 10 s at most, or for the `lock_timeout` of the
+   role when that is shorter: start the first instance of `1.1.0` when no long batch is open. A
+   start that does not get a table in that time fails with SQLSTATE `55P03` and leaves that table as
+   it was. The other table may be migrated already, because each has its own script. Start again:
+   the next start applies what is missing. The health output of a running `1.0.0` instance waits
+   with the projections (`/actuator/health`, `/q/health`, `/health`), so a probe on it with a shorter
+   timeout fails for that time; commands are not held up. A run that stops after the script and before
+   Flyway records it is repeated the same way.
 3. **One more connection per instance on PostgreSQL.** Each instance opens a `LISTEN` connection
    (`streamrune-events-listen`): count it in `max_connections`. Behind a pooler in transaction or
    statement mode set `streamrune.subscription.listen-notify.enabled=false`.
@@ -53,75 +60,210 @@ here. Read them in this order.
    `1.1.0`. If your application has
    [the metadata file](streamrune-integration/streamrune-quarkus/README.md#native-image-on-100) that
    works around it, remove its two entries.
+6. **An `EventUpcaster` receives a decimal number as a `BigDecimal`**, where `1.0.0` hands it a
+   `Double`. Before you deploy, search every upcaster for `(Double)`, `(double)`,
+   `instanceof Double`, `case Double` and `equals` with a `double`. A cast fails when an old event
+   is read; the others turn false **without an error**. The entry *An event read through an upcaster
+   keeps its values* under Fixed shows what to write instead.
+7. **An encryption key that is missing without a record of its erasure stops the reader**, where
+   `1.0.0` reads the value as `[REDACTED]`. Every subject erased through `deleteKey` or
+   `ForgetSubjectService` has that record and reads `[REDACTED]`. If you ever deleted key rows, key
+   files or Vault keys by hand, or restored a key store without them, run
+   `ForgetSubjectService.forget` for those subjects before you deploy, also for one you have
+   forgotten and reinstated since. Otherwise the projections and sagas that read their events wait,
+   and a command on such an aggregate is dead-lettered: its replays count no attempt, only in
+   `streamrune.dlq.not_counted`. Five such failures in a row open the circuit breaker of the command
+   bus for every aggregate. The same holds for Vault with a `ForgottenSubjectStore` that does not
+   survive a restart, and for a Vault key whose deletion landed after a `reinstate`. While keys are
+   missing that you can bring back, stop the application: it creates new keys in their place. A test
+   with an `InMemoryCryptoEngine` per application context over one database needs one engine for all
+   of them. See *A lost key is not an erased one* under Fixed.
+   **Change your alerts for a lost key store:** with the engines of StreamRune,
+   `streamrune.crypto.keystore_systemic_failure` and a spike of `streamrune.crypto.subject_redacted`
+   do not report one, as they do in `1.0.0`; they report erased subjects only. Alert on
+   `streamrune.subscriptions.lag`, on projections and subscriptions that stay `DEGRADED`, and on
+   `streamrune.dlq.not_counted` with the reason `outage` or `circuit_open`.
+   `streamrune.projections.failed` is not enough: the read of an event fails before its projection
+   runs, and is not counted there.
+8. **RabbitMQ outbox entries wait for a missing binding.** `1.0.0` marks an unroutable message
+   `FAILED` after 10 attempts. An alert on `FAILED` entries does not see it, and it cannot be
+   skipped; the health component `outbox-relay` reads `DEGRADED`. With several replicas only the one
+   that failed the entry last may read so: alert on any of them. If you publish to a headers
+   exchange and some event types have no queue, give the exchange an alternate exchange before you
+   upgrade, or the entries of these types wait and block their streams.
+9. **A projection whose name the configuration puts in quotes or brackets is switched off when the
+   configuration says so.** On Quarkus `1.0.0` accepts
+   `streamrune.projections."orders.v2".enabled=false`, the form a YAML file gives the key, and on
+   Spring Boot `streamrune.projections[orders.v2].enabled=false`, and reads neither: the projection
+   runs. The same holds for a name without a dot, `"order-totals"` or `[order_totals]`. Such a
+   projection stops with this version, and an `error-strategy` written in this form takes effect.
+   Look for every key under `streamrune.projections` with a name in quotes or brackets before you
+   upgrade, and remove those you do not mean.
 
 **What can stop the application from compiling or starting**
 
-6. **A subclass of `BaseProjection`, or an implementation of `ProjectionRepository`, with a method
-   named `saveAll`, `findAllById`, `deleteAllById`, `loadRows`, `loadMore` or `writeRows`**
-   overrides the new method of that name or does not compile. Rename it.
-7. **An `EXTERNAL_EFFECT` projection without a row in the checkpoint table**, on a database whose
-   oldest event was recorded more than an hour before the process started: with the Spring Boot,
-   Quarkus and Micronaut integrations the application does not start. That is a new projection, a
-   scheduled one that has not fired, or one that failed at every attempt on `1.0.0` without a lease.
-   Before you upgrade, look for its name in `projection_name` of the table it commits to:
-   `readmodel_checkpoint` for one in a read-model store, otherwise `subscription_checkpoint`. A row
-   at `0` counts as begun. Without a row, set `streamrune.projections.<name>.start-at` to
-   `beginning` or `head`; that needs no new build.
-8. **A saga whose subscription has no row in `subscription_checkpoint`**, on such a database: the
-   subscription delivers nothing and reads `DOWN`. State `startAt(StartPosition.BEGINNING)` or
-   `HEAD` on its builder. A saga with a row is not affected.
-9. **`@ProjectionConfig.batchSize()` and `fetchSize()` take effect.** `1.0.0` ignores them. If your
-   annotations set one, check the value: the batch is the unit of a commit and of `SKIP` and `DLQ`.
-   A size below 1, or a batch size above a stated fetch size, refuses the start.
-10. **Quarkus: `start()` on an injected runner throws**, and `reset(name)` on one does while the
+A build that turns deprecation warnings into errors (`-Xlint:deprecation -Werror`) stops at each use
+of what *Deprecated* lists, among it the facade's projection methods, `HybridEventSubscription` and
+`PollingProjectionRunner`, which the guides of `1.0.0` show.
+
+10. **A subclass of `BaseProjection`, or an implementation of `ProjectionRepository`, with a method
+    named `saveAll`, `findAllById`, `deleteAllById`, `loadRows`, `loadMore` or `writeRows`**
+    overrides the new method of that name or does not compile. Rename it.
+11. **An `EXTERNAL_EFFECT` projection without a row in the checkpoint table**, on a database whose
+    oldest event was recorded more than an hour before the application started: with the Spring
+    Boot, Quarkus and Micronaut integrations the application does not start. That is a new
+    projection, a scheduled one that has not fired, or one that failed at every attempt on `1.0.0`
+    without a lease. Before you upgrade, look for its name in `projection_name` of the table it
+    commits to: `readmodel_checkpoint` for one in a read-model store, otherwise
+    `subscription_checkpoint`. A row at `0` counts as begun. Without a row, set
+    `streamrune.projections.<name>.start-at` to `beginning` or `head`; that needs no new build.
+12. **A saga whose subscription has no row in `subscription_checkpoint`**, on such a database, or on
+    one whose first event this application cannot read: the subscription delivers nothing and reads
+    `DOWN`. State `startAt(StartPosition.BEGINNING)` or `HEAD` on its builder. A saga with a row is
+    not affected.
+13. **`@ProjectionConfig.batchSize()` and `fetchSize()` take effect.** `1.0.0` ignores them. If your
+    annotations set one, check the value: the batch is the unit of a commit and of `SKIP` and `DLQ`.
+    A size below 1, or a batch size above a stated fetch size, refuses the start.
+14. **Quarkus: `start()` on an injected runner throws**, and `reset(name)` on one does while the
     runner is started. Remove the `start()` call; call `stop()` before a `reset` and `start()`
     after.
-11. **`MultiProjectionRunner` and `ScheduledProjectionRunner` refuse a batch or fetch size below 1
-    in `build()`.**
-12. **An id with half of a surrogate pair is refused** by the id types and by the read-model
+15. **`MultiProjectionRunner` and `ScheduledProjectionRunner` refuse a batch or fetch size below 1
+    in `build()`.** So does `PostgresEventStore.Builder` an outbox store, a command inbox or an
+    event audit store over another database or schema than its own; and `SagaDeadLetterReplayer`
+    another `SagaStore` than its runner's: two stores built over two `DataSource` objects of one
+    database count as two. Pass it the store object its `SagaRunner` was built with.
+16. **An id with half of a surrogate pair is refused** by the id types and by the read-model
     repositories. Data `1.0.0` stored under such an id is found under the id with `?` in its place.
+17. **Commands with `@RequireRole` or `@RequirePermission`** refuse the start in two more cases:
+    - The command inherits two different annotations of one kind from two types at the same
+      distance, such as two interfaces, and an `AnnotationAuthorizationInterceptor` enforces them.
+      Declare the annotation on the command itself.
+    - The command implements a registered interface that is not sealed, and no
+      `AnnotationAuthorizationInterceptor` is among the bus's interceptors. `1.0.0` executes it for
+      every caller. Provide a `UserRoleResolver` bean, register the interceptor, or remove the
+      annotations. If your own `CommandTypeRegistry` names such a command and does not list it in
+      `registeredTypes()`, the application starts and each dispatch of the command is refused.
+18. **Smaller refusals.** A record pattern over `SubscriptionHealth` needs the two new components,
+    `startOffset` and `reason`. A `switch` over `RetryOutcome` needs a `default` branch, as over
+    every public enum that may gain constants (README, *API stability*): the new constant is
+    `NOT_COUNTED`. `RetryPolicy` and `DeadLetterRetryPolicy` refuse a backoff multiplier of `NaN` or
+    infinity. `StreamRune.startProjections()` throws when the projections run already or the facade
+    is closed.
+19. **An `EventUpcaster` for an event type the registry does not know, or with a `currentVersion()`
+    below 1**, refuses the start.
+20. **The outbox relay asks for a claim lease at least 1 second above the publisher's in-flight
+    horizon**, and `HttpOutboxPublisher`'s horizon is 12 seconds, not 10. With a shorter lease
+    `build()` refuses the start. The Kafka horizon grows for a producer without
+    `delivery.timeout.ms` whose `linger.ms + request.timeout.ms` is above 120 seconds. The default
+    lease of 4 minutes fits every shipped publisher at its defaults.
+21. **Beans and settings the integrations cannot use refuse the start**, where `1.0.0` starts and
+    ignores them. Look for: on Quarkus, two beans of `CommandInbox`, `SnapshotPolicy`,
+    `DeadLetterQueue` or `StreamRuneMetrics` with none a selected `@Alternative`; on Spring Boot
+    with a `DeadLetterQueue`, several `CommandBus` beans with none `@Primary`; on Micronaut, a
+    `CONTINUOUS` or `SCHEDULED` projection and an `EventStore` without an `OffsetStore`; on all
+    three, `streamrune.subscription.health.lag-threshold` below 1 where nothing reads the
+    subscription health, and `streamrune.sse.keep-alive-interval` above zero and below `1ms` while
+    `streamrune.sse.enabled` is `true`. See *Two beans of one type* and the entries after it under
+    Fixed.
+22. **A Vault address, and `@Encrypted` without an engine.** Refused is a Vault address that is not
+    an absolute `http://` or `https://` one with a host; `1.0.0` fails at the first request. An
+    address with user info (`http://user:password@vault:8200`) is refused too: `1.0.0` accepts it
+    and ignores the user info, so remove it. A Vault token with a space or a character outside ASCII
+    inside it fails every operation. And, without a crypto engine, an event, command or state type
+    that reaches an `@Encrypted` component only through a wildcard, a type variable or an array of a
+    generic type; `1.0.0` stores that component in the clear.
 
 **What behaves differently once it runs**
 
-13. **Projections follow within milliseconds** on PostgreSQL, woken by `NOTIFY`; the polling
+Read items 28, 29, 32, 33 and 36 before you deploy: each can need a change of your application or
+its configuration.
+
+23. **Projections follow within milliseconds** on PostgreSQL, woken by `NOTIFY`; the polling
     interval is the fallback.
-14. **`DLQ` dead-letters a batch at once when the database refuses a row** (a violated constraint, a
-    value too long), where `1.0.0` retries 50 times. A unique or foreign-key violation caused by a
-    race is dead-lettered too: replay it, or answer `TRANSIENT` for `23505` and `23503` in a
-    `ProjectionErrorClassifier`.
-15. **`SKIP` retries a transient failure**, up to 50 times and about 45 minutes, before it skips.
-    Alert on the new counter `streamrune.projections.skipped`; `streamrune.projections.failed`
-    counts attempts.
-16. **Alerts on log text.** The retry WARN of `DLQ` reads "not advancing, retrying from checkpoint"
-    or "not advancing, retrying the tick" where `1.0.0` logs "not dead-lettering".
-17. **A denied request is answered with `403`**, not the web framework's `500`, unless a handler of
+24. **`DLQ` dead-letters a batch at once when the database refuses a row** (a violated constraint, a
+    value too long) **or JSON does not bind,** where `1.0.0` retries 50 times. A unique or
+    foreign-key violation caused by a race is dead-lettered too: replay it, or answer `TRANSIENT`
+    for `23505` and `23503` in a `ProjectionErrorClassifier`.
+25. **`SKIP` retries a transient failure**, up to 50 times and about 45 minutes, before it skips.
+    During an outage of the database or the key store `SKIP` and `DLQ` retry without a limit, so an
+    outage shows as lag and a `DEGRADED` entry, not as skipped or dead-lettered batches. Alert on
+    the new counter `streamrune.projections.skipped`, and on a rate of
+    `streamrune.projections.failed`, which counts attempts, that stays above zero.
+26. **Alerts on log text.** The retry WARN of `DLQ` reads "not advancing, retrying from checkpoint"
+    or "not advancing, retrying the tick" where `1.0.0` logs "not dead-lettering". During an outage
+    it says how many of the attempts are not counted. **Alerts on `streamrune.dlq.exhausted`.** An
+    outage, a veto and an open circuit exhaust no dead-lettered command: alert on a rate of the new
+    counter `streamrune.dlq.not_counted` that stays above zero too, and read *A dead-letter replay
+    counts when the command itself failed* under Changed.
+27. **A denied request is answered with `403`**, not the web framework's `500`, unless a handler of
     the application matches. `streamrune.web.authorization-exception-mapping.enabled=false` keeps
     the old answer.
-18. **The health output has more in it:** the block `relay.event-notify-listen`, and `begun` and
-    `startOffset` in each subscription's and projection's details. Adapt a check or a dashboard that
-    compares the whole output.
-19. **Micronaut stops on `ShutdownEvent`.** An application that closes its own subscriptions in a
+28. **The health check answers during an outage,** where `1.0.0` can throw and answer `500`: a
+    subscription whose store does not answer reads `DEGRADED`. The output also has more in it: the
+    block `relay.event-notify-listen`, and `begun`, `startOffset` and, for a degraded one, `reason`
+    in each subscription's and projection's details. Adapt a check or a dashboard that compares the
+    whole output. Give a readiness probe that reads it a timeout of 10 seconds: the guide of `1.0.0`
+    sets none, and the default of Kubernetes is 1 second.
+29. **Micronaut stops on `ShutdownEvent`.** An application that closes its own subscriptions in a
     `@PreDestroy` method or with `@Bean(preDestroy = "close")` moves that to an
     `ApplicationEventListener<ShutdownEvent>`: both now run after the command bus and the leadership
     are closed.
-20. **A saga subscription that was stuck on state no store can hold goes on** after the upgrade and
+30. **A saga subscription that was stuck on state no store can hold goes on** after the upgrade and
     quarantines the event. Read *Saga state no store can hold* under Fixed before you replay it: the
     command inbox's retention decides whether its commands can run twice.
-21. **Tests on the in-memory stores are stricter.** `InMemoryEventStore`,
-    `InMemoryDeadLetterQueue` and `InMemoryProjectionRepository` refuse or change what PostgreSQL
-    refuses or changes, so a test that passed on a value production does not store fails now.
+31. **Tests on the in-memory stores are stricter.** `InMemoryEventStore`, `InMemoryDeadLetterQueue`
+    and `InMemoryProjectionRepository` refuse or change what PostgreSQL refuses or changes, so a
+    test that passed on a value production does not store fails now. `InMemoryOutboxStore.save`
+    stores every entry `PENDING` without attempts, as the databases do: a test that relies on an
+    entry saved in another state, or with a retry time, fails now. Claim the entry with
+    `loadPending` and mark it with `markFailed`, `markDelivered` or `markRetry`.
+32. **A RabbitMQ outbox payload above 16 MiB counts toward `FAILED`.** If your broker accepts more
+    (RabbitMQ 3.13 and earlier do by default), set `maxMessageSize(...)`. To have the publisher open
+    a new channel after the broker closed one, build it with `connection(...)` in place of
+    `channel(...)`, and set `ConnectionFactory.setChannelRpcTimeout`: opening a channel waits for
+    the broker that long.
+33. **An HTTP receiver has 12 seconds for its whole response.** `1.0.0` waits 10 seconds for the
+    headers and any time for the body. An entry whose response takes longer is not marked delivered:
+    it is sent again after every claim lease. Let the receiver answer first and work afterwards.
+34. **An outage behind a gateway shows elsewhere.** An entry answered with `502` or `504` keeps its
+    claim until the lease ends, 4 minutes by default, where `1.0.0` retries within a minute. It
+    counts in `streamrune.outbox.in_flight`, not in `streamrune.outbox.pending`: alert on both.
+35. **`isKeyAvailable` of the AWS KMS engine throws** `CryptoOperationException` while the shared
+    key is disabled or pending deletion, where `1.0.0` answers `false`. `CachedCryptoEngine` asks
+    the engine on every call and never answers from its cached values.
+36. **On Spring Boot a replayed dead letter passes through the application's `@Primary`
+    `CommandBus`.** A decorator that checks a tenant or counts commands sees it. The replay runs on
+    the runner's thread, without the web request: a decorator that reads the request or the
+    `SecurityContextHolder` fails it, and a failure of the decorator counts as an attempt (see *A
+    dead-letter replay counts when the command itself failed* under Changed). A decorator hands a
+    replayed command on with the key it received: one that changes the key, to add a tenant for
+    example, has the command run a second time when a client's retry has completed it. Where the
+    auto-configured bus deduplicates and the decorator's `supportsIdempotentExecution()` answers
+    `false`, the default, the replay goes to the auto-configured bus, as in `1.0.0`, and the start
+    logs a `WARN` that names the decorator: extend `ForwardingCommandBus`, or forward
+    `supportsIdempotentExecution()`, `sagaFenceStorageIdentity()` and `execute(command, key)`. To
+    keep every replay on the auto-configured bus, declare a `DeadLetterRetryRunner` bean of your own
+    built with it.
 
 **If you implement an interface of the framework**
 
-22. An `OffsetStore` that wraps another one forwards `beginAt`, `startOffset` and `discard`. A
-    `StreamRuneMetrics` of your own overrides `recordProjectionSkipped` to keep that count. An
-    `AtomicBatchProcessor` of your own has two new cases in `AtomicBatchProcessorContract`. A
-    decorator around the `AppendSignal` bean implements `PacedWakeSignal`. The bean methods that
-    produce the `AppendSignal` take more parameters.
+37. An `OffsetStore` that wraps another one forwards `beginAt`, `startOffset` and `discard`. A
+    `StreamRuneMetrics` of your own overrides `recordProjectionSkipped` to keep that count. The
+    contract suites of `1.0.0` ask nothing new of a store of your own; the new cases are in suites
+    of their own (*Contract suites for values and failures* under Added). A decorator around the
+    `AppendSignal` bean forwards `minWakeInterval`: with the default of 10 ms in its place every
+    `NOTIFY` wakes every loop at that pace. A `SagaStore` that wraps another one returns the
+    `storageIdentity()` of the wrapped one, or `SagaDeadLetterReplayer` refuses to be built with it
+    beside a runner over the wrapped store. A `SagaDeadLetterStore` overrides `findNullSagaEntry`
+    with an indexed look-up: the saga runner calls it while it delivers a page with an event it
+    cannot route, and the default reads the whole table.
+38. A class that overrides or calls a bean method of an integration: the methods that produce the
+    `AppendSignal`, on Spring Boot also `streamRuneDeadLetterRetryRunner`, take other parameters,
+    and `asyncCommandBus` is gone. They are wiring, not API.
 
 **After every instance runs `1.1.0`**
 
-23. Only then deploy a new saga, a new `EXTERNAL_EFFECT` projection or a stated `HEAD`, and do not
+39. Only then deploy a new saga, a new `EXTERNAL_EFFECT` projection or a stated `HEAD`, and do not
     reset a checkpoint from a `1.0.0` instance in between: `1.0.0` knows no start, and an instance
     of it that takes the lease handles the whole history. See
     [Upgrading from 1.0.0](docs/guide/advanced/start-positions.md#upgrading-from-100).
@@ -149,7 +291,8 @@ here. Read them in this order.
   woken loop leaves between the end of a read and the next read a `NOTIFY` brings forward. Every
   notification wakes every waiting loop of an instance, so this bounds the reads push delivery costs
   and sets how late a busy loop reads; the guide lists the measured statements per second for
-  several values (`PostgresAppendSignal.Builder.minWakeInterval`, `PacedWakeSignal`).
+  several values (`PostgresAppendSignal.Builder.minWakeInterval`). A loop reads it from the new
+  default method `AppendSignal.minWakeInterval()`: 10 ms unless a signal answers something else.
 - **A warning on a JDK 25 before 25.0.3.** There a virtual thread can wake late from a timed wait
   (JDK-8370887), so a subscription can stand still without an error and an instance can lose its
   leases. StreamRune starts and logs one `WARN` line, when a command bus is built and when an
@@ -217,15 +360,22 @@ here. Read them in this order.
   places a start can stand for, the beginning and the head of the stream.
   `OffsetStoreStartContract` in `streamrune-test` is the contract suite of the three methods;
   `OffsetStoreContract` is unchanged.
+- **`EventStoreUpcastingContract`** in `streamrune-test`: the contract suite of what an `EventStore`
+  hands to an `EventUpcaster` and binds after it. Run it on a store of your own beside
+  `EventStoreContract`, whose cases it leaves unchanged.
+  **`EventPayloadAssertions.assertUpcastBinds`** takes the stored payload as JSON text too, so a
+  test hands an upcaster the value types of production.
 - **`startAt(StartPosition)` for sagas and event subscriptions.** The builders of
   `PollingEventSubscription`, `HybridEventSubscription`, `PostgresNotificationSubscription` and
   `StreamEventSubscription` take the position a subscription begins at when it has never run: `HEAD`
   delivers only events appended from then on, `BEGINNING` every stored event. The start is recorded
   once, before the first read, and holds across restarts and instances; `awaitBegun(Duration)` waits
-  for it. A subscription that has begun goes on from its checkpoint, and one configured with `HEAD`
-  whose checkpoint has no recorded start logs a `WARN` at each start. `InMemoryEventSubscription`
-  takes the position as a constructor argument. Finish the rollout from `1.0.0` on every instance
-  before you configure `HEAD`, and do not reset a checkpoint from a `1.0.0` instance in between. See
+  for it and returns an `AwaitedStart`: begun, with the offset; running without a recorded start;
+  not yet begun; or ended. A subscription that has begun goes on from its checkpoint, and one
+  configured with `HEAD` whose checkpoint has no recorded start logs a `WARN` at each start.
+  `InMemoryEventSubscription` takes the position as a constructor argument. Finish the rollout from
+  `1.0.0` on every instance before you configure `HEAD`, and do not reset a checkpoint from a
+  `1.0.0` instance in between. See
   [Where a saga, a subscription or a projection starts](docs/guide/advanced/start-positions.md).
 - **`startAt(StartPosition)` for projections, and `ProjectionOptions`.** A registration takes its
   optional settings as one immutable `ProjectionOptions`: `startAt(StartPosition)` and
@@ -247,31 +397,116 @@ here. Read them in this order.
   [Where a saga, a subscription or a projection starts](docs/guide/advanced/start-positions.md).
 - **`begun` and `startOffset` in the health details** of each subscription and projection, and
   `SubscriptionHealth.startOffset()`. The constructors of `1.0.0` stay; a record pattern over
-  `SubscriptionHealth` needs the new component. An entry's `lag` counts from its checkpoint, so one
-  that began at the head reports no lag for the events before it.
+  `SubscriptionHealth` needs the new components, `startOffset` and `reason`. An entry's `lag` counts
+  from its checkpoint, so one that began at the head reports no lag for the events before it.
+- **`SubscriptionHealth.reason()`** says why an entry is `DEGRADED`, and is `null` for any other. An
+  application that serialises the record itself writes `startOffset` and `reason` too.
+- **Contract suites for values and failures.** `streamrune-test` has six new suites beside those of
+  `1.0.0`, which ask what they asked: `EventStoreValueContract` (what a stored text and id read back
+  as, and which are refused), `OutboxStoreValueContract` (a saved entry starts as a new
+  one whatever delivery state it carries, and a payload no store can hold is refused),
+  `DeadLetterQueueValueContract` (such a payload of a dead-lettered command is refused),
+  `AtomicBatchProcessorFailureContract` (a batch whose updater caught a write failure commits
+  nothing, and is classified by that failure), `CryptoKeyStoreSubjectContract` (two subjects
+  never share a key) and `CryptoKeyStoreMissingKeyContract` (a key missing without a record of its
+  erasure is not an erasure, and one that was forgotten stays erased after a reinstate). A store that
+  passes the suites of `1.0.0` still does. Extend the new ones to check the rest. See [Testing](docs/guide/testing.md).
+- **Keyed commands on the test kit's `InMemoryCommandBus`.** Its builder takes
+  `commandInbox(inbox)`, the `InMemoryCommandInbox` the event store has through
+  `withCommandInbox(inbox)`. `execute(command, key)` then answers a repeated key with the recorded
+  outcome and refuses a key of another command or stream, as `VirtualThreadCommandBus` does, and a
+  `SagaRunner` accepts the bus (its forward fence needs `withSagaStore(sagaStore)` on the event
+  store too). The bus is not thread-safe, so build the runner with `parallelism(1)`. Without an inbox
+  the call throws `UnsupportedOperationException`, as in `1.0.0`. See
+  [Testing a listener that dispatches commands](docs/guide/testing.md#testing-a-listener-that-dispatches-commands).
 - **A guide for migrating from Axon Framework:**
   [Migrating from Axon](docs/guide/migrating-from-axon.md).
+- **`VaultCryptoEngine.Builder.tokenSupplier(Supplier<String>)`** takes the Vault token from a
+  supplier that the engine asks once for every operation, so a token that Vault Agent renews is used
+  without a restart. `token(String)` stays. See the
+  [module README](streamrune-crypto/streamrune-vault-crypto/README.md#token-renewal).
+- **`streamrune.crypto.filesystem.require-existing-store`** for Spring Boot, Quarkus and Micronaut,
+  and `FileSystemCryptoEngine.Builder.requireExistingKeyStore(boolean)` for an engine you build
+  (both `false` by default), refuse the start when the key directory is missing or holds no key
+  store. An application whose key volume is not mounted then writes no keys and no erasures into
+  the mount point. Turn it on once the directory holds its first key. See [A key directory without a key store](streamrune-crypto/streamrune-filesystem-crypto/README.md#a-key-directory-without-a-key-store).
 - **`streamrune.saga.event_dropped`**, tagged `saga.type`, counts the correlated events a
   `SagaRunner` drops because their saga has no state (`StreamRuneMetrics.recordSagaEventDropped`).
-- **The migration `V002`.** The event-store and read-model series of PostgreSQL and
-  SQLite add the column `start_offset`, `0` on every row the table holds. Schema auto-initialization
-  applies it at the first start. With it off, apply `V002` before you start this version, through
-  the same Flyway run that applied `V001`: the location of the series and its history table,
+- **The migration `V002`.** The event-store and read-model series of PostgreSQL and SQLite add the
+  column `start_offset`, `0` on every row the table holds. Schema auto-initialization applies it at
+  the first start. With it off, apply `V002` before you start this version, through the same Flyway
+  run that applied `V001`: the location of the series and its history table,
   `flyway_schema_history_streamrune` or `flyway_schema_history_readmodel`. Do not run the script by
   hand on a schema that has the history table: the history stays at version 1, so the startup
-  validation refuses the schema (on PostgreSQL the event-store series only), and the next Flyway run
-  fails because the column exists; the guide linked below has the way out. Running it by hand is
-  enough only for a schema without the history table. The scripts are in this version's jars, which
-  must be on the class path of the Flyway run:
+  validation refuses the schema (on PostgreSQL the event-store series only), until the next Flyway
+  run records it. That run fails on SQLite because the column exists; the guide linked below has the
+  way out. Running it by hand is enough only for a schema without the history table. The scripts are
+  in this version's jars, which must be on the class path of the Flyway run:
   `db/streamrune-migration/V002__subscription_start_offset.sql` and
   `db/readmodel-migration/V002__readmodel_start_offset.sql` on PostgreSQL,
   `db/sqlite-migration/V002__subscription_start_offset.sql` and
   `db/sqlite-readmodel-migration/V002__readmodel_start_offset.sql` on SQLite. `1.0.0` starts and
-  runs on a migrated database, with a warning that the schema is ahead of it. See
+  runs on a migrated database, with a warning that the schema is ahead of it. The PostgreSQL scripts
+  need no privilege that `V001` did not. The validation on PostgreSQL refuses a `start_offset`
+  somebody added by hand with another type, a default or `NOT NULL`, and names the statement that
+  repairs it. See
   [Flyway in production](docs/guide/production.md#flyway-in-production).
+- **`RabbitMqOutboxPublisher.builder().connection(...)`** takes a connection in place of a channel.
+  The publisher opens its own channel, and a new one when the broker closed it, over an exchange
+  that does not exist or a message it refuses. A size limit the broker names is kept as long as the
+  connection lasts. `channel(...)` stays and recovers from a lost
+  connection only. `maxMessageSize(...)` (default 16 MiB) fails a larger entry alone, before it costs
+  a channel. See [Message-broker publishers](docs/guide/advanced/outbox.md#message-broker-publishers).
+- **The health component `outbox-relay` shows a relay that delivers nothing.** It reads `DEGRADED`
+  while its last batch failed on the transport alone, while a publish runs for longer than the
+  claim lease, and while the transport keeps refusing one entry and takes others; the detail
+  `deliveries` says which. The relay's `WARN` names the entry with the most failures in a row.
 
 ### Changed
 
+- **The startup line of the integrations names the aggregate locker**, as
+  `Locker: LocalStripedLocker`. The default one locks inside one instance; a `PgAdvisoryLocker` bean
+  locks across instances. See
+  [The aggregate lock across replicas](docs/guide/production.md#the-aggregate-lock-across-replicas).
+- **The bean method `StreamRuneAutoConfiguration.asyncCommandBus` (Spring Boot) is gone.** It is
+  never called: the command bus bean is the `AsyncCommandBus` bean.
+- **A dead-letter replay counts when the command itself failed.** A replay ended by an open circuit
+  breaker, an interceptor's veto, an outage of the store or the key store, or a payload with a field
+  or type this release does not know counts no attempt and ends with the new
+  `RetryOutcome.NOT_COUNTED`. In `1.0.0` each of them counts, so an outage of about half an hour
+  exhausts every entry it meets, and `discardAfterMaxRetries` discards the commands. What you see:
+  - Such an entry keeps its attempt count, moves behind the entries that wait and is replayed again
+    after its backoff. One `WARN` line per poll names the causes and the command types.
+  - Its replays end when the cause is over, when a keyed entry passes
+    `streamrune.inbox.retention-max-age` (`streamrune.dlq.awaiting_operator` counts it then), when
+    `streamrune.dead-letter.retention-max-age` deletes it, or when an operator discards it. It never
+    appears in `streamrune.dlq.exhausted`: alert on a rate of the new counter
+    `streamrune.dlq.not_counted` (`command.type`, `reason`) that stays above zero.
+  - A failure of the command itself counts, also after an outage, and so does a statement the
+    database refuses: a syntax error, a missing table, a trigger's `RAISE`.
+  - A `DeadLetterRetryRunner` you build yourself without `inboxRetentionMaxAge` takes the window of
+    its bus. When neither has one and the bus has an inbox, the runner logs one `WARN` at its start:
+    it can replay a keyed entry after the inbox pruned its key.
+
+  See [What counts as an attempt](docs/guide/advanced/retry-and-resilience.md#what-counts-as-an-attempt).
+- **An annotated command that nothing enforces is refused behind an open interface too.** When an
+  implementation of a registered interface that is not sealed declares `@RequireRole` or
+  `@RequirePermission` and no `AnnotationAuthorizationInterceptor` is in the chain, the build of the
+  bus throws the `IllegalStateException` that refuses the start for a sealed or directly registered
+  type. A command that your own `CommandTypeRegistry` names without listing it is refused at its
+  dispatch: no interceptor and no decider runs, and nothing is stored. `1.0.0` executes the command
+  for every caller.
+- **A command with two different roles at the same distance refuses the start.** When a command
+  inherits two different `@RequireRole`, or two different `@RequirePermission`, from two types at the
+  same distance and the interceptor enforces them, the build of the bus names the command and both
+  types. In `1.0.0` the order of the `implements` clause decides. Declare the annotation on the
+  command itself.
+- **`InlineProjectionInterceptor` calls no projection for a command without events.** In `1.0.0` it
+  hands each projection an empty batch.
+- **`StreamRune.startProjections()` starts the projections once.** A second call while one of them
+  runs, and a call after `close()`, throw an `IllegalStateException`. In `1.0.0` the second call runs
+  each projection twice in the same instance. A start after `stopProjections()` is allowed.
+- **`RetryPolicy` and `DeadLetterRetryPolicy` refuse a backoff multiplier of `NaN` or infinity.**
 - **A new `EXTERNAL_EFFECT` projection states where it begins.** One that has no recorded start, no
   checkpoint above 0 and no `startAt(...)` is refused on history, by the rule of the entry *A new
   saga states where it begins*. With the Spring Boot, Quarkus and Micronaut integrations the
@@ -288,25 +523,27 @@ here. Read them in this order.
   [Upgrading from 1.0.0](docs/guide/advanced/start-positions.md#upgrading-from-100).
 - **A new saga states where it begins.** A subscription of a `SagaRunner` that has no recorded
   start, no checkpoint above 0 and no `startAt(...)` is refused on history: when the oldest stored
-  event was recorded more than one hour before the process started. It delivers nothing, logs one
-  `ERROR` that names the two positions, stops with a `SubscriptionStartRefusedException` in
-  `startRefusal()` and reads `DOWN` in the health check. In `1.0.0` it handles the whole history and
-  sends its commands for every past event. Add `startAt(StartPosition.HEAD)` or
-  `startAt(StartPosition.BEGINNING)` to a saga that is new. A saga that has run before starts as it
-  did, and so does one whose events the application appends while it starts, with one `WARN`. Deploy
-  a new saga only when no `1.0.0` instance runs: one that takes the lease handles the whole history.
-  A database restored without its checkpoints is refused as well; the guide says how to go on
+  event was recorded more than one hour before the subscription was built, or cannot be read five
+  times in a row. It delivers nothing, logs one `ERROR` that names the two positions, stops with a
+  `SubscriptionStartRefusedException` in `startRefusal()` and reads `DOWN` in the health check. In
+  `1.0.0` it handles the whole history and sends its commands for every past event. Add
+  `startAt(StartPosition.HEAD)` or `startAt(StartPosition.BEGINNING)` to a saga that is new. A saga
+  that has run before starts as it did, and so does one whose events the application appends while
+  it starts, with one `WARN`. Deploy a new saga only when no `1.0.0` instance runs: one that takes
+  the lease handles the whole history. A database restored without its checkpoints is refused as
+  well; the guide says how to go on
   ([Restarting after a restore](docs/guide/production.md#backup-restore-and-disaster-recovery)).
 - **`DLQ` dead-letters a batch at once when the database refuses one of its rows.** The default
   `ProjectionErrorClassifier` calls an `SQLException` of SQLSTATE class `22` (a value too long, out
   of range or malformed), `23` (a violated constraint) or `44` (a view's `WITH CHECK OPTION`)
-  `POISON`; in `1.0.0` it is `TRANSIENT`, and the batch is dead-lettered after 50 attempts and about
-  45 minutes. Every other `SQLException` stays `TRANSIENT`, as do `2200H` (a sequence at its limit)
-  and `22P07` (a stored composite value whose row type was altered). `25P02`, which PostgreSQL
-  answers once a statement of the transaction has failed, is judged by that first failure: a refusal
-  the projection caught is `POISON` too, a deadlock it caught stays `TRANSIENT`. The SQLite and
-  in-memory read-model repositories report what they refuse so that the default calls it `POISON`
-  too. What an application with a `DLQ` projection notices:
+  `POISON`; in `1.0.0` it is `TRANSIENT`, and the batch is
+  dead-lettered after 50 attempts and about 45 minutes. Every other `SQLException` stays
+  `TRANSIENT`, as do `2200H` (a sequence at its limit) and `22P07` (a stored composite value whose
+  row type was altered). `25P02`, which PostgreSQL answers once a statement of the transaction has
+  failed, is judged by that first failure: a refusal the projection caught is `POISON` too, a
+  deadlock it caught stays `TRANSIENT`. The SQLite and in-memory read-model repositories report what
+  they refuse so that the default calls it `POISON` too. What an application with a `DLQ` projection
+  notices:
   - The dead-letter entry and `streamrune.projections.dead_lettered` appear at once, and the
     projection goes on with the next batch.
   - A unique or foreign key violation that a race with another writer caused is dead-lettered as
@@ -323,22 +560,49 @@ here. Read them in this order.
     refused read model up at once, throw an `EventStoreException` with a `java.sql.SQLDataException`
     as its cause, whatever the storage, or a `ReadModelSerializationException` for one the mapper
     cannot write. An `AtomicBatchProcessor` of your own then keeps a refusal the updater caught in
-    the cause chain of the batch's failure: `AtomicBatchProcessorContract` checks it with
+    the cause chain of the batch's failure: `AtomicBatchProcessorFailureContract` checks it with
     `aCaughtRefusalIsClassifiedAsIfItHadPropagated`.
 
   See [Delivery modes](docs/guide/concepts.md#delivery-modes--what-a-projection-promises).
+- **An outage never makes `SKIP` or `DLQ` give a batch up.** A transient failure that says that the
+  database or the key store serves nobody counts towards no bound, and the batch is retried for as
+  long as it lasts: a lost, refused or reset connection to it, PgBouncer without a server, a pool
+  without a connection to give (HikariCP and Agroal; the other pools' timeouts count), a server that
+  shuts down, refuses the login, has no connection or disk space left or became a read-only replica.
+  In `1.0.0` `SKIP` skips at the first such failure and `DLQ` dead-letters after 50. These keep the
+  bound of 50, because a projection can cause them itself: deadlocks, lock and statement timeouts,
+  `53200`, and a connection of the projection's own to another service. A classifier that answers
+  `POISON` is obeyed. An `EXTERNAL_EFFECT` projection whose batch fails after its effect outside the
+  database repeats the effect with every attempt, at most a minute apart, for as long as the outage
+  lasts. See [Delivery modes](docs/guide/concepts.md#delivery-modes--what-a-projection-promises),
+  which also says how to recognise a batch that causes such a failure itself.
+- **`SKIP` and `DLQ` give a batch up at once for JSON that does not bind.** The default
+  `ProjectionErrorClassifier` calls a Jackson exception `POISON`: an event a projection cannot parse,
+  a stored read model that does not fit its class. In `1.0.0` each such batch holds a `DLQ`
+  projection for about 45 minutes. A property, a type id or an enum constant the class does not have
+  stays `TRANSIENT`, since a newer release may have written it, and so does a Jackson exception
+  caused by a failed read. SQLSTATE `54001`, `54011` and `54023`, a statement too complex or with too
+  many columns or arguments, are `POISON` too.
+- **`streamrune.projections.dead_lettered` counts a batch once,** when the checkpoint has moved past
+  it. In `1.0.0` it counts every write of the entry, so a checkpoint store that fails raises it again
+  and again for one batch. `streamrune.projections.failed` does not count a commit that the fence of
+  a newer leader refused, on a continuous runner as on a scheduled one.
+- **`streamrune.projections.dead_letter_backlog` is sampled every 10 seconds,** and within a second
+  or so after a dead-letter write. In `1.0.0` every live projection counts the whole table once a
+  second.
 - **`ProjectionErrorStrategy.SKIP` retries a transient failure before it skips.** A batch that fails
-  with a deadlock, a serialization failure, a lock timeout, a lost connection or an optimistic-lock
-  conflict is retried from the checkpoint with capped exponential backoff, as under `DLQ`, and
-  skipped only when it has failed 50 times in a row; in `1.0.0` the first failure of any kind skips
-  it. `ProjectionErrorClassifier` decides what is transient, so an application's own classifier
-  applies to `SKIP` too. A failure that is not transient still skips at once, and `HALT` is
-  unchanged. What an application with a `SKIP` projection notices:
+  with a deadlock, a serialization failure, a lock timeout or an optimistic-lock conflict is retried
+  from the checkpoint with capped exponential backoff, as under `DLQ`, and skipped only when it has
+  failed 50 times in a row; in `1.0.0` the first failure of any kind skips it.
+  `ProjectionErrorClassifier` decides what is transient, so an application's own classifier applies
+  to `SKIP` too. A failure that is not transient still skips at once, and `HALT` is unchanged. What
+  an application with a `SKIP` projection notices:
   - A failure that clears leaves no hole in the read model.
   - A transient failure that stays holds the projection at that batch for up to about 45 minutes
-    before the skip: the lag grows, the health entry reads `DEGRADED`, and each attempt logs a WARN
-    (in live mode and under a scheduled runner the retry loop's ERROR as well), counts in
-    `streamrune.projections.failed` and calls a continuous runner's error handler.
+    before the skip, and without a limit during an outage (see above): the lag grows, the health
+    entry reads `DEGRADED`, and each attempt logs a WARN (in live mode and under a scheduled runner
+    the retry loop's ERROR as well), counts in `streamrune.projections.failed` and calls a
+    continuous runner's error handler.
   - A row the database refuses (a violated constraint, a value too long), a read model the
     `ObjectMapper` cannot write and an exception of the projection's own logic are skipped at the
     first failure, as in `1.0.0`.
@@ -375,7 +639,8 @@ here. Read them in this order.
   `StreamRuneAutoConfiguration.streamRuneAppendSignal` (Spring, a lazy bean started by the new
   `AppendSignalLifecycle` bean), `StreamRuneProducers.appendSignal` (Quarkus) and
   `StreamRuneMicronautModule.appendSignal` (Micronaut, with the new `AppendSignalLifecycle`). These
-  are wiring, not API.
+  are wiring, not API. So is `StreamRuneAutoConfiguration.streamRuneDeadLetterRetryRunner`, which
+  takes the application's `CommandBus` beans.
 - **Quarkus 3.40.2.1.** `streamrune-quarkus` is built and tested on Quarkus 3.40.2.1, a
   [security release](https://github.com/quarkusio/quarkus/releases/tag/3.40.2.1), and its POM asks
   for that version; `1.0.0` asks for 3.40.1. An application that imports the Quarkus BOM with
@@ -384,13 +649,258 @@ here. Read them in this order.
   one gives a mix of two Quarkus versions. See
   [Supported versions](docs/guide/frameworks.md#supported-versions).
 - **The javadoc jars bundle no web fonts.** The pages use the reader's system fonts.
-- **A custom `AtomicBatchProcessor` is checked for a write failure its updater caught.**
-  `AtomicBatchProcessorContract` has the case `aCaughtWriteFailureCommitsNothing`: such a batch or
-  replay throws an `EventStoreException` and commits nothing. A processor that commits it passes the
-  suite of `1.0.0` and fails this one.
+- **A custom `AtomicBatchProcessor` answers for a write failure its updater caught.** Such a batch
+  or replay throws an `EventStoreException` and commits nothing. A processor that commits it passes
+  `AtomicBatchProcessorContract`, and fails `aCaughtWriteFailureCommitsNothing` of
+  `AtomicBatchProcessorFailureContract`.
+- **`SagaDeadLetterReplayer` refuses a saga store that is not the runner's.** `build()` throws
+  `IllegalArgumentException` when the `sagaStore` and the store of the `SagaRunner` answer different
+  `storageIdentity()` values, as `SagaTimeoutRunner` does. A store that wraps another must return
+  the wrapped store's identity. In `1.0.0` such a pair is built, and when the two stores do not keep
+  the same rows it reads the sagas in one and steps them in the other.
+  `SagaCompensationRetrySweeper`, which the integrations build over the `SagaStore` bean, logs a
+  WARN for such a pair.
+- **Stopping a `SagaTimeoutRunner` on the leading replica logs an INFO,** as closing the
+  compensation-retry sweeper does. In `1.0.0` it is a WARN on every normal shutdown.
+- **An unroutable RabbitMQ message is a transport failure.** The entry waits until a queue is bound
+  and keeps its order. In `1.0.0` it became `FAILED` after 10 attempts, and one missing binding took
+  the whole backlog there.
+- **`HttpOutboxPublisher` holds an entry answered with `502` or `504` until the claim lease ends.**
+  The gateway may have forwarded the request, so a retry within a second could deliver it twice at
+  the same time. `503` and the other `5xx` are retried with backoff.
+- **`OutboxPoller.build()` refuses a claim lease less than 1 second above the publisher's in-flight
+  horizon.** Such a relay claimed and released its entries without publishing any.
+- **`KafkaOutboxPublisher` logs a `WARN` for `acks=0` and `acks=1`** in the config given to
+  `producerConfig(...)`: an entry counts as delivered before the record is replicated.
+
+### Deprecated
+
+These types and methods work in all of 1.x and are marked `@Deprecated(since = "1.1.0")`. A build
+with `-Xlint:deprecation -Werror` stops at each use.
+
+- **`StreamRuneDevServicesConfig` (Quarkus).** It does nothing. In `1.0.0` it logs in dev mode that
+  the schema needs `quarkus-flyway`, which it does not: StreamRune applies its migrations itself.
+- **`HybridEventSubscription` and `PostgresNotificationSubscription`.** Use `PollingEventSubscription`
+  with a `PostgresAppendSignal`: one `LISTEN` connection wakes every subscription of the
+  application. `PostgresNotificationSubscription` delivers nothing while it has no `LISTEN`
+  connection, the fallback poll included.
+- **`ContinuousProjectionRunner.SubscriptionFactory` and `Builder.subscriptionFactory(...)`.** Pass
+  the signal to `appendSignal(...)` of the runner builders. A subscription of another kind has no
+  replacement.
+- **`StreamSubscription` and `StreamEventSubscription`.** They read the whole global stream to
+  deliver one stream. To handle every event of a stream from a checkpoint, use a
+  `PollingEventSubscription` whose listener skips the events of other streams. `SseEventFeed`
+  follows single streams live, at most once and without a checkpoint; `EventStore.readStream` reads
+  one once.
+- **The facade's projections:** `StreamRune.startProjections()` and `stopProjections()`,
+  `StreamRune.ProjectionRunnerFactory`, and on the builder `projectionRunner(...)`,
+  `projectionRunnerFactory(...)`, `subscriptionConfig(...)` and the three `registerProjection(...)`
+  of `1.0.0`. Build a `MultiProjectionRunner` beside the facade; it runs one registration or many.
+  It needs the event store: where a factory given to the builder creates it, create it yourself
+  instead and pass it to both. [Add a projection](docs/guide/getting-started.md#add-a-projection)
+  has a complete sample.
+- **`ProjectionRunner` and `PollingProjectionRunner`.** Use `MultiProjectionRunner` for a projection
+  that keeps running. Nothing replaces a `run` that returns once the projection has read the whole
+  stream and throws its failure, as a one-time job or a test uses it; keep `PollingProjectionRunner`
+  for that.
+- **`WindowedProjection`, `Window`, `WindowResult`, `WindowSink` and `LateDataPolicy`.** Keep a read
+  model with the window in its id. A `WindowedProjection` holds its open windows in memory only:
+  after a restart or a failover the final result of a window covers only the events since then.
 
 ### Fixed
 
+- **The health check answers when a store does not.** In `1.0.0` one checkpoint or stream head that
+  cannot be read throws out of `SubscriptionHealthContributor.health()`, and the health endpoint
+  answers `500` or shows nothing of the other subscriptions. Such a subscription reads `DEGRADED`
+  with its last known lag, and a `WARN` names the cause, at once and every 5 minutes. A subscription
+  that cannot report its state and a relay component that throws read `DEGRADED` too. A call reads
+  the head once for all subscriptions, where `1.0.0` reads it once for each, waits at most 2 seconds
+  for the checkpoints and 2 for the head, and sends a store one statement at a time. The detail
+  `reason` in the health output says why an entry is `DEGRADED`. The detail
+  `eventStore.lastGlobalOffset` comes from the same read; where the head does not answer in time,
+  `eventStore.error` says so. The relay component `saga-types` waits at most 2 seconds for its read
+  of the saga types and reads `DEGRADED` without an answer, where in `1.0.0` a lock on `saga_state`
+  holds the call until it is released. Give the readiness probe a timeout of 10 seconds.
+  See [Health checks](docs/guide/production.md#health-checks).
+- **A stop does not cut a subscription's resign short.** In `1.0.0` a `pause()` or `close()` can
+  interrupt the poll thread of a subscription with a lease while its resign runs. On PostgreSQL the
+  resign then fails with the WARN `resign('...') failed; lease will expire naturally at TTL`, and
+  the next instance waits for the lease to expire. The interrupt waits for the resign. The same
+  holds for a `DeadLetterRetryRunner` or `SagaCompensationRetrySweeper` that is closed on its own
+  thread, for example by a command it replays.
+- **A projection that is being stopped gives nothing up and reports no failure.** A live batch that
+  the stop cuts short is neither skipped nor dead-lettered, a scheduled runner logs no `ERROR` for
+  its own interrupt, and a health call made while a live subscription closes does not read `DOWN`.
+- **A projection runner notices a lost lease while it waits for its next try,** within a second and
+  not at the end of a backoff of up to a minute.
+- **A lost key is not an erased one.** In `1.0.0` an engine answers `KeyNotFoundException` for every
+  key it cannot find, so an unmounted key volume, a wrong database or Vault mount, or a restore
+  without its keys reads as an erasure of every subject, and projections store `[REDACTED]` for
+  good. The filesystem, PostgreSQL, SQLite, Vault and in-memory engines answer it only with a record
+  of the erasure: the subject's tombstone, or the record of the erased key generation. Without one
+  they throw `CryptoOperationException`. Projections and sagas then retry and store nothing, a read
+  of a stream throws `EventStoreException`, and all go on once the keys are back. The exception is a
+  projection that reads `@Encrypted` components back from its own read model: it can fail inside a
+  batch, and then its error strategy applies. For a key that is lost for good,
+  `ForgetSubjectService.forget` records the erasure and the generation the key had, so its values
+  read `[REDACTED]` also after a `reinstate` (Vault refuses that reinstate). The first key of a
+  subject that was forgotten before it had one is therefore generation 2. No schema change is
+  needed, and every erasure `1.0.0` recorded is recognized. A tombstoned subject reads as erased
+  also while a crash left its key behind. An engine of your own keeps the two apart the same way;
+  `CryptoKeyStoreMissingKeyContract` in `streamrune-test` checks it. See
+  [A lost key is not an erased one](docs/guide/advanced/gdpr-erasure.md#a-lost-key-is-not-an-erased-one).
+- **The filesystem engine refuses to write into an empty key directory once it has seen the store or
+  missed a key.** `encrypt` and `deleteKey` throw `CryptoOperationException` when the key directory
+  holds no key store although the engine has found one there before, or has been asked for a key that
+  is not there. An engine that starts while the volume is away and writes first still starts a new
+  store and logs a `WARN`. Its keys and its erasures are then in the wrong place: a subject forgotten
+  there is readable again once the volume is back. `requireExistingKeyStore(true)` refuses that
+  start.
+- **A forget reaches the other instances after a start without the database.** In `1.0.0`, when the
+  database refuses the first connection of `PostgresCryptoForgetSignal`, the signal does not listen
+  for the life of the application, and the instance serves an erased subject's cached plaintext
+  until the cache's TTL (5 minutes by default). It connects when the database answers. Its
+  connection also takes the driver properties of the application's pool, TLS settings among them.
+- **An encrypt cannot create a key for a subject being erased** on a PostgreSQL pool or role whose
+  default isolation is `REPEATABLE READ` or higher. `PostgresCryptoEngine` runs its writing
+  transactions at `READ COMMITTED`, which costs one more round trip each. The PostgreSQL and SQLite
+  engines also refuse to encrypt, and read as erased, for a tombstoned subject whose key a partial
+  restore brought back, as the filesystem engine does.
+- **A forget that cannot read the key file fails instead of using up the subject's key
+  generations.** On an I/O error or a missing permission the filesystem engine records the
+  tombstone, throws `CryptoOperationException` and leaves the rest to the re-run. The subject reads
+  as erased from the tombstone on. A re-run over a file that still cannot be read finishes the
+  erasure as `1.0.0` does, and the subject id cannot be registered again. So does a re-run for a
+  subject without a key file whose erasure record cannot be read; in `1.0.0` it fails every time.
+- **`VaultCryptoEngine` keeps to its time limit.** The request timeout ends with the
+  response headers in `1.0.0`, so a body that stalls holds the caller for good; the same time is
+  allowed for the body. A forget with Vault down records its tombstone after 2 s, or 4 s when the
+  response stalls in its body, not after every retry. An address with a trailing slash works.
+- **`isKeyAvailable` answers from the key store.** In `1.0.0` `CachedCryptoEngine` answers
+  `true` from a cached value after another instance has erased the subject, and `AwsKmsCryptoEngine`
+  answers `false` for every subject while the shared key is disabled or pending deletion. It throws
+  `CryptoOperationException` for such a key.
+- **A stored value that is not Base64 in an `@Encrypted` component** fails as a payload that does
+  not bind (`JsonMappingException`), and the message does not quote the value. A saga whose state
+  holds one is quarantined instead of being retried for good.
+- **The check for `@Encrypted` types without an engine** follows wildcards, type variables and arrays
+  of generic types, so a component such as `List<? extends Contact>` refuses the start instead of
+  being stored in the clear.
+- **Spring Boot replays dead letters on the application's `CommandBus`.** The dead-letter retry
+  runner takes the `CommandBus` bean an injection takes, as on Quarkus and Micronaut, so a
+  `@Primary` decorator that checks a tenant sees a replayed command too. In `1.0.0` it replays on
+  the auto-configured bus, past the decorator. It still does so, with a `WARN`, where that bus
+  deduplicates and the decorator does not forward `supportsIdempotentExecution()`. Several
+  `CommandBus` beans with none `@Primary` refuse the start.
+- **The settings of a projection whose name is in quotes or brackets are read**, as they
+  are with the name as it is: quotes on Quarkus (`streamrune.projections."orders.v2".enabled`),
+  brackets on Spring Boot (`streamrune.projections[orders.v2].enabled`). In `1.0.0`
+  such a key is accepted and not read. Two different values for one projection with the same
+  precedence refuse the start. See
+  [Configuration](docs/guide/configuration.md#event-store-projections-and-subscriptions).
+- **Two beans of one type on Quarkus refuse the start.** With two `CommandInbox`, `SnapshotPolicy`,
+  `DeadLetterQueue` or `StreamRuneMetrics` beans the command bus of `1.0.0` runs without the
+  component and without a word: no deduplication, no snapshot policy of the application. The start
+  fails with a message that names the beans and what to do. Two `UserRoleResolver` beans,
+  which refuse the start in `1.0.0` too, get the same message; in an application with an
+  `AnnotationAuthorizationInterceptor` bean of its own they fail each request, where `1.0.0` serves
+  it without the user's roles.
+- **Micronaut takes the `@Primary` one of several `CryptoEngine` or `ProjectionDeadLetterStore`
+  beans.** `1.0.0` refuses the start with several, even when one is marked. Several with none
+  marked still refuse it.
+- **A projection without an `OffsetStore` refuses the start on Micronaut.** With an `EventStore` and
+  no `OffsetStore`, `1.0.0` starts and never runs the `CONTINUOUS` and `SCHEDULED` projections.
+- **`streamrune.sse.keep-alive-interval` above zero and below `1ms` refuses the start** while
+  `streamrune.sse.enabled` is `true`. `1.0.0` rounds it to no milliseconds: on Quarkus every stream
+  fails, on Micronaut the frames are written without a pause, and Spring Boot fails without naming
+  the property.
+- **`streamrune.subscription.health.lag-threshold` below 1 refuses the start** whether or
+  not something reads the subscription health. `1.0.0` checks it only where something does.
+- **`streamrune.projections.<name>.error-strategy` is read the same under every default locale.** In
+  `1.0.0` `skip` fails under a Turkish one.
+- **The health check reports `DOWN` when a connection pool fails with an unchecked exception** on
+  Spring Boot and Micronaut, where the check itself fails in `1.0.0`. An exception without a message
+  is reported by its class name.
+- **Spring Boot gives the leases up last.** The leadership closes after the retention sweepers and
+  the saga compensation sweepers have stopped, so a compensation in flight ends under its lease. A
+  start that fails while the compensation sweepers start stops those already running.
+- **Spring Boot's failure analysis speaks up for StreamRune's own beans only.** A missing bean of
+  another type whose name contains `DataSource` or `CryptoEngine` keeps Spring Boot's own message.
+- **An event read through an upcaster keeps its values.** In `1.0.0` every event an `EventUpcaster`
+  applies to changes on the way: a `BigDecimal` of `12345678901234567.89` reads as
+  `12345678901234568`, `10.50` as `10.5`, and an `Instant` with nanoseconds loses the last digits. No
+  error is raised, and fields no step touches are affected too. The payload is read into the map with
+  `BigDecimal` for every number that has a fraction or an exponent, and bound to the event class
+  without a loss, on PostgreSQL, on SQLite and in `InMemoryEventStore`. Events that need no
+  upcasting read as they do in `1.0.0`.
+  - **Change an upcaster that expects a `Double`.** `(Double) data.get("price")` fails with a
+    `ClassCastException`, so the event cannot be read (`EventDeserializationException`).
+    `value instanceof Double` turns false and the step skips the value without an error. For exact
+    arithmetic write `new BigDecimal(data.get("price").toString())`; where a `double` is enough,
+    write `((Number) data.get("price")).doubleValue()`. Both also accept a whole number, which
+    arrives as an `Integer`, a `Long` or a `BigInteger`, as in `1.0.0`.
+  - **Test it** with the new `EventPayloadAssertions.assertUpcastBinds(upcaster, json, fromVersion,
+    eventClass)`, which takes the stored JSON as text and hands the step the types it gets in
+    production.
+  - **The event itself reads as it does without an upcaster.** A component without a type of its own
+    (`Object`, `Map<String, Object>`, `JsonNode`) holds a `Double`, as in `1.0.0`. Two values
+    differ: a `double` of `-0.0` reads as `0.0`, since a `BigDecimal` has no negative zero, and a
+    number that binds to a `String` component can have another notation (`1e3` reads as `"1E+3"`).
+    A step that computes a whole number puts it as a `Long`, with `value.longValueExact()`.
+  - **The stored events are intact.** Read models and snapshots built from such reads keep the
+    rounded values: rebuild the projections, and delete the snapshots, of event types that have an
+    upcaster and hold amounts of more than about 15 digits, or where the scale matters.
+- **Every step of an upcaster receives a mutable map,** as the javadoc says. In `1.0.0` a step after
+  one that returned `Map.of(...)` fails with an `UnsupportedOperationException` when it calls `put`,
+  and the event cannot be read. A step that returns `null` fails with a message that names the event
+  type and the step.
+- **A store refuses an upcaster that does not work,** with an `IllegalStateException` when it is
+  built, before it migrates the schema:
+  - one for an event type its `EventTypeRegistry` does not know, such as a misspelled name. In
+    `1.0.0` it never runs. Aliases are known names. Correct the name, or remove the upcaster of an
+    event type that is not registered. If events were stored while the name was misspelled, they are
+    stamped version 1 with the new shape: check that the step keeps what the payload already has.
+  - one whose `currentVersion()` is below 1. Schema versions start at 1: return 1 where the upcaster
+    returned 0. Rows `1.0.0` stamped with 0 read as version 1. Upgrade every instance soon: `1.0.0`
+    with that upcaster refuses a row stamped 1 (`EventSchemaAheadException`). The version is read
+    once, when the store is built, so an upcaster whose `currentVersion()` throws fails the build
+    instead of the first append.
+- **A large `byte[]` reads through an upcaster.** Its Base64 text is longer than the
+  `maxStringLength` of Jackson above 15,000,000 bytes. `1.0.0` stores such an event and reads it
+  until the event type gets an upcaster, and then the stream does not load. Events stored by `1.0.0`
+  read too.
+- **`EventStreamFixtures` keeps decimal numbers.** In `1.0.0` an amount of `10.50` replays from a
+  fixture file as `10.5`, and one of 19 digits as another number. A file recorded again can differ
+  from the checked-in one in trailing zeros, once. `StoredEvent.payload()` holds decimals as
+  `DecimalNode`. A `double` of `-0.0` replays as `0.0`.
+- **A command interrupted while it runs is dead-lettered, and its caller is told so.** On a virtual
+  thread a pending interrupt fails every JDBC call. In `1.0.0` a command interrupted while it waits
+  for its next attempt loses its dead-letter entry on a pool in manual commit; with auto-commit the
+  entry is stored, and the caller gets the original failure instead of
+  `CommandDeadLetteredException`, beside an `ERROR` line about a failed publish. The bus finishes the
+  work of a decided command without the interrupt: the dead-letter entry, every interceptor's
+  `after()` and `onError()` (the audit row, an inline projection), the snapshot, the release of the
+  aggregate's lock and the inbox lookup after a rejection. The interrupt is set again before the
+  caller gets its answer. What you see: an interrupted command, and a `close()` of the bus (30
+  seconds at most), wait for this work, each database call as long as the pool's and the driver's
+  timeouts allow. An `after()` or `onError()` of your own that waits without a bound is not woken by
+  an interrupt that was pending when it started: give the wait a timeout. An interrupt that arrives
+  while the entry is being inserted can still leave a stored entry whose caller gets the original
+  failure.
+- **A dead-letter runner that stops records what it did.** The outcome of a replay is written
+  without the interrupt of `close()`, so a command that committed leaves the queue. A replay the stop
+  cut short changes nothing on its entry. In `1.0.0` it counts as a failed attempt wherever the write
+  succeeds; on PostgreSQL the interrupt fails the write.
+- **A dead-letter runner whose thread dies gives its lease back.** An `Error` from a replayed command
+  ends the poll thread. In `1.0.0` the instance goes on renewing the lease, and no other instance
+  replays dead letters until it stops.
+- **A refused `StreamRune.Builder.build()` closes what it created:** the projection runners, the
+  event store, and the factory an `eventStoreFactoryProvider` returned. In `1.0.0` the runners and
+  that factory stay open. A factory or a runner you hand in stays yours to close.
+- **An idempotency key found to belong to another command after a rejection is logged as that,** not
+  as a failed inbox lookup.
+- **`OptimisticLockException`, `SagaTimeoutException` and `UnknownEventTypeException` escape control
+  characters** of the stream id, saga id or type name in their messages.
 - **A Micronaut application gives its leases back when it stops.** In `1.0.0` the connection pool of
   Micronaut's JDBC module closes before the runners and the subscription leadership do. Every lease
   then stays until its TTL (default `15s`), with a `resign('...') failed` line in the log for each,
@@ -448,8 +958,14 @@ here. Read them in this order.
   quarantines the event. A dead-lettered command is recorded without its payload, and a WARN names
   the reason; in `1.0.0` the entry is lost on PostgreSQL. The same half written as a character is
   stored as `?`, as in `1.0.0`.
+  - **The refusal is the same on every Jackson version,** in a property name too. Jackson 2.21.8,
+    which the BOMs of Spring Boot 4.2.0 and Quarkus 3.40.2.1 bring, refuses such an escape in a name
+    itself; 2.19.2 returns the name. The event store, the outbox, the saga state, the dead-letter
+    queues and the read models name the half and its place with both, on PostgreSQL, on SQLite and in
+    memory (a read model on PostgreSQL gets the message of `jsonb`).
   - **Rows `1.0.0` stored on SQLite** read back as in `1.0.0`, except where the half is inside an
-    id: such an event, saga state or command does not deserialize. The SQLite guide has
+    id: such an event, saga state or command does not deserialize. With the half in a property name
+    it depends on the Jackson version, in `1.0.0` too. The SQLite guide has
     [the statement that finds such rows, and the repair](docs/guide/sqlite.md#half-of-a-surrogate-pair-in-stored-json).
 - **Saga state no store can hold quarantines the event at once,** on PostgreSQL and on SQLite: state
   with U+0000 in a string or a property name, a number PostgreSQL's `numeric` refuses, or a value
@@ -475,9 +991,12 @@ here. Read them in this order.
     the value is quarantined, and a timeout or a resumed compensation marks the saga `FAULTED`. The
     SQLite guide has
     [the statement that finds such rows, and the repair](docs/guide/sqlite.md#saga-state-no-store-holds).
-- **`SqliteDeadLetterQueue.publish` refuses a payload PostgreSQL's `jsonb` refuses** (U+0000, a
-  number `numeric` cannot hold, text that is not JSON) with `UnstorableValueException`, and stores
-  nothing. `1.0.0` stores the first two, and throws `EventStoreException` for text that is not JSON.
+- **The dead-letter queues refuse a payload PostgreSQL's `jsonb` refuses alike** (U+0000, a number
+  `numeric` cannot hold, half of a surrogate pair written as an escape): `publish` throws
+  `UnstorableValueException` and stores nothing. The PostgreSQL and the SQLite queue refuse text that
+  is not JSON the same way; `InMemoryDeadLetterQueue` stores it. In `1.0.0` `PostgresDeadLetterQueue`
+  throws a plain `EventStoreException`, which reads as a failure of the database, and
+  `SqliteDeadLetterQueue` stores the value, or throws `EventStoreException` for text that is not JSON.
   The command bus checks the payload first and records an entry without it, so this reaches only
   code that calls the queue itself.
 - **The timeout runner and the compensation-retry sweeper fault a saga whose state cannot be
@@ -486,15 +1005,72 @@ here. Read them in this order.
   WARN names the cause and the call of `SagaDeadLetterReplayer` that goes on after the repair:
   `compensateFaulted` after a timeout, `resumeFaulted` after a compensation. In `1.0.0` they try the
   same saga again in every cycle, and a batch full of such sagas holds up the others.
+- **A saga whose stored state the running release cannot read holds up no other saga.** The timeout
+  runner and the compensation-retry sweeper leave the row as it is, because another replica of a
+  rolling deployment may read it, and read past it, up to 1,000 of them. The deadlines and
+  compensation retries of the other sagas of the type go on, and each unreadable saga is acted on
+  once a release reads it. While there are any, a WARN names their number at most once per 5 minutes
+  and the health component reads `DEGRADED` with the detail `unreadableSagas`. In `1.0.0` a batch
+  full of such sagas stops every deadline and every compensation retry of the type.
+- **A page of saga steps stops at the first sign of an outage, on Quarkus too.** In `1.0.0` the
+  acquisition timeout of Agroal, a refused login, a full disk and a primary that became a replica do
+  not stop the page before its third failed step, and with Agroal each of these steps waits for a
+  connection first. On PostgreSQL these are the outages of the database that a projection waits out;
+  on SQLite a page also stops at a file that is damaged or cannot be written.
+  `streamrune.saga.page.failed` counts such a page under `stop=connection`, where `1.0.0` counts it
+  under `third_failure` or `none`. As in `1.0.0`, an outage starts no compensation: the page is
+  delivered again.
+- **The WARN of a saga page that was not acknowledged counts the whole page,** also when the page
+  holds an event no router can name a saga for. In `1.0.0` it leaves out the steps behind that event.
+- **The out-of-order WARN of `SagaDeadLetterReplayer` says that the event can be applied a second
+  time.** That is so for a null-saga entry whose event a redelivery applied after the routing was
+  repaired, once the saga has applied a later event.
+- **A very long `Duration` means a very long wait.** In `1.0.0` a lock timeout or a
+  `MultiProjectionRunner` stop timeout above 292 million years, such as
+  `Duration.ofSeconds(Long.MAX_VALUE)`, throws `ArithmeticException`, and a polling interval that long
+  fails the poll loop of a subscription. A cooldown or probe timeout of
+  `CircuitBreakerCommandInterceptor` and the polling interval of a `LISTEN/NOTIFY` subscription fail
+  the same way above 292 years.
+- **A compensation goes on while one of its commands can still succeed.** A saga whose compensation
+  has one command rejected for good and another that fails transiently stays `COMPENSATING` and is
+  retried; it ends `FAILED` when only rejections are left. In `1.0.0` the rejection ends it `FAILED`
+  at once, and the other command, a refund for example, is never sent again.
+- **`SagaDeadLetterReplayer` drains events that arrive while it runs.** The answer to a replayed
+  command can arrive before the drain ends, and is then held. `replayAll` reads the backlog again
+  and feeds it, so it can return more outcomes than the saga had entries. `replay` does so when it
+  replayed the only entry of the saga, and returns the outcome of that entry. In `1.0.0` the entry
+  stays behind, the saga holds every later event, and its deadline compensates it although all its
+  events arrived.
+- **An event no router can name a saga for is recorded in its place in the page:** after the steps
+  before it succeeded and before the steps behind it start. While a step before it fails, a WARN
+  names such events and no dead-letter entry exists. In `1.0.0` the entry is written before the
+  steps and once more on each redelivery, and replaying it before the page is acknowledged makes the
+  saga skip its earlier events of the page.
+- **A null-saga entry whose event is the last one the saga applied is moot.**
+  `SagaDeadLetterReplayer` discards it. In `1.0.0` a replay applies the event a second time when it
+  is the last one the saga applied.
 - **`InMemoryDeadLetterQueue` refuses JSON the PostgreSQL and SQLite queues cannot store,** with
   `UnstorableValueException`: U+0000, a number `numeric` cannot hold, half of a surrogate pair
-  written as an escape. In `1.0.0` it keeps them, so a test can pass on a payload the PostgreSQL
-  queue refuses. `InMemorySagaStore` keeps the state objects and refuses none of these values.
+  written as an escape. In `1.0.0` it keeps them. `InMemorySagaStore` keeps the state objects and
+  refuses none of these values.
+- **`InMemoryDeadLetterQueue` loses no entry when it is used by several threads.** In `1.0.0`
+  `updateAttempts` beside a `discard` or a retention sweep can overwrite the neighbouring entry,
+  bring back the discarded one or throw `ArrayIndexOutOfBoundsException`.
+- **`InMemoryOutboxStore.save` stores an entry as a new one,** `PENDING` without attempts, error,
+  processed time, retry time or skip record, whatever delivery state the entry carries, as
+  PostgreSQL and SQLite do. In `1.0.0` it keeps the state, so an entry built with a retry time waits
+  in a test and is published at once in production. `OutboxEntry.pending(...)` builds the entry that
+  is stored as given. To test a later state, claim the entry with `loadPending` and mark it.
+- **`all()` of `InMemoryOutboxStore` and `InMemorySagaDeadLetterStore` has an order:** the order of
+  the saves, and the event offset. In `1.0.0` the order is arbitrary.
+- **`SagaFixture` stamps a reply with its clock's instant,** as it stamps an event. In `1.0.0`
+  `reply(...)` and `replyingTo(...)` take the system time, so a saga that compares the two times
+  sees a gap that depends on the day of the test.
 - **`InMemoryEventStore` stores half of a surrogate pair in a text as `?`,** as PostgreSQL and
   SQLite do. In `1.0.0` it keeps the half, so a test can pass on text production does not store. Do
   not compare, hash or sign such text before it is stored; the guide says
   [what is stored](docs/guide/getting-started.md#text-and-numbers-the-event-store-refuses).
-  `EventStoreContract` has a case for it.
+  `EventStoreValueContract` has a case for it.
 - **A read model is not stored under the id of another.** `save`, the versioned `save`, both
   `findById` and `delete` of a `ProjectionRepository` refuse an id that holds half of a surrogate
   pair, with the `IllegalArgumentException` of the bulk methods. PostgreSQL and SQLite write such a
@@ -528,6 +1104,46 @@ here. Read them in this order.
   network timeout of a returned connection; HikariCP pools and plain data sources do not hang.
   There, give the builder a `DataSource` of its own, such as a `PGSimpleDataSource`, or let the
   `HybridEventSubscription` only poll (`SubscriptionConfig.pollingOnly`).
+- **A projection whose checkpoint row is held says so and keeps trying (PostgreSQL).** An instance
+  that freezes or loses its network inside a batch leaves a transaction on the server that holds the
+  projection's checkpoint row. In `1.0.0` the instance that takes the lease over waits for that row
+  without a limit and without a word, for more than two hours on default TCP settings. The takeover
+  stamp and the start of a batch wait for at most 10 s, or for the session's shorter `lock_timeout`
+  or `statement_timeout`, or on PostgreSQL 17 and later its `transaction_timeout`. Then the runner
+  logs a `WARN` that names the projection, the table and what may hold the row, and tries again until
+  the row is free. No error strategy skips, dead-letters or halts because of it.
+  **A driver `socketTimeout` has to be above those 10 s:** a shorter one cuts the connection first,
+  and that failure goes to the error strategy as an outage of the database: `HALT` counts it, `SKIP`
+  and `DLQ` retry. A batch that has the row runs for as long as it needs. **Set the server's TCP
+  keepalives:** they, not the lease TTL, bound the takeover from an instance that vanished inside a
+  batch. The guide has the values, a query that finds the holder and what to do about each kind:
+  [When a projection waits for its checkpoint row](docs/guide/production.md#when-a-projection-waits-for-its-checkpoint-row).
+- **A write past the batch fails instead of hanging (PostgreSQL).** An updater that writes through the
+  application's `JdbcProjectionRepository` instead of the repository it is handed, to a row the batch
+  has already changed, waits for a lock of its own batch. In `1.0.0` it waits forever and holds the
+  projection. It fails after the same 10 s with an `EventStoreException` that names the cause, and the
+  batch rolls back. That holds for a write on the updater's own thread and through the same
+  `DataSource` object. An `AT_LEAST_ONCE_IDEMPOTENT` projection, which is handed no repository, writes
+  as in `1.0.0`.
+- **`PostgresEventStore.Builder.build()` refuses a companion store over another database.** An append
+  writes the outbox entries, the command inbox and the event audit log on the event store's own
+  connection. With an outbox store built over another database or schema the relay finds no entry and
+  delivers nothing, without an error; with such a command inbox a repeated command is not recognized.
+  `build()`, and with it `PostgresEventStoreFactory.create()`, throws an `IllegalStateException` that
+  names the store. A second pool or a proxy over the same database is fine: where the `DataSource`
+  objects differ, both databases are asked for the table. The integrations build all of them over one
+  `DataSource`.
+- **A deadlock ends an append the same way with and without group commit.** PostgreSQL rolls one of
+  the transactions back (`40P01`). `PostgresEventStore` throws `OptimisticLockException` for it, which
+  the command bus retries. In `1.0.0` it throws an `EventStoreException`, and the command is
+  dead-lettered.
+- **A lease acquired while `LeaseBasedLeadership` closes is given back.** In `1.0.0` it can stay in
+  the table for its TTL with nobody to renew it, so every other instance waits that long after a
+  clean stop.
+- **A callback of `PgNotificationListener` that throws costs no connection.** Its `RuntimeException`
+  is logged as a failure of the callback, and the listener goes on. In `1.0.0` it counts as a lost
+  connection: the listener reconnects after a backoff, and with a `maxReconnectAttempts` it stops for
+  good.
 - **A pool gets a borrowed `LISTEN` connection back without its registration.** The listener runs
   `UNLISTEN` before it returns the connection, and closes a connection that cannot run it.
 - **A `LISTEN/NOTIFY` listener that waits to reconnect holds no connection and says so.**
@@ -586,8 +1202,8 @@ here. Read them in this order.
 - **`InMemoryProjectionRepository` discards a transaction with a caught write failure.** When an
   updater catches the exception of a `save` or `saveAll` refused for U+0000, `executeAtomically` and
   `executeReplay` throw an `EventStoreException` and apply nothing, as `JdbcProjectionRepository`
-  does. A test in memory therefore shows the failure. `AtomicBatchProcessorContract` has a case for
-  it, `aCaughtWriteFailureCommitsNothing`.
+  does. A test in memory therefore shows the failure. `AtomicBatchProcessorFailureContract` has a
+  case for it, `aCaughtWriteFailureCommitsNothing`.
 - **`@ProjectionConfig.batchSize()` and `fetchSize()` take effect.** The Spring Boot, Quarkus and
   Micronaut integrations run each `CONTINUOUS` and `SCHEDULED` projection with the sizes its
   annotation gives; in `1.0.0` they ignore both and run every projection with batches of 50 events
@@ -602,10 +1218,63 @@ here. Read them in this order.
   - The new properties `streamrune.projections.<name>.batch-size` and `.fetch-size` win over the
     annotation. A batch size given alone raises the fetch size with it (`max(100, batchSize)`); a
     fetch size given alone below 50 lowers the batch size to it.
+  - One of these two or `streamrune.projections.<name>.start-at` for a projection the application
+    does not have, or in a spelling that is not read, refuses the start on Spring Boot, Quarkus and
+    Micronaut, with a message that lists the projections there are. Keys given as environment
+    variables are not checked. See
+    [Configuration](docs/guide/configuration.md#event-store-projections-and-subscriptions).
   - `MultiProjectionRunner.Builder.register` and `ScheduledProjectionRunner.Builder.register` take
     the sizes of one registration, as `ProjectionOptions.DEFAULT.batching(...)`. A projection runner
     logs one `WARN` when it is built with a batch size above the fetch size.
   - See [Batch size and fetch size](docs/guide/concepts.md#batch-size-and-fetch-size).
+- **An HTTP receiver that sends its response headers and then stalls does not stop the outbox
+  relay.** A delivery ends after 12 seconds, the response body included, and the relay goes on. The
+  body is discarded and not kept in memory.
+- **A RabbitMQ channel closed by the broker is reported at once** and not after the confirm timeout,
+  with the broker's reason. Confirms of a channel that was recovered or replaced cannot settle an
+  entry published before.
+- **`OutboxPoller.close()` during a `start()` leaves no relay running.**
+- **The outbox retention sweep deletes the `SKIPPED` rows when the sweep of the `DELIVERED` ones
+  fails.**
+- **`KafkaOutboxPublisher` holds a record that a producer closed with a timeout gave up**, since the
+  broker may have it, and retries one refused by a producer that was closing. Both counted toward
+  `FAILED`. Its in-flight horizon follows the producer when `linger.ms + request.timeout.ms` exceeds
+  the default `delivery.timeout.ms`.
+- **The outbox relay strips control characters from the transport's error texts in its log lines.**
+
+### Known limitations
+
+The list of `1.0.0` below still holds. Two of its lines read differently: behind PgBouncer in
+transaction or statement mode an application with an integration sets
+`streamrune.subscription.listen-notify.enabled=false`, and on PostgreSQL the wait of a batch for its
+projection's checkpoint row ends after 10 s at most.
+
+**Limits of `1.0.0` that are gone, which its list does not name:**
+
+- The Spring Boot, Quarkus and Micronaut integrations use `LISTEN/NOTIFY` on PostgreSQL.
+- An instance that vanished inside a batch does not block the next one without a word: the wait for
+  its checkpoint row is bounded, logged and repeated.
+- A saga whose state this release cannot read does not hold up the others of its type, up to 1,000
+  such sagas.
+
+**Limits of `1.1.0` that its list does not name:**
+
+- **`HALT`, the default error strategy, counts an outage of the database.** After 50 failed attempts
+  in a row, about 45 minutes, the projection stops and reads `DOWN`; restart the application. `SKIP`
+  and `DLQ` wait the outage out.
+- **Nothing waits for a read model.** A command returns before its projections have run, and there is
+  no call that waits until a projection has reached an offset. See
+  [CQRS: Command Side vs Query Side](docs/guide/concepts.md#cqrs-command-side-vs-query-side).
+- **`forget` does not reach the payload of outbox entries or the text of stored exceptions.** See
+  [Copies an erasure does not reach](docs/guide/advanced/gdpr-erasure.md#copies-an-erasure-does-not-reach).
+- **A filesystem key store that is not mounted at the first write is not recognized** unless
+  `require-existing-store` is on.
+- **A saga dead letter without a saga id can outlive its event** when the routing is repaired while
+  its page is still delivered again. A replay can then apply the event a second time: check the
+  saga first, as the
+  [runbook](docs/guide/production.md#operations-runbook-faulted-sagas) says.
+- **The default role resolvers of Quarkus and Micronaut return no permissions**, so
+  `@RequirePermission` needs a `UserRoleResolver` of your own there.
 
 ## [1.0.0] — 2026-12-15
 

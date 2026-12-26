@@ -1,5 +1,7 @@
 package org.streamrune.integration;
 
+import org.streamrune.core.Internal;
+
 /**
  * The one reading of {@code streamrune.subscription.listen-notify.enabled}: whether, on the {@code
  * postgres} backend, the integration's {@code AppendSignal} bean listens for the event store's
@@ -7,10 +9,13 @@ package org.streamrune.integration;
  * Server-Sent Events feed with it, or leaves them to their polling interval. Unset, it is {@code
  * true}. It changes nothing on {@code sqlite}, whose signal is the database file's own.
  *
- * <p>The integrations read the property as text and parse it here, with the spellings {@link
- * RelaxedBoolean} accepts. An unknown spelling fails startup with a message that names the property
- * and the value.
+ * <p>The integrations read the property as text and parse it here, by the rule every switch follows
+ * ({@link ConfigurationSpelling}). Any other spelling fails startup with a message that names the
+ * property and the value.
+ *
+ * @hidden
  */
+@Internal
 public final class ListenNotifySetting {
 
   /** The property name, {@value}. */
@@ -19,7 +24,7 @@ public final class ListenNotifySetting {
   /**
    * The property of the shortest time a woken loop leaves between the end of a read and the next
    * read a {@code NOTIFY} brings forward, {@value}: a duration with its unit, {@code 250ms} when
-   * unset; zero (or negative) leaves the 10 ms every append signal leaves.
+   * unset; zero (or negative) leaves 10 ms.
    */
   public static final String MIN_INTERVAL_PROPERTY =
       "streamrune.subscription.listen-notify.min-interval";
@@ -37,23 +42,21 @@ public final class ListenNotifySetting {
   }
 
   /**
-   * Parses a configured value, case-insensitively and ignoring surrounding whitespace.
+   * Reads a configured value: {@code true} or {@code false}, in lower case.
    *
-   * @param value the configured text; {@code null} and blank mean {@code true}
+   * @param value the configured text; {@code null}, when the property is not set, means {@code
+   *     true}
    * @return whether push delivery is on
-   * @throws IllegalArgumentException if the value is not a boolean spelling; the message names the
-   *     property and the value
+   * @throws IllegalArgumentException for any other text, a blank one included; the message names
+   *     the property and the value
    */
   public static boolean enabled(String value) {
-    try {
-      return RelaxedBoolean.parse(value, true);
-    } catch (IllegalArgumentException _) {
-      throw new IllegalArgumentException(
-          PROPERTY
-              + " must be true or false (case-insensitive; on/off, yes/no, y/n, t/f and 1/0 are"
-              + " accepted too); got: '"
-              + value
-              + "'");
+    if (value == null) {
+      return true;
     }
+    if (!ConfigurationSpelling.isSwitch(value)) {
+      throw new IllegalArgumentException(ConfigurationSpelling.notASwitch(PROPERTY, value));
+    }
+    return "true".equals(value);
   }
 }

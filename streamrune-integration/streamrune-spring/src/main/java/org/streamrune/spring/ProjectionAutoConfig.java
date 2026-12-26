@@ -47,6 +47,7 @@ import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.integration.ProjectionBatchingSetting;
 import org.streamrune.integration.ProjectionDiscoveryMessages;
+import org.streamrune.integration.ProjectionErrorStrategySetting;
 import org.streamrune.integration.ProjectionRoutes;
 import org.streamrune.integration.ProjectionStartSetting;
 import org.streamrune.integration.ProjectionStoreRouting;
@@ -198,9 +199,10 @@ public class ProjectionAutoConfig {
           routes.target(e.name()),
           ProjectionStartSetting.applyTo(
               ProjectionOptions.DEFAULT.batching(
-                  ProjectionBatchingSetting.resolve(e.config(), env::getProperty)),
+                  ProjectionBatchingSetting.resolve(
+                      e.config(), key -> ProjectionProperties.text(env, key))),
               e.config(),
-              env::getProperty));
+              key -> ProjectionProperties.text(env, key)));
     }
     return builder.build();
   }
@@ -289,9 +291,10 @@ public class ProjectionAutoConfig {
           routes.target(e.name()),
           ProjectionStartSetting.applyTo(
               ProjectionOptions.DEFAULT.batching(
-                  ProjectionBatchingSetting.resolve(e.config(), env::getProperty)),
+                  ProjectionBatchingSetting.resolve(
+                      e.config(), key -> ProjectionProperties.text(env, key))),
               e.config(),
-              env::getProperty));
+              key -> ProjectionProperties.text(env, key)));
     }
     return builder.build();
   }
@@ -357,8 +360,10 @@ public class ProjectionAutoConfig {
       // INLINE has no checkpoint to be transactional with: only AT_LEAST_ONCE_IDEMPOTENT boots.
       ProjectionStoreRouting.requireInlineMode(e.name(), e.deliveryMode());
       warnNoInlineRecoveryPath(e.name());
-      ProjectionStartSetting.requireNoneInline(e.config(), env::getProperty);
-      ProjectionBatchingSetting.warnOfInlineSizes(e.config(), env::getProperty, log::warn);
+      ProjectionStartSetting.requireNoneInline(
+          e.config(), key -> ProjectionProperties.text(env, key));
+      ProjectionBatchingSetting.warnOfInlineSizes(
+          e.config(), key -> ProjectionProperties.text(env, key), log::warn);
       log.info(ProjectionStoreRouting.INLINE_INFO, LogSanitizer.sanitizeForLog(e.name()));
       metricsProvider.ifAvailable(
           m -> m.recordProjectionDeliveryMode(ProjectionName.of(e.name()), e.deliveryMode()));
@@ -531,7 +536,8 @@ public class ProjectionAutoConfig {
       }
 
       ProjectionErrorStrategy strategy =
-          parseStrategy(env.getProperty(prefix + "error-strategy"), pc.errorStrategy(), name);
+          ProjectionErrorStrategySetting.resolve(
+              ProjectionProperties.text(env, prefix + "error-strategy"), pc.errorStrategy(), name);
       String cron = pc.cron();
 
       entries.add(
@@ -575,19 +581,6 @@ public class ProjectionAutoConfig {
               + " the advice off the projection class (into a bean the projection calls), or"
               + " implement Projection directly, overriding both process methods and"
               + " writesThroughRepository(), so that the proxy forwards every call.");
-    }
-  }
-
-  private static ProjectionErrorStrategy parseStrategy(
-      String prop, ProjectionErrorStrategy fallback, String name) {
-    if (prop == null || prop.isBlank()) {
-      return fallback;
-    }
-    try {
-      return ProjectionErrorStrategy.valueOf(prop.trim().toUpperCase());
-    } catch (IllegalArgumentException e) {
-      throw new IllegalStateException(
-          ProjectionDiscoveryMessages.invalidErrorStrategy(prop, name), e);
     }
   }
 
@@ -652,6 +645,19 @@ public class ProjectionAutoConfig {
               + ".");
     }
     return subscriptionCheckpoint;
+  }
+
+  /** The names of the {@link ProjectionConfig} projections among {@code beans}, in every mode. */
+  static java.util.Set<String> declaredNames(java.util.Collection<Projection> beans) {
+    var names = new java.util.TreeSet<String>();
+    for (Projection bean : beans) {
+      ProjectionConfig declared =
+          AnnotationUtils.findAnnotation(bean.getClass(), ProjectionConfig.class);
+      if (declared != null) {
+        names.add(declared.name());
+      }
+    }
+    return names;
   }
 
   private static void requireNoDlqStrategy(List<DiscoveredEntry> entries) {

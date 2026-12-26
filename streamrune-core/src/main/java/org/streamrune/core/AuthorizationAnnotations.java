@@ -2,19 +2,25 @@ package org.streamrune.core;
 
 import java.lang.annotation.Annotation;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Static lookup for {@link RequireRole} and {@link RequirePermission} on command types.
  *
  * <p>Annotations are searched on the command class itself, then on its interfaces, then on its
  * superclass, breadth-first through the whole hierarchy. The nearest declaration wins, so an
- * annotation on the command class overrides one on the sealed command interface it implements. This
- * supports the documented pattern of annotating a sealed command interface once instead of every
- * command record:
+ * annotation on the command class overrides one on the sealed command interface it implements. Two
+ * different declarations at the same distance have no nearest one: {@link #conflictingDeclarations}
+ * finds them, and the command bus refuses such a command at start. This supports the documented
+ * pattern of annotating a sealed command interface once instead of every command record:
  *
  * <pre>{@code
  * @RequireRole("ADMIN")
@@ -59,6 +65,61 @@ public final class AuthorizationAnnotations {
    */
   public static boolean requiresAuthorization(Class<?> commandType) {
     return findRequireRole(commandType) != null || findRequirePermission(commandType) != null;
+  }
+
+  /**
+   * Returns the types that declare the nearest {@link RequireRole}, or the nearest {@link
+   * RequirePermission}, of the given type when several do at the same distance with different
+   * values; empty when the nearest declaration is unambiguous. The order of the values does not
+   * matter: the caller needs one of them.
+   *
+   * @param commandType the command class to inspect, never {@code null}
+   */
+  public static List<Class<?>> conflictingDeclarations(Class<?> commandType) {
+    List<Class<?>> roles =
+        conflicts(
+            commandType,
+            RequireRole.class,
+            annotation -> new HashSet<>(Arrays.asList(annotation.value())));
+    return roles.isEmpty()
+        ? conflicts(
+            commandType,
+            RequirePermission.class,
+            annotation -> new HashSet<>(Arrays.asList(annotation.value())))
+        : roles;
+  }
+
+  private static <A extends Annotation> List<Class<?>> conflicts(
+      Class<?> type, Class<A> annotationType, Function<A, Set<String>> values) {
+    if (type == null) {
+      throw new IllegalArgumentException("commandType is required");
+    }
+    Set<Class<?>> visited = new HashSet<>();
+    Set<Class<?>> level = new LinkedHashSet<>(Set.of(type));
+    while (!level.isEmpty()) {
+      List<Class<?>> declaring = new ArrayList<>();
+      Set<Set<String>> declared = new HashSet<>();
+      Set<Class<?>> next = new LinkedHashSet<>();
+      for (Class<?> current : level) {
+        if (current == Object.class || !visited.add(current)) {
+          continue;
+        }
+        A annotation = current.getDeclaredAnnotation(annotationType);
+        if (annotation != null) {
+          declaring.add(current);
+          declared.add(values.apply(annotation));
+        }
+        Collections.addAll(next, current.getInterfaces());
+        if (current.getSuperclass() != null) {
+          next.add(current.getSuperclass());
+        }
+      }
+      if (!declaring.isEmpty()) {
+        return declared.size() > 1 ? List.copyOf(declaring) : List.of();
+      }
+      level = next;
+    }
+    return List.of();
   }
 
   private static <A extends Annotation> A find(Class<?> type, Class<A> annotationType) {

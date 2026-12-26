@@ -248,13 +248,14 @@ public interface OutboxPublisher {
    * RetriableException} <em>or a fleet-wide non-retriable condition — authentication,
    * authorization, invalid topic, closed producer</em> = transport; a non-retriable Kafka error
    * that is a property of the message = entry), {@code RabbitMqOutboxPublisher} (confirm timeout
-   * and a confirm-wait connection loss = in-flight; a {@code basicPublish}-phase shutdown / {@code
-   * IOException} <em>and a broker nack — the broker's own report that it could not enqueue, a
-   * broker-side condition that leaves nothing in flight</em> = transport; unroutable = entry), and
-   * {@code HttpOutboxPublisher} (request/response timeout and every not-provably- pre-hand-off
-   * {@code IOException} = in-flight; connect timeout / DNS / bind / connect refused / TLS handshake
-   * / 5xx / 429 <em>and the fleet-wide credential rejections 401/407</em> = transport; other
-   * non-2xx, {@code 403} included, = entry).
+   * and a connection or channel closed during the confirm wait = in-flight; a {@code
+   * basicPublish}-phase shutdown / {@code IOException} <em>and a broker nack — the broker's own
+   * report that it could not enqueue, a broker-side condition that leaves nothing in flight — and
+   * an unroutable message</em> = transport; a payload above the size limit = entry), and {@code
+   * HttpOutboxPublisher} (request/response timeout and every not-provably- pre-hand-off {@code
+   * IOException}, and a gateway's 502 / 504 = in-flight; connect timeout / DNS / bind / connect
+   * refused / TLS handshake / other 5xx / 429 <em>and the fleet-wide credential rejections
+   * 401/407</em> = transport; other non-2xx, {@code 403} included, = entry).
    *
    * @param failure the exception a {@link #publish}/{@link #publishBatch} failure surfaced (never
    *     null)
@@ -281,9 +282,9 @@ public interface OutboxPublisher {
    * be delivered after {@code publish} threw.
    *
    * <p>The {@code OutboxPoller} enforces at construction that the store's {@link
-   * OutboxStore#claimLease() claim lease} <b>strictly exceeds</b> this horizon. The lease is the
-   * point at which another relay may reclaim a still-{@code IN_PROGRESS} entry and re-publish it;
-   * if the lease did not exceed the horizon, a reclaim could fire while an {@link
+   * OutboxStore#claimLease() claim lease} <b>exceeds</b> this horizon by at least a second. The
+   * lease is the point at which another relay may reclaim a still-{@code IN_PROGRESS} entry and
+   * re-publish it; if the lease did not exceed the horizon, a reclaim could fire while an {@link
    * FailureKind#IN_FLIGHT} entry's original publish is still being delivered by the transport — a
    * duplicate <em>and</em> a same-aggregate reorder, the one thing the ordering contract forbids.
    * The poller refuses to build an unsafe combination rather than paper over it. See {@code
@@ -297,8 +298,8 @@ public interface OutboxPublisher {
    * starts: {@code KafkaOutboxPublisher} = effective {@code max.block.ms} + effective {@code
    * delivery.timeout.ms}, {@code RabbitMqOutboxPublisher} = its {@code publishBlockBudget} (the
    * untimed {@code basicPublish} socket write under broker flow control) + its confirm timeout,
-   * {@code HttpOutboxPublisher} = its request timeout. A custom transport-backed publisher
-   * <b>should</b> override it too, or its unsafe lease sizing will not be caught.
+   * {@code HttpOutboxPublisher} = the deadline of a whole delivery. A custom transport-backed
+   * publisher <b>should</b> override it too, or its unsafe lease sizing will not be caught.
    *
    * <p><b>Contract pair with {@link #classifyFailure}.</b> A publisher that ever returns {@link
    * FailureKind#IN_FLIGHT} is asserting "a hand-off can keep resolving at the transport after
@@ -350,15 +351,15 @@ public interface OutboxPublisher {
      */
     IN_FLIGHT,
     /**
-     * A per-entry rejection the broker/endpoint attributes to <b>this specific message</b> (an
-     * unroutable RabbitMQ message, a serialization error, an oversized record, an HTTP 4xx).
-     * <b>Counting</b>: it advances the attempt counter and, once {@code retryPolicy.maxAttempts()}
-     * is reached, the entry is marked terminal {@code FAILED} for operator replay. Membership
-     * demands the rejection be a property of the MESSAGE: a RabbitMQ broker <em>nack</em> is
-     * deliberately NOT here — it is the broker failing to enqueue (queue-process error, {@code
-     * reject-publish} overflow), a broker-side condition that sweeps whatever is in flight and
-     * belongs in {@link #TRANSPORT}; binning it ENTRY let a transient broker-wide alarm
-     * mass-terminal-FAIL the in-flight set.
+     * A per-entry rejection the broker/endpoint attributes to <b>this specific message</b> (a
+     * serialization error, an oversized record, an HTTP 4xx). <b>Counting</b>: it advances the
+     * attempt counter and, once {@code retryPolicy.maxAttempts()} is reached, the entry is marked
+     * terminal {@code FAILED} for operator replay. Membership demands the rejection be a property
+     * of the MESSAGE: an unroutable message is not here, because the binding it lacks is the
+     * broker's; a RabbitMQ broker <em>nack</em> is deliberately NOT here — it is the broker failing
+     * to enqueue (queue-process error, {@code reject-publish} overflow), a broker-side condition
+     * that sweeps whatever is in flight and belongs in {@link #TRANSPORT}; binning it ENTRY let a
+     * transient broker-wide alarm mass-terminal-FAIL the in-flight set.
      */
     ENTRY
   }

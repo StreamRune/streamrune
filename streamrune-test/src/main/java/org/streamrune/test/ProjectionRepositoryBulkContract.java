@@ -24,6 +24,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
+import org.streamrune.core.EventStoreException;
 import org.streamrune.core.LockMode;
 import org.streamrune.core.PageRequest;
 import org.streamrune.core.Sort;
@@ -460,6 +461,49 @@ public abstract class ProjectionRepositoryBulkContract {
     assertThrows(IllegalArgumentException.class, call::run, what);
   }
 
+  /**
+   * An id that holds U+0000, which PostgreSQL cannot write, never stands for another row: a store
+   * refuses it with an {@link IllegalArgumentException} or an {@link EventStoreException}, or keeps
+   * a row of its own under it. The rows whose ids it resembles stay as they are.
+   */
+  @Test
+  public void anIdHoldingUPlus0000NeverStandsForAnotherRow() {
+    var name = freshName();
+    var neighbours = List.of("a", "a?b", "ab");
+    run(name, repo -> repo.saveAll(name, rows("x", neighbours)));
+    String id = "a\u0000b";
+    var row = new BulkRow("own", "y");
+
+    boolean stored = accepted(() -> run(name, repo -> repo.saveAll(name, Map.of(id, row))));
+
+    if (stored) {
+      run(
+          name,
+          repo ->
+              assertEquals(Map.of(id, row), repo.findAllById(name, List.of(id), BulkRow.class)));
+    } else {
+      accepted(
+          () ->
+              run(
+                  name,
+                  repo ->
+                      assertEquals(Map.of(), repo.findAllById(name, List.of(id), BulkRow.class))));
+    }
+    boolean deleted = accepted(() -> run(name, repo -> repo.deleteAllById(name, List.of(id))));
+    assertTrue(deleted || !stored, "a stored row can be deleted by its id");
+    assertContents(name, Map.of("a", "x v0", "a?b", "x v0", "ab", "x v0"));
+  }
+
+  /** Whether the store took the call; a refusal is one of the two the contract allows. */
+  private static boolean accepted(Runnable call) {
+    try {
+      call.run();
+      return true;
+    } catch (IllegalArgumentException | EventStoreException _) {
+      return false;
+    }
+  }
+
   /** Ids outside the Basic Multilingual Plane, whose UTF-16 order is not their code-point order. */
   @Test
   public void idsWithSupplementaryCharactersAreOrdinaryIds() {
@@ -704,6 +748,34 @@ public abstract class ProjectionRepositoryBulkContract {
         });
     assertEquals(
         Map.of("a", "bulk v2", "b", "bulk v0", "d", "old v0", "e", "single v0"),
+        contents(repository(), name));
+  }
+
+  /**
+   * A batch may call the repository it was not handed, for rows it has not written itself: the call
+   * returns, reads what was committed before the batch, and its rows are stored once the batch has
+   * committed. Whether they are stored too when the batch rolls back is the store's matter: a call
+   * on the repository itself is a transaction of its own on PostgreSQL and part of the batch on
+   * SQLite.
+   */
+  @Test
+  public void aBatchCanCallTheRepositoryItWasNotHanded() {
+    assumeTrue(supportsBatches(), "the suite cannot run a batch on the store");
+    var name = freshName();
+    repository().saveAll(name, rows("old", "a", "b", "c"));
+
+    inBatch(
+        name,
+        repo -> {
+          repo.saveAll(name, rows("batch", "a"));
+          assertEquals(
+              rows("old", "b"), repository().findAllById(name, List.of("b"), BulkRow.class));
+          repository().saveAll(name, rows("outside", "b", "d"));
+          repository().deleteAllById(name, List.of("c"));
+        });
+
+    assertEquals(
+        Map.of("a", "batch v1", "b", "outside v1", "d", "outside v0"),
         contents(repository(), name));
   }
 

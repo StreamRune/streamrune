@@ -4,9 +4,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.types.EventType;
@@ -62,6 +65,63 @@ class EventPayloadAssertionsTest {
                     Placed.class));
     assertTrue(failure.getMessage().contains("does not bind to"), failure.getMessage());
     assertTrue(failure.getMessage().contains("curency"), failure.getMessage());
+  }
+
+  record Priced(BigDecimal price, BigDecimal vat) implements DomainEvent {}
+
+  private static EventUpcaster computingVat(UnaryOperator<Object> vat) {
+    return new EventUpcaster() {
+      @Override
+      public EventType eventType() {
+        return new EventType("Priced");
+      }
+
+      @Override
+      public int currentVersion() {
+        return 2;
+      }
+
+      @Override
+      public Map<String, Object> upcast(Map<String, Object> eventData, int fromVersion) {
+        eventData.put("vat", vat.apply(eventData.get("price")));
+        return eventData;
+      }
+    };
+  }
+
+  @Test
+  void storedJsonReachesTheUpcasterAsTheStoreReadsIt() {
+    Priced upcast =
+        EventPayloadAssertions.assertUpcastBinds(
+            computingVat(price -> ((BigDecimal) price).movePointLeft(1)),
+            "{\"price\":12345678901234567.890}",
+            1,
+            Priced.class);
+
+    assertEquals(new BigDecimal("12345678901234567.890"), upcast.price());
+    assertEquals(new BigDecimal("1234567890123456.7890"), upcast.vat());
+  }
+
+  @Test
+  void aStepThatCastsADecimalToDouble_failsOnStoredJson() {
+    var casting = computingVat(price -> (Double) price / 10);
+
+    assertThrows(
+        ClassCastException.class,
+        () ->
+            EventPayloadAssertions.assertUpcastBinds(
+                casting, "{\"price\":10.50}", 1, Priced.class));
+  }
+
+  @Test
+  void textThatIsNotAJsonObject_isRefused() {
+    for (String text : List.of("null", "[1]", "{\"price\":")) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              EventPayloadAssertions.assertUpcastBinds(
+                  computingVat(price -> price), text, 1, Priced.class));
+    }
   }
 
   private static EventUpcaster addingKey(String key) {

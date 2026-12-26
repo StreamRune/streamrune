@@ -26,8 +26,8 @@ public @interface ProjectionConfig {
   Mode mode() default Mode.CONTINUOUS;
 
   /**
-   * Cron expression in Spring 6-field format ("sec min hr dom mon dow"). Required iff {@code mode
-   * == SCHEDULED}; ignored otherwise.
+   * Cron expression in Spring 6-field format ("sec min hr dom mon dow"), read in UTC whatever the
+   * time zone of the JVM. Required iff {@code mode == SCHEDULED}; ignored otherwise.
    */
   String cron() default "";
 
@@ -60,9 +60,9 @@ public @interface ProjectionConfig {
    *
    * <p>{@link Start#NOT_STATED}, the default, begins at the first event. Except for an {@link
    * ProjectionDeliveryMode#EXTERNAL_EFFECT} projection: when it has never begun and the oldest
-   * stored event was recorded more than an hour before the process started, the application refuses
-   * to start, because the projection would repeat its effects for all of history. State {@link
-   * Start#HEAD} or {@link Start#BEGINNING} for such a projection.
+   * stored event was recorded more than an hour before the application started, the application
+   * refuses to start, because the projection would repeat its effects for all of history. State
+   * {@link Start#HEAD} or {@link Start#BEGINNING} for such a projection.
    *
    * <p>An {@link Mode#INLINE} projection has no checkpoint and so no start: a value given there
    * refuses the start of the application.

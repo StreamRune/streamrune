@@ -151,32 +151,57 @@ public final class OutboxRetentionSweeper implements RetentionSweeper {
    *
    * @param stop passed to both retention deletes, which stop before their next batch once the
    *     signal turns {@code true}; the rows already deleted are counted and recorded, and a stop
-   *     during the DELIVERED sweep skips the SKIPPED sweep
+   *     during the DELIVERED sweep skips the SKIPPED sweep. A failure of the DELIVERED sweep does
+   *     not: it is thrown once the SKIPPED sweep is done, with that sweep's own failure suppressed
    */
   void sweepOnce(StopSignal stop) {
+    RuntimeException deliveredFailure = null;
     if (deliveredRetentionEnabled()) {
-      Instant cutoff = clock.instant().minus(maxAge);
-      int deleted = store.deleteDelivered(cutoff, stop);
-      if (deleted > 0) {
-        LOG.info(
-            "Outbox retention swept {} delivered entries{}",
-            deleted,
-            RetentionSweepLoop.stoppedSuffix(stop));
-        // The metrics are guarded: the delete already committed, and a metrics failure must not
-        // escape sweepOnce(StopSignal) and skip the SKIPPED sweep below.
-        metrics.recordOutboxSwept(deleted);
+      try {
+        sweepDelivered(stop);
+      } catch (RuntimeException e) {
+        // Thrown again below: the cycle counts as failed, and the SKIPPED rows are swept anyway.
+        deliveredFailure = e;
       }
     }
-    if (skippedRetentionEnabled() && !stop.stopRequested()) {
-      Instant cutoff = clock.instant().minus(skippedMaxAge);
-      int deleted = store.deleteSkipped(cutoff, stop);
-      if (deleted > 0) {
-        LOG.info(
-            "Outbox retention swept {} SKIPPED entries{}",
-            deleted,
-            RetentionSweepLoop.stoppedSuffix(stop));
-        metrics.recordOutboxSkippedSwept(deleted);
+    try {
+      if (skippedRetentionEnabled() && !stop.stopRequested()) {
+        sweepSkipped(stop);
       }
+    } catch (RuntimeException e) {
+      if (deliveredFailure == null) {
+        throw e;
+      }
+      if (e != deliveredFailure) {
+        deliveredFailure.addSuppressed(e);
+      }
+    }
+    if (deliveredFailure != null) {
+      throw deliveredFailure;
+    }
+  }
+
+  private void sweepDelivered(StopSignal stop) {
+    Instant cutoff = clock.instant().minus(maxAge);
+    int deleted = store.deleteDelivered(cutoff, stop);
+    if (deleted > 0) {
+      LOG.info(
+          "Outbox retention swept {} delivered entries{}",
+          deleted,
+          RetentionSweepLoop.stoppedSuffix(stop));
+      metrics.recordOutboxSwept(deleted);
+    }
+  }
+
+  private void sweepSkipped(StopSignal stop) {
+    Instant cutoff = clock.instant().minus(skippedMaxAge);
+    int deleted = store.deleteSkipped(cutoff, stop);
+    if (deleted > 0) {
+      LOG.info(
+          "Outbox retention swept {} SKIPPED entries{}",
+          deleted,
+          RetentionSweepLoop.stoppedSuffix(stop));
+      metrics.recordOutboxSkippedSwept(deleted);
     }
   }
 

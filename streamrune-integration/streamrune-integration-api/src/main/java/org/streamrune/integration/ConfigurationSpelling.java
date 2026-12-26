@@ -19,10 +19,8 @@ import org.streamrune.core.Internal;
  * </ul>
  *
  * <p>The switches that StreamRune reads as text through {@link RelaxedBoolean} (the per-projection
- * switches, {@code streamrune.subscription.single-active-consumer.enabled}, {@code
- * streamrune.subscription.listen-notify.enabled}, {@code
- * streamrune.web.authorization-exception-mapping.enabled}) keep that parser's spellings: whatever
- * reads them reads the same parser.
+ * switches and {@code streamrune.subscription.single-active-consumer.enabled}) keep that parser's
+ * spellings: whatever reads them reads the same parser.
  *
  * @hidden
  */

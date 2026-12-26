@@ -285,7 +285,7 @@ class AuthorizationExceptionHttpTest {
   /** What the answer keeps out of the response: the error page of this application shows it. */
   @Test
   void switchedOffTheErrorPageOfTheApplicationAnswers() {
-    start(Map.of(AuthorizationExceptionMapping.PROPERTY, "off"));
+    start(Map.of(AuthorizationExceptionMapping.PROPERTY, "false"));
 
     HttpResponse response = get("/denied");
 

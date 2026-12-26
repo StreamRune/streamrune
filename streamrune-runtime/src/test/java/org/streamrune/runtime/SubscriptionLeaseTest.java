@@ -111,6 +111,17 @@ class SubscriptionLeaseTest {
   }
 
   @Test
+  void leadTakesAnIntervalLongerThanALongOfNanoseconds() {
+    SubscriptionLease lease = SubscriptionLease.of(leadership, SubscriptionName.of(NAME));
+    SubscriptionLease.Anchor anchor = lease.anchor();
+
+    assertThat(anchor.lead(Duration.ofSeconds(Long.MAX_VALUE))).isFalse();
+    assertThat(anchor.lead(Duration.ofSeconds(Long.MAX_VALUE))).isFalse();
+
+    assertThat(leadership.tryAcquires(NAME)).isEqualTo(1);
+  }
+
+  @Test
   void leadAsksTheLeadershipOncePerInterval() {
     AtomicLong now = new AtomicLong(1_000_000_000L);
     SubscriptionLease lease = SubscriptionLease.of(leadership, SubscriptionName.of(NAME), now::get);

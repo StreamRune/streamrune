@@ -151,7 +151,13 @@ the calling thread, the wiring probes `supportsIdempotentExecution()` and
 `sagaFenceStorageIdentity()` and methods added in later releases included, so the saga runners
 accept the decorator wherever they accept the wrapped bus. The dead-letter retry runner replays
 keyed through it as well and takes, besides, the registry the wrapped bus names commands with:
-`commandTypeRegistry(bus.commandTypes())` (see
+`commandTypeRegistry(bus.commandTypes())`. The Spring Boot, Quarkus and Micronaut integrations
+build it that way over the application's `CommandBus` bean: on Spring and Micronaut mark the
+decorator `@Primary`. The decorator hands a replayed command on with the idempotency key it received:
+under a changed key the inbox does not recognize the command, and one that has completed in the
+meantime runs again. For a decorator that does not forward `supportsIdempotentExecution()`, Spring
+Boot replays on the auto-configured bus, where that one deduplicates, and logs a `WARN`; Quarkus and Micronaut refuse the start when the
+runner works under a lease (see
 [Retry and resilience](../guide/advanced/retry-and-resilience.md#the-automatic-retry-runner)).
 
 ---
@@ -676,7 +682,9 @@ public interface EventUpcaster {
 ```
 
 Handles one event type; that one upcaster owns every version step of the type (building the event
-store refuses a second upcaster for the same type). The store applies the steps automatically: if the
+store refuses a second upcaster for the same type, one for a name its `EventTypeRegistry` does not
+resolve, and one whose `currentVersion()` is below 1). An event class whose rows carry several names,
+its canonical name and aliases, needs an upcaster for each. The store applies the steps automatically: if the
 stored `schema_version` is 1 and `currentVersion()` is 3, `upcast` is called twice (1→2, then 2→3).
 On write, the current schema version is recorded in the `schema_version` column; on read, if the
 stored version is lower than `currentVersion()`, upcasting is applied before deserialization, and a
@@ -685,12 +693,43 @@ stored version above it fails the read. Register on the store
 `StreamRune.builder().upcasters(List.of(...))` together with an event store factory, or — with the
 Spring, Quarkus or Micronaut integration — as `EventUpcaster` beans.
 
+The map a step receives can be changed. A number with a fraction or an exponent is a `BigDecimal` in
+it, a whole number an `Integer`, a `Long` or a `BigInteger`. Do not cast to `Double`: use
+`new BigDecimal(value.toString())` or `((Number) value).doubleValue()`.
+
 **The stamp records the writer's chain, not the payload.** The version recorded on write is the
 `currentVersion()` the writing store's chain has for the type at that moment — 1 when it has no
 upcaster for it. An event appended by a release that already had the new field but not yet the
 upcaster is stamped 1, and every later read runs the 1→2 step on a payload that already carries the
 field. Write every step so it keeps what the payload already has: `putIfAbsent` for a new field
 with a default, never an unconditional `put`, which would replace the real value on every read.
+
+**What a step receives.** `eventData` is a mutable map for every step, whatever the step before it
+returned, with the values of the stored JSON:
+
+| Stored value | In the map |
+|---|---|
+| a number without a fraction and an exponent | `Integer`, `Long` or `BigInteger`, the smallest that holds it |
+| any other number | `BigDecimal` with every digit and trailing zero, never `Double` |
+| an `Instant` (as the framework's mapper writes it) | `BigDecimal`, seconds with nine decimals |
+| a `LocalDate`, `LocalTime`, `LocalDateTime` or `YearMonth` (likewise) | `List<Object>` of whole numbers, `[2026, 1, 2]` |
+| a `byte[]` | `String`, its Base64 text |
+| an `@Encrypted` component | `String`, its ciphertext: decryption happens after the last step, so a step can rename or drop it and cannot read, split or convert it |
+| an object, an array | `Map<String, Object>`, `List<Object>`, both mutable as they are read from the stored JSON |
+
+PostgreSQL returns a number in plain notation (`1E+3` as `1000`), so the class can differ from the
+one written: read a number as `(Number) value` or `new BigDecimal(value.toString())`. The exponent of
+a decimal can be very large: check `scale()` before `toBigInteger()` or `toPlainString()`.
+
+The result binds to the event class as the stored JSON does: a `BigDecimal` component receives every
+digit, and a component without a type of its own (`Object`, `Map<String, Object>`, `JsonNode`) a
+`Double`, as it does without an upcaster. Two values differ: a `double` or `float` of `-0.0` reads
+as `0.0`, since a `BigDecimal` has no negative zero, and a number that binds to a `String` component
+can have another notation (`1e3` reads as `"1E+3"`).
+
+Put a whole number a step computes as an `Integer`, a `Long` or a `BigInteger`, for example with
+`value.longValueExact()`. A `BigDecimal` with decimal places, `5.00` included, binds as a decimal, to a
+`long` component through a `double`.
 
 **A stored version above the reader's is refused with `EventSchemaAheadException`.** The read
 fails closed rather than binding a newer-shaped payload to an older class. The exception
@@ -700,7 +739,7 @@ fails closed rather than binding a newer-shaped payload to an older class. The e
 | Consumer | Verdict |
 |---|---|
 | Command bus dead letter queue | dead-lettered (a replay on an upgraded replica succeeds) |
-| `DeadLetterRetryRunner` | `RetryOutcome.READER_BEHIND`: a replay that fails with it counts no attempt; the entry records the replay's time and is replayed again after its backoff. `RetryOutcome.UNKNOWN_COMMAND_TYPE` (no command class answers to the stored name) and `RetryOutcome.NOT_ROUTED` (the runner's bus names the command and does not route it) count no attempt either |
+| `DeadLetterRetryRunner` | `RetryOutcome.READER_BEHIND`: a replay that fails with it counts no attempt; the entry records the replay's time and is replayed again after its backoff. `RetryOutcome.UNKNOWN_COMMAND_TYPE` (no command class answers to the stored name) and `RetryOutcome.NOT_ROUTED` (the runner's bus names the command and does not route it) count no attempt either, and neither does `RetryOutcome.NOT_COUNTED` (an open circuit, a veto, an outage of the store or the key store, or a payload with a field or type this release does not know) |
 | Circuit breaker | **not** counted (the store answered; this replica's code is behind) |
 | A saga's forward command (never dead-lettered) | retry-later: the saga is left as it is and the event delivered again; the refusal compensates nothing |
 | `ReadPoisonClassifier`, `ProjectionErrorClassifier.DEFAULT` | transient: the projection or subscription stops at that event and retries it, never quarantines it |
@@ -731,8 +770,12 @@ public interface SnapshotMigration {
     int fromVersion();
     int toVersion();
     AggregateState migrate(AggregateState state);
+    Class<? extends AggregateState> toType();   // default null: the result's class is not checked
 }
 ```
+
+Override `toType()`: a step that returns another class then fails, where it would be saved as a
+snapshot of the new version.
 
 Used when you want to migrate existing snapshots in-place rather than simply ignoring them.
 Differs from `EventUpcaster` in that it operates on already-deserialized state objects rather than
@@ -765,19 +808,22 @@ stateDiagram-v2
 
 State machine: `CREATED → RUNNING → PAUSED → RUNNING → STOPPED`. The `STOPPED` state is terminal;
 once stopped, a subscription cannot be restarted. Implemented by `PollingEventSubscription` (pure
-polling) and `HybridEventSubscription` (PostgreSQL LISTEN/NOTIFY + polling fallback). Use
+polling, woken by an `AppendSignal` when it has one). `HybridEventSubscription` implements it too and
+is deprecated. Use
 `pause()` / `resume()` to temporarily halt event delivery during backpressure or maintenance
 windows without losing position — the next `resume()` continues from the last committed offset.
 
 `startAt(StartPosition)` on the builders says where a subscription that has never run begins, at the
-first event or at the head of the stream; `awaitBegun(Duration)` waits until that start is recorded.
+first event or at the head of the stream; `awaitBegun(Duration)` waits until that start is recorded
+and returns an `AwaitedStart`: the offset, or why there is none.
 See [Where a saga, a subscription or a projection starts](../guide/advanced/start-positions.md).
 
 `PollingEventSubscription.Builder.appendSignal(AppendSignal)` has an event store's appends wake the
 subscription from its idle wait (`ContinuousProjectionRunner` and `MultiProjectionRunner` take it
 too). `AppendSignal` (`org.streamrune.core.subscription`) is a value that every signalled append
 changes: the subscription takes `current()` before it reads and `awaitChange(seen, timeout)` after
-an empty read, so no append falls between the two. `OutboxPoller.Builder.appendSignal(AppendSignal)`
+an empty read, so no append falls between the two. `minWakeInterval()` (10 ms by
+default) is the shortest time a woken loop leaves between two reads; a decorator forwards it. `OutboxPoller.Builder.appendSignal(AppendSignal)`
 wakes the outbox relay the same way, after a cycle that delivered everything it claimed.
 
 ### 4.7 Server-Sent Events: `SseEventPublisher` and `SseEventFeed`
@@ -875,6 +921,23 @@ A store handed to another store of the bundle (the outbox and the inbox in `Even
 must come from the same bundle: the event store writes it in the transaction of its own append. The
 [SQLite guide](../guide/sqlite.md#plain-java) wires a whole application this way.
 
+### 4.9 Projections and their read models
+
+The guides are the reference for these types, and the Javadoc for each method:
+
+| Type | What it is | Described in |
+|---|---|---|
+| `Projection`, `BaseProjection`, `ProjectionRepository` | A projection and the store of its read models, one row (`save`, `findById`, `delete`) or many (`saveAll`, `findAllById`, `deleteAllById`) at a time | [The `Projection` interface](../guide/concepts.md#the-projection-interface) |
+| `ReadModelRows` | The rows of one batch: `loadRows`, `loadMore` and `writeRows` of `BaseProjection` | [Reading and writing a batch at once](../guide/read-model-stores.md#reading-and-writing-a-batch-at-once) |
+| `ProjectionOptions`, `ProjectionBatching` | The settings of one registration: its start and its sizes | [Batch size and fetch size](../guide/concepts.md#batch-size-and-fetch-size) |
+| `StartPosition`, `AwaitedStart`, `SubscriptionStartRefusedException` | Where a consumer that has never run begins, the wait for it, and the refusal of one that does not say | [Where a saga, a subscription or a projection starts](../guide/advanced/start-positions.md) |
+| `ProjectionErrorClassifier` | Whether `SKIP` and `DLQ` retry a failed batch or give it up | [Delivery modes](../guide/concepts.md#delivery-modes--what-a-projection-promises) |
+| `ReadModelSerializationException` | An `EventStoreException`: the `ObjectMapper` cannot write a read model | [Delivery modes](../guide/concepts.md#delivery-modes--what-a-projection-promises) |
+| `PostgresAppendSignal` | The `AppendSignal` of PostgreSQL: one `LISTEN` connection wakes every loop built with it | [Push delivery](../guide/production.md#push-delivery-listennotify) |
+
+`StoreBusyException`, an `EventStoreException` too, says that a lock or a permit was
+not granted in time. Nothing was stored, and the same call can succeed later.
+
 ---
 
 ## Section 5: Configuration — StreamRune.builder()
@@ -902,7 +965,7 @@ an application that needs one of those options builds the bus and its runners di
 | `locker(AggregateLocker)` | Overrides the default striped in-process locker (`AggregateLocker.acquireLock(StreamId, Duration)` locks one typed stream). | `LocalStripedLocker` with 1024 stripes |
 | `lockTimeout(Duration)` | Maximum wait time to acquire an aggregate lock; `null` is rejected at the builder. | `Duration.ofSeconds(5)` |
 | `stripeCount(int)` | Stripe count for the default `LocalStripedLocker`. | `1024` |
-| `retryPolicy(RetryPolicy)` | Retry policy for `OptimisticLockException`. | `RetryPolicy.DEFAULT` (3 attempts, 50 ms initial, 2× backoff, jitter) |
+| `retryPolicy(RetryPolicy)` | Retry policy for a transient failure: `OptimisticLockException` and `LockException`. | `RetryPolicy.DEFAULT` (3 attempts, 50 ms initial, 2× backoff, jitter) |
 | `snapshotPolicy(SnapshotPolicy)` | Controls when snapshots are persisted. | `SnapshotPolicy.never()` |
 | `cryptoEngine(CryptoEngine)` | Enables field-level encryption via the `@Encrypted` annotation. | none |
 | `upcasters(List<EventUpcaster>)` | Event upcasters for schema evolution. Applied on read. `null` is rejected. | none |
@@ -914,12 +977,13 @@ an application that needs one of those options builds the bus and its runners di
 | `objectMapper(ObjectMapper)` | The Jackson `ObjectMapper` that writes a command as JSON when the bus dead-letters it. Required when `deadLetterQueue` is set. The retry runner rebuilds the command from that JSON on replay, so a command type must round-trip through Jackson (records do by default; see [Dead-letter queue](../guide/advanced/retry-and-resilience.md#dead-letter-queue)). `DeadLetterRetryRunner.createObjectMapper(cryptoEngine)` builds a mapper for both sides. | none (the framework integrations supply one) |
 | `deadLetterQueue(DeadLetterQueue)` | Persists commands that fail after all retries. Once a command's entry is stored, `execute` throws `CommandDeadLetteredException` (`commandId()`, `streamId()`, `idempotencyKey()`, `pendingOutcome()`, the failure as its cause): the outcome is pending, not final (see [A dead-lettered command's caller is told so](../guide/advanced/retry-and-resilience.md#a-dead-lettered-commands-caller-is-told-so)). | none |
 | `metrics(StreamRuneMetrics)` | Metrics collector (e.g., `MicrometerStreamRuneMetrics`). `null` is rejected. | `StreamRuneMetrics.NOOP` |
-| `registerProjection(ProjectionName name, Projection, ProjectionDeliveryMode)` | Registers a projection to run via `startProjections()` under its declared delivery mode — `TRANSACTIONAL_LOCAL`, `AT_LEAST_ONCE_IDEMPOTENT` or `EXTERNAL_EFFECT`; required, there is no default (see [Delivery modes](../guide/concepts.md#delivery-modes--what-a-projection-promises)). The runner checks the mode against its `AtomicBatchProcessor` before it reads an event. | none |
-| `registerProjection(ProjectionName, Projection, ProjectionDeliveryMode, ReadModelStore)` | As above, on an explicit read-model store: the projection's checkpoint is read from and committed through `store.checkpointTarget()`, so a `TRANSACTIONAL_LOCAL` projection's read models and checkpoint commit in one transaction of that store, and the runner checks the mode against the store's processor. Throws `IllegalArgumentException` if the projection's `writeTarget()` is not `store.repository()`. | none |
-| `registerProjection(ProjectionName, Projection, ProjectionDeliveryMode, CheckpointTarget)` | As above, on an explicit checkpoint target — typically `offsetStore.subscriptionCheckpoint()` for an `AT_LEAST_ONCE_IDEMPOTENT` projection that writes outside any read-model store. `startProjections()` calls `ProjectionRunner.run(name, projection, mode, target)`; `ContinuousProjectionRunner` and `PollingProjectionRunner` route it, and a runner that cannot route refuses it (`UnsupportedOperationException`, logged by projection name) rather than running it on its own pair. | none |
-| `registerProjection(ProjectionName, Projection, ProjectionDeliveryMode, CheckpointTarget, ProjectionOptions)` | As above, with the settings of this projection: its start position and its sizes (see [Where a projection starts](../guide/concepts.md#where-a-projection-starts)). The target can be `null` for the runner's own pair. A runner that does not implement `ProjectionRunner.run(name, projection, mode, target, options)` refuses options that state something. | none |
-| `projectionRunner(ProjectionRunner)` | Sets the projection runner implementation. | none |
-| `subscriptionConfig(SubscriptionConfig)` | Sets polling interval and jitter for live subscriptions. | `SubscriptionConfig.DEFAULT` |
+| `registerProjection(ProjectionName name, Projection, ProjectionDeliveryMode)` | Deprecated: use `register(...)` of a `MultiProjectionRunner` built beside the facade. Registers a projection to run via `startProjections()` under its declared delivery mode — `TRANSACTIONAL_LOCAL`, `AT_LEAST_ONCE_IDEMPOTENT` or `EXTERNAL_EFFECT`; required, there is no default (see [Delivery modes](../guide/concepts.md#delivery-modes--what-a-projection-promises)). The runner checks the mode against its `AtomicBatchProcessor` before it reads an event. | none |
+| `registerProjection(ProjectionName, Projection, ProjectionDeliveryMode, ReadModelStore)` | Deprecated: use `register(...)` of a `MultiProjectionRunner` built beside the facade. As above, on an explicit read-model store: the projection's checkpoint is read from and committed through `store.checkpointTarget()`, so a `TRANSACTIONAL_LOCAL` projection's read models and checkpoint commit in one transaction of that store, and the runner checks the mode against the store's processor. Throws `IllegalArgumentException` if the projection's `writeTarget()` is not `store.repository()`. | none |
+| `registerProjection(ProjectionName, Projection, ProjectionDeliveryMode, CheckpointTarget)` | Deprecated: use `register(...)` of a `MultiProjectionRunner` built beside the facade. As above, on an explicit checkpoint target — typically `offsetStore.subscriptionCheckpoint()` for an `AT_LEAST_ONCE_IDEMPOTENT` projection that writes outside any read-model store. `startProjections()` calls `ProjectionRunner.run(name, projection, mode, target)`; `ContinuousProjectionRunner` and `PollingProjectionRunner` route it, and a runner that cannot route refuses it (`UnsupportedOperationException`, logged by projection name) rather than running it on its own pair. | none |
+| `registerProjection(ProjectionName, Projection, ProjectionDeliveryMode, CheckpointTarget, ProjectionOptions)` | For an application that keeps the deprecated methods above and has to state a start: as above, with the settings of this projection: its start position and its sizes (see [Where a projection starts](../guide/concepts.md#where-a-projection-starts)). The target can be `null` for the runner's own pair. A runner that does not implement `ProjectionRunner.run(name, projection, mode, target, options)` refuses options that state something. | none |
+| `projectionRunner(ProjectionRunner)` | Deprecated: build a `MultiProjectionRunner` beside the facade. Sets the projection runner implementation. | none |
+| `projectionRunnerFactory(ProjectionRunnerFactory)` | Deprecated: build a `MultiProjectionRunner` beside the facade. Creates one runner per registered projection. | none |
+| `subscriptionConfig(SubscriptionConfig)` | Deprecated: use `subscriptionConfig(...)` of the `MultiProjectionRunner`. Sets polling interval and jitter for live subscriptions. | `SubscriptionConfig.DEFAULT` |
 | `build()` | Builds the `StreamRune` instance. Throws `IllegalStateException` if neither `eventStore` nor `eventStoreFactory` is configured, or if a registered command type declares `@RequireRole`/`@RequirePermission` and no `AnnotationAuthorizationInterceptor` is among the interceptors (see [Authorization](../guide/advanced/authorization.md#annotation-based-authorization)). | — |
 
 **Optional collaborators take no `null`.** Across the framework's builders and constructors,

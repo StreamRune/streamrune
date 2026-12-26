@@ -11,6 +11,7 @@ import java.util.Optional;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.io.TempDir;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.projection.AtomicBatchProcessor;
@@ -19,6 +20,7 @@ import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.test.AtomicBatchProcessorContract;
+import org.streamrune.test.AtomicBatchProcessorFailureContract;
 
 /**
  * The processor of a {@link SqliteReadModelStore} honours the {@code transactional()} and {@code
@@ -128,6 +130,30 @@ class SqliteReadModelStoreProcessorContractTest extends AtomicBatchProcessorCont
       }
     } catch (SQLException | IOException e) {
       throw new IllegalStateException(e);
+    }
+  }
+
+  /** {@link AtomicBatchProcessorFailureContract} on the same processor. */
+  @Nested
+  class CaughtFailures extends AtomicBatchProcessorFailureContract {
+    @Override
+    protected AtomicBatchProcessor processor() {
+      return SqliteReadModelStoreProcessorContractTest.this.processor();
+    }
+
+    @Override
+    protected OffsetStore offsetStore() {
+      return SqliteReadModelStoreProcessorContractTest.this.offsetStore();
+    }
+
+    @Override
+    protected GlobalOffset committedOffset(ProjectionName name) {
+      return SqliteReadModelStoreProcessorContractTest.this.committedOffset(name);
+    }
+
+    @Override
+    protected Optional<ContractView> readFromOutside(ProjectionName name, String id) {
+      return SqliteReadModelStoreProcessorContractTest.this.readFromOutside(name, id);
     }
   }
 }

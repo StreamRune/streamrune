@@ -11,6 +11,7 @@ import org.eclipse.microprofile.health.Readiness;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.subscription.SubscriptionHealth;
 import org.streamrune.runtime.BackgroundRelayHealthContributor;
+import org.streamrune.runtime.HealthReport;
 import org.streamrune.runtime.SubscriptionHealthContributor;
 
 /**
@@ -65,9 +66,14 @@ public class StreamRuneHealthCheck implements HealthCheck {
       Instance<EventStore> eventStoreInstance,
       Instance<BackgroundRelayHealthContributor> relayHealthContributor) {
     this.dataSource = dataSourceInstance.isUnsatisfied() ? null : dataSourceInstance.get();
-    this.subscriptionHealthContributor =
-        healthContributor.isUnsatisfied() ? null : healthContributor.get();
     this.eventStore = eventStoreInstance.isUnsatisfied() ? null : eventStoreInstance.get();
+    if (healthContributor.isUnsatisfied()) {
+      // Without subscriptions to report, one of its own reads the head.
+      this.subscriptionHealthContributor =
+          eventStore == null ? null : new SubscriptionHealthContributor(eventStore, null);
+    } else {
+      this.subscriptionHealthContributor = healthContributor.get();
+    }
     this.relayHealthContributor =
         relayHealthContributor.isUnsatisfied() ? null : relayHealthContributor.get();
   }
@@ -79,13 +85,10 @@ public class StreamRuneHealthCheck implements HealthCheck {
       return databaseDown;
     }
 
-    // DB is up (or there is none to check) — add event store details
+    // DB is up (or there is none to check) — add the details
     HealthCheckResponseBuilder builder = HealthCheckResponse.named("streamrune");
     if (dataSource == null) {
       builder.withData("database", "no DataSource bean - connectivity check skipped");
-    }
-    if (eventStore != null) {
-      addEventStoreData(builder);
     }
     addSubscriptionHealth(builder);
     addRelayHealth(builder);
@@ -110,34 +113,38 @@ public class StreamRuneHealthCheck implements HealthCheck {
     } catch (SQLException | RuntimeException e) {
       // RuntimeException covers client-proxy failures such as an Agroal datasource
       // that exists as a bean but was not activated by configuration.
-      return HealthCheckResponse.named("streamrune")
-          .down()
-          .withData("error", e.getMessage())
-          .build();
+      return HealthCheckResponse.named("streamrune").down().withData("error", messageOf(e)).build();
     }
     return null;
   }
 
   /** The event store's last global offset, or the error reading it. */
-  private void addEventStoreData(HealthCheckResponseBuilder builder) {
-    try {
-      builder.withData("eventStore.lastGlobalOffset", eventStore.lastGlobalOffset().value());
-    } catch (UnsupportedOperationException _) {
-      builder.withData("eventStore.lastGlobalOffset", 0L);
-    } catch (Exception e) {
-      builder.withData("eventStore.error", e.getMessage());
+  private void addEventStoreData(HealthCheckResponseBuilder builder, HealthReport report) {
+    if (eventStore == null) {
+      return;
+    }
+    if (report.headError() != null) {
+      builder.withData("eventStore.error", report.headError());
+    } else {
+      builder.withData("eventStore.lastGlobalOffset", report.head());
     }
   }
 
-  /** The check's status from the subscriptions, with each subscription's entry. */
+  /**
+   * The check's status from the subscriptions, with the head of the event store and each
+   * subscription's entry.
+   */
   private void addSubscriptionHealth(HealthCheckResponseBuilder builder) {
     if (subscriptionHealthContributor == null) {
       builder.up();
       return;
     }
     // One snapshot: the overall status is derived from the very entries reported below, so the
-    // check can never be UP while its own details show a DOWN subscription.
-    var subscriptions = subscriptionHealthContributor.health();
+    // check can never be UP while its own details show a DOWN subscription. The head of the event
+    // store comes with it, read within the limits of the subscriptions' health.
+    HealthReport report = subscriptionHealthContributor.report(eventStore);
+    addEventStoreData(builder, report);
+    var subscriptions = report.subscriptions();
     if (SubscriptionHealthContributor.overallStatus(subscriptions)
         == SubscriptionHealth.Status.DOWN) {
       builder.down();
@@ -169,6 +176,9 @@ public class StreamRuneHealthCheck implements HealthCheck {
     if (sub.store() != null) {
       builder.withData(SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".store", sub.store());
     }
+    if (sub.reason() != null) {
+      builder.withData(SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".reason", sub.reason());
+    }
   }
 
   /**
@@ -198,5 +208,10 @@ public class StreamRuneHealthCheck implements HealthCheck {
               (key, value) ->
                   builder.withData(RELAY_DATA_PREFIX + component.name() + "." + key, value));
     }
+  }
+
+  /** The exception's message, or its class name when it has none. */
+  private static String messageOf(Exception e) {
+    return e.getMessage() != null ? e.getMessage() : e.getClass().getName();
   }
 }

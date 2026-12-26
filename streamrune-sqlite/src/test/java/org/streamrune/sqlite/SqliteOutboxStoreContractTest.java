@@ -5,11 +5,13 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.io.TempDir;
 import org.streamrune.core.outbox.OutboxOrderingMode;
 import org.streamrune.core.outbox.OutboxStore;
 import org.streamrune.test.EventStoreContract;
 import org.streamrune.test.OutboxStoreContract;
+import org.streamrune.test.OutboxStoreValueContract;
 import org.streamrune.test.StorageFailure;
 
 /**
@@ -70,5 +72,14 @@ class SqliteOutboxStoreContractTest extends OutboxStoreContract {
     var store = new SqliteOutboxStore(outage.database());
     outage.begin(kind);
     return store;
+  }
+
+  /** {@link OutboxStoreValueContract} on the same store. */
+  @Nested
+  class StoredValues extends OutboxStoreValueContract {
+    @Override
+    protected OutboxStore newStore(OutboxOrderingMode mode) {
+      return SqliteOutboxStoreContractTest.this.newStore(mode);
+    }
   }
 }

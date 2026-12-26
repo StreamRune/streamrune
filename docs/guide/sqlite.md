@@ -398,7 +398,8 @@ The consequences:
   updater makes a write that does not, fails like any other batch. `HALT` retries it from the
   checkpoint with backoff and stops the runner once it has failed a bounded number of times in a
   row. `SKIP` and `DLQ` treat it as transient: they retry from the checkpoint with backoff and give
-  the batch up only when the retries are used up. `DLQ` then dead-letters the range, and
+  the batch up only when the retries are used up. (A full disk or a file that cannot be opened or
+  read is an outage, which they wait out.) `DLQ` then dead-letters the range, and
   `ProjectionDeadLetterReplayer` applies it later; `SKIP` logs one WARN and records nothing, so the
   batch's events are missing from the read model. Do not use `SKIP` for a projection whose read
   model must be complete; use `DLQ` or `HALT`.
@@ -568,8 +569,9 @@ it. The framework's mappers write the character, which is stored as `?`
 **Rows `1.0.0` stored.** `1.0.0` keeps such an escape on SQLite, except in a read model, where it
 stores `?`. The row reads back with the half, as in `1.0.0`, unless the half is inside a field of an
 id type (`AggregateId`, `UserId` and the others): the id refuses it, so the event does not
-deserialize, the saga does not load or the command cannot be replayed. An outbox entry goes to the
-broker as it is stored. This statement lists the events that hold one:
+deserialize, the saga does not load or the command cannot be replayed. The same holds for a half in
+a property name on a Jackson version that refuses one there, such as 2.21.8. An outbox entry goes to
+the broker as it is stored. This statement lists the events that hold one:
 
 ```sql
 SELECT DISTINCT e.global_offset

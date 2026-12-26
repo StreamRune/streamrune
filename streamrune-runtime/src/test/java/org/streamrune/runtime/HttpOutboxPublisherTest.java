@@ -26,12 +26,13 @@ class HttpOutboxPublisherTest {
   int responseStatus;
 
   @Test
-  void inFlightHorizon_isTheRequestTimeout() {
-    // The horizon is the per-request timeout (10s) — the client-side envelope on
-    // how
-    // long an exchange may still be resolving after publish() throws a non-connect timeout.
+  void inFlightHorizon_isTheDeadlineOfAWholeDelivery() {
+    // The horizon is the longest one publish takes: 10s to the response headers, plus 2s.
     var publisher = HttpOutboxPublisher.of(URI.create("http://localhost:1/webhook"));
-    assertEquals(Duration.ofSeconds(10), publisher.inFlightHorizon());
+    assertEquals(Duration.ofSeconds(12), publisher.inFlightHorizon());
+    assertTrue(
+        HttpOutboxPublisher.REQUEST_TIMEOUT.compareTo(publisher.inFlightHorizon()) < 0,
+        "the client's own timeout ends a slow connect, so it is classified as one");
   }
 
   @BeforeEach
@@ -125,6 +126,80 @@ class HttpOutboxPublisherTest {
         FailureKind.TRANSPORT,
         publisher.classifyFailure(
             new HttpOutboxPublisher.HttpDeliveryException(429, "too many requests")));
+  }
+
+  @Test
+  void aGatewaysAnswerAboutTheReceiver_isInFlight() {
+    // The gateway forwarded the request, or may have: the receiver may be processing it.
+    var publisher =
+        HttpOutboxPublisher.of(
+            URI.create("http://localhost:" + server.getAddress().getPort() + "/webhook"));
+    for (int status : new int[] {502, 504}) {
+      responseStatus = status;
+      var entry = OutboxEntry.pending(OutboxEntryId.of("gw-" + status), "{}", "Event");
+      Exception thrown = assertThrows(Exception.class, () -> publisher.publish(entry));
+      assertEquals(FailureKind.IN_FLIGHT, publisher.classifyFailure(thrown), "status " + status);
+    }
+    responseStatus = 503;
+    var entry = OutboxEntry.pending(OutboxEntryId.of("gw-503"), "{}", "Event");
+    Exception thrown = assertThrows(Exception.class, () -> publisher.publish(entry));
+    assertEquals(FailureKind.TRANSPORT, publisher.classifyFailure(thrown));
+  }
+
+  @Test
+  void anInterruptedPublish_throwsInterruptedException() throws Exception {
+    var received = new java.util.concurrent.CountDownLatch(1);
+    var release = new java.util.concurrent.CountDownLatch(1);
+    server.createContext(
+        "/slow",
+        exchange -> {
+          received.countDown();
+          try {
+            release.await();
+          } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+          }
+          exchange.close();
+        });
+    var publisher =
+        HttpOutboxPublisher.of(
+            URI.create("http://localhost:" + server.getAddress().getPort() + "/slow"));
+    var thrown = new java.util.concurrent.atomic.AtomicReference<Exception>();
+    Thread publish =
+        Thread.ofVirtual()
+            .start(
+                () -> {
+                  try {
+                    publisher.publish(
+                        OutboxEntry.pending(OutboxEntryId.of("slow-1"), "{}", "Event"));
+                  } catch (Exception e) {
+                    thrown.set(e);
+                  }
+                });
+    try {
+      assertTrue(received.await(5, java.util.concurrent.TimeUnit.SECONDS));
+
+      publish.interrupt();
+
+      assertTrue(publish.join(Duration.ofSeconds(5)), "an interrupt ends the publish at once");
+      assertInstanceOf(InterruptedException.class, thrown.get());
+      // The exchange was cancelled: the client does not wait for the receiver, which never answers.
+      assertTimeout(Duration.ofSeconds(5), publisher::close);
+    } finally {
+      release.countDown();
+    }
+  }
+
+  @Test
+  void aRefusedConnection_isTransport() throws Exception {
+    int port = server.getAddress().getPort();
+    server.stop(0);
+    var publisher = HttpOutboxPublisher.of(URI.create("http://localhost:" + port + "/webhook"));
+    var entry = OutboxEntry.pending(OutboxEntryId.of("refused-1"), "{}", "Event");
+
+    Exception thrown = assertThrows(Exception.class, () -> publisher.publish(entry));
+
+    assertEquals(FailureKind.TRANSPORT, publisher.classifyFailure(thrown), "kind of " + thrown);
   }
 
   @Test

@@ -364,6 +364,50 @@ public final class SagaTypeOwnership {
     return first == second || storageOf(first).equals(storageOf(second));
   }
 
+  /**
+   * Refuses a component that acts through {@code runner} on rows it reads from another store: it
+   * would read a saga in one place and step or fault it in the other.
+   *
+   * @throws IllegalArgumentException when the stores do not keep the same rows
+   */
+  static void requireRowsOfTheRunner(
+      String component, SagaRunner<?> runner, SagaStore componentStore) {
+    if (keepTheSameRows(runner.sagaStore(), componentStore)) {
+      return;
+    }
+    throw new IllegalArgumentException(
+        component
+            + ": sagaStore does not keep the rows of the SagaRunner of saga type '"
+            + runner.sagaType().value()
+            + "': the runner has a "
+            + runner.sagaStore().getClass().getName()
+            + " and this builder was given a "
+            + componentStore.getClass().getName()
+            + " with another storageIdentity(). Pass the store the runner was built with; a store"
+            + " that wraps it must return the wrapped store's storageIdentity().");
+  }
+
+  /**
+   * Warns of a compensation-retry sweeper that reads another store than its runner steps. It is no
+   * refusal: the integrations build the sweeper over the {@code SagaStore} bean for every runner,
+   * and different identities do not prove different rows ({@link SagaStore#storageIdentity}).
+   */
+  static void warnOfOtherRowsThanTheRunner(SagaRunner<?> runner, SagaStore sweeperStore) {
+    if (keepTheSameRows(runner.sagaStore(), sweeperStore)) {
+      return;
+    }
+    LOG.warn(
+        "The compensation-retry sweeper of saga type {} reads a {} and its SagaRunner steps a {}"
+            + " with another storageIdentity(). If the two do not keep the same rows, no stuck"
+            + " compensation of this saga type is retried and the backlog gauges count other rows."
+            + " Build the SagaRunner over the SagaStore of the sweeper (with an integration, the"
+            + " SagaStore bean); a store that wraps it returns the wrapped store's"
+            + " storageIdentity().",
+        runner.sagaType().value(),
+        sweeperStore.getClass().getName(),
+        runner.sagaStore().getClass().getName());
+  }
+
   /** A store's storage identity; the store itself for one that answers {@code null}. */
   private static Object storageOf(SagaStore store) {
     Object identity = store.storageIdentity();

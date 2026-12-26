@@ -4,6 +4,7 @@ public final class org.streamrune.outbox.rabbitmq.RabbitMqOutboxPublisher implem
   public java.time.Duration inFlightHorizon()
   public org.streamrune.core.outbox.OutboxPublisher$BatchResult publishBatch(java.util.List<org.streamrune.core.outbox.OutboxEntry>, java.time.Instant, org.streamrune.core.outbox.OutboxEntrySpans)
   public org.streamrune.core.outbox.OutboxPublisher$FailureKind classifyFailure(java.lang.Exception)
+  public static final int DEFAULT_MAX_MESSAGE_SIZE = 16777216
   public static final java.time.Duration DEFAULT_PUBLISH_BLOCK_BUDGET
   public static org.streamrune.outbox.rabbitmq.RabbitMqOutboxPublisher$Builder builder()
   public void publish(org.streamrune.core.outbox.OutboxEntry) throws java.lang.Exception
@@ -12,7 +13,9 @@ public static final class org.streamrune.outbox.rabbitmq.RabbitMqOutboxPublisher
   public org.streamrune.outbox.rabbitmq.RabbitMqOutboxPublisher build() throws java.io.IOException
   public org.streamrune.outbox.rabbitmq.RabbitMqOutboxPublisher$Builder channel(com.rabbitmq.client.Channel)
   public org.streamrune.outbox.rabbitmq.RabbitMqOutboxPublisher$Builder confirmTimeout(java.time.Duration)
+  public org.streamrune.outbox.rabbitmq.RabbitMqOutboxPublisher$Builder connection(com.rabbitmq.client.Connection)
   public org.streamrune.outbox.rabbitmq.RabbitMqOutboxPublisher$Builder exchange(java.lang.String)
+  public org.streamrune.outbox.rabbitmq.RabbitMqOutboxPublisher$Builder maxMessageSize(int)
   public org.streamrune.outbox.rabbitmq.RabbitMqOutboxPublisher$Builder publishBlockBudget(java.time.Duration)
   public org.streamrune.outbox.rabbitmq.RabbitMqOutboxPublisher$Builder routingKey(java.lang.String)
 

@@ -43,7 +43,8 @@ import org.streamrune.test.InMemoryEventStore;
  *
  * <p>an event stored at the reader's current schema version is bound to its class with {@code
  * readValue}; an older one is read to a map, run through the {@code UpcasterChain} step by step,
- * and bound with {@code convertValue}. Event metadata is read with {@code readValue} either way.
+ * and bound without a JSON text in between. Event metadata is read with {@code readValue} either
+ * way.
  *
  * <p>This is the low-noise CPU signal of the Jackson and upcaster-chain mechanism. The production
  * path is {@code PostgresEventStoreBenchmark.loadWithUpcasting} in {@code streamrune-postgres},

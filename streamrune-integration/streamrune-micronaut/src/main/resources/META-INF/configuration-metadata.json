@@ -242,7 +242,7 @@
     {
       "name": "streamrune.subscription.listen-notify.enabled",
       "type": "java.lang.Boolean",
-      "description": "PostgreSQL only: whether the projection runners, the saga subscriptions, the outbox relay and the SSE feed are woken by the event store's NOTIFY, through one LISTEN connection per application opened from the DataSource's settings, instead of reading on their polling interval alone. The interval stays the safety net. Set false behind a transaction- or statement-pooling proxy (PgBouncer), where LISTEN receives nothing. true/false, on/off, yes/no, y/n, t/f and 1/0, case-insensitive; any other value fails startup.",
+      "description": "PostgreSQL only: whether the projection runners, the saga subscriptions, the outbox relay and the SSE feed are woken by the event store's NOTIFY, through one LISTEN connection per application opened from the DataSource's settings, instead of reading on their polling interval alone. The interval stays the safety net. Set false behind a transaction- or statement-pooling proxy (PgBouncer), where LISTEN receives nothing. true or false; any other value fails startup.",
       "defaultValue": true
     },
     {
@@ -386,6 +386,12 @@
       "type": "java.lang.String",
       "description": "Directory holding the file system engine's encryption keys. Required when the engine is enabled.",
       "defaultValue": "/var/lib/streamrune/keys"
+    },
+    {
+      "name": "streamrune.crypto.filesystem.require-existing-store",
+      "type": "java.lang.Boolean",
+      "description": "Start only when the key directory holds a key store: a missing or empty one, such as the mount point of a volume that is away, refuses the start.",
+      "defaultValue": false
     },
     {
       "name": "streamrune.crypto.postgres.enabled",
@@ -559,7 +565,7 @@
     {
       "name": "streamrune.subscription.single-active-consumer.lease-ttl",
       "type": "java.time.Duration",
-      "description": "How long a lease outlives its last renewal: the bound on failover.",
+      "description": "How long a lease outlives its last renewal: how soon a standby can take it over.",
       "defaultValue": "15s"
     }
   ]

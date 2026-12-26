@@ -119,19 +119,28 @@ public final class SagaCompensationRetryLifecycle implements SmartLifecycle {
       return;
     }
     BackgroundRelayHealthContributor health = relayHealth.getIfAvailable();
-    sagaRunners
-        .orderedStream()
-        .forEach(
-            runner -> {
-              SagaCompensationRetrySweeper<?> sweeper = buildSweeper(runner, saga, resolvedMetrics);
-              sweeper.start();
-              sweepers.add(sweeper);
-              // Register the sweeper's liveness so a dead/wedged saga driver surfaces DOWN
-              // on /health instead of silently stranding COMPENSATING sagas (refunds never issued).
-              if (health != null) {
-                health.registerSagaCompensationRetrySweeper(sweeper);
-              }
-            });
+    try {
+      sagaRunners
+          .orderedStream()
+          .forEach(
+              runner -> {
+                SagaCompensationRetrySweeper<?> sweeper =
+                    buildSweeper(runner, saga, resolvedMetrics);
+                sweepers.add(sweeper);
+                sweeper.start();
+                // Register the sweeper's liveness so a dead/wedged saga driver surfaces DOWN
+                // on /health instead of silently stranding COMPENSATING sagas (refunds never
+                // issued).
+                if (health != null) {
+                  health.registerSagaCompensationRetrySweeper(sweeper);
+                }
+              });
+    } catch (RuntimeException e) {
+      // Spring stops only a lifecycle that runs, and this one does not: the sweepers started so
+      // far are closed here, or their threads would outlive the refused context.
+      closeSweepers();
+      throw e;
+    }
     // Application-declared SagaTimeoutRunner beans are registered by the
     // ALWAYS-present SagaTimeoutRunnerHealthRegistrar, NOT here — this lifecycle is skipped by the
     // saga kill switch and short-circuits on empty sagaRunners, so registering timeout-runner
@@ -177,6 +186,10 @@ public final class SagaCompensationRetryLifecycle implements SmartLifecycle {
       return;
     }
     running = false;
+    closeSweepers();
+  }
+
+  private void closeSweepers() {
     for (SagaCompensationRetrySweeper<?> sweeper : sweepers) {
       try {
         sweeper.close();

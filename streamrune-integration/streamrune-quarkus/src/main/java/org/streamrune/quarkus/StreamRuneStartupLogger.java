@@ -1,5 +1,6 @@
 package org.streamrune.quarkus;
 
+import io.quarkus.arc.ClientProxy;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -8,9 +9,11 @@ import jakarta.enterprise.inject.spi.BeanManager;
 import org.eclipse.microprofile.config.Config;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.streamrune.core.AggregateLocker;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.projection.Projection;
+import org.streamrune.integration.StartupSummary;
 
 /**
  * Logs a single StreamRune startup summary line on {@link StartupEvent} — the Quarkus counterpart
@@ -21,6 +24,11 @@ import org.streamrune.core.projection.Projection;
  * of a mode whose runner or inline interceptor the application declares itself. The line counts an
  * {@code INLINE} projection registered on the integration's interceptor, also where the application
  * builds its own command bus, which runs it only with that interceptor.
+ *
+ * <p>{@code Locker: <class>} names the {@link org.streamrune.core.AggregateLocker} bean, which the
+ * integration's command bus takes: {@code LocalStripedLocker}, the default, locks inside one
+ * instance, {@code PgAdvisoryLocker} across instances; {@code none} without such a bean. A command
+ * bus the application builds has the locker the application gives it.
  *
  * <p>Controlled by {@code streamrune.startup-log} (default {@code true}). The flag is checked at
  * runtime so it can be flipped per environment without a rebuild.
@@ -77,10 +85,20 @@ public class StreamRuneStartupLogger {
       version = "dev";
     }
     LOG.info(
-        "StreamRune v{} | EventStore: {} | Crypto: {} | Projections: {} active",
+        "StreamRune v{} | EventStore: {} | Crypto: {} | Locker: {} | Projections: {} active",
         version,
         eventStore.isResolvable() ? "present" : "none",
         cryptoEngine.isResolvable() ? "active" : "none",
+        locker(),
         ProjectionProducer.runningProjectionCount(projections, config, beanManager));
+  }
+
+  /** The text for the locker bean: none without one. */
+  private String locker() {
+    Instance<AggregateLocker> lockers = beanManager.createInstance().select(AggregateLocker.class);
+    if (lockers.isAmbiguous()) {
+      return StartupSummary.SEVERAL_LOCKERS;
+    }
+    return StartupSummary.locker(lockers.isResolvable() ? ClientProxy.unwrap(lockers.get()) : null);
   }
 }

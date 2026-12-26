@@ -1,6 +1,5 @@
 package org.streamrune.runtime.jdbc;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.sql.ResultSet;
@@ -80,8 +79,6 @@ import org.streamrune.runtime.GuardedMetrics;
  */
 @Internal
 public final class EventReadPath {
-
-  private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
 
   /**
    * What {@link #resolveSnapshot} returns for a stored snapshot the load discards: the whole stream
@@ -251,6 +248,7 @@ public final class EventReadPath {
    * @param upcasterChain the upcasters applied on read
    * @param snapshotMigrations the snapshot migrations applied on load
    * @param telemetry the store's metrics, tracing and logger
+   * @throws IllegalStateException if an upcaster is for an event type the registry does not know
    */
   public EventReadPath(
       ObjectMapper objectMapper,
@@ -261,6 +259,7 @@ public final class EventReadPath {
     this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper is required");
     this.typeRegistry = Objects.requireNonNull(typeRegistry, "typeRegistry is required");
     this.upcasterChain = Objects.requireNonNull(upcasterChain, "upcasterChain is required");
+    upcasterChain.requireRegistered(typeRegistry);
     this.snapshotMigrations =
         Objects.requireNonNull(snapshotMigrations, "snapshotMigrations is required");
     Objects.requireNonNull(telemetry, "telemetry is required");
@@ -746,14 +745,16 @@ public final class EventReadPath {
    * EventStoreException} for a transient crypto failure, {@link EventDeserializationException} for
    * every other failure to bind the stored row; an {@link EventStoreException} raised inside passes
    * through unwrapped. A stored type name the type refuses is an {@link
-   * EventDeserializationException} too. The event type is resolved before that handling, so an
-   * unregistered type is the registry's {@link UnknownEventTypeException}. Package-private: stores
-   * reach it through {@link #readEvents}, {@link #assembleHistory} and {@link
-   * #historyIgnoringSnapshot}.
+   * EventDeserializationException} too. A stored version below 1 is read as 1. The event type is
+   * resolved before that handling, so an unregistered type is the registry's {@link
+   * UnknownEventTypeException}. Package-private: stores reach it through {@link #readEvents},
+   * {@link #assembleHistory} and {@link #historyIgnoringSnapshot}.
    */
   EventEnvelope toEnvelope(RawEventRow row) {
     EventType eventType = storedEventType(row);
-    int schemaVersion = row.schemaVersion();
+    // An upcaster that counts its versions from 0 can have stamped a row below 1, the lowest
+    // version: no step ran for such a row, so its payload is that of version 1.
+    int schemaVersion = Math.max(1, row.schemaVersion());
     Class<?> eventClass = typeRegistry.resolveEventType(eventType);
     try {
       int currentVersion = upcasterChain.currentVersion(eventType);
@@ -770,9 +771,10 @@ public final class EventReadPath {
       }
       Object event;
       if (!upcasterChain.isEmpty() && schemaVersion < currentVersion) {
-        Map<String, Object> rawData = objectMapper.readValue(row.payloadJson(), MAP_TYPE);
+        Map<String, Object> rawData =
+            StoreObjectMappers.payloadMap(objectMapper, row.payloadJson());
         Map<String, Object> upcasted = upcasterChain.upcast(eventType, rawData, schemaVersion);
-        event = objectMapper.convertValue(upcasted, eventClass);
+        event = StoreObjectMappers.bindPayload(objectMapper, upcasted, eventClass);
       } else {
         event = objectMapper.readValue(row.payloadJson(), eventClass);
       }

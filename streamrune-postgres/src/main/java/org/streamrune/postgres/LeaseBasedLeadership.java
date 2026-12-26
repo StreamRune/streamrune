@@ -235,9 +235,7 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
       Optional<Long> acquired =
           PostgresTransactions.commitIfManual(conn, "lease acquire", c -> acquire(c, consumerName));
       if (acquired.isPresent()) {
-        long epoch = acquired.get();
-        held.put(consumerName, new HeldLease(epoch, nanoTime.getAsLong()));
-        return Optional.of(new Lease(epoch));
+        return hold(conn, consumerName, acquired.get());
       }
       // No row: the ON CONFLICT guard (lease_until < now()) did not fire, so a live lease exists.
       // It may be OURS (a re-acquire of a lease we already hold) — confirm with a renew.
@@ -248,8 +246,7 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
                 conn, "lease renew", c -> renew(c, consumerName, own.epoch()));
         if (renewed.isPresent()) {
           // Successful renew refreshes the last-successful-renew reading.
-          held.put(consumerName, new HeldLease(renewed.get(), nanoTime.getAsLong()));
-          return Optional.of(new Lease(renewed.get()));
+          return hold(conn, consumerName, renewed.get());
         }
         // Renew matched no row: another holder took over. Drop it and stand by (fail-closed).
         held.remove(consumerName, own);
@@ -339,11 +336,8 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
   @Override
   public void resign(SubscriptionName consumerName) {
     held.remove(consumerName);
-    try (Connection conn = dataSource.getConnection();
-        PreparedStatement ps = conn.prepareStatement(EXPIRE_SQL)) {
-      ps.setString(1, consumerName.value());
-      ps.setString(2, holderId);
-      PostgresTransactions.commitIfManual(conn, "lease expire", c -> ps.executeUpdate());
+    try (Connection conn = dataSource.getConnection()) {
+      expire(conn, consumerName);
     } catch (SQLException | RuntimeException e) {
       // Genuinely no-throw for SQL AND unchecked failures. The runner finally blocks
       // (ContinuousProjectionRunner.run, ScheduledProjectionRunner.runLoop) and close() paths
@@ -357,6 +351,32 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
       // simply expires naturally at lease_until. Errors still propagate — the hardened runner
       // finallys complete their bookkeeping in a nested finally before an Error unwinds.
       LOG.warn("resign('{}') failed; lease will expire naturally at TTL", consumerName, e);
+    }
+  }
+
+  /**
+   * Keeps the lease the database just granted, unless {@link #close()} ran meanwhile. Either {@code
+   * close()} finds the entry and resigns it, or this call finds the instance closed: without the
+   * second look the row would stay live for its TTL with no heartbeat, and every other replica
+   * would wait for it after a clean stop.
+   */
+  private Optional<Lease> hold(Connection conn, SubscriptionName consumerName, long epoch)
+      throws SQLException {
+    held.put(consumerName, new HeldLease(epoch, nanoTime.getAsLong()));
+    if (!closed.get()) {
+      return Optional.of(new Lease(epoch));
+    }
+    held.remove(consumerName);
+    expire(conn, consumerName);
+    return Optional.empty();
+  }
+
+  /** Ends this instance's lease on {@code consumerName} in the database. */
+  private void expire(Connection conn, SubscriptionName consumerName) throws SQLException {
+    try (PreparedStatement ps = conn.prepareStatement(EXPIRE_SQL)) {
+      ps.setString(1, consumerName.value());
+      ps.setString(2, holderId);
+      PostgresTransactions.commitIfManual(conn, "lease expire", c -> ps.executeUpdate());
     }
   }
 

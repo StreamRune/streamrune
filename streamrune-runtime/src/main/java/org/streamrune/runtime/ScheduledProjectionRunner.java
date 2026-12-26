@@ -47,6 +47,7 @@ import org.streamrune.core.tracing.TracingArea;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
+import org.streamrune.runtime.jdbc.CheckpointRowHeldException;
 
 /**
  * Cron-triggered projection runner. At each cron fire, drains the projection (loops batch
@@ -61,6 +62,9 @@ import org.streamrune.core.types.ProjectionName;
  * mix. Dead-letter store, leadership, metrics, classifier, health and tracing stay runner-wide.
  */
 public final class ScheduledProjectionRunner implements AutoCloseable {
+
+  /** How often a wait looks at the lease. */
+  private static final Duration LEASE_CHECK = Duration.ofSeconds(1);
 
   private static final Logger logger = LoggerFactory.getLogger(ScheduledProjectionRunner.class);
   private static final long STOP_TIMEOUT_MS = 30_000;
@@ -126,6 +130,14 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
   // alike, across the drains that retry them. A successful read and a standby tick remove the
   // entry. The projection's health view reports it (ReadFailureAware).
   private final ConcurrentHashMap<ProjectionName, Integer> failedReads = new ConcurrentHashMap<>();
+
+  /**
+   * The waits in a row for a checkpoint row another transaction holds, as the health entry counts
+   * them; absent for none. They end with the lease, unlike the recorded errors.
+   */
+  private final ConcurrentHashMap<ProjectionName, Integer> checkpointRowWaits =
+      new ConcurrentHashMap<>();
+
   // Per projection: where it starts, new with every start().
   private final ConcurrentHashMap<ProjectionName, SubscriptionStart> starts =
       new ConcurrentHashMap<>();
@@ -164,7 +176,8 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
     this.eventStore = b.eventStore;
     this.deadLetterStore = b.deadLetterStore;
     // One instance for the runner, so its projection threads share one backlog-sampling flag.
-    this.runnerMetrics = new ProjectionRunnerMetrics(b.metrics, b.deadLetterStore, logger);
+    this.runnerMetrics =
+        new ProjectionRunnerMetrics(b.metrics, new DeadLetterBacklog(b.deadLetterStore), logger);
     this.leadership = b.leadership;
     this.classifier = b.classifier != null ? b.classifier : ProjectionErrorClassifier.DEFAULT;
     this.healthContributor = b.healthContributor;
@@ -212,7 +225,8 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
                         reg.options().startAt().orElse(null),
                         reg.deliveryMode(),
                         eventStore,
-                        checkpointsOf(reg.name()).checkpoints()))
+                        checkpointsOf(reg.name()).checkpoints(),
+                        time.instant()))
             .toList());
   }
 
@@ -257,7 +271,8 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
               reg.options().startAt().orElse(null),
               reg.deliveryMode(),
               eventStore,
-              pair.checkpoints()));
+              pair.checkpoints(),
+              time.instant()));
       // Published before it starts, so the thread finds itself in the map (runHeldFromStop).
       Thread t =
           Thread.ofVirtual()
@@ -294,7 +309,8 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
    * then on. Its errors — ticks that dead-lettered or skipped a chunk — survive a standby ({@link
    * StandbyKeepsErrors}). The reads of the event stream that failed in a row, across the drains
    * that retry them, count as errors while they last ({@link ReadFailureAware}): a projection whose
-   * drains cannot read the next page reads {@code DEGRADED}, not {@code UP}.
+   * drains cannot read the next page reads {@code DEGRADED}, not {@code UP}. The waits in a row for
+   * a held checkpoint row count the same way.
    */
   private final class ScheduledSubscriptionView
       implements SubscriptionLifecycle, LeaseRoleAware, ReadFailureAware, StandbyKeepsErrors {
@@ -311,7 +327,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
 
     @Override
     public int consecutiveReadFailures() {
-      return failedReads.getOrDefault(name, 0);
+      return failedReads.getOrDefault(name, 0) + checkpointRowWaits.getOrDefault(name, 0);
     }
 
     @Override
@@ -384,7 +400,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
           break;
         }
 
-        // Sample the fleet-wide projection dead-letter backlog once per tick, BEFORE the
+        // Sample the fleet-wide projection dead-letter backlog when it is due, BEFORE the
         // leadership gate so any replica reports it (the backlog is a shared-store depth, and a
         // non-leader replica is exactly where an operator may look). Mirrors the saga sweeper,
         // which samples its faulted backlog ahead of its own leadership gate.
@@ -401,6 +417,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
               reg.name().value());
           // A standby reads nothing: its run of failed reads ended with its lease.
           failedReads.remove(reg.name());
+          checkpointRowWaits.remove(reg.name());
           setState(reg.name(), ScheduledProjectionState.SLEEPING);
           continue;
         }
@@ -434,6 +451,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
         long batchesProcessed;
         try {
           batchesProcessed = drainWithRetry(reg);
+          runnerMetrics.sampleUncountedDeadLetters();
         } catch (Throwable t) {
           // drainWithRetry retries RuntimeExceptions internally, so only an unrecoverable
           // Error (AssertionError under -ea, NoClassDefFoundError, StackOverflowError, OOME) from
@@ -558,8 +576,8 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
   /**
    * Waits until the start of {@code name} is recorded, by this instance or another one. {@link
    * #start()} returns before that: an event appended in between may lie at or before the head the
-   * projection begins at, and is then not processed. Every event appended after this method
-   * returned a value is.
+   * projection begins at, and is then not processed. Every event appended after an answer that
+   * {@link AwaitedStart#orElseThrow()} passes is.
    *
    * <p>Call it after {@link #start()}: before, it does not wait, it looks once and returns what is
    * recorded.
@@ -569,13 +587,11 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
    *
    * @param name the registered projection
    * @param timeout how long to wait at most; zero looks once
-   * @return the global offset the projection began after. Empty after the timeout, when the
-   *     projection has ended without a start or the runner is not started, when the waiting thread
-   *     is interrupted (its interrupt status stays set), and for a projection whose checkpoint
-   *     store records no start
+   * @return {@link AwaitedStart.Status#BEGUN} with the global offset it began after, or why there
+   *     is none
    * @throws IllegalArgumentException if no projection of that name is registered
    */
-  public Optional<GlobalOffset> awaitBegun(ProjectionName name, Duration timeout) {
+  public AwaitedStart awaitBegun(ProjectionName name, Duration timeout) {
     RegistrationCheckpoints pair = checkpoints.get(name);
     if (pair == null) {
       throw new IllegalArgumentException(
@@ -591,7 +607,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
                   || state == ScheduledProjectionState.STOPPED
                   || state == ScheduledProjectionState.ERROR;
             })
-        : pair.checkpoints().startOffset(name);
+        : AwaitedStart.recorded(pair.checkpoints().startOffset(name));
   }
 
   /**
@@ -629,13 +645,9 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
       return StampOutcome.STAMPED;
     }
     try {
-      runHeldFromStop(
-          projectionName,
-          () -> {
-            checkpointsOf(projectionName).processor().stampFencingEpoch(projectionName, epoch);
-            return null;
-          });
-      return StampOutcome.STAMPED;
+      return stampOnceTheRowIsFree(projectionName, epoch)
+          ? StampOutcome.STAMPED
+          : StampOutcome.RETRY;
     } catch (ProjectionEpochRegressionException regression) {
       if (!stillLeader(projectionName)) {
         logger.info(
@@ -675,22 +687,75 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
   }
 
   /**
-   * Whether this runner still holds the lease for {@code projectionName}. Used only to DIAGNOSE an
-   * epoch regression, never as a safety gate — nothing is drained on either branch. A {@link
-   * SubscriptionLeadership#current} that throws therefore answers "assume still leader", which
-   * keeps the loud, terminal verdict as the default so a broken leadership probe cannot silence a
-   * genuine lease/checkpoint divergence into an INFO-level skipped tick.
+   * Stamps the epoch, and tries again with the backoff of a failed drain while another transaction
+   * holds the checkpoint row: waiting for the next fire would put a projection with a daily cron
+   * off by a day for a transaction that ends in a minute.
+   *
+   * @return {@code false} when the runner is stopping or has lost the lease
+   */
+  private boolean stampOnceTheRowIsFree(ProjectionName projectionName, long epoch) {
+    int waits = 0;
+    while (true) {
+      try {
+        runHeldFromStop(
+            projectionName,
+            () -> {
+              checkpointsOf(projectionName).processor().stampFencingEpoch(projectionName, epoch);
+              return null;
+            });
+        checkpointRowWaits.remove(projectionName);
+        if (waits > 0) {
+          clearTransientError(projectionName);
+        }
+        return true;
+      } catch (CheckpointRowHeldException held) {
+        waits++;
+        checkpointRowWaits.merge(projectionName, 1, Integer::sum);
+        recordTransientError(projectionName, held);
+        Duration backoff =
+            ResilientPollLoop.backoffDelay(drainRetryInitialBackoff, drainRetryMaxBackoff, waits);
+        logger.warn(
+            "Projection '{}' waits for its checkpoint row before it processes anything; trying"
+                + " again in {} ms: {}",
+            LogSanitizer.sanitizeForLog(projectionName.value()),
+            backoff.toMillis(),
+            held.getMessage());
+        if (!sleptWhileLeading(projectionName, backoff)) {
+          return false;
+        }
+      }
+    }
+  }
+
+  /**
+   * Whether this runner still holds the lease for {@code projectionName}. Asked to diagnose an
+   * epoch regression and during the wait before another try, never as a safety gate: nothing is
+   * drained on either answer. A {@link SubscriptionLeadership#current} that throws therefore
+   * answers "assume still leader", which keeps the loud, terminal verdict as the default so a
+   * broken leadership probe cannot silence a genuine lease/checkpoint divergence into an INFO-level
+   * skipped tick.
    */
   private boolean stillLeader(ProjectionName projectionName) {
+    return stillLeader(projectionName, new AtomicBoolean());
+  }
+
+  /**
+   * As above, for a wait that asks every second.
+   *
+   * @param probeFailureLogged set once a failed probe was logged, which logs the next ones no more
+   */
+  private boolean stillLeader(ProjectionName projectionName, AtomicBoolean probeFailureLogged) {
     try {
       return leadership.current(consumerName(projectionName)).isPresent();
     } catch (RuntimeException probeFailed) {
-      logger.warn(
-          "Projection '{}' could not re-check leadership while classifying an epoch regression;"
-              + " treating the regression as the lease/checkpoint divergence (the loud verdict)"
-              + " rather than assuming a benign supersession",
-          projectionName.value(),
-          probeFailed);
+      if (probeFailureLogged.compareAndSet(false, true)) {
+        logger.warn(
+            "Projection '{}' could not re-check leadership; assuming this replica still leads. An"
+                + " epoch regression then counts as the lease/checkpoint divergence, and a wait"
+                + " before another try goes on",
+            projectionName.value(),
+            probeFailed);
+      }
       return true;
     }
   }
@@ -733,7 +798,8 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
     while (!stopping.get()) {
       try {
         long batches = drain(reg);
-        if (consecutiveFailures > 0) {
+        // A drain that ends because the lease is gone has recovered nothing.
+        if (consecutiveFailures > 0 && stillLeader(reg.name())) {
           logger.info(
               "Projection '{}' drain recovered after {} failed attempt(s)",
               reg.name().value(),
@@ -741,7 +807,25 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
         }
         clearTransientError(reg.name());
         return batches;
+      } catch (CheckpointRowHeldException held) {
+        consecutiveFailures++;
+        Duration backoff =
+            ResilientPollLoop.backoffDelay(
+                drainRetryInitialBackoff, drainRetryMaxBackoff, consecutiveFailures);
+        logger.warn(
+            "Projection '{}' waits for its checkpoint row; draining again from the checkpoint in"
+                + " {} ms: {}",
+            LogSanitizer.sanitizeForLog(reg.name().value()),
+            backoff.toMillis(),
+            held.getMessage());
+        recordTransientError(reg.name(), held);
+        if (!waitedToDrainAgain(reg.name(), backoff)) {
+          return 0;
+        }
       } catch (RuntimeException e) {
+        if (stopping.get()) {
+          return 0; // the stop's interrupt ended the drain; the next start reads the chunk again
+        }
         consecutiveFailures++;
         Duration backoff =
             ResilientPollLoop.backoffDelay(
@@ -753,15 +837,56 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
             backoff.toMillis(),
             e);
         recordTransientError(reg.name(), e);
-        try {
-          Thread.sleep(backoff.toMillis());
-        } catch (InterruptedException _) {
-          Thread.currentThread().interrupt();
+        if (!waitedToDrainAgain(reg.name(), backoff)) {
           return 0;
         }
       }
     }
     return 0;
+  }
+
+  /**
+   * Waits before the next drain. A lost lease ends the wait and not the retries: the drain asks for
+   * the lease itself, and its end clears the recorded error.
+   *
+   * @return {@code false} when the runner is stopping
+   */
+  private boolean waitedToDrainAgain(ProjectionName projectionName, Duration backoff) {
+    return sleptWhileLeading(projectionName, backoff)
+        || !(stopping.get() || Thread.currentThread().isInterrupted());
+  }
+
+  /**
+   * Waits before the next try of a leader, and looks at the lease every second meanwhile: the waits
+   * grow to a minute, and an instance that lost its lease must not report that it leads for as
+   * long.
+   *
+   * @return {@code false} when the runner is stopping or has lost the lease
+   */
+  private boolean sleptWhileLeading(ProjectionName projectionName, Duration backoff) {
+    long end = System.nanoTime() + backoff.toNanos();
+    var probeFailureLogged = new AtomicBoolean();
+    do {
+      Duration left = Duration.ofNanos(Math.max(0, end - System.nanoTime()));
+      if (!sleptThrough(left.compareTo(LEASE_CHECK) < 0 ? left : LEASE_CHECK) || stopping.get()) {
+        return false;
+      }
+      if (!stillLeader(projectionName, probeFailureLogged)) {
+        return false;
+      }
+    } while (end - System.nanoTime() > 0);
+    return true;
+  }
+
+  /** Sleeps; {@code false}, with the interrupt flag set again, when it was interrupted. */
+  private static boolean sleptThrough(Duration backoff) {
+    try {
+      Thread.sleep(backoff);
+      return true;
+    } catch (InterruptedException _) {
+      Thread.currentThread().interrupt();
+      return false;
+    }
   }
 
   private long drain(ScheduledProjectionRegistration reg) {
@@ -923,6 +1048,13 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
                 fenced.getMessage());
           }
           return batches;
+        } catch (CheckpointRowHeldException held) {
+          // Another transaction holds the checkpoint row (see ContinuousProjectionRunner.catchUp):
+          // the chunk never started and its events are not at fault. It never reaches the error
+          // strategy; drainWithRetry logs it, backs off and drains again from the checkpoint.
+          runnerMetrics.recordFailed(reg.name());
+          checkpointRowWaits.merge(reg.name(), 1, Integer::sum);
+          throw held;
         } catch (ProjectionCheckpointSaveException saveFailed) {
           // Applied, not checkpointed, store unavailable. End this drain without advancing and
           // without the error strategy; the next tick re-reads from the checkpoint.
@@ -948,7 +1080,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
           // BEFORE its bound check (first failure = 1), so pass the POST-increment count here too —
           // handleError's `< maxTransientRetries` bounds and the dead-letter attempts field are
           // then off-by-one-free (halt on the Nth failure where N == the bound, not N+1).
-          int chunkFailures = transientFailuresFor(reg.name(), chunkStart) + 1;
+          BatchFailures chunkFailures = failuresOf(reg.name(), chunkStart).and(e);
           chunkTransientStates.put(reg.name(), new ChunkTransientState(chunkStart, chunkFailures));
           // handleError rethrows a TRANSIENT SKIP or DLQ error (while chunkFailures < the bound) so
           // drainWithRetry retries the whole tick with backoff — the offset is NOT advanced and no
@@ -981,32 +1113,32 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
   }
 
   /**
-   * Returns the transient-failure count already accumulated for the chunk starting at {@code
-   * chunkStart}, or {@code 0} if this is a fresh chunk (no recorded state, or the recorded state
-   * belongs to a different — already-advanced — chunk). Position-local by design: a stale entry for
-   * a different start offset does not leak into a new chunk's budget.
+   * Returns the failures already accumulated for the chunk starting at {@code chunkStart}, or none
+   * if this is a fresh chunk (no recorded state, or the recorded state belongs to a different —
+   * already-advanced — chunk). Position-local by design: a stale entry for a different start offset
+   * does not leak into a new chunk's budget.
    */
-  private int transientFailuresFor(ProjectionName name, GlobalOffset chunkStart) {
+  private BatchFailures failuresOf(ProjectionName name, GlobalOffset chunkStart) {
     ChunkTransientState state = chunkTransientStates.get(name);
-    return state != null && state.chunkStart().equals(chunkStart) ? state.failures() : 0;
+    return state != null && state.chunkStart().equals(chunkStart)
+        ? state.failures()
+        : BatchFailures.NONE;
   }
 
   /**
-   * Per-chunk transient-retry budget: the START offset of the chunk it counts for and the number of
-   * transient failures that chunk has accumulated. Keyed by projection in {@link
-   * #chunkTransientStates}; carried across re-drains for the SAME chunk (its offset does not
-   * advance) and cleared when the offset advances.
+   * Per-chunk transient-retry budget: the START offset of the chunk it counts for and the failures
+   * that chunk has accumulated. Keyed by projection in {@link #chunkTransientStates}; carried
+   * across re-drains for the SAME chunk (its offset does not advance) and cleared when the offset
+   * advances.
    */
-  private record ChunkTransientState(GlobalOffset chunkStart, int failures) {}
+  private record ChunkTransientState(GlobalOffset chunkStart, BatchFailures failures) {}
 
   /**
    * Returns {@code true} if drain should continue; {@code false} if it should halt (HALT strategy).
    *
-   * <p><b>Note:</b> Unlike {@code ContinuousProjectionRunner} where DLQ halts after writing, this
-   * runner's DLQ strategy advances past the bad batch and continues draining. Scheduled projections
-   * fire periodically so resilience (skip bad batch, keep processing) is preferred over halting.
-   * Advancing leaves a hole in the read model — once the cause is fixed, replay the dead-lettered
-   * range with {@link ProjectionDeadLetterReplayer} to restore completeness.
+   * <p>As in {@code ContinuousProjectionRunner}, DLQ advances past the batch it dead-lettered and
+   * goes on. Advancing leaves a hole in the read model — once the cause is fixed, replay the
+   * dead-lettered range with {@link ProjectionDeadLetterReplayer} to restore completeness.
    *
    * <p><b>Poison-vs-transient.</b> Under SKIP and DLQ the error is classified: a POISON batch is
    * skipped or dead-lettered and advanced past; a TRANSIENT infra blip is <em>rethrown</em> (batch
@@ -1032,7 +1164,8 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
       ScheduledProjectionRegistration reg,
       List<EventEnvelope> chunk,
       RuntimeException error,
-      int consecutiveTransientFailures) {
+      BatchFailures failures) {
+    int consecutiveTransientFailures = failures.inARow();
     switch (reg.errorStrategy()) {
       case HALT -> {
         // Bounded backoff-retry parity with ContinuousProjectionRunner, which retries a
@@ -1063,7 +1196,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
         return false;
       }
       case SKIP -> {
-        classifyOrRethrowForRetry(reg, error, consecutiveTransientFailures);
+        classifyOrRethrowForRetry(reg, error, failures);
         // Not transient, or the retry bound is exhausted. Re-check leadership before the SKIP
         // checkpoint advance: a forward move the
         // monotonic guard cannot reject, so a stale leader must NOT advance. Return false to stop
@@ -1097,8 +1230,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
         return skipped;
       }
       case DLQ -> {
-        ProjectionErrorClass errorClass =
-            classifyOrRethrowForRetry(reg, error, consecutiveTransientFailures);
+        ProjectionErrorClass errorClass = classifyOrRethrowForRetry(reg, error, failures);
         // POISON, or TRANSIENT bound exhausted: dead-letter the range and advance past it.
         if (errorClass == ProjectionErrorClass.TRANSIENT) {
           logger.warn(
@@ -1162,13 +1294,17 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
               reg.name().value());
           throw dlqError;
         }
-        runnerMetrics.recordDeadLettered(reg.name());
         // Fence the checkpoint-only advance (empty-batch executeAtomically) so a stale
         // leader cannot forward-jump the checkpoint past events a newer leader has not applied. If
         // fenced out, the dead-letter stays (idempotent upsert on (projection_name, from_offset),
         // so the next leader re-dead-letters as a no-op) but the checkpoint is NOT advanced by the
         // stale leader — abandon this drain (return false).
-        return advanceCheckpointFenced(reg.name(), chunk, lease.get().epoch());
+        boolean advanced = advanceCheckpointFenced(reg.name(), chunk, lease.get().epoch());
+        if (advanced) {
+          runnerMetrics.recordDeadLettered(reg.name());
+        }
+        runnerMetrics.sampleDeadLetterBacklogAfterWrite();
+        return advanced;
       }
       default -> {
         return false;
@@ -1183,16 +1319,15 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
    * the class is returned and the strategy gives the chunk up.
    */
   private ProjectionErrorClass classifyOrRethrowForRetry(
-      ScheduledProjectionRegistration reg, RuntimeException error, int chunkFailures) {
+      ScheduledProjectionRegistration reg, RuntimeException error, BatchFailures failures) {
     ProjectionErrorClass errorClass =
         ProjectionErrorClassification.classify(classifier, reg.name(), error, logger);
-    if (errorClass == ProjectionErrorClass.TRANSIENT && chunkFailures < maxTransientRetries) {
+    if (failures.isRetried(errorClass, maxTransientRetries)) {
       logger.warn(
-          "Projection '{}' {} TRANSIENT error (attempt {}/{}) — not advancing, retrying the tick: {}",
+          "Projection '{}' {} TRANSIENT error ({}) — not advancing, retrying the tick: {}",
           reg.name().value(),
           reg.errorStrategy(),
-          chunkFailures,
-          maxTransientRetries,
+          failures.describe(maxTransientRetries),
           error.getMessage(),
           error);
       throw error;
@@ -1339,11 +1474,13 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
 
   /** Feeds a clean chunk advance to the health contributor (resets the error count). */
   private void recordHealthSuccess(ProjectionName projectionName) {
+    checkpointRowWaits.remove(projectionName);
     healthContributor.recordSuccess(consumerName(projectionName));
   }
 
   /** Feeds a chunk processing failure to the health contributor. */
   private void recordHealthError(ProjectionName projectionName) {
+    checkpointRowWaits.remove(projectionName); // the chunk had its row and failed on something else
     healthContributor.recordError(consumerName(projectionName));
   }
 
@@ -1415,6 +1552,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
     // offset, so a stale in-memory poison count must not carry into the fresh run.
     readPoisonFailures.clear();
     failedReads.clear();
+    checkpointRowWaits.clear();
     // A restart re-reads from the committed offset, so a rejection seen by the previous run says
     // nothing about this one.
     commitRejections.clear();
@@ -1789,7 +1927,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
      *
      * @param name unique projection name
      * @param p the projection
-     * @param cron Spring 6-field cron expression
+     * @param cron Spring 6-field cron expression, read in UTC
      * @param mode the delivery guarantee this projection declares
      * @throws IllegalArgumentException if the cron is invalid
      */
@@ -1804,7 +1942,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
      *
      * @param name unique projection name
      * @param p the projection
-     * @param cron Spring 6-field cron expression
+     * @param cron Spring 6-field cron expression, read in UTC
      * @param strategy how to handle processing failures
      * @param mode the delivery guarantee this projection declares
      * @throws IllegalArgumentException if the cron is invalid
@@ -1826,7 +1964,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
      *
      * @param name unique projection name
      * @param p the projection
-     * @param cron Spring 6-field cron expression
+     * @param cron Spring 6-field cron expression, read in UTC
      * @param strategy how to handle processing failures
      * @param mode the delivery guarantee this projection declares
      * @param target the pair this registration reads and commits through; {@code null} uses the
@@ -1851,7 +1989,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
      *
      * @param name unique projection name
      * @param p the projection
-     * @param cron Spring 6-field cron expression
+     * @param cron Spring 6-field cron expression, read in UTC
      * @param strategy how to handle processing failures
      * @param mode the delivery guarantee this projection declares
      * @param target the pair this registration reads and commits through; {@code null} uses the

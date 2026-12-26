@@ -2,26 +2,40 @@ package org.streamrune.runtime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 import static org.streamrune.core.projection.ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import java.io.UncheckedIOException;
+import java.net.ConnectException;
 import java.sql.SQLException;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.OptionalLong;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntFunction;
+import java.util.function.LongSupplier;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.DomainEvent;
@@ -35,11 +49,14 @@ import org.streamrune.core.metrics.MetricNames;
 import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.Projection;
+import org.streamrune.core.projection.ProjectionCommitFencedException;
+import org.streamrune.core.projection.ProjectionCommitFencedException.Guard;
 import org.streamrune.core.projection.ProjectionErrorClass;
 import org.streamrune.core.projection.ProjectionErrorClassifier;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionHealth;
+import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CorrelationId;
@@ -100,6 +117,9 @@ class ProjectionSkipTransientTest {
   private final ScriptedSubscriptionLeadership leadership =
       ScriptedSubscriptionLeadership.granting();
 
+  /** What the runner asks; a test may put another one before {@link #leadership}. */
+  private SubscriptionLeadership lease = leadership;
+
   /** The payloads {@code process} was handed, one entry per attempt. */
   private final List<String> attempts = new CopyOnWriteArrayList<>();
 
@@ -114,11 +134,19 @@ class ProjectionSkipTransientTest {
   /** How many commits that move the checkpoint without a batch fail before one succeeds. */
   private final AtomicInteger failingSkips = new AtomicInteger();
 
+  /** How often the backlog had been sampled when the checkpoint moved without a batch. */
+  private final AtomicLong samplesAtTheMove = new AtomicLong(-1);
+
+  private RuntimeException skipFailure = new EventStoreException("the checkpoint store is down");
+
   private final InMemoryProjectionDeadLetterStore deadLetters =
       new InMemoryProjectionDeadLetterStore();
 
   private final ListAppender<ILoggingEvent> log = new ListAppender<>();
 
+  private String cron = "* * * * * *";
+  private Clock clock = Clock.systemUTC();
+  private LongSupplier backlogTime = System::nanoTime;
   private int batchSize = 1;
   private ProjectionErrorStrategy strategy = ProjectionErrorStrategy.SKIP;
   private ProjectionErrorClassifier classifier;
@@ -415,6 +443,311 @@ class ProjectionSkipTransientTest {
             deadLettered -> assertThat(deadLettered).contains("DLQ", "POISON"));
   }
 
+  /** An outage is not the batch's fault: however long it lasts, nothing is given up for it. */
+  @ParameterizedTest
+  @CsvSource({
+    "CATCH_UP, SKIP", "LIVE, SKIP", "SCHEDULED, SKIP",
+    "CATCH_UP, DLQ", "LIVE, DLQ", "SCHEDULED, DLQ"
+  })
+  void anOutageLongerThanTheBoundLosesNothing(Path path, ProjectionErrorStrategy strategy)
+      throws Exception {
+    this.strategy = strategy;
+    int outage = RETRY_BOUND + 2;
+    failure.set(attempt -> attempt <= outage ? connectionLost() : null);
+
+    start(path, RETRY_BOUND, FAST);
+
+    awaitCheckpoint(2);
+    assertThat(attempts).hasSize(outage + 2).endsWith("bad", "good");
+    assertThat(skippedTo).isEmpty();
+    assertThat(deadLetters.all()).isEmpty();
+  }
+
+  /** The failures of an outage are not taken from the tries of a failure after it. */
+  @ParameterizedTest
+  @EnumSource(Path.class)
+  void aFailureAfterAnOutageHasAllOfItsRetries(Path path) throws Exception {
+    failure.set(attempt -> attempt <= RETRY_BOUND ? connectionLost() : deadlock());
+
+    start(path, RETRY_BOUND, FAST);
+
+    awaitCheckpoint(2);
+    assertThat(attempts).hasSize(2 * RETRY_BOUND + 1);
+    assertThat(skippedTo).containsExactly(1L);
+  }
+
+  /** The application's classifier is asked first, also about an outage. */
+  @ParameterizedTest
+  @EnumSource(Path.class)
+  void anOutageTheApplicationCallsPoisonIsSkippedAtOnce(Path path) throws Exception {
+    failure.set(attempt -> connectionLost());
+    classifier = error -> ProjectionErrorClass.POISON;
+
+    start(path, RETRY_BOUND, LONG);
+
+    awaitCheckpoint(2);
+    assertThat(attempts).containsExactly("bad", "good");
+  }
+
+  /**
+   * An entry whose checkpoint did not move is written again and counted once, when it has moved.
+   */
+  @ParameterizedTest
+  @EnumSource(Path.class)
+  void aDeadLetterIsCountedOnceTheCheckpointHasMoved(Path path) throws Exception {
+    strategy = ProjectionErrorStrategy.DLQ;
+    failure.set(attempt -> new IllegalStateException("a bug"));
+    failingSkips.set(2);
+
+    start(path, RETRY_BOUND, FAST);
+
+    awaitCheckpoint(2);
+    await().atMost(Duration.ofSeconds(5)).until(() -> attempts.contains("good"));
+    assertThat(metrics.total(MetricNames.PROJECTIONS_DEAD_LETTERED)).isEqualTo(1);
+    assertThat(deadLetters.all()).hasSize(1);
+  }
+
+  /** A newer leader handles the batch then, and this instance has not moved past it. */
+  @ParameterizedTest
+  @EnumSource(Path.class)
+  void aDeadLetterWhoseCheckpointMoveIsFencedIsNotCounted(Path path) throws Exception {
+    strategy = ProjectionErrorStrategy.DLQ;
+    failure.set(attempt -> new IllegalStateException("a bug"));
+    skipFailure = new ProjectionCommitFencedException(Guard.EPOCH_FENCE, "a newer leader");
+    failingSkips.set(1);
+
+    start(path, RETRY_BOUND, FAST);
+
+    awaitCheckpoint(2);
+    await().atMost(Duration.ofSeconds(5)).until(() -> attempts.contains("good"));
+    assertThat(metrics.total(MetricNames.PROJECTIONS_DEAD_LETTERED)).isEqualTo(1);
+  }
+
+  /** A live batch the stop cut short fails like any other; it is neither skipped nor recorded. */
+  @ParameterizedTest
+  @EnumSource(
+      value = ProjectionErrorStrategy.class,
+      names = {"SKIP", "DLQ"})
+  void aLiveBatchThatFailsDuringTheStopIsNotGivenUp(ProjectionErrorStrategy strategy)
+      throws Exception {
+    this.strategy = strategy;
+    failure.set(
+        attempt -> {
+          ((ContinuousProjectionRunner) runner).requestStop();
+          return new IllegalStateException("interrupted");
+        });
+
+    start(Path.LIVE, RETRY_BOUND, FAST);
+    await().atMost(Duration.ofSeconds(5)).until(() -> badAttempts.get() >= 1);
+    runner.close();
+
+    assertThat(checkpoint()).isZero();
+    assertThat(deadLetters.all()).isEmpty();
+    assertThat(logged(Level.WARN)).isEmpty();
+  }
+
+  /** A commit the fence refuses says that another instance leads, not that the projection fails. */
+  @ParameterizedTest
+  @EnumSource(Path.class)
+  void aFencedCommitIsNoFailureOfTheProjection(Path path) throws Exception {
+    failure.set(
+        attempt ->
+            attempt == 1
+                ? new ProjectionCommitFencedException(Guard.EPOCH_FENCE, "a newer leader")
+                : null);
+
+    start(path, RETRY_BOUND, FAST);
+
+    awaitCheckpoint(2);
+    assertThat(attempts).startsWith("bad", "bad");
+    assertThat(metrics.total(MetricNames.PROJECTIONS_FAILED)).isZero();
+  }
+
+  /** The wait before the next try ends with the lease, not with the backoff. */
+  @ParameterizedTest
+  @EnumSource(
+      value = Path.class,
+      names = {"CATCH_UP", "SCHEDULED"})
+  void aLeaseLostDuringALongBackoffIsNoticed(Path path) throws Exception {
+    failure.set(attempt -> connectionLost());
+    start(path, RETRY_BOUND, LONG);
+    await().atMost(Duration.ofSeconds(5)).until(() -> badAttempts.get() == 1);
+
+    leadership.revoke();
+
+    int polls = leadership.attempts();
+    await().atMost(Duration.ofSeconds(10)).until(() -> leadership.attempts() > polls);
+    assertThat(checkpoint()).isZero();
+  }
+
+  /** One destination that is gone does not hold back the events of all others for good. */
+  @ParameterizedTest
+  @EnumSource(Path.class)
+  void aRefusedConnectionOfTheProjectionsOwnIsGivenUpAfterTheBound(Path path) throws Exception {
+    strategy = ProjectionErrorStrategy.DLQ;
+    failure.set(attempt -> new UncheckedIOException(new ConnectException("refused")));
+
+    start(path, RETRY_BOUND, FAST);
+
+    awaitCheckpoint(2);
+    assertThat(attempts).containsExactly("bad", "bad", "bad", "good");
+    assertThat(deadLetters.all()).hasSize(1);
+  }
+
+  /** The wait asks every second; a lease store that is away needs one line for it. */
+  @ParameterizedTest
+  @EnumSource(
+      value = Path.class,
+      names = {"CATCH_UP", "SCHEDULED"})
+  void aLeaseProbeThatFailsIsLoggedOnceForEachWait(Path path) throws Exception {
+    var away = new AtomicBoolean();
+    lease = mock(SubscriptionLeadership.class, delegatesTo(leadership));
+    var asked = new AtomicInteger();
+    doAnswer(
+            call -> {
+              if (away.get()) {
+                asked.incrementAndGet();
+                throw new IllegalStateException("the lease store is away");
+              }
+              return leadership.current(call.getArgument(0));
+            })
+        .when(lease)
+        .current(any());
+    failure.set(
+        attempt -> {
+          away.set(true);
+          return connectionLost();
+        });
+
+    start(path, RETRY_BOUND, LONG);
+
+    await().atMost(Duration.ofSeconds(10)).until(() -> asked.get() >= 3);
+    assertThat(logged(Level.WARN))
+        .filteredOn(event -> event.getFormattedMessage().contains("could not re-check"))
+        .hasSize(1);
+  }
+
+  /** The rest of a wait below a millisecond is one sleep, not a loop of looks at the lease. */
+  @Test
+  void aShortWaitLooksAtTheLeaseAFewTimes() throws Exception {
+    int batches = 40;
+    var asked = new AtomicInteger();
+    lease = mock(SubscriptionLeadership.class, delegatesTo(leadership));
+    doAnswer(
+            call -> {
+              asked.incrementAndGet();
+              return leadership.current(call.getArgument(0));
+            })
+        .when(lease)
+        .current(any());
+    failure.set(attempt -> attempt % 2 == 1 ? connectionLost() : null);
+
+    start(
+        Path.CATCH_UP,
+        RETRY_BOUND,
+        Duration.ofMillis(1),
+        Collections.nCopies(batches, "bad").toArray(String[]::new));
+
+    awaitCheckpoint(batches);
+    assertThat(asked.get()).isLessThan(batches * 10);
+  }
+
+  @Test
+  void aDrainThatEndsWithItsLeaseHasNotRecovered() throws Exception {
+    Logger scheduledLog = (Logger) LoggerFactory.getLogger(ScheduledProjectionRunner.class);
+    Level configured = scheduledLog.getLevel();
+    scheduledLog.setLevel(Level.INFO);
+    try {
+      loseTheLeaseDuringADrain();
+    } finally {
+      scheduledLog.setLevel(configured);
+    }
+    assertThat(logged(Level.INFO))
+        .extracting(ILoggingEvent::getFormattedMessage)
+        .isNotEmpty()
+        .noneMatch(line -> line.contains("drain recovered"));
+  }
+
+  private void loseTheLeaseDuringADrain() throws Exception {
+    failure.set(attempt -> connectionLost());
+    start(Path.SCHEDULED, RETRY_BOUND, LONG);
+    await().atMost(Duration.ofSeconds(5)).until(() -> badAttempts.get() == 1);
+
+    leadership.revoke();
+
+    int polls = leadership.attempts();
+    await().atMost(Duration.ofSeconds(10)).until(() -> leadership.attempts() > polls);
+  }
+
+  /** The count of a large table does not stand between the entry and the move. */
+  @Test
+  void theBacklogIsCountedAfterTheCheckpointHasMoved() throws Exception {
+    strategy = ProjectionErrorStrategy.DLQ;
+    failure.set(attempt -> new IllegalStateException("a bug"));
+    startRunner(Path.LIVE, RETRY_BOUND, FAST);
+    var continuous = (ContinuousProjectionRunner) runner;
+    await().atMost(Duration.ofSeconds(5)).until(() -> continuous.state() == ProjectionState.LIVE);
+    long before = metrics.samples(MetricNames.PROJECTIONS_DEAD_LETTER_BACKLOG).size();
+
+    append("bad", "good");
+
+    awaitCheckpoint(2);
+    assertThat(samplesAtTheMove).hasValue(before);
+    await()
+        .atMost(Duration.ofSeconds(5))
+        .until(() -> metrics.samples(MetricNames.PROJECTIONS_DEAD_LETTER_BACKLOG).size() > before);
+    assertThat(metrics.lastGauge(MetricNames.PROJECTIONS_DEAD_LETTER_BACKLOG)).hasValue(1);
+  }
+
+  /** A long catch-up shows the entries that a write a moment before left uncounted. */
+  @Test
+  void aCatchUpCountsTheDeadLettersBetweenItsBatches() throws Exception {
+    strategy = ProjectionErrorStrategy.DLQ;
+    var backlogClock = new AtomicLong();
+    backlogTime = backlogClock::get;
+    var shown = new AtomicReference<OptionalLong>();
+    failure.set(
+        attempt -> {
+          if (attempt <= 2) {
+            return new IllegalStateException("a bug");
+          }
+          if (attempt == 3) {
+            backlogClock.addAndGet(Duration.ofSeconds(1).toNanos());
+          } else {
+            shown.set(metrics.lastGauge(MetricNames.PROJECTIONS_DEAD_LETTER_BACKLOG));
+          }
+          return null;
+        });
+
+    start(Path.CATCH_UP, RETRY_BOUND, FAST, "bad", "bad", "bad", "bad");
+
+    awaitCheckpoint(4);
+    assertThat(shown.get()).hasValue(2);
+  }
+
+  /** The next tick may be a day away, and only the first of these entries is counted at once. */
+  @Test
+  void aDrainCountsItsLastDeadLettersBeforeItSleeps() throws Exception {
+    strategy = ProjectionErrorStrategy.DLQ;
+    failure.set(attempt -> new IllegalStateException("a bug"));
+    Instant aMoment = Instant.now();
+    Instant midnight = aMoment.truncatedTo(ChronoUnit.DAYS).plus(1, ChronoUnit.DAYS);
+    clock =
+        Clock.offset(
+            Clock.systemUTC(), Duration.between(aMoment, midnight).minus(Duration.ofSeconds(1)));
+    cron = "0 0 0 * * *";
+
+    start(Path.SCHEDULED, RETRY_BOUND, FAST, "bad", "bad", "bad");
+
+    awaitCheckpoint(3);
+    await()
+        .atMost(Duration.ofSeconds(5))
+        .untilAsserted(
+            () ->
+                assertThat(metrics.lastGauge(MetricNames.PROJECTIONS_DEAD_LETTER_BACKLOG))
+                    .hasValue(3));
+  }
+
   private List<ILoggingEvent> logged(Level level) {
     return log.list.stream().filter(event -> event.getLevel() == level).toList();
   }
@@ -422,6 +755,11 @@ class ProjectionSkipTransientTest {
   private long skipped() {
     return metrics.count(
         MetricNames.PROJECTIONS_SKIPPED, MetricNames.TAG_PROJECTION_NAME, NAME.value());
+  }
+
+  private static RuntimeException connectionLost() {
+    return new EventStoreException(
+        "Failed to save projection", new SQLException("the connection is closed", "08006"));
   }
 
   private static RuntimeException deadlock() {
@@ -464,13 +802,14 @@ class ProjectionSkipTransientTest {
               .fetchSize(batchSize)
               .batchSize(batchSize)
               .metrics(metrics)
-              .leadership(leadership)
+              .leadership(lease)
               .healthContributor(health)
               .classifier(classifier)
               .deadLetterStore(deadLetters)
+              .clock(clock)
               .drainRetryBackoff(backoff, backoff.multipliedBy(6))
               .maxTransientRetries(retryBound)
-              .register(NAME, projection, "* * * * * *", strategy, AT_LEAST_ONCE_IDEMPOTENT)
+              .register(NAME, projection, cron, strategy, AT_LEAST_ONCE_IDEMPOTENT)
               .build();
       runner = scheduled;
       scheduled.start();
@@ -487,10 +826,12 @@ class ProjectionSkipTransientTest {
             .deadLetterStore(deadLetters)
             .subscriptionConfig(new SubscriptionConfig(false, Duration.ofMillis(50), FAST))
             .metrics(metrics)
-            .leadership(leadership)
+            .leadership(lease)
             .healthContributor(health)
             .classifier(classifier)
             .errorRetry(retryBound, backoff)
+            .deadLetterBacklog(
+                new DeadLetterBacklog(deadLetters, DeadLetterBacklog.INTERVAL, backlogTime))
             .build();
     runner = continuous;
     Thread.ofVirtual().start(() -> continuous.run(NAME, projection, AT_LEAST_ONCE_IDEMPOTENT));
@@ -505,7 +846,10 @@ class ProjectionSkipTransientTest {
       AtomicBatchProcessor.ProjectionUpdater updater,
       OffsetStore offsetStore) {
     if (batch.isEmpty() && failingSkips.getAndUpdate(left -> Math.max(0, left - 1)) > 0) {
-      throw new EventStoreException("the checkpoint store is down");
+      throw skipFailure;
+    }
+    if (batch.isEmpty()) {
+      samplesAtTheMove.set(metrics.samples(MetricNames.PROJECTIONS_DEAD_LETTER_BACKLOG).size());
     }
     updater.update(null);
     offsetStore.saveOffset(name, newOffset);

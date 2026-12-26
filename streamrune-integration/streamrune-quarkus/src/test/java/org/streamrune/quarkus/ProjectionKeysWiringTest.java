@@ -74,8 +74,8 @@ class ProjectionKeysWiringTest {
     assertTrue(
         messages(failure)
             .contains(
-                "streamrune.projections.order.enabled names no @ProjectionConfig projection;"
-                    + " the projections are orders."),
+                "streamrune.projections.order.enabled names no @ProjectionConfig projection of"
+                    + " this application; the projections are orders."),
         messages(failure));
   }
 

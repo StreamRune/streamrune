@@ -3,6 +3,7 @@ package org.streamrune.core.projection;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
+import static org.assertj.core.api.Assertions.assertThatNullPointerException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
@@ -177,21 +178,21 @@ class BaseProjectionReadModelRowsTest {
         projection -> {
           var rows = new ReadModelRows<>(String.class);
           var nullId = Arrays.asList("a", null);
-          assertThatIllegalArgumentException()
+          assertThatNullPointerException()
               .isThrownBy(() -> projection.loadRows(null, String.class));
-          assertThatIllegalArgumentException()
+          assertThatNullPointerException()
               .isThrownBy(() -> projection.loadRows(List.of("a"), null));
           assertThatIllegalArgumentException()
               .isThrownBy(() -> projection.loadRows(nullId, String.class));
-          assertThatIllegalArgumentException()
+          assertThatNullPointerException()
               .isThrownBy(() -> projection.loadMore(null, List.of("a")))
-              .withMessage("rows cannot be null");
-          assertThatIllegalArgumentException().isThrownBy(() -> projection.loadMore(rows, null));
+              .withMessage("rows is required");
+          assertThatNullPointerException().isThrownBy(() -> projection.loadMore(rows, null));
           assertThatIllegalArgumentException()
               .isThrownBy(() -> projection.loadMore(rows, List.of(" ")));
-          assertThatIllegalArgumentException()
+          assertThatNullPointerException()
               .isThrownBy(() -> projection.writeRows(null))
-              .withMessage("rows cannot be null");
+              .withMessage("rows is required");
         });
 
     assertThat(batch.calls).isEmpty();

@@ -1,6 +1,7 @@
 package org.streamrune.outbox.kafka;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -11,14 +12,17 @@ import static org.mockito.Mockito.*;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
+import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.header.Headers;
+import org.apache.kafka.common.serialization.StringSerializer;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.streamrune.core.outbox.OutboxEntry;
@@ -582,6 +586,105 @@ class KafkaOutboxPublisherTest {
             new IllegalStateException("Cannot perform operation after producer has been closed")),
         "a closed producer rejects EVERY entry before send() enqueues anything — a lifecycle"
             + " condition of the relay, not a property of the message");
+  }
+
+  @Test
+  void classifyFailure_forcefullyClosedProducer_isInFlight() {
+    // close(timeout) ran out: the producer gave up the records it held, also those already sent.
+    var publisher = KafkaOutboxPublisher.builder().producer(producer).topic("t").build();
+    assertEquals(
+        FailureKind.IN_FLIGHT,
+        publisher.classifyFailure(new KafkaException("Producer is closed forcefully.")));
+  }
+
+  @Test
+  void classifyFailure_producerClosedInsideSend_isTransport() {
+    var publisher = KafkaOutboxPublisher.builder().producer(producer).topic("t").build();
+    for (String message :
+        List.of(
+            "Producer closed while send in progress", "Producer closed while allocating memory")) {
+      assertEquals(
+          FailureKind.TRANSPORT, publisher.classifyFailure(new KafkaException(message)), message);
+    }
+    assertEquals(
+        FailureKind.ENTRY,
+        publisher.classifyFailure(new KafkaException("something else")),
+        "another KafkaException is no evidence of a closed producer");
+  }
+
+  @Test
+  void theClientStillNamesAClosedProducerThisWay() throws Exception {
+    // The classification reads the client's messages: a client that words them otherwise shows
+    // here. The broker address refuses connections, so the record waits for metadata.
+    Map<String, Object> config =
+        Map.of(
+            ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, "127.0.0.1:1",
+            ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class,
+            ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class);
+    var real = new KafkaProducer<String, String>(config);
+    var publisher = KafkaOutboxPublisher.builder().producer(real).topic("t").build();
+    var thrown = new java.util.concurrent.atomic.AtomicReference<Exception>();
+    Thread publish =
+        Thread.ofVirtual()
+            .start(
+                () -> {
+                  try {
+                    publisher.publish(OutboxEntry.pending(OutboxEntryId.of("e-1"), "{}", "Event"));
+                  } catch (Exception e) {
+                    thrown.set(e);
+                  }
+                });
+    Thread.sleep(300); // the publish waits for metadata; closed before it, the next line holds too
+    real.close(Duration.ZERO);
+    assertTrue(publish.join(Duration.ofSeconds(10)));
+    assertEquals(
+        FailureKind.TRANSPORT, publisher.classifyFailure(thrown.get()), "was " + thrown.get());
+
+    var after =
+        assertThrows(
+            Exception.class,
+            () -> publisher.publish(OutboxEntry.pending(OutboxEntryId.of("e-2"), "{}", "Event")));
+    assertEquals(FailureKind.TRANSPORT, publisher.classifyFailure(after), "was " + after);
+  }
+
+  @Test
+  void inFlightHorizon_followsTheProducersRuleForAnUnsetDeliveryTimeout() {
+    // linger.ms + request.timeout.ms above 120s: the producer raises its delivery timeout to it.
+    Map<String, Object> raised =
+        Map.of(
+            ProducerConfig.LINGER_MS_CONFIG, 1_000,
+            ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, "200000",
+            ProducerConfig.MAX_BLOCK_MS_CONFIG, 5_000);
+    assertEquals(Duration.ofMillis(206_000), horizonWith(raised));
+    // Below it Kafka's default stands; the unset request timeout counts as Kafka's 30s.
+    assertEquals(
+        Duration.ofMillis(180_000), horizonWith(Map.of(ProducerConfig.LINGER_MS_CONFIG, 90_000)));
+    assertEquals(
+        Duration.ofMillis(190_000), horizonWith(Map.of(ProducerConfig.LINGER_MS_CONFIG, 100_000)));
+  }
+
+  private Duration horizonWith(Map<String, Object> config) {
+    return KafkaOutboxPublisher.builder()
+        .producer(producer)
+        .topic("t")
+        .producerConfig(config)
+        .build()
+        .inFlightHorizon();
+  }
+
+  @Test
+  void acksBelowAll_areReported() {
+    for (Object early : List.of("0", "1", 1)) {
+      Map<String, Object> config = Map.of(ProducerConfig.ACKS_CONFIG, early);
+      assertTrue(KafkaOutboxPublisher.acknowledgesTooEarly(config), "acks=" + early);
+      assertNotNull(horizonWith(config), "the builder warns and still builds");
+    }
+    for (Object safe : List.of("all", "-1", -1)) {
+      assertFalse(
+          KafkaOutboxPublisher.acknowledgesTooEarly(Map.of(ProducerConfig.ACKS_CONFIG, safe)),
+          "acks=" + safe);
+    }
+    assertFalse(KafkaOutboxPublisher.acknowledgesTooEarly(Map.of()), "Kafka's default is all");
   }
 
   @Test

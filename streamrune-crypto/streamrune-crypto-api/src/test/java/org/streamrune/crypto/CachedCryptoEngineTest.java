@@ -79,17 +79,17 @@ class CachedCryptoEngineTest {
   }
 
   @Test
-  void isKeyAvailableChecksCacheFirst() {
+  void isKeyAvailableAsksTheEngineForACachedSubject() {
     byte[] ciphertext = "cipher".getBytes();
     when(delegate.decrypt(SubjectId.of("subject-3"), ciphertext)).thenReturn("value".getBytes());
     engine.decrypt(SubjectId.of("subject-3"), ciphertext);
 
-    assertTrue(engine.isKeyAvailable(SubjectId.of("subject-3")));
-    verify(delegate, never()).isKeyAvailable(any(SubjectId.class));
+    // Another replica has erased the subject, and its signal has not arrived.
+    assertFalse(engine.isKeyAvailable(SubjectId.of("subject-3")));
   }
 
   @Test
-  void isKeyAvailableFallsBackToDelegateOnMiss() {
+  void isKeyAvailableAsksTheEngineForASubjectThatIsNotCached() {
     when(delegate.isKeyAvailable(SubjectId.of("subject-4"))).thenReturn(true);
 
     assertTrue(engine.isKeyAvailable(SubjectId.of("subject-4")));

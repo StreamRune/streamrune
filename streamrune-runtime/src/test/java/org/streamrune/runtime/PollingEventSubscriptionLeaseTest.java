@@ -6,6 +6,7 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -25,6 +26,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -223,6 +225,50 @@ class PollingEventSubscriptionLeaseTest {
 
     assertThat(leadership.resigns(NAME)).isEqualTo(2);
     assertThat(leadership.resignsOnAnInterruptedThread()).isZero();
+  }
+
+  /** The loop may end before the stop that ends it interrupts the thread. */
+  @Test
+  void anInterruptThatComesDuringTheResignWaitsForItsEnd() throws Exception {
+    leadership.grant(NAME);
+    append(1);
+    var resigning = new CountDownLatch(1);
+    var cutShort = new AtomicBoolean();
+    doAnswer(
+            call -> {
+              resigning.countDown();
+              try {
+                release.await();
+              } catch (InterruptedException _) {
+                cutShort.set(true); // where a statement fails at its socket
+              }
+              return call.callRealMethod();
+            })
+        .when(leadership)
+        .resign(SubscriptionName.of(NAME));
+    PollingEventSubscription subscription =
+        leased(
+            b ->
+                b.listener(
+                    events -> {
+                      throw new AssertionError("ends the loop without an interrupt");
+                    }));
+    subscription.start();
+    assertThat(resigning.await(5, TimeUnit.SECONDS)).isTrue();
+
+    Thread closing = Thread.ofPlatform().start(subscription::close);
+    await()
+        .atMost(5, TimeUnit.SECONDS)
+        .until(
+            () -> // the interrupt is sent, and close() waits for the thread
+            closing.getState() == Thread.State.TIMED_WAITING
+                    || closing.getState() == Thread.State.TERMINATED);
+    release.countDown();
+    closing.join(5_000);
+
+    assertThat(closing.isAlive()).isFalse();
+    assertThat(cutShort).isFalse();
+    assertThat(leadership.resigns(NAME)).isEqualTo(1);
   }
 
   @Test

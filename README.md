@@ -154,7 +154,7 @@ Each row is a published artifact, `org.streamrune:<module>`.
 | [streamrune-quarkus](streamrune-integration/streamrune-quarkus/README.md) | Quarkus integration |
 | [streamrune-micronaut](streamrune-integration/streamrune-micronaut/README.md) | Micronaut integration |
 | [streamrune-integration-api](streamrune-integration/streamrune-integration-api/README.md) | Pieces shared by the three integrations: metrics, request identity, startup validators |
-| [streamrune-crypto-api](streamrune-crypto/streamrune-crypto-api/README.md) | Encryption at rest for event payloads: the crypto-shredding Jackson module and the caching engine |
+| [streamrune-crypto-api](streamrune-crypto/streamrune-crypto-api/README.md) | Encryption at rest for `@Encrypted` components in events, snapshots, saga state, read models and dead-lettered commands: the crypto-shredding Jackson module and the caching engine |
 | [streamrune-filesystem-crypto](streamrune-crypto/streamrune-filesystem-crypto/README.md) | Crypto engine with keys in a directory |
 | [streamrune-postgres-crypto](streamrune-crypto/streamrune-postgres-crypto/README.md) | Crypto engine with keys in PostgreSQL |
 | [streamrune-sqlite-crypto](streamrune-crypto/streamrune-sqlite-crypto/README.md) | Crypto engine with keys in the SQLite file, and the SQLite forgotten-subject store |
@@ -212,6 +212,8 @@ Some interfaces are provided by StreamRune only: applications call them and do n
 and they may gain abstract methods in a minor release. They are `StreamRuneBackend`,
 `BackendStores`, `CryptoBackend`, `StreamSubscription`, `RetentionSweeper` and `ListenDataSource`;
 the javadoc of each says so.
+
+A type or method marked `@Deprecated` keeps working in 1.x. Its javadoc names what to use instead.
 
 Within 1.x, these changes are compatible as well:
 

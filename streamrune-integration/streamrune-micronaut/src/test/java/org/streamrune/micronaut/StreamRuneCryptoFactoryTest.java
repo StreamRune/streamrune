@@ -103,7 +103,7 @@ class StreamRuneCryptoFactoryTest {
         CryptoTestProps.builder()
             .keyDirectory(Files.createTempDirectory("sr-keys-uncached").toString())
             .build();
-    CryptoEngine engine = factory.fileSystemCryptoEngineUncached(props, null);
+    CryptoEngine engine = factory.fileSystemCryptoEngineUncached(props, false, null);
     assertFalse(engine instanceof CachedCryptoEngine);
     assertInstanceOf(org.streamrune.crypto.filesystem.FileSystemCryptoEngine.class, engine);
   }
@@ -567,6 +567,7 @@ class StreamRuneCryptoFactoryTest {
             CryptoTestProps.builder()
                 .keyDirectory(Files.createTempDirectory("sr-keys-metrics").toString())
                 .build(),
+            false,
             metrics);
     assertCountsRetriedDecryptions(fileSystem, metrics);
     try (var cached =
@@ -576,6 +577,7 @@ class StreamRuneCryptoFactoryTest {
             CryptoTestProps.builder()
                 .keyDirectory(Files.createTempDirectory("sr-keys-metrics").toString())
                 .build(),
+            false,
             metrics)) {
       assertSame(metrics, metricsOf(cached.delegate()));
     }

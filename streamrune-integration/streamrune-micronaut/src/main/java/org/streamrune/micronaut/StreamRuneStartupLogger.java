@@ -4,11 +4,14 @@ import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.event.ApplicationEventListener;
 import io.micronaut.context.event.StartupEvent;
+import io.micronaut.context.exceptions.NonUniqueBeanException;
 import jakarta.inject.Singleton;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.streamrune.core.AggregateLocker;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.crypto.CryptoEngine;
+import org.streamrune.integration.StartupSummary;
 
 /**
  * Logs a single StreamRune startup summary line on {@link StartupEvent} — the Micronaut counterpart
@@ -21,6 +24,11 @@ import org.streamrune.core.crypto.CryptoEngine;
  * which leaves the runners unstarted. The line counts an {@code INLINE} projection registered on
  * the integration's interceptor, also where the application builds its own command bus, which runs
  * it only with that interceptor.
+ *
+ * <p>{@code Locker: <class>} names the {@link org.streamrune.core.AggregateLocker} bean, which the
+ * integration's command bus takes: {@code LocalStripedLocker}, the default, locks inside one
+ * instance, {@code PgAdvisoryLocker} across instances; {@code none} without such a bean. A command
+ * bus the application builds has the locker the application gives it.
  *
  * <p>Disabled with {@code streamrune.startup-log=false}. The event store and crypto checks use bean
  * definitions. The projection count evaluates the projection factory's bean conditions, which read
@@ -51,10 +59,20 @@ public class StreamRuneStartupLogger implements ApplicationEventListener<Startup
       version = "dev";
     }
     LOG.info(
-        "StreamRune v{} | EventStore: {} | Crypto: {} | Projections: {} active",
+        "StreamRune v{} | EventStore: {} | Crypto: {} | Locker: {} | Projections: {} active",
         version,
         ctx.containsBean(EventStore.class) ? "present" : "none",
         ctx.containsBean(CryptoEngine.class) ? "active" : "none",
+        locker(),
         ProjectionFactory.runningProjectionCount(ctx));
+  }
+
+  /** The text for the locker bean: none without one. */
+  private String locker() {
+    try {
+      return StartupSummary.locker(ctx.findBean(AggregateLocker.class).orElse(null));
+    } catch (NonUniqueBeanException _) {
+      return StartupSummary.SEVERAL_LOCKERS;
+    }
   }
 }

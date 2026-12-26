@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import org.slf4j.Logger;
@@ -82,6 +83,12 @@ public final class StreamRune implements CommandBus, AutoCloseable {
   // (writes are rare — one burst per startProjections() call — and stop's iteration must not race
   // a concurrent start on another thread).
   private final List<Thread> projectionThreads = new CopyOnWriteArrayList<>();
+
+  /** Makes {@link #startProjections()} and the start of {@link #close()} exclude each other. */
+  private final ReentrantLock startLock = new ReentrantLock();
+
+  /** Set once by {@link #close()}; guarded by {@link #startLock}. */
+  private boolean closed;
 
   // The EventStoreFactory passed to Builder#eventStoreFactory(EventStoreFactory), when it
   // is itself AutoCloseable (a factory that owns resources, such as a pool it built) — retained
@@ -194,17 +201,37 @@ public final class StreamRune implements CommandBus, AutoCloseable {
    * code, so it can keep each instance it builds (e.g. {@link ContinuousProjectionRunner#state()}
    * and {@link ContinuousProjectionRunner#lastError()}) or wire a health contributor into it.
    *
+   * @throws IllegalStateException if a projection started by an earlier call still runs, or if the
+   *     facade is closed. After {@link #stopProjections()}, or once every {@code run} call has
+   *     returned, the projections can be started again.
    * @see #stopProjections()
+   * @deprecated build a {@link MultiProjectionRunner} beside the facade and call its {@link
+   *     MultiProjectionRunner#start()}.
    */
+  @Deprecated(since = "1.1.0")
   public void startProjections() {
-    if (projectionRunner != null) {
-      for (var reg : projections) {
-        spawnProjectionThread(reg, projectionRunner);
+    startLock.lock();
+    try {
+      if (closed) {
+        throw new IllegalStateException("StreamRune is closed: its projections cannot be started");
       }
-    } else if (projectionRunnersByRegistration != null) {
-      for (int i = 0; i < projections.size(); i++) {
-        spawnProjectionThread(projections.get(i), projectionRunnersByRegistration.get(i));
+      if (projectionThreads.stream().anyMatch(Thread::isAlive)) {
+        throw new IllegalStateException(
+            "The projections are already started. Call stopProjections() before starting them"
+                + " again");
       }
+      projectionThreads.clear();
+      if (projectionRunner != null) {
+        for (var reg : projections) {
+          spawnProjectionThread(reg, projectionRunner);
+        }
+      } else if (projectionRunnersByRegistration != null) {
+        for (int i = 0; i < projections.size(); i++) {
+          spawnProjectionThread(projections.get(i), projectionRunnersByRegistration.get(i));
+        }
+      }
+    } finally {
+      startLock.unlock();
     }
   }
 
@@ -256,16 +283,26 @@ public final class StreamRune implements CommandBus, AutoCloseable {
    * #startProjections()} spawned — up to {@link MultiProjectionRunner#DEFAULT_STOP_TIMEOUT} per
    * thread — so this method does not return while a projection thread it started is still alive on
    * a cooperative runner. A thread that does not exit within the timeout (e.g. a stuck projection)
-   * is logged and left running; this method still returns. Closing is exception-isolated (a failure
-   * closing one runner does not skip the others, and threads are still joined afterward even if a
-   * close failed) — the first failure is thrown, every later one attached to it as a suppressed
-   * exception.
+   * is logged and left running; this method still returns, and {@link #startProjections()} is
+   * refused until that thread has ended. A start and a stop called at the same time run one after
+   * the other. Closing is exception-isolated (a failure closing one runner does not skip the
+   * others, and threads are still joined afterward even if a close failed) — the first failure is
+   * thrown, every later one attached to it as a suppressed exception.
+   *
+   * @deprecated build a {@link MultiProjectionRunner} beside the facade and call its {@link
+   *     MultiProjectionRunner#stop()} before {@link #close()}.
    */
+  @Deprecated(since = "1.1.0")
   public void stopProjections() {
-    RuntimeException failure = closeProjectionRunners();
-    joinProjectionThreads();
-    if (failure != null) {
-      throw failure;
+    startLock.lock();
+    try {
+      RuntimeException failure = closeProjectionRunners();
+      joinProjectionThreads();
+      if (failure != null) {
+        throw failure;
+      }
+    } finally {
+      startLock.unlock();
     }
   }
 
@@ -318,7 +355,7 @@ public final class StreamRune implements CommandBus, AutoCloseable {
             timeoutMillis);
       }
     }
-    projectionThreads.clear();
+    projectionThreads.removeIf(thread -> !thread.isAlive());
   }
 
   /**
@@ -349,6 +386,12 @@ public final class StreamRune implements CommandBus, AutoCloseable {
    */
   @Override
   public void close() {
+    startLock.lock();
+    try {
+      closed = true;
+    } finally {
+      startLock.unlock();
+    }
     RuntimeException failure = null;
     try {
       stopProjections();
@@ -533,8 +576,13 @@ public final class StreamRune implements CommandBus, AutoCloseable {
    * Builder#subscriptionConfig(SubscriptionConfig)}. This is the seam through which the
    * subscription config reaches the subscription the runner creates, and the only way to reference
    * the event store when it is itself created by a factory inside {@link Builder#build()}.
+   *
+   * @deprecated build a {@link MultiProjectionRunner} beside the facade. It needs the event store:
+   *     where a factory given to the builder creates it, create it yourself instead and pass it to
+   *     both.
    */
   @FunctionalInterface
+  @Deprecated(since = "1.1.0")
   public interface ProjectionRunnerFactory {
 
     /**
@@ -827,7 +875,12 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * checkpoint lives instead, use {@link #registerProjection(ProjectionName, Projection,
      * ProjectionDeliveryMode, ReadModelStore)} or {@link #registerProjection(ProjectionName,
      * Projection, ProjectionDeliveryMode, CheckpointTarget)}.
+     *
+     * @deprecated build a {@link MultiProjectionRunner} beside the facade and register the
+     *     projection there. It needs the event store: where a factory given to this builder creates
+     *     it, create it yourself instead and pass it to both.
      */
+    @Deprecated(since = "1.1.0")
     public Builder registerProjection(
         ProjectionName name, Projection projection, ProjectionDeliveryMode mode) {
       return addProjection(name, projection, mode, null, ProjectionOptions.DEFAULT);
@@ -846,7 +899,11 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * @throws IllegalArgumentException if {@code name}, {@code mode} or {@code store} is {@code
      *     null}, or the projection exposes a {@link Projection#writeTarget()} that is not {@code
      *     store}'s repository (the declaration and the code disagree)
+     * @deprecated build a {@link MultiProjectionRunner} beside the facade and register the
+     *     projection there. It needs the event store: where a factory given to this builder creates
+     *     it, create it yourself instead and pass it to both.
      */
+    @Deprecated(since = "1.1.0")
     public Builder registerProjection(
         ProjectionName name,
         Projection projection,
@@ -892,7 +949,11 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      *
      * @throws IllegalArgumentException if {@code name}, {@code mode} or {@code target} is {@code
      *     null}
+     * @deprecated build a {@link MultiProjectionRunner} beside the facade and register the
+     *     projection there. It needs the event store: where a factory given to this builder creates
+     *     it, create it yourself instead and pass it to both.
      */
+    @Deprecated(since = "1.1.0")
     public Builder registerProjection(
         ProjectionName name,
         Projection projection,
@@ -915,6 +976,11 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * fetch size. {@link #startProjections()} calls {@link ProjectionRunner#run(ProjectionName,
      * Projection, ProjectionDeliveryMode, CheckpointTarget, ProjectionOptions)}; a runner that does
      * not know the options refuses the projection there (logged, by projection name).
+     *
+     * <p>It is for an application of {@code 1.0.0} that keeps the facade's projections and has to
+     * state a start. Like them it needs a projection runner and {@link #startProjections()}, which
+     * are deprecated; a new application registers the projection on a {@link MultiProjectionRunner}
+     * built beside the facade.
      *
      * @param name unique projection name
      * @param projection the projection
@@ -959,7 +1025,14 @@ public final class StreamRune implements CommandBus, AutoCloseable {
       return this;
     }
 
-    /** Sets the projection runner to use. Mutually exclusive with projectionRunnerFactory(). */
+    /**
+     * Sets the projection runner to use. Mutually exclusive with projectionRunnerFactory().
+     *
+     * @deprecated build a {@link MultiProjectionRunner} beside the facade and register the
+     *     projections there. It needs the event store: where a factory given to this builder
+     *     creates it, create it yourself instead and pass it to both.
+     */
+    @Deprecated(since = "1.1.0")
     public Builder projectionRunner(ProjectionRunner runner) {
       this.projectionRunner = runner;
       return this;
@@ -1009,7 +1082,12 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * capable of multiplexing distinct projection names itself only if you want to share ONE
      * instance across registrations yourself — via {@link #projectionRunner(ProjectionRunner)}, not
      * this method.
+     *
+     * @deprecated build a {@link MultiProjectionRunner} beside the facade and register the
+     *     projections there. It needs the event store: where a factory given to this builder
+     *     creates it, create it yourself instead and pass it to both.
      */
+    @Deprecated(since = "1.1.0")
     public Builder projectionRunnerFactory(ProjectionRunnerFactory factory) {
       this.projectionRunnerFactory = factory;
       return this;
@@ -1019,7 +1097,11 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * Sets the subscription config for live projections. Honored only when the projection runner is
      * created via {@link #projectionRunnerFactory(ProjectionRunnerFactory)} — {@link #build()}
      * throws otherwise, because the facade cannot inject the config into a pre-built runner.
+     *
+     * @deprecated give it to {@link MultiProjectionRunner.Builder#subscriptionConfig} of a runner
+     *     built beside the facade.
      */
+    @Deprecated(since = "1.1.0")
     public Builder subscriptionConfig(SubscriptionConfig config) {
       this.subscriptionConfig = config;
       this.subscriptionConfigSet = true;
@@ -1157,10 +1239,11 @@ public final class StreamRune implements CommandBus, AutoCloseable {
       }
       ResolvedEventStore resolvedEventStore = resolveEventStore();
       EventStore eventStore = resolvedEventStore.store();
+      ResolvedProjectionRunners runners = null;
       try {
         busBuilder.eventStore(eventStore);
         busBuilder.eventTypeRegistry(resolvedEventStore.eventTypes());
-        ResolvedProjectionRunners runners = resolveProjectionRunners(eventStore);
+        runners = resolveProjectionRunners(eventStore);
         return new StreamRune(
             busBuilder.build(),
             tracedProjections(),
@@ -1169,12 +1252,38 @@ public final class StreamRune implements CommandBus, AutoCloseable {
             resolvedEventStore.created(),
             resolvedEventStore.retainedFactory());
       } catch (RuntimeException refused) {
-        // No facade owns the store it created: nobody else can reach it to close it.
-        RuntimeException closing = closeIsolated(resolvedEventStore.created(), "event store", null);
-        if (closing != null) {
-          refused.addSuppressed(closing);
+        // No facade owns what this build created: nobody else can reach it to close it. In the
+        // order of close(). A factory or a runner the application built stays its owner's.
+        RuntimeException closing =
+            runners == null ? null : closeAll(runners.perRegistration(), null);
+        closing = closeIsolated(resolvedEventStore.created(), "event store", closing);
+        if (configuredEventStoreFactoryProvider != null) {
+          closing =
+              closeIsolated(resolvedEventStore.retainedFactory(), "event store factory", closing);
         }
+        suppress(refused, closing);
         throw refused;
+      }
+    }
+
+    /** Closes every runner that can be closed; the first failure carries the later ones. */
+    private static RuntimeException closeAll(
+        List<ProjectionRunner> runners, RuntimeException failure) {
+      if (runners == null) {
+        return failure;
+      }
+      RuntimeException first = failure;
+      for (ProjectionRunner runner : runners) {
+        if (runner instanceof AutoCloseable closeable) {
+          first = closeIsolated(closeable, "projection runner", first);
+        }
+      }
+      return first;
+    }
+
+    private static void suppress(RuntimeException refused, RuntimeException closing) {
+      if (closing != null && closing != refused) {
+        refused.addSuppressed(closing);
       }
     }
 
@@ -1258,11 +1367,17 @@ public final class StreamRune implements CommandBus, AutoCloseable {
         if (factory == null) {
           throw new IllegalStateException("ConfiguredEventStoreFactoryProvider returned null");
         }
-        EventStore store = factory.create();
-        if (store == null) {
-          throw new IllegalStateException("EventStoreFactory returned null");
-        }
         AutoCloseable retained = factory instanceof AutoCloseable closeable ? closeable : null;
+        EventStore store;
+        try {
+          store = factory.create();
+          if (store == null) {
+            throw new IllegalStateException("EventStoreFactory returned null");
+          }
+        } catch (RuntimeException refused) {
+          suppress(refused, closeIsolated(retained, "event store factory", null));
+          throw refused;
+        }
         return ResolvedEventStore.created(store, retained, eventTypes);
       }
 
@@ -1362,21 +1477,27 @@ public final class StreamRune implements CommandBus, AutoCloseable {
         // stopProjections()/close().
         int runnerCount = Math.max(1, projections.size());
         List<ProjectionRunner> perRegistration = new ArrayList<>(runnerCount);
-        for (int i = 0; i < runnerCount; i++) {
-          ProjectionRunner runner = projectionRunnerFactory.create(eventStore, subscriptionConfig);
-          if (runner == null) {
-            throw new IllegalStateException("ProjectionRunnerFactory returned null");
+        try {
+          for (int i = 0; i < runnerCount; i++) {
+            ProjectionRunner runner =
+                projectionRunnerFactory.create(eventStore, subscriptionConfig);
+            if (runner == null) {
+              throw new IllegalStateException("ProjectionRunnerFactory returned null");
+            }
+            perRegistration.add(runner);
           }
-          perRegistration.add(runner);
+        } catch (RuntimeException refused) {
+          suppress(refused, closeAll(perRegistration, null));
+          throw refused;
         }
         return new ResolvedProjectionRunners(null, perRegistration);
       }
       if (subscriptionConfigSet) {
         throw new IllegalStateException(
             "subscriptionConfig was configured but cannot be honored: the facade only threads it "
-                + "into projection runners it constructs. Use projectionRunnerFactory(...) — it "
-                + "receives the config — or configure the runner passed to projectionRunner(...) "
-                + "directly (e.g. ContinuousProjectionRunner.builder().subscriptionConfig(...)).");
+                + "into projection runners it constructs. Build a MultiProjectionRunner "
+                + "beside the facade and give it the config "
+                + "(MultiProjectionRunner.builder().subscriptionConfig(...)).");
       }
       if (projectionRunner == null && !projections.isEmpty()) {
         throw new IllegalStateException(
@@ -1384,8 +1505,9 @@ public final class StreamRune implements CommandBus, AutoCloseable {
                 + projections.size()
                 + " projection(s), but no projection runner is configured: startProjections() "
                 + "would silently do nothing and the registered projection(s) would never run, "
-                + "leaving their read models permanently stale. Configure projectionRunner(...) "
-                + "or projectionRunnerFactory(...).");
+                + "leaving their read models permanently stale. Register them on a "
+                + "MultiProjectionRunner built beside the facade over the same event store, and "
+                + "call its start().");
       }
       return new ResolvedProjectionRunners(projectionRunner, null);
     }

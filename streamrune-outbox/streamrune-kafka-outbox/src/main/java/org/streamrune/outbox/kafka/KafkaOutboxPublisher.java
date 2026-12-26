@@ -4,11 +4,13 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.KafkaException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.outbox.OutboxEntry;
@@ -47,6 +49,12 @@ import org.streamrune.core.outbox.OutboxPublisher;
  * max.block.ms + sendTimeout} — and can leave the record live at the transport for {@code
  * max.block.ms + delivery.timeout.ms} measured from the attempt's start. That sum is the {@link
  * #inFlightHorizon() in-flight horizon} the claim lease must strictly exceed.
+ *
+ * <p><b>The producer needs {@code acks=all}</b> (or {@code -1}), Kafka's default. An entry is
+ * delivered once the send completes. With {@code acks=1} that is before any replica has the record,
+ * so a leader that fails then loses it; with {@code acks=0} it is before the broker has answered at
+ * all. Both lose events that the outbox holds as delivered. The builder logs a WARN when the config
+ * passed to {@link Builder#producerConfig(Map)} sets one of them.
  */
 public final class KafkaOutboxPublisher implements OutboxPublisher {
 
@@ -75,6 +83,9 @@ public final class KafkaOutboxPublisher implements OutboxPublisher {
    */
   static final Duration DEFAULT_MAX_BLOCK = Duration.ofMillis(60_000L);
 
+  /** Kafka's own default {@code request.timeout.ms} (30s); see {@link #deliveryTimeoutFrom}. */
+  private static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofMillis(30_000L);
+
   private final KafkaProducer<String, String> producer;
   private final String topic;
   private final Duration sendTimeout;
@@ -92,11 +103,31 @@ public final class KafkaOutboxPublisher implements OutboxPublisher {
   }
 
   /**
-   * The effective {@code delivery.timeout.ms} from a producer config map — a user override when the
-   * key is present, else Kafka's own {@link #DEFAULT_DELIVERY_TIMEOUT 120s default}.
+   * The effective {@code delivery.timeout.ms} from a producer config map: a user override when the
+   * key is present, else Kafka's own {@link #DEFAULT_DELIVERY_TIMEOUT 120s default} or, when that
+   * is longer, {@code linger.ms + request.timeout.ms}. The producer raises an unset delivery
+   * timeout to that sum by itself; an explicit one below it is refused by the producer's
+   * constructor.
    */
   private static Duration deliveryTimeoutFrom(Map<String, ?> config) {
-    return millisFrom(config, ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, DEFAULT_DELIVERY_TIMEOUT);
+    Duration least =
+        millisFrom(config, ProducerConfig.LINGER_MS_CONFIG, Duration.ZERO)
+            .plus(
+                millisFrom(
+                    config, ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, DEFAULT_REQUEST_TIMEOUT));
+    return millisFrom(
+        config,
+        ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG,
+        least.compareTo(DEFAULT_DELIVERY_TIMEOUT) > 0 ? least : DEFAULT_DELIVERY_TIMEOUT);
+  }
+
+  /**
+   * Whether a producer config map asks for fewer acknowledgements than a delivered entry needs:
+   * {@code acks} is {@code 0} or {@code 1}.
+   */
+  static boolean acknowledgesTooEarly(Map<String, ?> config) {
+    Object acks = config.get(ProducerConfig.ACKS_CONFIG);
+    return acks != null && Set.of("0", "1").contains(acks.toString().trim());
   }
 
   /**
@@ -170,10 +201,10 @@ public final class KafkaOutboxPublisher implements OutboxPublisher {
    * not-enough-replicas <em>error response</em> — the broker answered without appending) as a
    * broker-wide {@link FailureKind#TRANSPORT} outage (retried forever, never terminal-fails the
    * backlog). {@link #isFleetWide A fleet-wide non-retriable condition} — an authentication or
-   * authorization failure, an invalid topic, a closed producer — is {@code TRANSPORT} too. Anything
-   * else — a non-retriable Kafka error such as {@code RecordTooLargeException} or a serialization
-   * error — is a per-entry rejection: {@link FailureKind#ENTRY} (counts toward terminal {@code
-   * FAILED}).
+   * authorization failure, an invalid topic, a closed producer — is {@code TRANSPORT} too. A record
+   * the producer gave up because it was closed with a timeout is {@code IN_FLIGHT}. Anything else —
+   * a non-retriable Kafka error such as {@code RecordTooLargeException} or a serialization error —
+   * is a per-entry rejection: {@link FailureKind#ENTRY} (counts toward terminal {@code FAILED}).
    */
   @Override
   public FailureKind classifyFailure(Exception failure) {
@@ -234,12 +265,17 @@ public final class KafkaOutboxPublisher implements OutboxPublisher {
    *       sibling {@code NotEnoughReplicasException} (no "AfterAppend") is the broker
    *       <em>refusing</em> to append — a definitive negative verdict, deliberately NOT a member:
    *       it stays a pre-append TRANSPORT via the RetriableException clause.
+   *   <li>{@link KafkaException} "Producer is closed forcefully." — not a retriable, and a type of
+   *       its own Kafka does not have, so it is matched on the message: {@code close(timeout)} ran
+   *       out of time and the producer gave up every record it still held, those in a produce
+   *       request on its way to the broker among them.
    * </ul>
    */
   private static boolean isPostHandoffCapable(Throwable c) {
     return c instanceof org.apache.kafka.common.errors.TimeoutException
         || c instanceof org.apache.kafka.common.errors.NetworkException
-        || c instanceof org.apache.kafka.common.errors.NotEnoughReplicasAfterAppendException;
+        || c instanceof org.apache.kafka.common.errors.NotEnoughReplicasAfterAppendException
+        || (c instanceof KafkaException && messageHas(c, "Producer is closed forcefully"));
   }
 
   /**
@@ -270,9 +306,12 @@ public final class KafkaOutboxPublisher implements OutboxPublisher {
    *       one message.
    *   <li>A closed-producer {@link IllegalStateException} — {@code KafkaProducer.send()} throws
    *       this from its {@code throwIfProducerClosed()} guard <em>before</em> the record is
-   *       enqueued, and it will do so for every subsequent entry too. Matched on the message
-   *       because Kafka ships no dedicated type for it; a generic {@code IllegalStateException}
-   *       carries no fleet evidence and deliberately keeps the counting {@code ENTRY} default.
+   *       enqueued, and it will do so for every subsequent entry too. So does a {@link
+   *       KafkaException} "Producer closed while …" ({@code send in progress}, {@code allocating
+   *       memory}): the close arrived while {@code send()} waited for metadata or for buffer space,
+   *       before the record was enqueued. Matched on the message because Kafka ships no dedicated
+   *       type for it; a generic {@code IllegalStateException} carries no fleet evidence and
+   *       deliberately keeps the counting {@code ENTRY} default.
    * </ul>
    *
    * <p>The residual risk of this bin is a <em>stall</em>: a fleet condition that never clears
@@ -286,8 +325,12 @@ public final class KafkaOutboxPublisher implements OutboxPublisher {
     return c instanceof org.apache.kafka.common.errors.AuthenticationException
         || c instanceof org.apache.kafka.common.errors.AuthorizationException
         || c instanceof org.apache.kafka.common.errors.InvalidTopicException
-        || (c instanceof IllegalStateException
-            && String.valueOf(c.getMessage()).contains("producer has been closed"));
+        || (c instanceof IllegalStateException && messageHas(c, "producer has been closed"))
+        || (c instanceof KafkaException && messageHas(c, "Producer closed while"));
+  }
+
+  private static boolean messageHas(Throwable c, String part) {
+    return String.valueOf(c.getMessage()).contains(part);
   }
 
   /**
@@ -345,7 +388,9 @@ public final class KafkaOutboxPublisher implements OutboxPublisher {
      * the SAME {@code Map} / {@code Properties} the {@code KafkaProducer} was constructed with.
      * When unset — or when the map does not contain a key — Kafka's own defaults are assumed
      * ({@link KafkaOutboxPublisher#DEFAULT_MAX_BLOCK 60s} + {@link
-     * KafkaOutboxPublisher#DEFAULT_DELIVERY_TIMEOUT 120s} = a 180s horizon).
+     * KafkaOutboxPublisher#DEFAULT_DELIVERY_TIMEOUT 120s} = a 180s horizon). An unset {@code
+     * delivery.timeout.ms} follows the producer's own rule: it is at least {@code linger.ms +
+     * request.timeout.ms}, so those two keys count when they add up to more than 120 seconds.
      *
      * <p>Setting either key such that their sum reaches the outbox claim lease makes {@code
      * OutboxPoller.build()} fail fast, so always pass the real config when you raise one past its
@@ -417,6 +462,13 @@ public final class KafkaOutboxPublisher implements OutboxPublisher {
       // (max.block.ms) and the post-enqueue internal retry window (delivery.timeout.ms).
       Duration horizon = maxBlockFrom(producerConfig).plus(deliveryTimeoutFrom(producerConfig));
       Duration deliveryTimeout = deliveryTimeoutFrom(producerConfig);
+      if (acknowledgesTooEarly(producerConfig)) {
+        LOG.warn(
+            "KafkaOutboxPublisher: the producer runs with acks={}, so an entry is marked delivered"
+                + " before the record is replicated, and a broker failure can lose it. Use"
+                + " acks=all.",
+            producerConfig.get(ProducerConfig.ACKS_CONFIG));
+      }
       if (deliveryTimeout.compareTo(sendTimeout) < 0) {
         // With delivery.timeout.ms below sendTimeout, the
         // producer expires each attempt BEFORE our own bounded get() would, so every degraded-send

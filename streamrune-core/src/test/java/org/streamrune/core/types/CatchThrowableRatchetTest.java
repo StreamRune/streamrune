@@ -89,6 +89,7 @@ class CatchThrowableRatchetTest {
               1),
           entry("streamrune-runtime/src/main/java/org/streamrune/runtime/GuardedMetrics.java", 5),
           entry("streamrune-runtime/src/main/java/org/streamrune/runtime/GuardedTracing.java", 20),
+          entry("streamrune-runtime/src/main/java/org/streamrune/runtime/HealthReads.java", 1),
           entry(
               "streamrune-runtime/src/main/java/org/streamrune/runtime/HealthTrackingEventListener.java",
               1),

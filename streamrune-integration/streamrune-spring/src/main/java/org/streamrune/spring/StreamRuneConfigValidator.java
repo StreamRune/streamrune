@@ -67,6 +67,16 @@ public class StreamRuneConfigValidator implements SmartInitializingSingleton {
     } catch (IllegalArgumentException e) {
       throw new IllegalStateException(e.getMessage(), e);
     }
+    org.streamrune.integration.StartupSettings.requireLagThreshold(
+        properties.subscription().health().lagThreshold());
+    // Only while the discovery that reads the keys is there.
+    if (ctx.getBeanNamesForType(ProjectionAutoConfig.class).length > 0) {
+      ProjectionNameProperties.check(
+          env,
+          () ->
+              ProjectionAutoConfig.declaredNames(
+                  ctx.getBeansOfType(org.streamrune.core.projection.Projection.class).values()));
+    }
     // streamrune.subscription.listen-notify.*, read here as on Quarkus and Micronaut: the append
     // signal that reads both keys is a lazy bean, built only when something waits on it.
     ListenNotifyProperties.minInterval(env);

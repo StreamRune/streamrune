@@ -13,6 +13,7 @@ import org.reactivestreams.Publisher;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.subscription.SubscriptionHealth;
 import org.streamrune.runtime.BackgroundRelayHealthContributor;
+import org.streamrune.runtime.HealthReport;
 import org.streamrune.runtime.SubscriptionHealthContributor;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
@@ -85,7 +86,11 @@ public class StreamRuneHealthIndicator implements HealthIndicator {
       @jakarta.annotation.Nullable EventStore eventStore,
       @jakarta.annotation.Nullable BackgroundRelayHealthContributor relayHealthContributor) {
     this.dataSource = dataSource;
-    this.subscriptionHealthContributor = subscriptionHealthContributor;
+    // Without subscriptions to report, one of its own reads the head.
+    this.subscriptionHealthContributor =
+        subscriptionHealthContributor == null && eventStore != null
+            ? new SubscriptionHealthContributor(eventStore, null)
+            : subscriptionHealthContributor;
     this.eventStore = eventStore;
     this.relayHealthContributor = relayHealthContributor;
   }
@@ -103,31 +108,29 @@ public class StreamRuneHealthIndicator implements HealthIndicator {
             .details(Map.of("error", "Connection validation timed out"))
             .build();
       }
-    } catch (SQLException e) {
+    } catch (SQLException | RuntimeException e) {
+      // A pool can refuse a connection with an unchecked exception, when it is closed for example.
       return HealthResult.builder("streamrune")
           .status(HealthStatus.DOWN)
-          .details(Map.of("error", e.getMessage()))
+          .details(Map.of("error", messageOf(e)))
           .build();
     }
 
-    // DB is up — add event store details
+    // DB is up — add the details
     Map<String, Object> details = new LinkedHashMap<>();
-    if (eventStore != null) {
-      try {
-        details.put("eventStore.lastGlobalOffset", eventStore.lastGlobalOffset().value());
-      } catch (UnsupportedOperationException _) {
-        details.put("eventStore.lastGlobalOffset", 0L);
-      } catch (Exception e) {
-        details.put("eventStore.error", e.getMessage());
-      }
-    }
-
     boolean down = false;
 
     // Check subscription health. One sample: the status is derived from the very entries reported
-    // below, so the indicator can never be UP while its own details show a DOWN subscription.
+    // below, so the indicator can never be UP while its own details show a DOWN subscription. The
+    // head of the event store comes with it, read within the limits of the subscriptions' health.
     if (subscriptionHealthContributor != null) {
-      var subscriptions = subscriptionHealthContributor.health();
+      HealthReport report = subscriptionHealthContributor.report(eventStore);
+      if (report.headError() != null) {
+        details.put("eventStore.error", report.headError());
+      } else if (eventStore != null) {
+        details.put("eventStore.lastGlobalOffset", report.head());
+      }
+      var subscriptions = report.subscriptions();
       if (SubscriptionHealthContributor.overallStatus(subscriptions)
           == SubscriptionHealth.Status.DOWN) {
         down = true;
@@ -145,6 +148,9 @@ public class StreamRuneHealthIndicator implements HealthIndicator {
         }
         if (sub.store() != null) {
           subDetails.put("store", sub.store());
+        }
+        if (sub.reason() != null) {
+          subDetails.put("reason", sub.reason());
         }
         details.put("subscription." + sub.name().value(), subDetails);
       }
@@ -174,5 +180,10 @@ public class StreamRuneHealthIndicator implements HealthIndicator {
         .status(down ? HealthStatus.DOWN : HealthStatus.UP)
         .details(details.isEmpty() ? null : details)
         .build();
+  }
+
+  /** The exception's message, or its class name when it has none. */
+  private static String messageOf(Exception e) {
+    return e.getMessage() != null ? e.getMessage() : e.getClass().getName();
   }
 }

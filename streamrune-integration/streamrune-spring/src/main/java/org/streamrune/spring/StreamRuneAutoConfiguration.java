@@ -26,7 +26,6 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.core.annotation.Order;
 import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.web.servlet.HandlerExceptionResolver;
-import org.streamrune.core.AsyncCommandBus;
 import org.streamrune.core.CommandAuthorizationPolicy;
 import org.streamrune.core.CommandInbox;
 import org.streamrune.core.CommandInterceptor;
@@ -869,13 +868,6 @@ public class StreamRuneAutoConfiguration {
     builder.register(reg.aggregateType(), reg.commandType(), reg.idExtractor(), reg.decider());
   }
 
-  /** Exposes the VirtualThreadCommandBus as AsyncCommandBus for async injection. */
-  @Bean
-  @ConditionalOnMissingBean(AsyncCommandBus.class)
-  public AsyncCommandBus asyncCommandBus(VirtualThreadCommandBus commandBus) {
-    return commandBus;
-  }
-
   /**
    * Creates a default {@link SseEventPublisher} for Server-Sent Events, matching the Quarkus and
    * Micronaut integrations. When the endpoint is enabled, the nested SSE configuration feeds the
@@ -1224,10 +1216,7 @@ public class StreamRuneAutoConfiguration {
       return null;
     }
     long lagThreshold = properties.subscription().health().lagThreshold();
-    if (lagThreshold < 1) {
-      throw new IllegalStateException(
-          "streamrune.subscription.health.lag-threshold must be at least 1, got: " + lagThreshold);
-    }
+    org.streamrune.integration.StartupSettings.requireLagThreshold(lagThreshold);
     return new org.streamrune.runtime.SubscriptionHealthContributor(
         eventStore,
         offsetStore,
@@ -1683,13 +1672,23 @@ public class StreamRuneAutoConfiguration {
    * #resolveCryptoEngine} — so the two mappers stay crypto-aware in lockstep and payloads
    * round-trip).
    *
+   * <p><b>Command bus:</b> the runner replays on the application's {@code CommandBus} bean, the one
+   * an injected {@code CommandBus} is: a {@code @Primary} decorator of the auto-configured bus sees
+   * a replayed command as it saw the first dispatch. One whose {@code
+   * supportsIdempotentExecution()} answers {@code false} although the auto-configured bus answers
+   * {@code true} is passed by: the runner replays on the auto-configured bus, and a {@code WARN}
+   * names the class and the methods to forward.
+   *
    * <p><b>Command-type registry:</b> the runner resolves a stored DLQ entry's command type through
-   * the command bus's registry ({@link VirtualThreadCommandBus#commandTypes()}), the registry the
-   * bus names every command with when it dead-letters it.
+   * the registry the command bus names every command with. It reads it from a {@code
+   * VirtualThreadCommandBus}; for a bus it cannot read it from, it is given the application's
+   * {@code CommandTypeRegistry} bean, else the registry of the one {@code VirtualThreadCommandBus}
+   * bean, and the start is refused when there is neither or several buses ({@link
+   * #replayRegistry}).
    *
    * @throws IllegalStateException if multiple CryptoEngine beans exist with none marked
    *     {@code @Primary} — silently skipping encryption would persist @Encrypted DLQ payloads as
-   *     plaintext
+   *     plaintext; or if several CommandBus beans exist with none marked {@code @Primary}
    */
   @Bean
   @ConditionalOnMissingBean(DeadLetterRetryRunner.class)
@@ -1703,12 +1702,15 @@ public class StreamRuneAutoConfiguration {
       matchIfMissing = true)
   public DeadLetterRetryRunner streamRuneDeadLetterRetryRunner(
       org.streamrune.core.DeadLetterQueue deadLetterQueue,
-      VirtualThreadCommandBus commandBus,
+      ObjectProvider<org.streamrune.core.CommandBus> commandBusProvider,
+      ObjectProvider<VirtualThreadCommandBus> commandBuses,
+      ObjectProvider<org.streamrune.core.CommandTypeRegistry> commandTypeRegistries,
       ObjectProvider<CryptoEngine> cryptoEngineProvider,
       ObjectProvider<org.streamrune.core.subscription.SubscriptionLeadership> leadershipProvider,
       ObjectProvider<org.streamrune.core.StreamRuneMetrics> metricsProvider,
       ObjectProvider<org.streamrune.runtime.BackgroundRelayHealthContributor> relayHealthProvider,
       StreamRuneProperties properties) {
+    org.streamrune.core.CommandBus commandBus = replayBus(commandBusProvider, commandBuses);
     CryptoEngine cryptoEngine = resolveCryptoEngine(cryptoEngineProvider, "the dead-letter queue");
     // Resolve the metrics bean once: it feeds BOTH retry-exhaustion counters AND the DLQ decrypt
     // mapper's CryptoShreddingModule (subject_redacted); NOOP when no metrics bean exists.
@@ -1729,6 +1731,12 @@ public class StreamRuneAutoConfiguration {
             .inboxRetentionMaxAge(properties.inbox().retentionMaxAge())
             .pollInterval(properties.deadLetter().retryInterval());
 
+    org.streamrune.core.CommandTypeRegistry commandTypes =
+        replayRegistry(commandBus, commandBuses, commandTypeRegistries);
+    if (commandTypes != null) {
+      builder.commandTypeRegistry(commandTypes);
+    }
+
     // Thread the single-active-consumer leadership bean (LeaseBasedLeadership when a
     // DataSource is present and the knob is on) into the DLQ retry runner so only the leader
     // replica polls/retries; SubscriptionLeadership.NOOP (always leader) when no bean exists.
@@ -1742,6 +1750,52 @@ public class StreamRuneAutoConfiguration {
     // dies.
     relayHealthProvider.ifAvailable(c -> c.registerDlqRetryRunner(runner));
     return runner;
+  }
+
+  /**
+   * The command bus dead letters are replayed on: the one an injected {@code CommandBus} is, or the
+   * auto-configured one it wraps when it hides that the replay can be deduplicated.
+   */
+  private static org.streamrune.core.CommandBus replayBus(
+      ObjectProvider<org.streamrune.core.CommandBus> commandBus,
+      ObjectProvider<VirtualThreadCommandBus> built) {
+    try {
+      org.streamrune.core.CommandBus preferred = commandBus.getObject();
+      List<VirtualThreadCommandBus> buses = built.stream().toList();
+      if (!org.streamrune.integration.ReplayBus.hidesDeduplication(preferred, buses)) {
+        return preferred;
+      }
+      LOG.warn(org.streamrune.integration.ReplayBus.passedBy(preferred.getClass()));
+      return buses.getFirst();
+    } catch (org.springframework.beans.factory.NoUniqueBeanDefinitionException e) {
+      throw new IllegalStateException(
+          "Several CommandBus beans exist and none is marked @Primary, so the dead-letter retry"
+              + " runner cannot choose the one to replay dead-lettered commands on. Mark the"
+              + " CommandBus bean to replay on as @Primary; or, where another one is @Primary for"
+              + " the application, declare a DeadLetterRetryRunner bean built with the bus of your"
+              + " choice; or set streamrune.dead-letter.enabled=false.",
+          e);
+    }
+  }
+
+  /**
+   * The registry the dead-letter retry runner reads stored command names with: {@code null} when
+   * the command bus it replays on is a {@link VirtualThreadCommandBus}, which the runner reads
+   * itself; otherwise (an application's decorator) the one {@code
+   * CommandNamesWiring.replayRegistry} chooses from the {@code CommandTypeRegistry} bean and the
+   * {@code VirtualThreadCommandBus} beans, refusing the start when it cannot choose one.
+   */
+  static org.streamrune.core.CommandTypeRegistry replayRegistry(
+      org.streamrune.core.CommandBus commandBus,
+      ObjectProvider<VirtualThreadCommandBus> commandBuses,
+      ObjectProvider<org.streamrune.core.CommandTypeRegistry> commandTypeRegistries) {
+    if (commandBus instanceof VirtualThreadCommandBus) {
+      return null;
+    }
+    return org.streamrune.integration.CommandNamesWiring.replayRegistry(
+        commandBus.getClass(),
+        commandBuses.stream().map(VirtualThreadCommandBus::commandTypes).toList(),
+        commandTypeRegistries.stream().toList());
   }
 
   /**
@@ -2039,11 +2093,11 @@ public class StreamRuneAutoConfiguration {
    * present and {@code streamrune.subscription.single-active-consumer.enabled} reads as on (default
    * on) — through {@link SingleActiveConsumerEnabledCondition}, the same reading the saga forward
    * fence's {@code auto} follows. The lease TTL is {@code
-   * streamrune.subscription.single-active-consumer.lease-ttl} (default 15s) — the failover bound;
-   * the renew heartbeat runs at {@code ttl/3}. When absent or disabled the projection runners fall
-   * back to {@link org.streamrune.core.subscription.SubscriptionLeadership#NOOP} (always leader —
-   * single-instance behavior unchanged); see {@link ProjectionAutoConfig}, which resolves this bean
-   * via {@code ObjectProvider} and threads it into the runner builders.
+   * streamrune.subscription.single-active-consumer.lease-ttl} (default 15s), how soon a standby can
+   * take it over; the renew heartbeat runs at {@code ttl/3}. When absent or disabled the projection
+   * runners fall back to {@link org.streamrune.core.subscription.SubscriptionLeadership#NOOP}
+   * (always leader — single-instance behavior unchanged); see {@link ProjectionAutoConfig}, which
+   * resolves this bean via {@code ObjectProvider} and threads it into the runner builders.
    */
   @Bean
   @ConditionalOnBean(DataSource.class)
@@ -2052,7 +2106,7 @@ public class StreamRuneAutoConfiguration {
   public org.streamrune.core.subscription.SubscriptionLeadership streamRuneSubscriptionLeadership(
       org.streamrune.core.backend.BackendStores stores, StreamRuneProperties properties) {
     // Memoized by the bundle, which closes it when it is closed; the lifecycle below closes it
-    // earlier, in the runners' shutdown phase. Closing twice is harmless (idempotent).
+    // earlier, one phase after the runners. Closing twice is harmless (idempotent).
     return stores.leadership(properties.subscription().singleActiveConsumer().leaseTtl());
   }
 
@@ -2083,20 +2137,21 @@ public class StreamRuneAutoConfiguration {
 
   /**
    * Stops the {@link #streamRuneSubscriptionLeadership} renew heartbeat and resigns its held leases
-   * on context close. Uses a {@link RunnerLifecycle} at the same {@link RunnerLifecycle#PHASE}
-   * ({@code DEFAULT_PHASE - 2048}) as the projection runners — the same shutdown phase as the
-   * runner lifecycles, not a dependency-enforced ordering after them. A runner that observes lost
-   * leadership while stopping simply stands by, which is benign (all {@code SmartLifecycle} beans
-   * still stop before singleton destruction, so this runs before the {@link DataSource} closes
-   * regardless). The start action is a no-op — leadership is acquired lazily by the runners; only
-   * close needs sequencing. Conditional on the auto-configured bean so a user-supplied leadership
-   * bean (which the user owns) is never closed by the framework.
+   * on context close. Its {@link RunnerLifecycle} is one phase below {@link RunnerLifecycle#PHASE},
+   * so every runner, sweeper and compensation retry of the framework has stopped before a lease is
+   * given up: a step in flight ends under the lease it began with, and no other replica takes its
+   * subscription over meanwhile. All {@code SmartLifecycle} beans stop before singleton
+   * destruction, so this runs before the {@link DataSource} closes. The start action is a no-op —
+   * leadership is acquired lazily by the runners; only close needs sequencing. Conditional on the
+   * auto-configured bean so a user-supplied leadership bean (which the user owns) is never closed
+   * by the framework.
    */
   @Bean
   @ConditionalOnBean(name = "streamRuneSubscriptionLeadership")
   public RunnerLifecycle streamRuneSubscriptionLeadershipLifecycle(
       org.streamrune.core.subscription.SubscriptionLeadership leadership) {
-    return new RunnerLifecycle("SubscriptionLeadership", () -> {}, leadership::close);
+    return new RunnerLifecycle(
+        "SubscriptionLeadership", () -> {}, leadership::close, RunnerLifecycle.PHASE - 1);
   }
 
   /**

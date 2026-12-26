@@ -1,6 +1,8 @@
 package org.streamrune.crypto;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnore;
@@ -11,6 +13,7 @@ import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.fasterxml.jackson.annotation.JsonValue;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.DoubleNode;
@@ -418,10 +421,17 @@ class CryptoShreddingModuleTest {
   }
 
   @Test
-  void corruptedBase64PropagatesInsteadOfRedacting() {
-    String json = "{\"userId\":\"user-60\",\"email\":\"not-valid-base64!!!\",\"locale\":\"en\"}";
+  void aValueThatIsNotBase64IsRefusedForGoodWithoutShowingIt() {
+    String json = "{\"userId\":\"user-60\",\"email\":\"plain#text\",\"locale\":\"en\"}";
 
-    assertThrows(Exception.class, () -> mapper.readValue(json, UserRegistered.class));
+    var refusal =
+        assertThrows(
+            JsonMappingException.class, () -> mapper.readValue(json, UserRegistered.class));
+
+    assertNull(findCryptoCause(refusal), "a snapshot with such a value is discarded");
+    assertNull(refusal.getCause(), "the decoder's message quotes the value");
+    assertFalse(refusal.getMessage().contains("plain"), refusal.getMessage());
+    assertFalse(refusal.getMessage().contains("user-60"), refusal.getMessage());
   }
 
   private static CryptoOperationException findCryptoCause(Throwable thrown) {
@@ -1600,7 +1610,7 @@ class CryptoShreddingModuleTest {
       assertEquals(
           1,
           moduleLogs.errors().stream()
-              .filter(e -> e.getFormattedMessage().startsWith("SYSTEMIC key-store failure"))
+              .filter(e -> e.getFormattedMessage().contains("DISTINCT subjects decrypted"))
               .count(),
           "the systemic alarm is raised although its metric throws");
       assertEquals(1, guardLogs.warnings().size());

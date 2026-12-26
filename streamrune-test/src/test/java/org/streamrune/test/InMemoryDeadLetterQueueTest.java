@@ -7,6 +7,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.DeadLetterQueue;
@@ -45,6 +50,95 @@ class InMemoryDeadLetterQueueTest {
         null,
         null,
         null);
+  }
+
+  /**
+   * A retry runner that counts an attempt while an operator discards other entries loses none of
+   * the entries that stay, brings no discarded one back and gets no exception.
+   */
+  @Test
+  void updateAttemptsWhileOtherEntriesAreDiscarded_losesNoEntry() throws Exception {
+    CommandId retried = CommandId.of("retried");
+    CommandId neighbour = CommandId.of("neighbour");
+    for (int round = 0; round < 200; round++) {
+      dlq = new InMemoryDeadLetterQueue();
+      int discarded = 200;
+      for (int i = 0; i < discarded; i++) {
+        dlq.publish(request("discarded-" + i, "CreateOrder"));
+      }
+      dlq.publish(request(retried.value(), "CreateOrder"));
+      dlq.publish(request(neighbour.value(), "CreateOrder"));
+      var start = new CountDownLatch(1);
+      var done = new AtomicBoolean();
+      try (var executor = Executors.newFixedThreadPool(2)) {
+        var retries =
+            executor.submit(
+                () -> {
+                  start.await();
+                  for (int attempt = 1; !done.get(); attempt++) {
+                    dlq.updateAttempts(retried, attempt, Instant.EPOCH);
+                  }
+                  return null;
+                });
+        var discards =
+            executor.submit(
+                () -> {
+                  start.await();
+                  try {
+                    for (int i = 0; i < discarded; i++) {
+                      dlq.discard(CommandId.of("discarded-" + i));
+                    }
+                  } finally {
+                    done.set(true);
+                  }
+                  return null;
+                });
+        start.countDown();
+        discards.get(30, TimeUnit.SECONDS);
+        retries.get(30, TimeUnit.SECONDS);
+      }
+      assertEquals(
+          List.of(retried, neighbour),
+          dlq.all().stream().map(DeadLetterQueue.DeadLetterEntry::commandId).toList());
+    }
+  }
+
+  /** The same while the retention sweep deletes the old entries. */
+  @Test
+  void updateAttemptsWhileOldEntriesAreSwept_losesNoEntry() throws Exception {
+    CommandId retried = CommandId.of("retried");
+    CommandId neighbour = CommandId.of("neighbour");
+    Instant cutoff = Instant.parse("2026-01-01T00:00:00Z");
+    try (var executor = Executors.newSingleThreadExecutor()) {
+      for (int round = 0; round < 3000; round++) {
+        var clock = MutableClock.startingAt(cutoff.minusSeconds(1));
+        var queue = new InMemoryDeadLetterQueue(clock);
+        queue.publish(request("old-1", "CreateOrder"));
+        queue.publish(request("old-2", "CreateOrder"));
+        clock.advance(Duration.ofSeconds(1));
+        queue.publish(request(retried.value(), "CreateOrder"));
+        queue.publish(request(neighbour.value(), "CreateOrder"));
+        var running = new CountDownLatch(1);
+        var done = new AtomicBoolean();
+        var retries =
+            executor.submit(
+                () -> {
+                  for (int attempt = 1; !done.get(); attempt++) {
+                    queue.updateAttempts(retried, attempt, cutoff);
+                    running.countDown();
+                  }
+                });
+        assertTrue(running.await(30, TimeUnit.SECONDS), "the retries run");
+        int deleted = queue.deleteOlderThan(cutoff, StopSignal.NEVER);
+        done.set(true);
+        retries.get(30, TimeUnit.SECONDS);
+
+        assertEquals(2, deleted);
+        assertEquals(
+            List.of(retried, neighbour),
+            queue.all().stream().map(DeadLetterQueue.DeadLetterEntry::commandId).toList());
+      }
+    }
   }
 
   @Test
