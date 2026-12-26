@@ -28,6 +28,7 @@ import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.crypto.CryptoMappingException;
 import org.streamrune.core.crypto.CryptoOperationException;
 import org.streamrune.core.crypto.KeyNotFoundException;
+import org.streamrune.core.crypto.SubjectForgottenException;
 import org.streamrune.core.types.SubjectId;
 import org.streamrune.crypto.VerifiedCipher;
 import org.streamrune.sqlite.SqliteDatabase;
@@ -457,5 +458,21 @@ class SqliteCryptoEngineTest {
       cipher.init(usedMode, used, params);
       return cipher;
     }
+  }
+
+  /** A key row that a partial restore brought back does not bring the subject back. */
+  @Test
+  void aKeyBesideATombstoneIsNeitherReadNorWrittenWith() throws Exception {
+    SubjectId subject = SubjectId.of("key-beside-tombstone");
+    byte[] value = engine.encrypt(subject, new byte[] {1, 2, 3});
+    new SqliteForgottenSubjectStore(database).forget(subject);
+
+    assertThatThrownBy(() -> engine.decrypt(subject, value))
+        .isInstanceOf(KeyNotFoundException.class);
+    assertThatThrownBy(() -> engine.encrypt(subject, new byte[] {4}))
+        .isInstanceOf(SubjectForgottenException.class);
+
+    engine.deleteKey(subject);
+    assertThat(engine.isKeyAvailable(subject)).isFalse();
   }
 }

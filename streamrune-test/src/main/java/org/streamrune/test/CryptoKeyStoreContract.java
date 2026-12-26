@@ -43,7 +43,7 @@ import org.streamrune.core.types.SubjectId;
  *
  * <p>Every test uses subject ids of its own, so the engines behind {@link #newEngine()} may share
  * their storage between tests. {@link CryptoKeyStoreSubjectContract} holds which subjects must not
- * share a key.
+ * share a key, and {@link CryptoKeyStoreMissingKeyContract} what a missing key answers.
  */
 public abstract class CryptoKeyStoreContract {
 
@@ -150,7 +150,12 @@ public abstract class CryptoKeyStoreContract {
     var neverKeyed = subject();
     byte[] foreign = engine.encrypt(subject(), bytes("someone else"));
 
-    assertThrows(KeyNotFoundException.class, () -> engine.decrypt(neverKeyed, foreign));
+    // Which of the two it must be is what CryptoKeyStoreMissingKeyContract asserts.
+    RuntimeException thrown =
+        assertThrows(RuntimeException.class, () -> engine.decrypt(neverKeyed, foreign));
+    assertTrue(
+        thrown instanceof KeyNotFoundException || thrown instanceof CryptoOperationException,
+        thrown.toString());
     assertFalse(engine.isKeyAvailable(neverKeyed), "decrypt must not mint a key");
   }
 

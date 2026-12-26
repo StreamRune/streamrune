@@ -12,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.streamrune.core.crypto.CryptoOperationException;
 import org.streamrune.core.crypto.KeyNotFoundException;
 import org.streamrune.core.crypto.SubjectForgottenException;
 import org.streamrune.core.types.SubjectId;
@@ -334,10 +335,12 @@ class PostgresCryptoEngineTest {
   // --- decrypt ---
 
   @Test
-  void decryptThrowsKeyNotFoundWhenKeyDoesNotExist() {
-    assertThrows(
-        KeyNotFoundException.class,
-        () -> engine.decrypt(SubjectId.of("unknown-subject"), new byte[20]));
+  void aValueOfASubjectWithoutAKeyIsNotReportedAsErased() {
+    var failure =
+        assertThrows(
+            CryptoOperationException.class,
+            () -> engine.decrypt(SubjectId.of("unknown-subject"), new byte[20]));
+    assertEquals(CryptoOperationException.class, failure.getClass(), "retried, not quarantined");
   }
 
   @Test

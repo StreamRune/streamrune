@@ -91,7 +91,8 @@ class SqliteCryptoCharacterizationTest {
   // ── the engine's SQL, verbatim (default key table) ──────────────────────────────────────────
 
   private static final String SELECT_KEY =
-      "SELECT key_bytes, key_version FROM encryption_keys WHERE subject_id = ?";
+      "SELECT key_bytes, key_version, (SELECT COUNT(*) FROM forgotten_subjects WHERE subject_id"
+          + " = ?) AS tombstones FROM encryption_keys WHERE subject_id = ?";
   private static final String SELECT_TOMBSTONE =
       "SELECT 1 FROM forgotten_subjects WHERE subject_id = ?";
   private static final String SELECT_MAX_ERASED =

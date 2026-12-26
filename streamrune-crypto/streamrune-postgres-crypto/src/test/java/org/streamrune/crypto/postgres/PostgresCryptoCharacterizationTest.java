@@ -69,9 +69,11 @@ class PostgresCryptoCharacterizationTest {
 
   // ── the engine's SQL, verbatim (default key table) ──────────────────────────────────────────
 
+  private static final String PIN = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
   private static final String LOCK = "SELECT pg_advisory_xact_lock(hashtext(?))";
   private static final String SELECT_KEY =
-      "SELECT key_bytes, key_version FROM encryption_keys WHERE subject_id = ?";
+      "SELECT key_bytes, key_version, (SELECT COUNT(*) FROM forgotten_subjects WHERE subject_id"
+          + " = ?) AS tombstones FROM encryption_keys WHERE subject_id = ?";
   private static final String SELECT_TOMBSTONE =
       "SELECT 1 FROM forgotten_subjects WHERE subject_id = ?";
   private static final String SELECT_MAX_ERASED =
@@ -316,10 +318,10 @@ class PostgresCryptoCharacterizationTest {
     plainEngine.encrypt(S, PLAINTEXT);
 
     assertEquals(
-        List.of(LOCK, SELECT_KEY, SELECT_TOMBSTONE, SELECT_MAX_ERASED, INSERT_KEY),
+        List.of(PIN, LOCK, SELECT_KEY, SELECT_TOMBSTONE, SELECT_MAX_ERASED, INSERT_KEY),
         dataSource.sqlSeen());
     assertOneTransaction(
-        List.of(LOCK, SELECT_KEY, SELECT_TOMBSTONE, SELECT_MAX_ERASED, INSERT_KEY), "commit");
+        List.of(PIN, LOCK, SELECT_KEY, SELECT_TOMBSTONE, SELECT_MAX_ERASED, INSERT_KEY), "commit");
   }
 
   @Test
@@ -329,8 +331,8 @@ class PostgresCryptoCharacterizationTest {
 
     plainEngine.encrypt(S, PLAINTEXT);
 
-    assertEquals(List.of(LOCK, SELECT_KEY), dataSource.sqlSeen());
-    assertOneTransaction(List.of(LOCK, SELECT_KEY), "commit");
+    assertEquals(List.of(PIN, LOCK, SELECT_KEY), dataSource.sqlSeen());
+    assertOneTransaction(List.of(PIN, LOCK, SELECT_KEY), "commit");
   }
 
   @Test
@@ -358,10 +360,12 @@ class PostgresCryptoCharacterizationTest {
     plainEngine.deleteKey(S);
 
     assertEquals(
-        List.of(LOCK, SELECT_KEY_VERSION, UPSERT_ERASED_GENERATION, DELETE_KEY, INSERT_TOMBSTONE),
+        List.of(
+            PIN, LOCK, SELECT_KEY_VERSION, UPSERT_ERASED_GENERATION, DELETE_KEY, INSERT_TOMBSTONE),
         dataSource.sqlSeen());
     assertOneTransaction(
-        List.of(LOCK, SELECT_KEY_VERSION, UPSERT_ERASED_GENERATION, DELETE_KEY, INSERT_TOMBSTONE),
+        List.of(
+            PIN, LOCK, SELECT_KEY_VERSION, UPSERT_ERASED_GENERATION, DELETE_KEY, INSERT_TOMBSTONE),
         "commit");
   }
 
@@ -370,16 +374,17 @@ class PostgresCryptoCharacterizationTest {
     plainEngine.deleteKey(S);
 
     assertEquals(
-        List.of(LOCK, SELECT_KEY_VERSION, DELETE_KEY, INSERT_TOMBSTONE), dataSource.sqlSeen());
-    assertOneTransaction(List.of(LOCK, SELECT_KEY_VERSION, DELETE_KEY, INSERT_TOMBSTONE), "commit");
+        List.of(PIN, LOCK, SELECT_KEY_VERSION, DELETE_KEY, INSERT_TOMBSTONE), dataSource.sqlSeen());
+    assertOneTransaction(
+        List.of(PIN, LOCK, SELECT_KEY_VERSION, DELETE_KEY, INSERT_TOMBSTONE), "commit");
   }
 
   @Test
   void goldenSql_reinstate() {
     plainEngine.reinstate(S);
 
-    assertEquals(List.of(LOCK, DELETE_TOMBSTONE), dataSource.sqlSeen());
-    assertOneTransaction(List.of(LOCK, DELETE_TOMBSTONE), "commit");
+    assertEquals(List.of(PIN, LOCK, DELETE_TOMBSTONE), dataSource.sqlSeen());
+    assertOneTransaction(List.of(PIN, LOCK, DELETE_TOMBSTONE), "commit");
   }
 
   /**
@@ -473,7 +478,8 @@ class PostgresCryptoCharacterizationTest {
     assertSame(crash, assertThrows(InjectedCrash.class, () -> plainEngine.deleteKey(S)));
 
     assertOneTransaction(
-        List.of(LOCK, SELECT_KEY_VERSION, UPSERT_ERASED_GENERATION, DELETE_KEY, INSERT_TOMBSTONE),
+        List.of(
+            PIN, LOCK, SELECT_KEY_VERSION, UPSERT_ERASED_GENERATION, DELETE_KEY, INSERT_TOMBSTONE),
         "rollback");
 
     assertArrayEquals(keyBefore, dataSource.getKey(S.value()), "the key survives");
@@ -486,7 +492,8 @@ class PostgresCryptoCharacterizationTest {
     plainEngine.deleteKey(S);
 
     assertOneTransaction(
-        List.of(LOCK, SELECT_KEY_VERSION, UPSERT_ERASED_GENERATION, DELETE_KEY, INSERT_TOMBSTONE),
+        List.of(
+            PIN, LOCK, SELECT_KEY_VERSION, UPSERT_ERASED_GENERATION, DELETE_KEY, INSERT_TOMBSTONE),
         "commit");
     assertFalse(dataSource.containsKey(S.value()), "the rerun deletes the key");
     assertTrue(dataSource.isForgotten(S.value()), "the rerun writes the tombstone");

@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.streamrune.core.crypto.CryptoMappingException;
+import org.streamrune.core.crypto.CryptoOperationException;
 import org.streamrune.core.crypto.KeyNotFoundException;
 import org.streamrune.core.crypto.SubjectForgottenException;
 import org.streamrune.core.types.SubjectId;
@@ -87,10 +88,13 @@ class FileSystemCryptoEngineTest {
   }
 
   @Test
-  void decryptThrowsKeyNotFoundExceptionForUnknownSubject() {
-    byte[] ciphertext = "somebytes".getBytes();
-    assertThrows(
-        KeyNotFoundException.class, () -> engine.decrypt(SubjectId.of("nonexistent"), ciphertext));
+  void aValueOfASubjectWithoutAKeyIsNotReportedAsErased() {
+    byte[] ciphertext = engine.encrypt(SubjectId.of("someone-else"), "pii".getBytes());
+    CryptoOperationException failure =
+        assertThrows(
+            CryptoOperationException.class,
+            () -> engine.decrypt(SubjectId.of("nonexistent"), ciphertext));
+    assertEquals(CryptoOperationException.class, failure.getClass(), "retried, not quarantined");
   }
 
   @Test
@@ -1054,11 +1058,11 @@ class FileSystemCryptoEngineTest {
         "a key file coexisting with a tombstone is erasure residue — encrypt must refuse, not"
             + " happily load it");
 
-    // The documented crashed-deleteKey semantics hold: the leftover key still decrypts
-    // pre-erasure ciphertext (the erasure has not completed), and encrypt's refusal must NOT
-    // have deleted it — only a re-run of the forget completes the erasure.
+    // The tombstone decides for a read too: the subject reads as erased. Neither refusal deletes
+    // the leftover key; a re-run of the forget does.
     assertTrue(Files.exists(keyPathFor(subject.value())), "refusal must not delete the key file");
-    assertArrayEquals("pre-erasure".getBytes(), engine.decrypt(subject, preErasureCiphertext));
+    assertThrows(KeyNotFoundException.class, () -> engine.decrypt(subject, preErasureCiphertext));
+    assertTrue(Files.exists(keyPathFor(subject.value())), "a read must not delete the key file");
 
     // The forget retry converges: key gone, decrypt dead, encrypt still refused.
     engine.deleteKey(subject);
@@ -1209,5 +1213,54 @@ class FileSystemCryptoEngineTest {
           perms,
           "key file must be owner-only");
     }
+  }
+
+  /**
+   * A key file that cannot be read for now is not a corrupt one: the erasure fails, keeps the
+   * subject's generation counter, and its re-run finishes.
+   */
+  @Test
+  void aKeyFileThatCannotBeReadFailsTheErasureUntilItsRerun() throws Exception {
+    SubjectId subject = SubjectId.of("unreadable-key-erasure");
+    byte[] erased = engine.encrypt(subject, "pii".getBytes());
+    Path key = resolveKeyPathForTest(subject);
+    var permissions = Files.getPosixFilePermissions(key);
+    Files.setPosixFilePermissions(key, java.util.Set.of());
+    org.junit.jupiter.api.Assumptions.assumeFalse(Files.isReadable(key), "running as root");
+
+    assertThrows(CryptoOperationException.class, () -> engine.deleteKey(subject));
+
+    assertTrue(Files.exists(key), "the key is still to be erased");
+    assertFalse(Files.exists(generationPathFor(subject)), "no generation is guessed");
+    assertThrows(SubjectForgottenException.class, () -> engine.encrypt(subject, "x".getBytes()));
+
+    Files.setPosixFilePermissions(key, permissions);
+    engine.deleteKey(subject);
+    assertFalse(Files.exists(key));
+    assertThrows(KeyNotFoundException.class, () -> engine.decrypt(subject, erased));
+    engine.reinstate(subject);
+    assertEquals(2, engine.encrypt(subject, "new".getBytes())[1], "one above the erased key");
+    assertThrows(KeyNotFoundException.class, () -> engine.decrypt(subject, erased));
+  }
+
+  @Test
+  void aGenerationRecordThatCannotBeReadFailsTheErasureUntilItsRerun() throws Exception {
+    SubjectId subject = SubjectId.of("unreadable-generation-erasure");
+    engine.encrypt(subject, "pii".getBytes());
+    engine.deleteKey(subject);
+    engine.reinstate(subject);
+    byte[] erased = engine.encrypt(subject, "pii".getBytes());
+    Path record = generationPathFor(subject);
+    var permissions = Files.getPosixFilePermissions(record);
+    Files.setPosixFilePermissions(record, java.util.Set.of());
+    org.junit.jupiter.api.Assumptions.assumeFalse(Files.isReadable(record), "running as root");
+
+    assertThrows(CryptoOperationException.class, () -> engine.deleteKey(subject));
+
+    Files.setPosixFilePermissions(record, permissions);
+    assertEquals("1", Files.readString(record).strip(), "the counter is as it was");
+    engine.deleteKey(subject);
+    assertEquals("2", Files.readString(record).strip());
+    assertThrows(KeyNotFoundException.class, () -> engine.decrypt(subject, erased));
   }
 }

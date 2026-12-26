@@ -16,6 +16,7 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 import org.streamrune.core.Internal;
 import org.streamrune.core.crypto.CryptoOperationException;
+import org.streamrune.core.crypto.KeyNotFoundException;
 import org.streamrune.core.crypto.SubjectForgottenException;
 import org.streamrune.core.types.SubjectId;
 
@@ -127,27 +128,59 @@ public final class JdbcSubjectKeyStore {
   }
 
   /**
-   * The subject's key, read without the subject lock.
+   * The key an encrypt may use, read without the subject lock.
    *
    * @param c the caller's connection
    * @param s the subject
    * @return the key and its generation, or {@code null} when the subject has no key
+   * @throws SubjectForgottenException if the subject is tombstoned and a key is stored beside the
+   *     tombstone
    * @throws SQLException if the select fails
    */
   public VersionedKey loadKeyOrNull(Connection c, SubjectId s) throws SQLException {
-    return loadStoredKeyOrNull(c, storedSubjectId(s));
+    return usable(s, loadStoredKeyOrNull(c, storedSubjectId(s)));
+  }
+
+  /**
+   * The key to read {@code blob} with, read without the subject lock. A tombstoned subject reads as
+   * erased, also while a key is stored beside the tombstone (key rows restored from a backup that
+   * is older than the erasure).
+   *
+   * <p>The key is read before the erased generations. An erasure and a reinstate that commit in
+   * between leave the generation row, so the answer is still "erased".
+   *
+   * @param c the caller's connection
+   * @param s the subject
+   * @param blob the value being read
+   * @return the key and its generation
+   * @throws KeyNotFoundException if the subject is tombstoned, or has no key and an erasure
+   *     destroyed the generation {@code blob} was written under
+   * @throws CryptoOperationException if the subject has no key and no erasure is recorded for the
+   *     value
+   * @throws SQLException if a select fails
+   */
+  public VersionedKey loadKeyForDecrypt(Connection c, SubjectId s, byte[] blob)
+      throws SQLException {
+    String subject = storedSubjectId(s);
+    StoredKey stored = loadStoredKeyOrNull(c, subject);
+    if (stored != null && !stored.forgotten()) {
+      return stored.key();
+    }
+    boolean isForgotten = stored != null || forgotten.isForgotten(c, subject);
+    throw AesGcmV1Format.missingKey(
+        s.redacted(), blob, isForgotten, isForgotten ? 0 : maxErasedVersion(c, subject));
   }
 
   /**
    * The subject's key, minted when it has none. Under the subject lock it loads the key, then
    * checks the tombstone, runs the race hook and either refuses a tombstoned subject or mints a key
-   * of the next generation. A mint whose insert finds another writer's key returns that key, so
-   * both writers use the same one.
+   * of the next generation. A key stored beside a tombstone is refused too. A mint whose insert
+   * finds another writer's key returns that key, so both writers use the same one.
    *
    * @param c the caller's connection, inside its transaction (autoCommit off on PostgreSQL)
    * @param s the subject
    * @return the subject's key and its generation
-   * @throws SubjectForgottenException if the subject has no key and is tombstoned
+   * @throws SubjectForgottenException if the subject is tombstoned
    * @throws CryptoOperationException if the generation counter is exhausted, key generation fails,
    *     or the key that won an insert conflict is gone
    * @throws SQLException if a statement fails
@@ -155,7 +188,7 @@ public final class JdbcSubjectKeyStore {
   public VersionedKey loadOrCreateKey(Connection c, SubjectId s) throws SQLException {
     String subject = storedSubjectId(s);
     dialect.lockSubject(c, subject);
-    VersionedKey key = loadStoredKeyOrNull(c, subject);
+    VersionedKey key = usable(s, loadStoredKeyOrNull(c, subject));
     if (key != null) {
       return key;
     }
@@ -239,11 +272,35 @@ public final class JdbcSubjectKeyStore {
     return Set.of(keyTable, "forgotten_subjects", "erased_key_generations");
   }
 
-  private VersionedKey loadStoredKeyOrNull(Connection c, String subject) throws SQLException {
+  /** A key row, and whether the subject's tombstone exists beside it. */
+  private record StoredKey(VersionedKey key, boolean forgotten) {}
+
+  /** The stored key for an encrypt, or {@code null}; refused when it lies beside a tombstone. */
+  private static VersionedKey usable(SubjectId s, StoredKey stored) {
+    if (stored == null) {
+      return null;
+    }
+    if (stored.forgotten()) {
+      throw new SubjectForgottenException(
+          "Subject was crypto-shredded (GDPR erasure) and cannot be re-encrypted: "
+              + s.redacted()
+              + " — a key is stored beside the tombstone (a partial restore); re-run the forget to"
+              + " remove it, or call reinstate(subjectId) to re-register");
+    }
+    return stored.key();
+  }
+
+  private StoredKey loadStoredKeyOrNull(Connection c, String subject) throws SQLException {
+    // One statement, so the key and its tombstone come from one snapshot.
     try (PreparedStatement ps =
         c.prepareStatement(
-            "SELECT key_bytes, key_version FROM " + keyTable + " WHERE subject_id = ?")) {
+            "SELECT key_bytes, key_version,"
+                + " (SELECT COUNT(*) FROM forgotten_subjects WHERE subject_id = ?) AS tombstones"
+                + " FROM "
+                + keyTable
+                + " WHERE subject_id = ?")) {
       ps.setString(1, subject);
+      ps.setString(2, subject);
       try (ResultSet rs = ps.executeQuery()) {
         if (!rs.next()) {
           return null;
@@ -251,7 +308,9 @@ public final class JdbcSubjectKeyStore {
         byte[] bytes = rs.getBytes("key_bytes");
         try {
           // SecretKeySpec copies the array, so the driver's buffer can be zeroed at once.
-          return new VersionedKey(new SecretKeySpec(bytes, "AES"), rs.getInt("key_version"));
+          return new StoredKey(
+              new VersionedKey(new SecretKeySpec(bytes, "AES"), rs.getInt("key_version")),
+              rs.getInt("tombstones") > 0);
         } finally {
           Arrays.fill(bytes, (byte) 0);
         }
@@ -276,18 +335,7 @@ public final class JdbcSubjectKeyStore {
    * destroyed generation, whose ciphertext would then fail the tag check under the new key.
    */
   private static int nextKeyVersion(Connection c, SubjectId s, String subject) throws SQLException {
-    int maxErased = 0;
-    try (PreparedStatement ps =
-        c.prepareStatement(
-            "SELECT max_erased_version FROM erased_key_generations WHERE subject_id = ?")) {
-      ps.setString(1, subject);
-      try (ResultSet rs = ps.executeQuery()) {
-        if (rs.next()) {
-          maxErased = rs.getInt("max_erased_version");
-        }
-      }
-    }
-    int next = maxErased + 1;
+    int next = maxErasedVersion(c, subject) + 1;
     if (next > AesGcmV1Format.MAX_KEY_VERSION) {
       throw new CryptoOperationException(
           "Key-generation limit reached for subject: "
@@ -298,6 +346,18 @@ public final class JdbcSubjectKeyStore {
               + " under a fresh subject id.");
     }
     return next;
+  }
+
+  /** The highest generation an erasure destroyed, {@code 0} for a subject never erased. */
+  private static int maxErasedVersion(Connection c, String subject) throws SQLException {
+    try (PreparedStatement ps =
+        c.prepareStatement(
+            "SELECT max_erased_version FROM erased_key_generations WHERE subject_id = ?")) {
+      ps.setString(1, subject);
+      try (ResultSet rs = ps.executeQuery()) {
+        return rs.next() ? rs.getInt("max_erased_version") : 0;
+      }
+    }
   }
 
   /**
@@ -325,7 +385,7 @@ public final class JdbcSubjectKeyStore {
       // getEncoded() returns a fresh copy: zero it once the insert ran.
       Arrays.fill(encoded, (byte) 0);
     }
-    VersionedKey winner = loadStoredKeyOrNull(c, subject);
+    VersionedKey winner = usable(s, loadStoredKeyOrNull(c, subject));
     if (winner == null) {
       throw new CryptoOperationException(
           "Key for subject vanished after insert conflict: " + s.redacted());

@@ -38,6 +38,10 @@ import org.streamrune.core.types.SubjectId;
  * while a tampered current-generation blob still fails loudly. So the erase → reinstate →
  * re-encrypt flow behaves in tests exactly as in production: pre-erasure ciphertext stays
  * replay-tolerant instead of throwing.
+ *
+ * <p>A key that is missing without a record of its erasure is not an erasure: decrypt throws the
+ * bare {@link CryptoOperationException}, as the production engines do. That is what a value written
+ * by another instance of this engine reads as.
  */
 public final class InMemoryCryptoEngine implements CryptoEngine {
 
@@ -130,10 +134,26 @@ public final class InMemoryCryptoEngine implements CryptoEngine {
     }
 
     VersionedKey key = keys.get(subjectId.value());
-    if (key == null) {
+    if (forgotten.containsKey(subjectId.value())) {
       // A forgotten subject's old ciphertext is undecryptable: KeyNotFoundException, never
       // SubjectForgottenException (that is reserved for the encrypt path).
-      throw new KeyNotFoundException("Key not found for subject: " + subjectId.redacted());
+      throw new KeyNotFoundException("Key erased for subject: " + subjectId.redacted());
+    }
+    if (key == null) {
+      int erased = erasedGenerations.getOrDefault(subjectId.value(), 0);
+      if (ciphertext.length >= 1 && ciphertext[0] >= 1 && ciphertext[0] <= erased) {
+        throw new KeyNotFoundException(
+            "Ciphertext was written under key generation "
+                + ciphertext[0]
+                + ", which a GDPR erasure destroyed, for subject: "
+                + subjectId.redacted());
+      }
+      // No record of an erasure: the key is lost or was never in this engine, as after a restart.
+      throw new CryptoOperationException(
+          "No key for subject: "
+              + subjectId.redacted()
+              + ", and no record of its erasure: this engine did not write the value, or lost its"
+              + " keys (they live in memory)");
     }
     // Production-engine parity: every blob-property rejection below is DETERMINISTIC
     // and raised as CryptoMappingException — the subtype the read-path classifiers treat as
