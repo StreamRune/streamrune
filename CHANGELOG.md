@@ -1008,10 +1008,11 @@ with `-Xlint:deprecation -Werror` stops at each use.
 - **A page of saga steps stops at the first sign of an outage, on Quarkus too.** In `1.0.0` the
   acquisition timeout of Agroal, a refused login, a full disk and a primary that became a replica do
   not stop the page before its third failed step, and with Agroal each of these steps waits for a
-  connection first. On PostgreSQL the outages are the ones a projection waits out; on SQLite a page
-  also stops at a file that is damaged or cannot be written. `streamrune.saga.page.failed` counts such
-  a page under `stop=connection`, where `1.0.0` counts it under `third_failure` or `none`. As in
-  `1.0.0`, an outage starts no compensation: the page is delivered again.
+  connection first. On PostgreSQL these are the outages of the database that a projection waits out;
+  on SQLite a page also stops at a file that is damaged or cannot be written.
+  `streamrune.saga.page.failed` counts such a page under `stop=connection`, where `1.0.0` counts it
+  under `third_failure` or `none`. As in `1.0.0`, an outage starts no compensation: the page is
+  delivered again.
 - **The WARN of a saga page that was not acknowledged counts the whole page,** also when the page
   holds an event no router can name a saga for. In `1.0.0` it leaves out the steps behind that event.
 - **The out-of-order WARN of `SagaDeadLetterReplayer` says that the event can be applied a second
