@@ -34,15 +34,16 @@ import org.streamrune.runtime.health.RelayComponentNames;
  *       the crypto forget channel, its listening side ended on an {@link Error}; or, for a crypto
  *       plaintext cache, the engine stopped using it because it could not evict.
  *   <li><b>DEGRADED</b> — running but with one or more consecutive poll-cycle failures (in
- *       backoff-retry: store/broker unreachable); or, for a saga timeout runner, running while a
- *       saga's deadline is not enforced because a step of that saga has not returned; or, for a
- *       saga timeout runner or compensation-retry sweeper that follows its runner's lease, running
- *       past the anchor grace in a process where no subscription ever anchored that lease; or, for
- *       the crypto forget channel, subscribed while this replica does not hear peers' forgets; or,
- *       for the watch over the stored saga types ({@code saga-types}), while sagas that are not
- *       over wait under a saga type nothing drives; or, for the push listener ({@code
- *       event-notify-listen}), while it is without its {@code LISTEN} connection past its reconnect
- *       grace or has stopped.
+ *       backoff-retry: store/broker unreachable); or, for the outbox relay, its cycles complete and
+ *       it delivers nothing, or the transport keeps refusing an entry while others are delivered;
+ *       or, for a saga timeout runner, running while a saga's deadline is not enforced because a
+ *       step of that saga has not returned; or, for a saga timeout runner or compensation-retry
+ *       sweeper that follows its runner's lease, running past the anchor grace in a process where
+ *       no subscription ever anchored that lease; or, for the crypto forget channel, subscribed
+ *       while this replica does not hear peers' forgets; or, for the watch over the stored saga
+ *       types ({@code saga-types}), while sagas that are not over wait under a saga type nothing
+ *       drives; or, for the push listener ({@code event-notify-listen}), while it is without its
+ *       {@code LISTEN} connection past its reconnect grace or has stopped.
  *   <li><b>UP</b> — running with no consecutive failures, or not started (nothing to be unhealthy
  *       about).
  * </ul>
@@ -125,10 +126,11 @@ public class BackgroundRelayHealthContributor {
 
     /**
      * Whether the relay, alive and with no failed cycle, is leaving work undone that it reports
-     * itself: a saga timeout runner's deadline it does not enforce because a step of that saga has
-     * not returned, a saga timeout runner's or compensation-retry sweeper's lease that no
-     * subscription of this process anchored ({@code leaseUnanchored()}), and the sagas either of
-     * them selects and this release cannot read.
+     * itself: an outbox relay's entries the transport does not take, a saga timeout runner's
+     * deadline it does not enforce because a step of that saga has not returned, a saga timeout
+     * runner's or compensation-retry sweeper's lease that no subscription of this process anchored
+     * ({@code leaseUnanchored()}), and the sagas either of them selects and this release cannot
+     * read.
      */
     default boolean leavingWorkUndone() {
       return false;
@@ -156,7 +158,8 @@ public class BackgroundRelayHealthContributor {
    * Registers the outbox relay to be reported on. A {@code null} is ignored. A relay whose cycles
    * complete is still DEGRADED while it delivers nothing: while its last batch failed on the
    * transport alone (the broker is down, an exchange is missing, no queue is bound), and while a
-   * publish has run for longer than the claim lease. The detail {@code deliveries} says which.
+   * publish has run for longer than the claim lease. It is DEGRADED as well while the transport
+   * keeps refusing single entries and takes others. The detail {@code deliveries} says which.
    */
   public void registerOutboxPoller(OutboxPoller outboxPoller) {
     if (outboxPoller == null) {
@@ -186,17 +189,31 @@ public class BackgroundRelayHealthContributor {
 
           @Override
           public boolean leavingWorkUndone() {
-            return outboxPoller.publishOverdue() || outboxPoller.deliveriesFailing();
+            return outboxPoller.publishOverdue()
+                || outboxPoller.deliveriesFailing()
+                || outboxPoller.waitingEntries() > 0;
           }
 
           @Override
           public Map<String, String> details() {
+            if (!outboxPoller.isStarted()) {
+              return Map.of();
+            }
             if (outboxPoller.publishOverdue()) {
               return Map.of("deliveries", "a publish has run for longer than the claim lease");
             }
-            return outboxPoller.deliveriesFailing()
-                ? Map.of("deliveries", "the last batch failed on the transport; its entries wait")
-                : Map.of();
+            if (outboxPoller.deliveriesFailing()) {
+              return Map.of(
+                  "deliveries", "the last batch failed on the transport; its entries wait");
+            }
+            int waiting = outboxPoller.waitingEntries();
+            return waiting == 0
+                ? Map.of()
+                : Map.of(
+                    "deliveries",
+                    "entries the transport keeps refusing while it takes others: "
+                        + waiting
+                        + "; the relay's WARN names one");
           }
         });
   }

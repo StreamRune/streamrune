@@ -29,6 +29,7 @@ import org.streamrune.test.InMemoryOutboxStore;
  */
 class HttpOutboxStalledReceiverTest {
 
+  private static final Duration DEADLINE = Duration.ofSeconds(1);
   private static final Duration MARGIN = Duration.ofSeconds(5);
 
   private final AtomicInteger requests = new AtomicInteger();
@@ -87,7 +88,7 @@ class HttpOutboxStalledReceiverTest {
 
   @Test
   void thePublishEndsWithinTheHorizon() throws Exception {
-    var publisher = HttpOutboxPublisher.of(endpoint());
+    var publisher = HttpOutboxPublisher.of(endpoint(), DEADLINE);
     Thread publish =
         Thread.ofVirtual()
             .start(
@@ -107,7 +108,7 @@ class HttpOutboxStalledReceiverTest {
   @Test
   void theRelayDeliversTheNextEntry() {
     var store = new InMemoryOutboxStore();
-    var publisher = HttpOutboxPublisher.of(endpoint());
+    var publisher = HttpOutboxPublisher.of(endpoint(), DEADLINE);
     var relay =
         OutboxPoller.builder()
             .outboxStore(store)

@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
+import org.streamrune.core.RetryPolicy;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
 import org.streamrune.core.outbox.OutboxEntrySpans;
@@ -92,13 +93,76 @@ class OutboxPollerDeliveryHealthTest {
       store.save(entry("e-1"));
       relay.pollCycle();
 
-      nanos.addAndGet(LEASE.toNanos());
+      nanos.addAndGet(Duration.ofMinutes(2).toNanos());
       assertThat(health(relay).status())
           .as("the entry may still come back")
           .isEqualTo(Status.DEGRADED);
-      nanos.addAndGet(Duration.ofMinutes(4).toNanos());
+      nanos.addAndGet(Duration.ofSeconds(10).toNanos()); // past the backoff and two poll intervals
       assertThat(health(relay).status()).isEqualTo(Status.UP);
     }
+  }
+
+  @Test
+  void anUnconfirmedEntryIsAwaitedForTheLease() {
+    try (var relay = startedRelay(new SwitchedPublisher(OutboxPublisher.FailureKind.IN_FLIGHT))) {
+      store.save(entry("e-1"));
+      relay.pollCycle();
+
+      nanos.addAndGet(LEASE.plusMinutes(2).toNanos());
+      assertThat(health(relay).status()).isEqualTo(Status.DEGRADED);
+      nanos.addAndGet(1);
+      assertThat(health(relay).status()).isEqualTo(Status.UP);
+    }
+  }
+
+  @Test
+  void anEntryThatWaitsWhileOthersAreDeliveredIsReportedAndNamed() {
+    var publisher = new SwitchedPublisher(OutboxPublisher.FailureKind.TRANSPORT);
+    publisher.failing = false;
+    publisher.refused = OutboxEntryId.of("a-waiting");
+    var logger = (Logger) LoggerFactory.getLogger(OutboxPoller.class);
+    var appender = new ListAppender<ILoggingEvent>();
+    appender.start();
+    try (var relay = startedRelay(publisher)) {
+      store.save(entry("a-waiting"));
+      for (int cycle = 1; cycle <= 5; cycle++) {
+        assertThat(health(relay).status()).as("before cycle %s", cycle).isEqualTo(Status.UP);
+        if (cycle == 5) {
+          logger.addAppender(appender);
+        }
+        store.save(entry("delivered-" + cycle));
+        relay.pollCycle();
+      }
+
+      assertThat(health(relay).status()).isEqualTo(Status.DEGRADED);
+      assertThat(health(relay).details().get("deliveries")).contains("others: 1;");
+      assertThat(appender.list)
+          .extracting(ILoggingEvent::getFormattedMessage)
+          .singleElement()
+          .asString()
+          .contains("entry a-waiting, failed 5 times in a row", "refused");
+
+      nanos.addAndGet(Duration.ofMinutes(3).toNanos());
+      assertThat(health(relay).status()).as("another relay has it").isEqualTo(Status.UP);
+      relay.pollCycle();
+      assertThat(health(relay).status()).isEqualTo(Status.DEGRADED);
+
+      publisher.refused = null;
+      relay.pollCycle();
+      assertThat(health(relay).status()).isEqualTo(Status.UP);
+    } finally {
+      logger.detachAppender(appender);
+    }
+  }
+
+  @Test
+  void aClosedRelayReportsNoDeliveries() {
+    var relay = startedRelay(new SwitchedPublisher(OutboxPublisher.FailureKind.TRANSPORT));
+    store.save(entry("e-1"));
+    relay.pollCycle();
+    relay.close();
+
+    assertThat(health(relay).details()).isEmpty();
   }
 
   @Test
@@ -238,6 +302,7 @@ class OutboxPollerDeliveryHealthTest {
         .outboxStore(store)
         .publisher(publisher)
         .pollInterval(Duration.ofMinutes(1))
+        .retryPolicy(new RetryPolicy(10, Duration.ofNanos(1), 1.0, false))
         .drainTicker(nanos::get);
   }
 
@@ -255,6 +320,7 @@ class OutboxPollerDeliveryHealthTest {
   private static final class SwitchedPublisher implements OutboxPublisher {
     private final FailureKind kind;
     private volatile boolean failing;
+    private volatile OutboxEntryId refused;
     private Duration horizon = Duration.ofSeconds(1);
 
     SwitchedPublisher(FailureKind kind) {
@@ -271,7 +337,7 @@ class OutboxPollerDeliveryHealthTest {
       Set<OutboxEntryId> confirmed = new LinkedHashSet<>();
       Map<OutboxEntryId, Exception> failed = new LinkedHashMap<>();
       for (OutboxEntry entry : entries) {
-        if (failing) {
+        if (failing || entry.id().equals(refused)) {
           failed.put(entry.id(), new IllegalStateException("refused\nERROR forged line"));
         } else {
           confirmed.add(entry.id());

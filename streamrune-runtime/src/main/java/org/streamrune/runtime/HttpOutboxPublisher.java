@@ -1,5 +1,6 @@
 package org.streamrune.runtime;
 
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -7,6 +8,7 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -68,6 +70,7 @@ public final class HttpOutboxPublisher implements OutboxPublisher, AutoCloseable
 
   private final URI endpoint;
   private final HttpClient httpClient;
+  private final Duration deliveryTimeout;
 
   /**
    * Whether {@link #httpClient} was created by this publisher (and is therefore released by {@link
@@ -76,10 +79,17 @@ public final class HttpOutboxPublisher implements OutboxPublisher, AutoCloseable
    */
   private final boolean ownsClient;
 
-  private HttpOutboxPublisher(URI endpoint, HttpClient httpClient, boolean ownsClient) {
+  private HttpOutboxPublisher(
+      URI endpoint, HttpClient httpClient, boolean ownsClient, Duration deliveryTimeout) {
     this.endpoint = endpoint;
     this.httpClient = httpClient;
     this.ownsClient = ownsClient;
+    this.deliveryTimeout = deliveryTimeout;
+  }
+
+  /** {@link #of(URI)} with another deadline of a whole delivery. For tests. */
+  static HttpOutboxPublisher of(URI endpoint, Duration deliveryTimeout) {
+    return new HttpOutboxPublisher(endpoint, HttpClient.newHttpClient(), true, deliveryTimeout);
   }
 
   /**
@@ -90,7 +100,7 @@ public final class HttpOutboxPublisher implements OutboxPublisher, AutoCloseable
    */
   public static HttpOutboxPublisher of(URI endpoint) {
     Objects.requireNonNull(endpoint, "endpoint is required");
-    return new HttpOutboxPublisher(endpoint, HttpClient.newHttpClient(), true);
+    return new HttpOutboxPublisher(endpoint, HttpClient.newHttpClient(), true, DELIVERY_TIMEOUT);
   }
 
   /**
@@ -105,7 +115,7 @@ public final class HttpOutboxPublisher implements OutboxPublisher, AutoCloseable
   public static HttpOutboxPublisher of(URI endpoint, HttpClient httpClient) {
     Objects.requireNonNull(endpoint, "endpoint is required");
     Objects.requireNonNull(httpClient, "httpClient is required");
-    return new HttpOutboxPublisher(endpoint, httpClient, false);
+    return new HttpOutboxPublisher(endpoint, httpClient, false, DELIVERY_TIMEOUT);
   }
 
   /**
@@ -160,26 +170,38 @@ public final class HttpOutboxPublisher implements OutboxPublisher, AutoCloseable
   /**
    * Sends the request and waits for its whole response, at most {@link #DELIVERY_TIMEOUT}. An
    * exchange this call does not wait for to its end is cancelled, so it leaves no open connection.
+   *
+   * <p>Whatever ends the exchange leaves here as an {@link IOException}, as from {@link
+   * HttpClient#send}: a failure of the client itself (its executor rejects a task, an unchecked
+   * exception, an {@link Error}) says nothing about the entry, and the receiver may have the
+   * request.
    */
   private HttpResponse<Void> exchange(HttpRequest request) throws Exception {
-    CompletableFuture<HttpResponse<Void>> exchange =
-        httpClient.sendAsync(request, HttpResponse.BodyHandlers.discarding());
+    CompletableFuture<HttpResponse<Void>> exchange;
     try {
-      return exchange.get(DELIVERY_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+      exchange = httpClient.sendAsync(request, HttpResponse.BodyHandlers.discarding());
+    } catch (RuntimeException e) {
+      throw clientFailure(e);
+    }
+    try {
+      return exchange.get(deliveryTimeout.toMillis(), TimeUnit.MILLISECONDS);
     } catch (TimeoutException _) {
       exchange.cancel(true);
       throw new HttpTimeoutException(
-          "no complete response within " + DELIVERY_TIMEOUT.toMillis() + "ms");
+          "no complete response within " + deliveryTimeout.toMillis() + "ms");
     } catch (InterruptedException e) {
       exchange.cancel(true);
       throw e;
     } catch (ExecutionException e) {
       // The cause carries the phase the exchange failed in; classifyFailure reads its type.
-      if (e.getCause() instanceof Exception cause) {
-        throw cause;
-      }
-      throw e;
+      throw e.getCause() instanceof IOException cause ? cause : clientFailure(e.getCause());
+    } catch (CancellationException e) {
+      throw clientFailure(e);
     }
+  }
+
+  private static IOException clientFailure(Throwable cause) {
+    return new IOException("the HTTP client failed the exchange: " + cause, cause);
   }
 
   /**
@@ -202,7 +224,9 @@ public final class HttpOutboxPublisher implements OutboxPublisher, AutoCloseable
    *       redelivers, because re-arming would let a relay re-POST within ~1s into a request the
    *       receiver is still processing — a concurrent duplicate <em>and</em> a same-aggregate
    *       reorder. Holding is the conservative side: it costs one claim lease of recovery latency,
-   *       never a duplicate.
+   *       never a duplicate. A failure of the client itself (a rejected task of its executor, an
+   *       unchecked exception, an {@code Error}) belongs here too: {@link #publish} wraps it in an
+   *       {@code IOException}.
    *   <li><b>A gateway's answer about the receiver</b> — {@code 502 Bad Gateway} and {@code 504
    *       Gateway Timeout}: the gateway forwarded the request, or may have, and did not get a
    *       usable answer. The receiver may be processing it: {@link FailureKind#IN_FLIGHT}, as for a
@@ -392,7 +416,7 @@ public final class HttpOutboxPublisher implements OutboxPublisher, AutoCloseable
    */
   @Override
   public Duration inFlightHorizon() {
-    return DELIVERY_TIMEOUT;
+    return deliveryTimeout;
   }
 
   /**

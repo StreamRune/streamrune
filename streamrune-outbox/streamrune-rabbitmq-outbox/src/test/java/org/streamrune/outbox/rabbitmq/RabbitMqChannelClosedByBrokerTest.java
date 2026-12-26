@@ -3,6 +3,7 @@ package org.streamrune.outbox.rabbitmq;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -12,6 +13,7 @@ import com.rabbitmq.client.Connection;
 import com.rabbitmq.client.ConnectionFactory;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -68,6 +70,49 @@ class RabbitMqChannelClosedByBrokerTest {
 
     assertTrue(connection.isOpen());
     assertDoesNotThrow(() -> publisher.publish(entry("e-1", "{}")));
+  }
+
+  @Test
+  void theNewChannelTakesTheClosedOnesNumber_soRecoveryBringsNoIdleOneBack() throws Exception {
+    var publisher = publisherTo("numbered-exchange");
+    connection.createChannel(); // the number after the publisher's is taken
+    assertThrows(Exception.class, () -> publisher.publish(entry("e-1", "{}")));
+    declare("numbered-exchange");
+
+    publisher.publish(entry("e-1", "{}"));
+
+    assertNull(connection.createChannel(2), "number 2 is the publisher's again");
+  }
+
+  @Test
+  void onAHeadersExchangeOnlyTheUnboundTypeWaits_untilThereIsAnAlternateExchange()
+      throws Exception {
+    admin.exchangeDeclare("by-type", "headers", true);
+    admin.queueDeclare("bound-queue", true, false, false, null);
+    admin.queueBind("bound-queue", "by-type", "", Map.of("X-Outbox-Payload-Type", "Bound"));
+    var publisher = publisherTo("by-type");
+    var bound = OutboxEntry.pending(OutboxEntryId.of("bound"), "{}", "Bound");
+    var unbound = OutboxEntry.pending(OutboxEntryId.of("unbound"), "{}", "Unbound");
+
+    var result = publisher.publishBatch(List.of(bound, unbound), null, OutboxEntrySpans.NONE);
+
+    assertEquals(Set.of(bound.id()), result.confirmed());
+    Exception failure = result.failed().get(unbound.id());
+    assertEquals(FailureKind.TRANSPORT, publisher.classifyFailure(failure));
+    for (String named : List.of("unbound", "by-type", "'key'", "'Unbound'", "alternate exchange")) {
+      assertTrue(failure.getMessage().contains(named), failure.getMessage());
+    }
+
+    admin.exchangeDelete("by-type");
+    admin.exchangeDeclare("unrouted", "fanout", true);
+    admin.queueDeclare("unrouted-queue", true, false, false, null);
+    admin.queueBind("unrouted-queue", "unrouted", "");
+    admin.exchangeDeclare(
+        "by-type", "headers", true, false, Map.of("alternate-exchange", "unrouted"));
+
+    publisher.publish(unbound);
+
+    assertEquals("Unbound", admin.basicGet("unrouted-queue", true).getProps().getType());
   }
 
   @Test

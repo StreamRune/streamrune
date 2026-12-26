@@ -236,7 +236,13 @@ public final class OutboxPoller implements AutoCloseable {
    */
   private static final int BUDGET_YIELD_LOG_EVERY = 10;
 
-  /** Keeps the sum in {@link #deliveriesFailing()} inside a {@code long} for any configuration. */
+  /**
+   * From how many consecutive transport failures of one entry on {@link #waitingEntries()} counts
+   * it: about half a minute at the default retry policy, so a nack or two do not.
+   */
+  private static final int WAITING_ENTRY_FAILURES = 5;
+
+  /** Keeps the sums of {@link #isAwaited} inside a {@code long} for any configuration. */
   private static final long YEAR_NANOS = TimeUnit.DAYS.toNanos(365);
 
   /** The outcome of a batch the relay stopped before handing anything off. */
@@ -374,11 +380,11 @@ public final class OutboxPoller implements AutoCloseable {
    * since the self-close race is rare and merely risks one entry's rung being off by a step, never
    * map corruption.
    */
-  private final Map<OutboxEntryId, Integer> entryTransportStreaks =
+  private final Map<OutboxEntryId, TransportRung> entryTransportStreaks =
       Collections.synchronizedMap(
           new LinkedHashMap<>(16, 0.75f, true) {
             @Override
-            protected boolean removeEldestEntry(Map.Entry<OutboxEntryId, Integer> eldest) {
+            protected boolean removeEldestEntry(Map.Entry<OutboxEntryId, TransportRung> eldest) {
               return size() > MAX_TRACKED_TRANSPORT_ENTRIES;
             }
           });
@@ -977,7 +983,12 @@ public final class OutboxPoller implements AutoCloseable {
     if (!confirmed.isEmpty()) {
       deliveryTrouble = null;
     } else if (tally.transportFailures + tally.inFlightFailures > 0) {
-      deliveryTrouble = new DeliveryTrouble(drainTicker.getAsLong());
+      // An unconfirmed entry is due once its claim runs out, a refused one after its backoff.
+      Duration dueIn = tally.inFlightFailures > 0 ? claimLease : Duration.ZERO;
+      if (tally.maxTransportBackoff != null && tally.maxTransportBackoff.compareTo(dueIn) > 0) {
+        dueIn = tally.maxTransportBackoff;
+      }
+      deliveryTrouble = new DeliveryTrouble(nanosFromNow(dueIn));
     }
     if (tally.transportFailures > 0) {
       warnTransportFailures(pending, confirmed, tally);
@@ -1043,12 +1054,15 @@ public final class OutboxPoller implements AutoCloseable {
     private final Set<StreamId> deliveredStreams = new HashSet<>();
 
     // Per-batch transport tally: how many entries this batch deferred on a TRANSPORT
-    // failure, the longest backoff stamped for them, and one representative entry + cause
-    // — the inputs to the consecutive-transport streak and to the single aggregated WARN.
+    // failure, the longest backoff stamped for them, and one representative entry + cause (the
+    // entry with the most transport failures in a row, so one that waits while others are
+    // delivered is named) — the inputs to the consecutive-transport streak and to the single
+    // aggregated WARN.
     private int transportFailures;
     private Duration maxTransportBackoff;
-    private String lastTransportError;
-    private OutboxEntryId lastTransportEntryId;
+    private String representativeError;
+    private OutboxEntryId representativeEntryId;
+    private int representativeStreak;
 
     /**
      * Count of resolved-but-non-transport, non-in-flight failures this batch (an ENTRY ladder
@@ -1069,16 +1083,23 @@ public final class OutboxPoller implements AutoCloseable {
     /** Entries whose publish was cut short by an interrupt: held like IN_FLIGHT, logged apart. */
     private int interruptedPublishes;
 
-    /** Counts the failure of {@code id}, which recordFailure binned as {@code outcome}. */
-    void countFailure(OutboxEntryId id, Exception failure, FailureOutcome outcome) {
+    /**
+     * Counts the failure of {@code id}, which recordFailure binned as {@code outcome}; {@code
+     * transportStreak} is how often the transport failed it in a row.
+     */
+    void countFailure(
+        OutboxEntryId id, Exception failure, FailureOutcome outcome, int transportStreak) {
       if (outcome.interrupted()) {
         interruptedPublishes++;
       } else if (outcome.transportBackoff() != null) {
         transportFailures++;
-        // A null-error failure is binned TRANSPORT, so transport does not imply a
-        // non-null exception — mirror recordFailure's placeholder message for the aggregation.
-        lastTransportError = failure != null ? messageOf(failure) : "not confirmed by broker";
-        lastTransportEntryId = id; // representative entry for the aggregated WARN
+        if (representativeEntryId == null || transportStreak >= representativeStreak) {
+          // A null-error failure is binned TRANSPORT, so transport does not imply a
+          // non-null exception — mirror recordFailure's placeholder message for the aggregation.
+          representativeError = failure != null ? messageOf(failure) : "not confirmed by broker";
+          representativeEntryId = id;
+          representativeStreak = transportStreak;
+        }
         if (maxTransportBackoff == null
             || outcome.transportBackoff().compareTo(maxTransportBackoff) > 0) {
           maxTransportBackoff = outcome.transportBackoff();
@@ -1150,7 +1171,7 @@ public final class OutboxPoller implements AutoCloseable {
       Exception failure = result.failed().get(entry.id());
       tally.failedIds.add(entry.id());
       FailureOutcome outcome = recordFailure(entry, failure);
-      tally.countFailure(entry.id(), failure, outcome);
+      tally.countFailure(entry.id(), failure, outcome, transportStreakOf(entry.id()));
     }
     return tally;
   }
@@ -1218,16 +1239,15 @@ public final class OutboxPoller implements AutoCloseable {
             && tally.interruptedPublishes == 0;
     // Non-null here: set from entry.id() (never null) in the same branch that counts
     // transportFailures.
-    int representativeEntryStreak =
-        entryTransportStreaks.getOrDefault(tally.lastTransportEntryId, 0);
+    int representativeEntryStreak = transportStreakOf(tally.representativeEntryId);
     int relayStreak = transportStreak.get();
     boolean brokerWide =
         everyResolvedEntryFailedTransport
             && resolvedEntries > 1
             && representativeEntryStreak <= relayStreak;
     LOG.warn(
-        "Outbox delivery hit {} for {} of {} claimed entries (e.g. entry {}; consecutive"
-            + " all-transport cycles: {}; NOT counted against the {}-attempt per-entry ladder, so"
+        "Outbox delivery hit {} for {} of {} claimed entries (e.g. entry {}, failed {}"
+            + " times in a row; consecutive all-transport cycles: {}; NOT counted against the {}-attempt per-entry ladder, so"
             + " these failures never terminal-FAIL entries); retry deferred by up to {} —"
             + " escalating toward the {}s cap while the failures last: {}",
         brokerWide
@@ -1239,12 +1259,13 @@ public final class OutboxPoller implements AutoCloseable {
                 + " cadence)",
         tally.transportFailures,
         pending.size(),
-        LogSanitizer.sanitizeForLog(tally.lastTransportEntryId.value()),
+        LogSanitizer.sanitizeForLog(tally.representativeEntryId.value()),
+        representativeEntryStreak,
         relayStreak,
         retryPolicy.maxAttempts(),
         tally.maxTransportBackoff,
         MAX_RETRY_BACKOFF.toSeconds(),
-        tally.lastTransportError);
+        tally.representativeError);
   }
 
   /**
@@ -1518,8 +1539,39 @@ public final class OutboxPoller implements AutoCloseable {
   /**
    * A batch that delivered nothing and had at least one failure of the transport: a {@code
    * TRANSPORT} failure or an unconfirmed hand-off.
+   *
+   * @param dueNanos when the last of its entries is due again, on the drain ticker
    */
-  private record DeliveryTrouble(long atNanos) {}
+  private record DeliveryTrouble(long dueNanos) {}
+
+  /**
+   * One entry's transport failures in a row on this relay.
+   *
+   * @param failures how many
+   * @param dueNanos when the entry is due again, on the drain ticker
+   */
+  private record TransportRung(int failures, long dueNanos) {}
+
+  private int transportStreakOf(OutboxEntryId id) {
+    TransportRung rung = entryTransportStreaks.get(id);
+    return rung == null ? 0 : rung.failures();
+  }
+
+  private long nanosFromNow(Duration delay) {
+    return drainTicker.getAsLong()
+        + Math.clamp(TimeUnit.NANOSECONDS.convert(delay), 0L, YEAR_NANOS);
+  }
+
+  /**
+   * Whether an entry due at {@code dueNanos} may still come back to this relay. It is claimed
+   * within a poll interval or two of being due; without a word of it by then, another relay has it.
+   * While a publish runs, the entry may be part of it, so the time stands still.
+   */
+  private boolean isAwaited(long dueNanos) {
+    Long publishing = publishStartedNanos;
+    long now = publishing != null ? publishing : drainTicker.getAsLong();
+    return now - dueNanos <= 2 * Math.min(pollIntervalNanos, YEAR_NANOS);
+  }
 
   /**
    * Whether the publish that is running has taken longer than the claim lease, so the publisher
@@ -1536,21 +1588,28 @@ public final class OutboxPoller implements AutoCloseable {
   /**
    * Whether the last batch that says something about the transport delivered nothing because of it:
    * the broker is down, an exchange or a topic is missing, no queue is bound. A batch that delivers
-   * an entry ends it. So does time: an entry that still waits is due again within the longest retry
-   * delay or the claim lease, so without another such batch in that time the entries went to
-   * another relay.
+   * an entry ends it. So does time: once the entries were due again and this relay did not get them
+   * back, another relay took them.
    */
   boolean deliveriesFailing() {
     DeliveryTrouble trouble = deliveryTrouble;
-    if (trouble == null) {
-      return false;
+    return trouble != null && isAwaited(trouble.dueNanos());
+  }
+
+  /**
+   * How many entries the transport keeps refusing, each at least {@value #WAITING_ENTRY_FAILURES}
+   * times in a row on this relay: with other entries delivered, a message the broker cannot route
+   * while it routes the rest. Counts at most the entries this relay remembers. An entry leaves the
+   * count when it is delivered, or when it was due again and another relay took it.
+   */
+  int waitingEntries() {
+    synchronized (entryTransportStreaks) {
+      return (int)
+          entryTransportStreaks.values().stream()
+              .filter(rung -> rung.failures() >= WAITING_ENTRY_FAILURES)
+              .filter(rung -> isAwaited(rung.dueNanos()))
+              .count();
     }
-    long leaseNanos = Math.max(0, TimeUnit.NANOSECONDS.convert(claimLease));
-    long dueNanos =
-        MAX_RETRY_BACKOFF.toNanos()
-            + Math.min(leaseNanos, YEAR_NANOS)
-            + 2 * Math.min(pollIntervalNanos, YEAR_NANOS);
-    return drainTicker.getAsLong() - trouble.atNanos() <= dueNanos;
   }
 
   /**
@@ -1690,19 +1749,25 @@ public final class OutboxPoller implements AutoCloseable {
       // history: an entry that already burned ENTRY attempts starts its transport escalation from
       // that rung, and the cap bounds the sum.
       int backoffAttempt = attempts;
+      int entryStreak = 0;
       if (transport) {
-        int entryStreak = entryTransportStreaks.getOrDefault(entry.id(), 0);
+        entryStreak = transportStreakOf(entry.id());
         backoffAttempt = attempts + Math.max(transportStreak.get(), entryStreak);
-        // Advance the entry's rung on the failure itself — transport evidence for THIS entry even
-        // if markRetry below then loses its lease (matching the relay-wide streak's evidence
-        // rule: a transport failure is outage evidence regardless of the lease outcome).
-        entryTransportStreaks.put(entry.id(), Math.min(entryStreak + 1, MAX_TRANSPORT_STREAK));
       }
       // Pass the backoff as a Duration; the store DB-stamps next_retry_at = storeNow + backoff on
       // the same clock the claim gate reads, so a skewed relay wall clock cannot collapse the
       // backoff. Cap it so a long outage cannot push next_retry_at arbitrarily far
       // out. Never compute an absolute instant off Instant.now() here.
       Duration backoff = cappedBackoff(retryPolicy.delayForAttempt(backoffAttempt));
+      if (transport) {
+        // Advance the entry's rung on the failure itself — transport evidence for THIS entry even
+        // if markRetry below then loses its lease (matching the relay-wide streak's evidence
+        // rule: a transport failure is outage evidence regardless of the lease outcome).
+        entryTransportStreaks.put(
+            entry.id(),
+            new TransportRung(
+                Math.min(entryStreak + 1, MAX_TRANSPORT_STREAK), nanosFromNow(backoff)));
+      }
       transitioned = store.markRetry(entry.id(), persistedAttempts, message, backoff, claimedBy);
       if (transport) {
         // No per-entry WARN: transport failures are broker-wide, so the whole claimed batch fails
@@ -2144,7 +2209,8 @@ public final class OutboxPoller implements AutoCloseable {
                 + CLAIM_LEASE_INFLIGHT_MARGIN.toMillis()
                 + "ms margin), or lower the publisher's transport timeouts so the horizon itself"
                 + " shrinks below the lease (Kafka's horizon is max.block.ms + delivery.timeout.ms,"
-                + " and max.block.ms is usually the cheapest lever; RabbitMQ's is"
+                + " and an unset delivery.timeout.ms is at least linger.ms + request.timeout.ms;"
+                + " max.block.ms is usually the cheapest lever; RabbitMQ's is"
                 + " publishBlockBudget + confirmTimeout, HTTP's is 12s and fixed).");
       }
     }

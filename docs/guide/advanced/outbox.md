@@ -240,13 +240,25 @@ The broker can close a channel and leave its connection open. It does so when a 
 | Builder method | Broker restart, lost connection | Channel closed by the broker |
 |---|---|---|
 | `connection(Connection)` | the client's automatic recovery brings the channel back (on by default in `ConnectionFactory`; without it the publisher stops until you build a new one) | the next publish opens a new channel |
-| `channel(Channel)` | the same, for a channel of an auto-recovering connection | not at all: every publish fails with a `ChannelFailureException` that names the reason, until you build a new publisher |
+| `channel(Channel)` | the same, for a channel of an auto-recovering connection | not at all: every publish fails with a `ChannelFailureException` that names the reason, until you build a new publisher or the client recovers a lost connection |
 
-Set one of the two. Entries whose confirm was open when the channel closed are held until the claim lease ends and published again; the others are retried with the transport's backoff. A late confirm of a closed channel never counts for an entry published on the new one.
+Set one of the two. Give the publisher a connection of its own, as RabbitMQ advises for publishers, and set `ConnectionFactory.setChannelRpcTimeout(30_000)` on its factory. Opening a channel waits for the broker's answer for that long, 10 minutes by default, and an interrupt does not end the wait: with a broker that stopped reading over a resource alarm, the relay and its `close()` stand still meanwhile.
 
-**A missing exchange or binding holds the entries, it does not fail them.** The exchange and the routing key are the publisher's, so what is missing is missing for every entry. The relay retries until the exchange exists and a queue is bound, however long that takes, and the entries keep their order. Until then the log has a `WARN` per batch with the broker's reason, and the [health component](../production.md#health-checks) `outbox-relay` reads `DEGRADED`.
+Entries whose confirm was open when the channel closed are held until the claim lease ends and published again; the others are retried with the transport's backoff. A late confirm of a closed channel never counts for an entry published on the new one.
 
-**An entry above `maxMessageSize` fails alone.** It counts toward `FAILED` like any rejected entry and never reaches the channel. RabbitMQ 3.13 and earlier accept more than 16 MiB: raise the value if you send such payloads. If your broker accepts less, set its value; without it the first such message costs one channel, and the publisher then applies the limit the broker named until it is built again.
+**A missing exchange or binding holds the entries, it does not fail them.** The relay retries until the exchange exists and a queue is bound, however long that takes, and the entries keep their order. The log has at most one `WARN` per poll cycle, which names an entry, the exchange and the routing key, and the [health component](../production.md#health-checks) `outbox-relay` reads `DEGRADED`.
+
+On a direct, topic or fanout exchange a missing binding meets every entry alike, since the exchange and the routing key are the publisher's. **A headers exchange is different:** it can route by the header `X-Outbox-Payload-Type`, so the entries of a type nobody bound wait while the others are delivered. Each of them blocks its stream. The relay names the entry that has failed the most times in a row, and `outbox-relay` reads `DEGRADED` once the broker has returned an entry 5 times in a row, about half a minute at the default retry policy. Such an entry is `PENDING`, not `FAILED`: `streamrune.outbox.blocked_aggregates` does not count it and `OutboxFailedReplayer.skip` does not take it. A few dozen of them slow the relay down to one batch per poll interval, and from about a thousand it delivers little else.
+
+Two things end the wait: bind a queue for the type, or give the exchange an [alternate exchange](https://www.rabbitmq.com/docs/ae), which receives what no binding matches. With an alternate exchange nothing waits, so set one up if not every type has a consumer. To find the waiting entries, look at the oldest `PENDING` ones; `lastError` holds the broker's answer:
+
+```java
+outboxStore.findByStatus(OutboxStatus.PENDING, 100).stream()
+    .filter(entry -> entry.lastError() != null && entry.lastError().contains("unroutable"))
+    .forEach(entry -> System.out.println(entry.id() + " " + entry.payloadType()));
+```
+
+**An entry above `maxMessageSize` fails alone.** It counts toward `FAILED` like any rejected entry and never reaches the channel. RabbitMQ 3.13 and earlier accept more than 16 MiB: raise the value if you send such payloads. If your broker accepts less, set its value; without it the first such message costs one channel, and the publisher then applies the limit the broker named for as long as the connection lasts. If you raise the limit of a running broker, close the connection (`rabbitmqctl close_connection`) or restart the application before you replay the `FAILED` entries.
 
 A channel you pass to `channel(...)` must be owned exclusively by this publisher, and must **stay in confirm mode, with the listeners `build()` registers, for its whole lifetime**. The client's recovery sees to that. **Do not hand it a channel wrapper that replaces a closed channel with a fresh one** — in a Spring application, not `CachingConnectionFactory.createConnection().createChannel(false)`; create an amqp-client `Connection` for the publisher. Spring turns the client's recovery off, and after the first reconnect its channel proxy carries on with a new channel that has neither confirm mode nor the listeners. Messages published there would reach the queue but never be confirmed, so each would time out, stay claimed and be published again after every claim lease. The publisher refuses instead:
 

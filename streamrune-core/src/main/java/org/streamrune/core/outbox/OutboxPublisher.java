@@ -355,11 +355,11 @@ public interface OutboxPublisher {
      * serialization error, an oversized record, an HTTP 4xx). <b>Counting</b>: it advances the
      * attempt counter and, once {@code retryPolicy.maxAttempts()} is reached, the entry is marked
      * terminal {@code FAILED} for operator replay. Membership demands the rejection be a property
-     * of the MESSAGE: an unroutable message is not here, because the exchange and the routing key
-     * are the publisher's; a RabbitMQ broker <em>nack</em> is deliberately NOT here — it is the
-     * broker failing to enqueue (queue-process error, {@code reject-publish} overflow), a
-     * broker-side condition that sweeps whatever is in flight and belongs in {@link #TRANSPORT};
-     * binning it ENTRY let a transient broker-wide alarm mass-terminal-FAIL the in-flight set.
+     * of the MESSAGE: an unroutable message is not here, because the binding it lacks is the
+     * broker's; a RabbitMQ broker <em>nack</em> is deliberately NOT here — it is the broker failing
+     * to enqueue (queue-process error, {@code reject-publish} overflow), a broker-side condition
+     * that sweeps whatever is in flight and belongs in {@link #TRANSPORT}; binning it ENTRY let a
+     * transient broker-wide alarm mass-terminal-FAIL the in-flight set.
      */
     ENTRY
   }

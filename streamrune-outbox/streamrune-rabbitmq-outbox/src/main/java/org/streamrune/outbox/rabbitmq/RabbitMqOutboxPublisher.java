@@ -78,9 +78,13 @@ import org.streamrune.core.tracing.TraceScope;
  * lose the integration event. With {@code mandatory=true} the broker first {@code basic.return}s
  * such a message; the return listener records its entry id, so {@link #publishBatch} moves it to
  * {@link BatchResult#failed()} (retried) instead of {@link BatchResult#confirmed()}, and {@link
- * #publish} throws — preserving the outbox's at-least-once contract until a queue is bound. A
- * missing binding concerns every entry alike, so it is {@link FailureKind#TRANSPORT}: the entries
- * wait, whatever the outage takes, and none becomes {@code FAILED}.
+ * #publish} throws — preserving the outbox's at-least-once contract until a queue is bound. The
+ * failure is {@link FailureKind#TRANSPORT}: the entry waits for a binding, however long that takes,
+ * and does not become {@code FAILED}. On a direct, topic or fanout exchange a missing binding meets
+ * every entry alike, since the exchange and the routing key are the publisher's. A headers exchange
+ * can route by {@code X-Outbox-Payload-Type}: there the entries of an unbound type wait, each with
+ * its stream behind it, while others are delivered. Two things end the wait: a queue bound for
+ * them, or an alternate exchange on the exchange, which takes what no binding matches.
  *
  * <p><b>A closed channel.</b> The broker closes a channel, and leaves its connection open, when a
  * message goes to an exchange that does not exist, when it is larger than the broker's {@code
@@ -95,8 +99,14 @@ import org.streamrune.core.tracing.TraceScope;
  *   <li>{@link Builder#channel(Channel)} — only a lost connection, through the client's automatic
  *       recovery. A channel the broker closed stays closed: every publish fails with a {@link
  *       ChannelFailureException} that names the reason, until the application builds a new
- *       publisher.
+ *       publisher or the client recovers a lost connection, which opens the channel again.
  * </ul>
+ *
+ * <p>Opening a channel waits for the broker's answer, up to the client's channel RPC timeout: 10
+ * minutes by default, and an interrupt does not end it. The client takes no timeout per call, so
+ * set {@code ConnectionFactory.setChannelRpcTimeout} on the factory of the publisher's connection,
+ * for example to 30 seconds. A broker that stopped reading over a resource alarm is the case where
+ * it matters: the relay, and {@code OutboxPoller.close()}, stand still for that time.
  *
  * <p>Entries whose confirm was outstanding when a channel closed fail at once with an {@link
  * FailureKind#IN_FLIGHT} failure that names the reason, and are published again after the claim
@@ -104,9 +114,11 @@ import org.streamrune.core.tracing.TraceScope;
  * published on the new one.
  *
  * <p><b>Message size.</b> An entry whose payload is larger than {@link Builder#maxMessageSize(int)}
- * (16 MiB by default, the broker's own default) fails alone with {@link
- * UnpublishableEntryException} and never reaches the channel. A broker with a lower limit says so
- * when it closes the channel; the publisher then applies the broker's limit from there on.
+ * (16 MiB by default, the default of RabbitMQ 4; 3.13 and earlier take 128 MiB) fails alone with
+ * {@link UnpublishableEntryException} and never reaches the channel. A broker with a lower limit
+ * says so when it closes the channel; the publisher then applies the broker's limit until the
+ * connection is lost. After raising the limit of a running broker, close the connection or restart
+ * the application.
  *
  * <p>The channel must be <b>owned exclusively by this publisher</b>: sharing it with other
  * producers would couple their failures and latencies to this one.
@@ -145,7 +157,7 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
 
   /** What the broker says when it closes a channel over a message above its own limit. */
   private static final Pattern BROKER_SIZE_LIMIT =
-      Pattern.compile("message size \\d+ is larger than configured max size (\\d{1,9})\\b");
+      Pattern.compile("message size \\d+ is larger than (?:configured )?max size (\\d{1,9})\\b");
 
   /** The connection to open channels on; {@code null} when the caller supplied the channel. */
   private final Connection connection;
@@ -155,8 +167,11 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
   private final Duration confirmTimeout;
   private final Duration publishBlockBudget;
 
-  /** In UTF-8 bytes; lowered when the broker names a lower limit of its own. */
-  private volatile int maxMessageSize;
+  /** In UTF-8 bytes. */
+  private final int maxMessageSize;
+
+  /** The limit the broker named on this connection; {@link Integer#MAX_VALUE} while it has not. */
+  private volatile int brokerMaxMessageSize = Integer.MAX_VALUE;
 
   /** The channel in use. Replaced only by the publishing thread, between two batches. */
   private volatile ConfirmedChannel current;
@@ -250,9 +265,9 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
   /**
    * A {@code mandatory} message the broker returned as unroutable (no queue bound to the
    * exchange/routing key). A distinct {@link IOException} subtype so {@link #classifyFailure} can
-   * name it. The exchange and the routing key are the publisher's, not the message's, so a missing
-   * binding meets every entry alike: {@link FailureKind#TRANSPORT}. The broker discarded the
-   * message, so publishing it again duplicates nothing.
+   * name it. The bindings are the broker's and not the message's, so the entry waits for one:
+   * {@link FailureKind#TRANSPORT}. The broker discarded the message, so publishing it again
+   * duplicates nothing.
    */
   static final class UnroutableException extends IOException {
     UnroutableException(String message) {
@@ -398,7 +413,11 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
     channel.addReturnListener(
         (replyCode, replyText, exchangeName, rKey, properties, body) ->
             handleReturn(next, properties));
-    channel.addShutdownListener(next::lost);
+    channel.addShutdownListener(
+        reason -> {
+          noteBrokerSizeLimit(reason);
+          next.lost(reason);
+        });
     current = next;
   }
 
@@ -414,9 +433,12 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
       return null;
     }
     try {
-      // The closed channel is left alone. Its number is free, so another channel of the connection
-      // may have it by now, and abort() would take that one out of automatic recovery.
-      use(openChannel(connection));
+      // The closed channel is not aborted: its number is free, so another channel of the connection
+      // may have it by now, and abort() would take that one out of automatic recovery. A new
+      // channel under the same number takes its place there; under another number, the closed one
+      // would come back beside it with the next recovery, used by nobody.
+      Channel sameNumber = connection.createChannel(current.channel.getChannelNumber());
+      use(sameNumber != null ? sameNumber : openChannel(connection));
       return null;
     } catch (IOException | RuntimeException e) {
       return new ChannelFailureException("could not open a new RabbitMQ channel: " + e, e);
@@ -758,16 +780,16 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
       Batch batch,
       Map<OutboxEntryId, Exception> failed) {
     ShutdownSignalException reason = batch.lost;
-    boolean overSize = adoptBrokerSizeLimit(reason);
+    int limit = sizeLimitNamedIn(reason);
     for (OutboxEntry entry : published) {
       if (!isUnsettled(batch, entry.id())) {
         continue;
       }
-      int size = overSize ? payloadOf(entry).length : 0;
+      int size = limit < Integer.MAX_VALUE ? payloadOf(entry).length : 0;
       failed.put(
           entry.id(),
-          overSize && size > maxMessageSize
-              ? tooLarge(size)
+          size > limit
+              ? tooLarge(size, limit)
               : new UnconfirmedPublishException(
                   "RabbitMQ channel closed while awaiting the publisher confirm for "
                       + entry.id().value()
@@ -780,26 +802,29 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
   }
 
   /**
-   * Lowers {@link #maxMessageSize} to the limit the broker named when it closed the channel over a
-   * message size, so the next such message does not cost another channel.
-   *
-   * @return whether that was the reason of the shutdown
+   * Keeps the limit the broker named when it closed the channel over a message size, so the next
+   * such message does not cost another channel. The limit is forgotten with the connection: the
+   * broker behind the next one may have another.
    */
-  private boolean adoptBrokerSizeLimit(ShutdownSignalException reason) {
-    Matcher limit = BROKER_SIZE_LIMIT.matcher(String.valueOf(reason.getMessage()));
-    if (!limit.find()) {
-      return false;
+  private void noteBrokerSizeLimit(ShutdownSignalException reason) {
+    int limit = sizeLimitNamedIn(reason);
+    if (limit < Integer.MAX_VALUE || reason.isHardError()) {
+      brokerMaxMessageSize = limit;
     }
-    maxMessageSize = Math.min(maxMessageSize, Integer.parseInt(limit.group(1)));
-    return true;
   }
 
-  private UnpublishableEntryException tooLarge(int size) {
+  /** The message size limit in the broker's reason, or {@link Integer#MAX_VALUE}. */
+  private static int sizeLimitNamedIn(ShutdownSignalException reason) {
+    Matcher limit = BROKER_SIZE_LIMIT.matcher(String.valueOf(reason.getMessage()));
+    return limit.find() ? Integer.parseInt(limit.group(1)) : Integer.MAX_VALUE;
+  }
+
+  private static UnpublishableEntryException tooLarge(int size, int limit) {
     return new UnpublishableEntryException(
         "outbox payload of "
             + size
             + " bytes is larger than the message size limit of "
-            + maxMessageSize
+            + limit
             + " bytes");
   }
 
@@ -856,7 +881,10 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
                     + routingKey
                     + "' on exchange '"
                     + exchange
-                    + "'): "
+                    + "' takes payload type '"
+                    + entry.payloadType()
+                    + "'); the entry waits until a queue is bound for it or the exchange has an"
+                    + " alternate exchange: "
                     + entry.id().value()));
       } else if (acked.contains(entry.id())) {
         confirmed.add(entry.id());
@@ -895,8 +923,9 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
           "outbox payload type is longer than the 255 UTF-8 bytes an AMQP type allows");
     }
     byte[] payload = payloadOf(entry);
-    if (payload.length > maxMessageSize) {
-      return tooLarge(payload.length);
+    int limit = Math.min(maxMessageSize, brokerMaxMessageSize);
+    if (payload.length > limit) {
+      return tooLarge(payload.length, limit);
     }
     ShutdownSignalException lost = batch.lost;
     if (lost != null) {
@@ -1018,8 +1047,8 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
         return FailureKind.ENTRY;
       }
       if (c instanceof UnroutableException) {
-        // The exchange and the routing key are the publisher's: every entry meets the same missing
-        // binding, and counting it would walk the whole backlog to FAILED.
+        // A binding is missing, for every entry or, on a headers exchange, for those of one type:
+        // counting it would walk all of them to FAILED.
         return FailureKind.TRANSPORT;
       }
       if (c instanceof NotInConfirmModeException || c instanceof ChannelFailureException) {
@@ -1142,7 +1171,9 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
      * missing exchange, a refused message or a missing permission. Recovery from a lost connection
      * is the client's: leave its automatic recovery on. Without it, a lost connection stops the
      * publisher until the application builds a new one. The publisher does not close the
-     * connection.
+     * connection. Give it a connection of its own, as RabbitMQ advises for publishers, with a
+     * channel RPC timeout of about 30 seconds ({@code ConnectionFactory.setChannelRpcTimeout};
+     * default 10 minutes), which bounds the wait for a new channel.
      *
      * @param connection the AMQP connection (required unless {@link #channel(Channel)} is set)
      * @return this builder
@@ -1246,10 +1277,11 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
 
     /**
      * Sets the largest payload to publish, in UTF-8 bytes. Defaults to {@link
-     * #DEFAULT_MAX_MESSAGE_SIZE 16 MiB}, the default of the broker's own {@code max_message_size}.
-     * A larger entry fails alone with {@link UnpublishableEntryException}, which counts toward
-     * {@code FAILED}; sent to the broker it would close the channel and take the entries around it
-     * down with it. Set it to the broker's value when that one is configured.
+     * #DEFAULT_MAX_MESSAGE_SIZE 16 MiB}, the default of {@code max_message_size} in RabbitMQ 4;
+     * 3.13 and earlier take 128 MiB. A larger entry fails alone with {@link
+     * UnpublishableEntryException}, which counts toward {@code FAILED}; sent to the broker it would
+     * close the channel and take the entries around it down with it. Set it to the broker's value
+     * when that one is configured.
      *
      * @param maxMessageSize the limit in bytes (positive)
      * @return this builder
@@ -1271,10 +1303,11 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
      *
      * @return a new {@link RabbitMqOutboxPublisher}
      * @throws IOException if opening the channel or enabling publisher confirms on it fails
-     * @throws IllegalStateException if neither or both of {@link #connection(Connection)} and
-     *     {@link #channel(Channel)} are set, or if the channel still reports publish sequence
-     *     number 0 after {@code confirmSelect()} — it is not in confirm mode, so no publish could
-     *     be confirmed
+     * @throws NullPointerException if neither {@link #connection(Connection)} nor {@link
+     *     #channel(Channel)} is set, or no exchange
+     * @throws IllegalStateException if both a connection and a channel are set, or if the channel
+     *     still reports publish sequence number 0 after {@code confirmSelect()} — it is not in
+     *     confirm mode, so no publish could be confirmed
      */
     public RabbitMqOutboxPublisher build() throws IOException {
       if (channel != null && connection != null) {

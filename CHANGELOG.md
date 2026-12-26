@@ -88,7 +88,9 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     below 1**, refuses the start.
 14. **The outbox relay asks for a claim lease at least 1 second above the publisher's in-flight
     horizon**, and `HttpOutboxPublisher`'s horizon is 12 seconds, not 10. With a shorter lease
-    `build()` refuses the start. The default lease of 4 minutes fits every shipped publisher.
+    `build()` refuses the start. The Kafka horizon grows for a producer without
+    `delivery.timeout.ms` whose `linger.ms + request.timeout.ms` is above 120 seconds. The default
+    lease of 4 minutes fits every shipped publisher at its defaults.
 
 **What behaves differently once it runs**
 
@@ -125,16 +127,24 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     read; the others turn false **without an error**. The entry *An event read through an upcaster
     keeps its values* under Fixed shows what to write instead.
 25. **RabbitMQ outbox entries wait for a missing binding.** `1.0.0` marks an unroutable message
-    `FAILED` after 10 attempts. An alert on `FAILED` entries does not see it; the health
-    component `outbox-relay` reads `DEGRADED`.
+    `FAILED` after 10 attempts. An alert on `FAILED` entries does not see it, and it cannot be
+    skipped; the health component `outbox-relay` reads `DEGRADED`. If you publish to a headers
+    exchange and some event types have no queue, give the exchange an alternate exchange before you
+    upgrade, or the entries of these types wait and block their streams.
 26. **A RabbitMQ outbox payload above 16 MiB counts toward `FAILED`.** If your broker accepts more
     (RabbitMQ 3.13 and earlier do by default), set `maxMessageSize(...)`. To have the publisher open
     a new channel after the broker closed one, build it with `connection(...)` in place of
     `channel(...)`.
+27. **An HTTP receiver has 12 seconds for its whole response.** `1.0.0` waits 10 seconds for the
+    headers and any time for the body. An entry whose response takes longer is not marked delivered:
+    it is sent again after every claim lease. Let the receiver answer first and work afterwards.
+28. **An outage behind a gateway shows elsewhere.** An entry answered with `502` or `504` keeps its
+    claim until the lease ends, 4 minutes by default, where `1.0.0` retries within a minute. It
+    counts in `streamrune.outbox.in_flight`, not in `streamrune.outbox.pending`: alert on both.
 
 **If you implement an interface of the framework**
 
-27. An `OffsetStore` that wraps another one forwards `beginAt`, `startOffset` and `discard`. A
+29. An `OffsetStore` that wraps another one forwards `beginAt`, `startOffset` and `discard`. A
     `StreamRuneMetrics` of your own overrides `recordProjectionSkipped` to keep that count. The
     contract suites of `1.0.0` ask nothing new of a store of your own; the new cases are in suites
     of their own (*Contract suites for values and failures* under Added). A
@@ -148,7 +158,7 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 
 **After every instance runs `1.1.0`**
 
-28. Only then deploy a new saga, a new `EXTERNAL_EFFECT` projection or a stated `HEAD`, and do not
+30. Only then deploy a new saga, a new `EXTERNAL_EFFECT` projection or a stated `HEAD`, and do not
     reset a checkpoint from a `1.0.0` instance in between: `1.0.0` knows no start, and an instance
     of it that takes the lease handles the whole history. See
     [Upgrading from 1.0.0](docs/guide/advanced/start-positions.md#upgrading-from-100).
@@ -317,8 +327,9 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   connection only. `maxMessageSize(...)` (default 16 MiB) fails a larger entry alone, before it costs
   a channel. See [Message-broker publishers](docs/guide/advanced/outbox.md#message-broker-publishers).
 - **The health component `outbox-relay` shows a relay that delivers nothing.** It reads `DEGRADED`
-  while its last batch failed on the transport alone and while a publish runs for longer than the
-  claim lease; the detail `deliveries` says which.
+  while its last batch failed on the transport alone, while a publish runs for longer than the
+  claim lease, and while the transport keeps refusing one entry and takes others; the detail
+  `deliveries` says which. The relay's `WARN` names the entry with the most failures in a row.
 
 ### Changed
 

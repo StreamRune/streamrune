@@ -82,6 +82,14 @@ class RabbitMqChannelReplacementTest {
       }
     }
 
+    void ackUpTo(long seq) {
+      try {
+        confirms.handleAck(seq, true);
+      } catch (IOException e) {
+        throw new IllegalStateException(e);
+      }
+    }
+
     void close(String reason) {
       when(mock.isOpen()).thenReturn(false);
       shutdown.shutdownCompleted(shutdownOf(reason));
@@ -246,6 +254,54 @@ class RabbitMqChannelReplacementTest {
 
   private static OutboxEntryId id(String value) {
     return OutboxEntryId.of(value);
+  }
+
+  @Test
+  void aNumberLeftByAnInterruptedWaitDiesWithTheChannel() throws Exception {
+    var publisher = publisher().confirmTimeout(Duration.ofMillis(200)).build();
+    first.next = 5;
+    first.onPublish = _ -> Thread.currentThread().interrupt();
+    publisher.publishBatch(
+        List.of(OutboxEntry.pending(id("a"), "{}", "Event")), null, OutboxEntrySpans.NONE);
+    assertTrue(Thread.interrupted());
+    assertEquals(1, publisher.outstandingSize(), "number 5 still stands for the entry");
+
+    // The connection is lost and recovered; the channel counts from 1 again, up to 9.
+    first.shutdown.shutdownCompleted(shutdownOf("CONNECTION_FORCED"));
+    first.next = 9;
+    first.onPublish = _ -> first.ackUpTo(7);
+    BatchResult result = publish(publisher, "a");
+
+    assertEquals(Set.of(), result.confirmed(), "nobody confirmed number 9");
+  }
+
+  @Test
+  void theNewChannelTakesTheNumberOfTheClosedOne() throws Exception {
+    var publisher = publisher().build();
+    when(first.mock.getChannelNumber()).thenReturn(7);
+    when(connection.createChannel(7)).thenReturn(second.mock);
+    second.onPublish = second::ack;
+    first.close("NOT_FOUND");
+
+    assertEquals(Set.of(id("a")), publish(publisher, "a").confirmed());
+    verify(connection, times(1)).createChannel();
+  }
+
+  @Test
+  void theBrokersSizeLimitIsLearnedAfterTheWaitEnded_andForgottenWithTheConnection()
+      throws Exception {
+    var publisher = publisher().confirmTimeout(Duration.ofMillis(50)).build();
+    publish(publisher, "a"); // nobody waits for its confirm any more
+    first.close("message size 9 is larger than configured max size 1");
+    second.onPublish = second::ack;
+
+    Exception refused = publish(publisher, "a").failed().get(id("a"));
+    assertInstanceOf(RabbitMqOutboxPublisher.UnpublishableEntryException.class, refused);
+    assertTrue(refused.getMessage().contains("limit of 1 bytes"), refused.getMessage());
+    assertEquals(1, second.next, "not sent");
+
+    second.shutdown.shutdownCompleted(new ShutdownSignalException(true, false, null, null));
+    assertEquals(Set.of(id("a")), publish(publisher, "a").confirmed());
   }
 
   private static ShutdownSignalException shutdownOf(String text) {
