@@ -5,11 +5,14 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.function.Function;
 import org.streamrune.core.AggregateHistory;
 import org.streamrune.core.AggregateState;
 import org.streamrune.core.Command;
 import org.streamrune.core.CommandBus;
+import org.streamrune.core.CommandInbox;
 import org.streamrune.core.CommandNames;
 import org.streamrune.core.CommandTypeRegistry;
 import org.streamrune.core.Decider;
@@ -21,6 +24,7 @@ import org.streamrune.core.EventMetadata;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.IdGenerator;
+import org.streamrune.core.IdempotencyKeyConflictException;
 import org.streamrune.core.NoDeciderException;
 import org.streamrune.core.StreamRuneContext;
 import org.streamrune.core.UnregisteredEventClassException;
@@ -33,8 +37,10 @@ import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
 import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
+import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
+import org.streamrune.runtime.jdbc.EventAppendSupport;
 
 /**
  * In-memory {@link CommandBus} implementation for unit testing.
@@ -66,8 +72,18 @@ import org.streamrune.core.types.Version;
  * <p>Every command is named as {@code VirtualThreadCommandBus} names it, through the registry it
  * derives from its registrations and the {@link Builder#commandNames CommandNames} it is given
  * ({@link #commandTypes()}): a command whose class has no name is refused with {@link
- * org.streamrune.core.UnregisteredCommandClassException} before its state is loaded. This bus
- * records no name: it has no command inbox and no dead letter queue.
+ * org.streamrune.core.UnregisteredCommandClassException} before its state is loaded. The one place
+ * this bus records that name is the command inbox, for a keyed command.
+ *
+ * <p><b>Keyed commands.</b> {@link #execute(Command, IdempotencyKey)} needs a command inbox, as on
+ * {@code VirtualThreadCommandBus}: give the bus the inbox its event store writes, {@link
+ * Builder#commandInbox commandInbox(inbox)} here and {@link InMemoryEventStore#withCommandInbox
+ * withCommandInbox(inbox)} on the store. A key that is recorded for the same command and stream is
+ * answered with the recorded outcome ({@link CommandResult#idempotentReplay()}) without running the
+ * decider; one recorded for another command or stream is refused with an {@link
+ * IdempotencyKeyConflictException}. A command that produces no event records its key too, and one
+ * that fails records nothing. Without an inbox the call throws {@link
+ * UnsupportedOperationException} and {@link #supportsIdempotentExecution()} is {@code false}.
  *
  * <p>This bus has no dead letter queue, so a failed command propagates to its caller and nothing
  * else happens — for a command dispatched while a {@link StreamRuneContext#CAUSE} is bound (a
@@ -122,12 +138,17 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
   // Registration order, the order the derivation walks the roots in.
   private final List<Class<?>> registeredTypes = new ArrayList<>();
   private final CommandNames commandNames;
+  private final CommandInbox commandInbox;
   private CommandTypeRegistry commandTypes;
   private boolean closed;
 
   private InMemoryCommandBus(
-      EventStore eventStore, EventTypeRegistry eventTypeRegistry, CommandNames commandNames) {
+      EventStore eventStore,
+      EventTypeRegistry eventTypeRegistry,
+      CommandNames commandNames,
+      CommandInbox commandInbox) {
     this.eventStore = eventStore;
+    this.commandInbox = commandInbox;
     this.eventTypeRegistry = eventTypeRegistry;
     this.commandNames = commandNames;
     this.commandTypes = derive(List.of(), CommandNames.builder().build());
@@ -189,9 +210,55 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
     return new DeciderRegistrations.Registration(r.aggregateType(), r.commandType(), r.decider());
   }
 
+  /** Whether the bus was built with a {@link Builder#commandInbox command inbox}. */
   @Override
-  @SuppressWarnings("unchecked")
+  public boolean supportsIdempotentExecution() {
+    return commandInbox != null;
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>The event store's {@link EventStore#sagaFenceStorageIdentity()}: a keyed append of this bus
+   * is fenced against the saga whose forward command it is, as the production bus fences it.
+   */
+  @Override
+  public Object sagaFenceStorageIdentity() {
+    return eventStore.sagaFenceStorageIdentity();
+  }
+
+  @Override
   public <C extends Command> CommandResult execute(C command) {
+    return dispatch(command, null);
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>This bus has no interceptors, so a replay runs the check of the bound correlation id and
+   * nothing else.
+   *
+   * @throws UnsupportedOperationException if the bus has no {@link Builder#commandInbox command
+   *     inbox}, or its event store has none
+   * @throws IdempotencyKeyConflictException if {@code key} is recorded for another command or
+   *     another stream
+   */
+  @Override
+  public <C extends Command> CommandResult execute(C command, IdempotencyKey key) {
+    if (commandInbox == null) {
+      throw new UnsupportedOperationException(
+          "This InMemoryCommandBus has no command inbox, so it cannot execute a command under an"
+              + " idempotency key: give one InMemoryCommandInbox to its builder with"
+              + " commandInbox(inbox) and to its event store with withCommandInbox(inbox)");
+    }
+    return dispatch(command, Objects.requireNonNull(key, "idempotencyKey is required"));
+  }
+
+  /**
+   * @param key the idempotency key, or {@code null} for an unkeyed command
+   */
+  @SuppressWarnings("unchecked")
+  private <C extends Command> CommandResult dispatch(C command, IdempotencyKey key) {
     if (closed) {
       throw new IllegalStateException("CommandBus has been closed");
     }
@@ -206,7 +273,7 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
       throw new NoDeciderException(commandType, new ArrayList<>(deciders.keySet()));
     }
     // Named before anything is loaded, as the production bus names it at dispatch.
-    commandTypes.commandTypeOf(commandType);
+    String commandName = commandTypes.commandTypeOf(commandType);
 
     Function<C, AggregateId> idExtractor = (Function<C, AggregateId>) idExtractors.get(commandType);
 
@@ -216,6 +283,13 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
           "idExtractor returned null for command: " + command.getClass().getSimpleName());
     }
     StreamId streamId = StreamId.of(aggregateTypes.get(commandType), aggregateId);
+
+    if (key != null) {
+      Optional<CommandInbox.InboxResult> recorded = commandInbox.find(key);
+      if (recorded.isPresent()) {
+        return replay(command, commandName, key, streamId, recorded.get());
+      }
+    }
 
     // Reconstruct current state from event store
     AggregateHistory history = eventStore.load(streamId);
@@ -239,12 +313,19 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
     // a user's authz test (a guard that must reject a foreign owner) pass false-green against it
     // and fail only in production. A throwing guard propagates
     // as-is, exactly like VirtualThreadCommandBus: nothing is decided, nothing is appended.
-    anyDecider.guard(command, state);
+    List<? extends DomainEvent> events;
+    try {
+      anyDecider.guard(command, state);
+      events = anyDecider.decide(command, state);
+    } catch (RuntimeException rejection) {
+      Optional<CommandResult> applied =
+          key == null
+              ? Optional.empty()
+              : outcomeOfAnotherBus(command, commandName, key, streamId, rejection);
+      return applied.orElseThrow(() -> rejection);
+    }
 
-    // Decide
-    List<? extends DomainEvent> events = anyDecider.decide(command, state);
-
-    if (events.isEmpty()) {
+    if (events.isEmpty() && key == null) {
       return new CommandResult(List.of(), streamId, history.version(), List.of());
     }
 
@@ -268,9 +349,29 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
               buildMetadata(commandId, correlationId)));
     }
 
-    // Append to store
-    EventStore.AppendResult appendResult =
-        eventStore.append(streamId, envelopes, history.version());
+    // Append to store. A keyed command without events records its key alone.
+    EventStore.AppendResult appendResult;
+    if (key == null) {
+      appendResult = eventStore.append(streamId, envelopes, history.version());
+    } else {
+      EventStore.IdempotentAppendResult keyed;
+      try {
+        keyed =
+            eventStore.appendWithKey(
+                streamId,
+                envelopes,
+                history.version(),
+                key,
+                commandName,
+                StreamRuneContext.sagaForwardOf(key));
+      } catch (IdempotencyKeyConflictException lostClaim) {
+        return outcomeAfterLostClaim(command, commandName, key, streamId, lostClaim);
+      }
+      if (keyed.alreadyApplied()) {
+        return replayed(key, streamId, keyed.finalVersion(), keyed.globalOffsets());
+      }
+      appendResult = new EventStore.AppendResult(keyed.globalOffsets(), keyed.finalVersion());
+    }
 
     // Rebuild envelopes with store-assigned global offsets for InlineProjectionInterceptor
     List<EventEnvelope> finalEnvelopes = new java.util.ArrayList<>(envelopes.size());
@@ -292,6 +393,93 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
         appendResult.finalVersion(),
         appendResult.globalOffsets(),
         List.copyOf(finalEnvelopes));
+  }
+
+  /**
+   * The recorded outcome of {@code key}, when the row is this command's: its class answers to the
+   * recorded name (its name or an alias) and the stream is the same.
+   *
+   * @throws IdempotencyKeyConflictException if the row is another command's or another stream's
+   */
+  private CommandResult replay(
+      Command command,
+      String commandName,
+      IdempotencyKey key,
+      StreamId streamId,
+      CommandInbox.InboxResult recorded) {
+    if (!isRecordedFor(command, streamId, recorded.commandType(), recorded.streamId())) {
+      throw stamped(
+          new IdempotencyKeyConflictException(
+              key, recorded.commandType(), recorded.streamId(), commandName, streamId));
+    }
+    return replayed(key, streamId, recorded.finalVersion(), recorded.globalOffsets());
+  }
+
+  private static CommandResult replayed(
+      IdempotencyKey key, StreamId streamId, Version finalVersion, List<GlobalOffset> offsets) {
+    return new CommandResult(
+        List.of(),
+        streamId,
+        finalVersion,
+        offsets,
+        List.of(),
+        key.value(),
+        ShortCircuitReason.IDEMPOTENT_REPLAY);
+  }
+
+  /**
+   * The outcome a second bus over the same store recorded under {@code key} after this dispatch
+   * looked the key up, or empty when the key is not recorded: the decider's rejection then stands.
+   * A lookup that fails, or a row that is another command's, propagates with the rejection
+   * attached, as on the production bus.
+   */
+  private Optional<CommandResult> outcomeOfAnotherBus(
+      Command command,
+      String commandName,
+      IdempotencyKey key,
+      StreamId streamId,
+      RuntimeException rejection) {
+    try {
+      return commandInbox
+          .find(key)
+          .map(recorded -> replay(command, commandName, key, streamId, recorded));
+    } catch (RuntimeException lookupFailure) {
+      lookupFailure.addSuppressed(rejection);
+      throw lookupFailure;
+    }
+  }
+
+  /**
+   * The outcome of an append the store refused because the key is recorded. The store compares the
+   * command name exactly, so a row recorded under an alias of this command is answered here.
+   */
+  private CommandResult outcomeAfterLostClaim(
+      Command command,
+      String commandName,
+      IdempotencyKey key,
+      StreamId streamId,
+      IdempotencyKeyConflictException lostClaim) {
+    if (!isRecordedFor(
+        command, streamId, lostClaim.recordedCommandType(), lostClaim.recordedStreamId())) {
+      throw stamped(lostClaim);
+    }
+    CommandInbox.InboxResult recorded =
+        commandInbox.find(key).orElseThrow(() -> EventAppendSupport.inboxConflictWithoutRow(key));
+    return replay(command, commandName, key, streamId, recorded);
+  }
+
+  private boolean isRecordedFor(
+      Command command, StreamId streamId, String recordedType, StreamId recordedStream) {
+    return streamId.equals(recordedStream)
+        && commandTypes.answersTo(command.getClass(), recordedType);
+  }
+
+  /** The conflict, saying whether the recorded name is one of this bus's commands. */
+  private IdempotencyKeyConflictException stamped(IdempotencyKeyConflictException conflict) {
+    return conflict.withRecordedName(
+        commandTypes.resolveCommandType(conflict.recordedCommandType()).isPresent()
+            ? IdempotencyKeyConflictException.RecordedName.KNOWN
+            : IdempotencyKeyConflictException.RecordedName.UNKNOWN);
   }
 
   @SuppressWarnings("unchecked")
@@ -391,6 +579,7 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
     private EventStore eventStore;
     private EventTypeRegistry eventTypeRegistry;
     private CommandNames commandNames;
+    private CommandInbox commandInbox;
     private final List<DeciderRegistration<?, ?, ?>> registrations = new ArrayList<>();
     private final List<DeciderRegistrations.Registration> accepted = new ArrayList<>();
 
@@ -426,6 +615,24 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
      */
     public Builder commandNames(CommandNames commandNames) {
       this.commandNames = commandNames;
+      return this;
+    }
+
+    /**
+     * Sets the command inbox that makes {@link InMemoryCommandBus#execute(Command, IdempotencyKey)}
+     * usable, as {@code VirtualThreadCommandBus.Builder#commandInbox} does. Pass the inbox the
+     * event store records its keyed appends in ({@link InMemoryEventStore#withCommandInbox}).
+     * Optional; without it a keyed command is refused with {@link UnsupportedOperationException}.
+     *
+     * <p>With a different inbox in the event store a repeated key runs the decider again: nothing
+     * is appended twice, but a decider that rejects the command by then throws its exception where
+     * the recorded outcome belongs.
+     *
+     * @param commandInbox the inbox; {@code null} for none
+     * @return this builder
+     */
+    public Builder commandInbox(CommandInbox commandInbox) {
+      this.commandInbox = commandInbox;
       return this;
     }
 
@@ -466,7 +673,8 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
           new InMemoryCommandBus(
               eventStore,
               eventTypeRegistry == null ? TestEventTypes.simpleNames() : eventTypeRegistry,
-              names);
+              names,
+              commandInbox);
       for (DeciderRegistration<?, ?, ?> reg : registrations) {
         bus.add(reg, ruleOf(reg));
       }
