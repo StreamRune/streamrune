@@ -650,7 +650,7 @@ public interface SagaStore {
    *     {@code COMPENSATING})
    * @param limit maximum number of results — the timeout runner's batch size, and two more for each
    *     saga whose claim the runner defers or whose state it cannot read (at most three times the
-   *     batch size, plus two for each of up to 10,000 unreadable sagas)
+   *     batch size, plus two for each of up to 1,000 unreadable sagas)
    * @return the batch of saga IDs, the two populations interleaved by rank as described above
    * @throws IllegalArgumentException if {@code sagaType} or {@code cutoff} is {@code null}, or
    *     {@code limit} is not positive

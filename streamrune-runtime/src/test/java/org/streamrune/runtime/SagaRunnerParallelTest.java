@@ -643,7 +643,7 @@ class SagaRunnerParallelTest {
   private final Thread testThread = Thread.currentThread();
 
   @Test
-  void aRoutingPoisonIsQuarantinedAfterThePagesStepsEnded() {
+  void aRoutingPoisonIsQuarantinedBetweenTheStepsBeforeAndBehindIt() {
     var saga =
         sagaWith(
             d ->
@@ -695,7 +695,7 @@ class SagaRunnerParallelTest {
     assertThat(whenQuarantined)
         .singleElement()
         .asString()
-        .startsWith("2 commands, ")
+        .startsWith("1 commands, ")
         .endsWith("delivering thread");
     assertThat(row("a").orElseThrow().genesisApplied()).isTrue();
     assertThat(row("c").orElseThrow().genesisApplied()).isTrue();
@@ -750,13 +750,13 @@ class SagaRunnerParallelTest {
     assertThatThrownBy(() -> runner.asEventListener().onEvents(page(1, started("a", "nul", "c"))))
         .isSameAs(deadLettersDown);
 
-    assertThat(row("a").orElseThrow().genesisApplied()).as("the steps ran").isTrue();
-    assertThat(row("c").orElseThrow().genesisApplied()).as("the steps ran").isTrue();
+    assertThat(row("a").orElseThrow().genesisApplied()).as("the step before it ran").isTrue();
+    assertThat(row("c")).as("nothing behind the event is stepped before its record").isEmpty();
     assertThat(metrics.sagaPageFailed(MetricNames.STOP_NONE)).isEqualTo(1);
     assertThat(pageWarns())
         .singleElement()
         .asString()
-        .contains("a page of 3 event(s) was not acknowledged: its steps succeeded and")
+        .contains("a page of 3 event(s) was not acknowledged: the steps before an event")
         .contains("dead letters down");
   }
 

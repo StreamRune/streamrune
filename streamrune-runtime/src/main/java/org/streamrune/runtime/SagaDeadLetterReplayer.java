@@ -42,11 +42,12 @@ import org.streamrune.core.types.SagaType;
  * {@code replayRedrive = true}: a FAULTED row routes on {@link LoadedSaga#effectiveStatus()} (a
  * faulted COMPENSATING episode resumes, a faulted genesis-pending row re-evolves), an applied
  * genesis dedups a start feed, and a correlated feed at exactly the recorded {@code
- * last_replayed_offset} dedups — which is what makes every rerun converge. A correlated feed over a
- * genesis-pending row that is not a claimed compensation episode is refused by the executor itself
- * ({@code SKIPPED_GENESIS_PENDING}, nothing dispatched or written) and the entry is deferred like
- * the drain's own check below: that check and the feed's read are two reads, and the row can be
- * another one by the second (deleted and inserted again for the saga id).
+ * last_replayed_offset} or {@code last_applied_offset} dedups — which is what makes every rerun
+ * converge. A correlated feed over a genesis-pending row that is not a claimed compensation episode
+ * is refused by the executor itself ({@code SKIPPED_GENESIS_PENDING}, nothing dispatched or
+ * written) and the entry is deferred like the drain's own check below: that check and the feed's
+ * read are two reads, and the row can be another one by the second (deleted and inserted again for
+ * the saga id).
  *
  * <p><b>Drain ({@link #replayAll}).</b> The saga's named entries ({@link
  * SagaDeadLetterStore#findBySaga}) and the null-saga entries durably RESOLVED to it ({@link
@@ -79,7 +80,9 @@ import org.streamrune.core.types.SagaType;
  * target that is FAULTED, genesis-pending or has an older entry pending answers {@link
  * ReplayOutcome#TARGET_PENDING} — drain the target with {@link #replayAll}, the entry folds in at
  * its causal position. A named entry is always fed to its RECORDED saga: the router only classifies
- * start vs correlated.
+ * start vs correlated. When the replayed entry was the only one of its saga, the entries held while
+ * it ran are drained by the same call, as {@link #replayAll} drains them; other entries of the saga
+ * wait for their own replay.
  *
  * <p><b>{@code force}</b> overrides only the two key-age refusals ({@link
  * ReplayOutcome#STALE_REDRIVE_BLOCKED}, {@link ReplayOutcome#STALE_COMPENSATION_BLOCKED}); it never
@@ -356,7 +359,8 @@ public final class SagaDeadLetterReplayer {
    *     (the saga could not be identified when the event was quarantined)
    * @param eventOffset the quarantined event's global offset (the dead-letter idempotency key,
    *     together with {@code sagaId} and this replayer's saga type)
-   * @return the outcome; see {@link ReplayOutcome}
+   * @return the outcome of this entry; see {@link ReplayOutcome}. Entries held while it was
+   *     replayed are drained too when it was the only one of its saga; their outcomes are logged
    */
   public ReplayOutcome replay(SagaId sagaId, GlobalOffset eventOffset) {
     return replay(sagaId, eventOffset, false);
@@ -400,10 +404,56 @@ public final class SagaDeadLetterReplayer {
       }
     }
     Drained drained = drainOne(sagaId, entry.get(), force, null);
-    if (drained.target() != null) {
-      clearShieldIfDrained(drained.target());
+    if (drained.target() == null) {
+      return drained.outcome();
     }
+    if (drained.outcome() != ReplayOutcome.REPLAYED) {
+      clearShieldIfDrained(drained.target());
+      return drained.outcome();
+    }
+    clearShieldBehindTheStepInFlight(drained.target());
+    drainWhatArrivedDuringTheReplay(drained.target(), drained.onlyEntry());
     return drained.outcome();
+  }
+
+  /**
+   * After a replay that succeeded: a fed event's command can be answered before the entry is
+   * discarded, and the answer is then held behind the shield. The replay is done, so a failure in
+   * here is logged and not thrown.
+   *
+   * @param onlyEntry whether the saga had no entry beside the replayed one; the entries left are
+   *     then the ones held meanwhile and are drained. Otherwise the operator replays entry by entry
+   *     and the ones left are named in the log.
+   */
+  private void drainWhatArrivedDuringTheReplay(SagaId sagaId, boolean onlyEntry) {
+    try {
+      List<DrainItem> left = planDrain(sagaId);
+      if (left.isEmpty()) {
+        return;
+      }
+      if (!onlyEntry) {
+        LOG.info(
+            "Saga {} still owns {} dead-letter entr{}, and its shield holds its later events until"
+                + " they are drained: replay them, or run replayAll(sagaId).",
+            LogSanitizer.sanitizeForLog(sagaId.value()),
+            left.size(),
+            left.size() == 1 ? "y" : "ies");
+        return;
+      }
+      List<ReplayOutcome> outcomes = new ArrayList<>();
+      drainInPasses(sagaId, left, false, outcomes);
+      LOG.info(
+          "Events of saga {} were held while its only dead-letter entry was replayed; the same call"
+              + " drained them: {}",
+          LogSanitizer.sanitizeForLog(sagaId.value()),
+          outcomes);
+    } catch (RuntimeException afterTheReplay) {
+      LOG.warn(
+          "The dead-letter entry of saga {} was replayed, but the events held meanwhile could not"
+              + " be drained. Run replayAll(sagaId).",
+          LogSanitizer.sanitizeForLog(sagaId.value()),
+          afterTheReplay);
+    }
   }
 
   /**
@@ -433,6 +483,16 @@ public final class SagaDeadLetterReplayer {
     Objects.requireNonNull(sagaId, SAGA_ID_REQUIRED);
     List<DrainItem> items = planDrain(sagaId);
     List<ReplayOutcome> outcomes = new ArrayList<>(items.size());
+    drainInPasses(sagaId, items, force, outcomes);
+    return List.copyOf(outcomes);
+  }
+
+  /**
+   * Drains {@code planned} and what is held meanwhile, at most {@value #MAX_DRAIN_PASSES} passes.
+   */
+  private void drainInPasses(
+      SagaId sagaId, List<DrainItem> planned, boolean force, List<ReplayOutcome> outcomes) {
+    List<DrainItem> items = planned;
     for (int pass = 1; ; pass++) {
       boolean drained = drainPass(sagaId, items, force, outcomes);
       clearShieldBehindTheStepInFlight(sagaId);
@@ -455,7 +515,6 @@ public final class SagaDeadLetterReplayer {
         break;
       }
     }
-    return List.copyOf(outcomes);
   }
 
   /**
@@ -1117,7 +1176,17 @@ public final class SagaDeadLetterReplayer {
 
   private record DrainItem(SagaDeadLetterEntry entry, boolean nullSaga, boolean shadowsNullTwin) {}
 
-  private record Drained(ReplayOutcome outcome, boolean startPath, SagaId target) {}
+  /**
+   * What one entry came to.
+   *
+   * @param onlyEntry for a single replay that fed its entry: whether the saga had no other one
+   */
+  private record Drained(
+      ReplayOutcome outcome, boolean startPath, SagaId target, boolean onlyEntry) {
+    Drained(ReplayOutcome outcome, boolean startPath, SagaId target) {
+      this(outcome, startPath, target, false);
+    }
+  }
 
   private List<DrainItem> planDrain(SagaId sagaId) {
     List<SagaDeadLetterEntry> named = new ArrayList<>();
@@ -1316,8 +1385,8 @@ public final class SagaDeadLetterReplayer {
         && offset.value() < row.get().lastAppliedOffset()) {
       // Nothing held a later event behind this entry (a null-saga entry, or one deferred until the
       // genesis landed): evolve receives it after an event it already applied. Fed, but not
-      // silently. Equality is not a later event: it is this entry's own event, applied by a drain
-      // that crashed before the discard, and the feed below dedups it.
+      // silently. Equality is not a later event: it is this entry's own event, applied by a live
+      // redelivery or by a drain that crashed before the discard, and the feed below dedups it.
       LOG.warn(
           "Saga dead-letter entry at offset {} for saga {} is fed out of order: the saga already"
               + " applied a later event (last_applied_offset {}), so evolve receives this one after"
@@ -1326,6 +1395,9 @@ public final class SagaDeadLetterReplayer {
           LogSanitizer.sanitizeForLog(sagaId.value()),
           row.get().lastAppliedOffset());
     }
+    boolean onlyEntry =
+        drainOf == null
+            && planDrain(sagaId).stream().allMatch(i -> i.entry().eventOffset().equals(offset));
     StepOutcome fed =
         sagaRunner.feedReplay(sagaId, event.get(), startPath, force, entrySagaId == null);
     if (fed == StepOutcome.FAULTED) {
@@ -1360,7 +1432,7 @@ public final class SagaDeadLetterReplayer {
       return new Drained(record(ReplayOutcome.STILL_POISON), startPath, sagaId);
     }
     sagaDeadLetterStore.discard(entrySagaId, sagaType(), offset);
-    return new Drained(record(ReplayOutcome.REPLAYED), startPath, sagaId);
+    return new Drained(record(ReplayOutcome.REPLAYED), startPath, sagaId, onlyEntry);
   }
 
   /**

@@ -3,6 +3,7 @@ package org.streamrune.runtime;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
+import ch.qos.logback.classic.Level;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -337,6 +338,68 @@ class SagaBacklogWithLiveTrafficTest {
         .as("events the saga applied, replay outcomes %s", outcomes)
         .containsExactly("Placed", "Paid", "AddressChanged");
     assertThat(bus.executed).containsExactly(new Ship("1"));
+  }
+
+  @Test
+  void aReplayOfTheOnlyEntryAlsoFeedsAReplyThatWasHeldMeanwhile() {
+    aFaultedSagaWhoseBugIsFixed();
+    theReplyArrivesInAnotherProcess();
+    var paid = deadLetters.findBySaga(SAGA).getFirst().eventOffset();
+
+    assertThat(replayer.replay(SAGA, paid)).isEqualTo(ReplayOutcome.REPLAYED);
+
+    assertThat(deadLetters.findBySaga(SAGA)).as("entries left by the replay").isEmpty();
+    assertThat(row().deadLetterPending()).as("events of the saga are held").isFalse();
+    clock.advance(Duration.ofHours(2));
+    timeouts().pollOnce();
+    assertThat(bus.executed).containsExactly(new Ship("1"));
+    assertThat(row().status()).isEqualTo(SagaStatus.COMPLETED);
+  }
+
+  /** A null-saga entry shields its target itself; only its own replay can take it. */
+  @Test
+  void aReplayOfANullSagaEntryAlsoFeedsAReplyThatWasHeldMeanwhile() {
+    deliver(runner, stored(new Placed("1")));
+    unroutable.add(Paid.class);
+    var paid = stored(new Paid("1"));
+    deliver(runner, paid);
+    unroutable.clear();
+    theReplyArrivesInAnotherProcess();
+
+    assertThat(replayer.replay(null, paid.globalOffset())).isEqualTo(ReplayOutcome.REPLAYED);
+
+    assertThat(deadLetters.findAll(10)).isEmpty();
+    assertThat(row().status()).isEqualTo(SagaStatus.COMPLETED);
+  }
+
+  @Test
+  void aReplayLeavesTheOtherEntriesOfTheSaga() {
+    aFaultedSagaWhoseBugIsFixed();
+    var paid = deadLetters.findBySaga(SAGA).getFirst().eventOffset();
+    deliver(runner, stored(new AddressChanged("1"))); // held behind the fault
+
+    try (var log = new CapturedLog(SagaDeadLetterReplayer.class, Level.INFO)) {
+      assertThat(replayer.replay(SAGA, paid)).isEqualTo(ReplayOutcome.REPLAYED);
+
+      assertThat(log.messages(Level.INFO))
+          .anyMatch(line -> line.contains("still owns 1 dead-letter entry"));
+    }
+    assertThat(deadLetters.findBySaga(SAGA)).hasSize(1);
+    assertThat(row().deadLetterPending()).isTrue();
+  }
+
+  /** The replay is done when the look at the backlog fails: its outcome stands. */
+  @Test
+  void aReplayWhoseHeldReplyCannotBeFedReportsItsOwnOutcome() {
+    aFaultedSagaWhoseBugIsFixed();
+    saga.failing.add(Shipped.class);
+    theReplyArrivesInAnotherProcess();
+    var paid = deadLetters.findBySaga(SAGA).getFirst().eventOffset();
+
+    assertThat(replayer.replay(SAGA, paid)).isEqualTo(ReplayOutcome.REPLAYED);
+
+    assertThat(deadLetters.findBySaga(SAGA)).hasSize(1);
+    assertThat(row().status()).isEqualTo(SagaStatus.FAULTED);
   }
 
   /** Another process holds a new event of the saga while the drain deletes each entry. */

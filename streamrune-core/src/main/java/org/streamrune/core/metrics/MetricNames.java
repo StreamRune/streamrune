@@ -574,9 +574,9 @@ public final class MetricNames {
 
   /**
    * Pages of saga steps that ended with a failure, tagged by {@link #TAG_SAGA_TYPE} and {@link
-   * #TAG_STOP}: one sample per failed page of a runner with a parallelism above 1, also a page
-   * whose steps succeeded and whose unroutable event could not be recorded because the quarantine
-   * write failed (none for an {@link Error} or an interrupted delivery). The page WARN beside it is
+   * #TAG_STOP}: one sample per failed page of a runner with a parallelism above 1, also a page that
+   * ended at an event it could neither route to a saga nor record, because the quarantine write
+   * failed (none for an {@link Error} or an interrupted delivery). The page WARN beside it is
    * written for the first failed page, then at most once per 5 minutes with the number of pages
    * since. The stop tag is {@link #STOP_CONNECTION} when the failure the page stopped on (or, when
    * it did not stop, the one it threw) is connection-class — a lost database connection, a pool
@@ -602,12 +602,12 @@ public final class MetricNames {
   /**
    * Current timed-out saga backlog — the number of sagas the {@code SagaTimeoutRunner} picked up in
    * its most recent poll cycle: forward timeouts plus {@code COMPENSATING} re-picks, bounded by its
-   * batch size (and two more for each saga whose claim it defers, which takes no slot), each
-   * population getting at least half the batch when both are backlogged. Reported as a gauge. A
-   * sustained nonzero value means the timeout runner is not draining them (a stalled/dead runner —
-   * also caught by the driver-liveness health check — timeouts arriving faster than compensation
-   * completes, or re-picked episodes whose compensation keeps failing; compare {@link
-   * #SAGA_COMPENSATING}). Tagged by {@link #TAG_SAGA_TYPE}.
+   * batch size (and two more for each saga whose claim it defers or whose state it cannot read,
+   * which takes no slot), each population getting at least half the batch when both are backlogged.
+   * Reported as a gauge. A sustained nonzero value means the timeout runner is not draining them (a
+   * stalled/dead runner — also caught by the driver-liveness health check — timeouts arriving
+   * faster than compensation completes, or re-picked episodes whose compensation keeps failing;
+   * compare {@link #SAGA_COMPENSATING}). Tagged by {@link #TAG_SAGA_TYPE}.
    */
   public static final String SAGA_TIMED_OUT = "streamrune.saga.timed_out";
 

@@ -13,8 +13,18 @@ final class CapturedLog implements AutoCloseable {
   private final Logger logger;
   private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
 
+  private final Level levelBefore;
+
   CapturedLog(Class<?> type) {
+    this(type, Level.WARN);
+  }
+
+  CapturedLog(Class<?> type, Level level) {
     logger = (Logger) LoggerFactory.getLogger(type);
+    levelBefore = logger.getLevel();
+    if (level.toInt() < logger.getEffectiveLevel().toInt()) {
+      logger.setLevel(level);
+    }
     appender.start();
     logger.addAppender(appender);
   }
@@ -33,5 +43,6 @@ final class CapturedLog implements AutoCloseable {
   @Override
   public void close() {
     logger.detachAppender(appender);
+    logger.setLevel(levelBefore);
   }
 }

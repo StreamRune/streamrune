@@ -170,7 +170,8 @@ class SagaPageAccountingTest {
         .singleElement()
         .asString()
         .contains(
-            "a page of 3 event(s) was not acknowledged: its steps succeeded and recording an event that cannot be routed")
+            "a page of 3 event(s) was not acknowledged: the steps before an event that"
+                + " cannot be routed to a saga succeeded")
         .doesNotContain("\n");
   }
 

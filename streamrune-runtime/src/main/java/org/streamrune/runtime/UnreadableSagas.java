@@ -25,7 +25,8 @@ import org.streamrune.core.types.SagaType;
  * whose last load is the longest ago first, so each is tried again within a bounded number of
  * cycles and one that has become readable is acted on. At most {@value #NEW_BATCHES_PER_CYCLE}
  * batches of sagas found unreadable for the first time are loaded; the next cycle starts behind
- * them. At most {@value #MAX_REMEMBERED} are remembered; behind that many the loop does not reach.
+ * them. At most {@value #MAX_REMEMBERED} are remembered; the query of the loop grows no further,
+ * and an unreadable saga beyond them takes a place in it like any other.
  *
  * <p>Only a failure no retry can change makes a saga unreadable ({@link
  * SagaStateConversion#isDeterministic}): a key store that does not answer is an outage, and the
@@ -36,7 +37,7 @@ import org.streamrune.core.types.SagaType;
 final class UnreadableSagas {
 
   /** The most sagas remembered. */
-  static final int MAX_REMEMBERED = 10_000;
+  static final int MAX_REMEMBERED = 1_000;
 
   /** How many batches of sagas found unreadable for the first time one cycle loads. */
   static final int NEW_BATCHES_PER_CYCLE = 10;
@@ -60,6 +61,9 @@ final class UnreadableSagas {
   /** The sagas found unreadable for the first time in this cycle. */
   private int found;
 
+  /** The sagas this cycle loaded in vain and did not remember, for want of room. */
+  private int beyondTheBound;
+
   private SagaStateSerializationException latestFailure;
 
   /**
@@ -77,6 +81,7 @@ final class UnreadableSagas {
     met.clear();
     skipped.clear();
     found = 0;
+    beyondTheBound = 0;
     remembered.stream().skip(batchSize).forEach(skipped::add);
   }
 
@@ -91,24 +96,25 @@ final class UnreadableSagas {
   /**
    * Remembers a saga whose load failed.
    *
-   * @return {@code false} when it is not remembered: the failure can pass, or {@value
-   *     #MAX_REMEMBERED} are remembered already
+   * @return {@code false} when the failure can pass; {@code true} also when {@value
+   *     #MAX_REMEMBERED} are remembered already and this one is only counted
    */
   synchronized boolean remember(SagaId sagaId, SagaStateSerializationException failure) {
     if (!SagaStateConversion.isDeterministic(failure)) {
       return false;
     }
+    latestFailure = failure;
     if (remembered.remove(sagaId)) {
       remembered.add(sagaId); // loaded just now: the last one to be loaded again
     } else if (remembered.size() < MAX_REMEMBERED) {
       remembered.add(sagaId);
       found++;
     } else {
-      return false;
+      beyondTheBound++;
+      return true;
     }
     met.add(sagaId);
     skipped.add(sagaId); // once per cycle
-    latestFailure = failure;
     LOG.debug(
         "Saga {} of type {} cannot be read",
         LogSanitizer.sanitizeForLog(sagaId.value()),
@@ -139,7 +145,7 @@ final class UnreadableSagas {
 
   /** Whether the cycle may load further sagas behind the unreadable ones it found. */
   synchronized boolean maySearchOn() {
-    return found < (long) NEW_BATCHES_PER_CYCLE * batchSize;
+    return (long) found + beyondTheBound < (long) NEW_BATCHES_PER_CYCLE * batchSize;
   }
 
   /**
@@ -149,6 +155,7 @@ final class UnreadableSagas {
    */
   void endCycle() {
     int count;
+    boolean more;
     SagaStateSerializationException failure;
     synchronized (this) {
       remembered.retainAll(met);
@@ -156,6 +163,7 @@ final class UnreadableSagas {
       if (count == 0) {
         return;
       }
+      more = beyondTheBound > 0;
       failure = latestFailure;
     }
     reports.count();
@@ -167,10 +175,11 @@ final class UnreadableSagas {
             ? "unknown"
             : LogSanitizer.sanitizeForLog(failure.sagaId().value());
     LOG.warn(
-        "{} saga(s) of type {} cannot be read by this release: {}. The rows are left as they are"
+        "{}{} saga(s) of type {} cannot be read by this release: {}. The rows are left as they are"
             + " and the other sagas of the type go on. Deploy a release that reads the stored"
             + " state; each of them is then acted on by a later cycle. This line is written at most"
             + " once per {} minutes. The latest failure, of saga {}:",
+        more ? "More than " : "",
         count,
         sagaType.value(),
         consequence,

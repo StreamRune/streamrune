@@ -869,13 +869,15 @@ public final class SagaRunner<S extends SagaState> {
    *       is quarantined by {@link #recordPoison} on the thread of its step and its saga's part of
    *       the page goes on. A step that loses the compare-and-swap of its saga row is run again in
    *       place, up to three attempts in all.
-   *   <li><b>The events set aside</b> are quarantined as null-saga entries ({@link #recordPoison}),
-   *       on the delivering thread, once every step of the page has ended without a failure. A page
-   *       that is delivered again records none of them and says so in a WARN: an entry can be
-   *       replayed as soon as it exists, and it must not go ahead of its saga's earlier events of
-   *       the page. A redelivery that finds the entry of the same failure keeps it. A quarantine
-   *       write that fails fails the page; the redelivery answers its steps from the saga rows and
-   *       records what is missing.
+   *   <li><b>The events set aside</b> cut the page into parts. The steps before such an event run
+   *       first; when all of them have ended without a failure the event is quarantined as a
+   *       null-saga entry ({@link #recordPoison}), on the delivering thread, and only then do the
+   *       steps behind it start. So its entry never exists before the saga's earlier events are
+   *       applied, and no later event is applied before the entry exists: whether the routing still
+   *       fails or answers when the page is delivered again, the event is recorded or applied. A
+   *       quarantine write that fails fails the page and starts nothing behind the event. A step
+   *       that fails before the event leaves it without an entry, and a WARN says so. A redelivery
+   *       keeps the entry it finds. A page without such an event is one part.
    * </ol>
    *
    * <p>A step that fails otherwise — a retry-later failure of a command, a store failure, a
@@ -936,8 +938,26 @@ public final class SagaRunner<S extends SagaState> {
     // is delivered on the appending thread, a delivery nested in a step — runs on that thread
     // under that slot: workers would queue for slots while this thread holds one and waits.
     int p = slots.heldByCurrentThread() ? 1 : snapshot.value();
-    List<RoutingPoison> unroutable = new ArrayList<>();
-    List<SagaWorkItem> items = route(events, unroutable);
+    List<PagePart> parts = route(events);
+    for (int i = 0; i < parts.size(); i++) {
+      PagePart part = parts.get(i);
+      if (!part.items().isEmpty() || parts.size() == 1) {
+        stepPart(part.items(), p, parts.subList(i, parts.size()));
+      }
+      if (part.unroutable() != null) {
+        recordUnroutable(part.unroutable(), p, events.size());
+      }
+    }
+  }
+
+  /**
+   * Steps one part of a page and returns when all of its steps ended without a failure.
+   *
+   * @param notRecorded the part and those after it: their unroutable events have no record yet
+   * @throws RuntimeException the failure of the part, which is the page's: nothing after the part
+   *     is stepped or recorded
+   */
+  private void stepPart(List<SagaWorkItem> items, int p, List<PagePart> notRecorded) {
     if (p == 1) {
       // SagaStore (load/create/CAS) failures are NOT SagaPoisonException: they leave onEvents, the
       // subscription does not advance the offset, and the page is delivered again.
@@ -945,9 +965,8 @@ public final class SagaRunner<S extends SagaState> {
           failClosed(
               pageExecutor.run(
                   items, SagaWorkItem::sagaId, 1, this::deliverItem, stopRule, PageObserver.NONE));
-      warnUnroutableNotRecorded(result, unroutable);
+      warnUnroutableNotRecorded(result, notRecorded);
       result.rethrow();
-      unroutable.forEach(this::quarantineUnroutable);
       return;
     }
     SagaPageAccounting.Page pageGauges = pageAccounting.startPage();
@@ -976,7 +995,7 @@ public final class SagaRunner<S extends SagaState> {
       throw runFailed;
     }
     PageResult result = failClosed(ran);
-    warnUnroutableNotRecorded(result, unroutable);
+    warnUnroutableNotRecorded(result, notRecorded);
     try {
       pageAccounting.endPage(pageGauges);
       pageAccounting.afterPage(result, items);
@@ -994,15 +1013,24 @@ public final class SagaRunner<S extends SagaState> {
       throw metricsOrClassifierError;
     }
     result.rethrow();
+  }
+
+  /**
+   * Records the unroutable event that ends a part of a page. A write that fails fails the page:
+   * nothing after the event is stepped before the event has its record.
+   */
+  private void recordUnroutable(RoutingPoison unroutable, int p, int eventsOfThePage) {
     try {
-      unroutable.forEach(this::quarantineUnroutable);
+      quarantineUnroutable(unroutable);
     } catch (RuntimeException quarantineFailed) {
-      // a quarantine write that failed: a page that is not acknowledged, like any other
-      try {
-        pageAccounting.afterQuarantineFailure(quarantineFailed, events.size());
-      } catch (Error metricsOrClassifierError) {
-        metricsOrClassifierError.addSuppressed(quarantineFailed);
-        throw metricsOrClassifierError;
+      if (p > 1) {
+        // a page that is not acknowledged, like any other
+        try {
+          pageAccounting.afterQuarantineFailure(quarantineFailed, eventsOfThePage);
+        } catch (Error metricsOrClassifierError) {
+          metricsOrClassifierError.addSuppressed(quarantineFailed);
+          throw metricsOrClassifierError;
+        }
       }
       throw quarantineFailed;
     }
@@ -1037,42 +1065,53 @@ public final class SagaRunner<S extends SagaState> {
   private record RoutingPoison(EventEnvelope event, SagaPoisonException poison) {}
 
   /**
-   * The routing phase of a page: the work items of the events that route to a saga, in page order.
-   * It writes nothing. A routing poison is added to {@code unroutable} and recorded once every step
-   * of the page has ended without a failure ({@link #quarantineUnroutable}): an operator can replay
-   * a recorded entry at any time, and one replayed while the page is still being delivered again
-   * would move its saga's {@code last_applied_offset} past the saga's earlier events of the page,
-   * which their redelivery would then drop.
+   * A part of a page: steps that may run at the same time, and the unroutable event behind them.
+   *
+   * @param unroutable the event that ends the part; {@code null} for the last part of a page
    */
-  private List<SagaWorkItem> route(List<EventEnvelope> events, List<RoutingPoison> unroutable) {
+  private record PagePart(List<SagaWorkItem> items, RoutingPoison unroutable) {}
+
+  /**
+   * The routing phase of a page: the work items of the events that route to a saga, in page order,
+   * cut behind each event that does not. It writes nothing. A page whose events all route is one
+   * part.
+   *
+   * <p>The cut keeps an unroutable event from being lost and from being applied ahead of its saga's
+   * earlier events. Its record is written once every step before it has ended without a failure
+   * ({@link #quarantineUnroutable}): an operator can replay a recorded entry at any time, and one
+   * replayed ahead of the saga's earlier events of the page would move the saga's {@code
+   * last_applied_offset} past them, so that their redelivery would drop them. No step behind it
+   * starts before the record exists: the routing can answer when the page is delivered again, and a
+   * saga that had applied a later event by then would drop this one as a redelivery, with no entry
+   * left to replay.
+   */
+  private List<PagePart> route(List<EventEnvelope> events) {
+    List<PagePart> parts = new ArrayList<>(1);
     List<SagaWorkItem> items = new ArrayList<>(events.size());
     for (EventEnvelope event : events) {
       try {
-        resolveTarget(event)
-            .ifPresent(
-                target -> items.add(new SagaWorkItem(target.sagaId(), target.startPath(), event)));
+        Optional<ReplayTarget> target = resolveTarget(event);
+        if (target.isPresent()) {
+          items.add(new SagaWorkItem(target.get().sagaId(), target.get().startPath(), event));
+        }
       } catch (SagaPoisonException poison) {
-        unroutable.add(new RoutingPoison(event, poison));
+        parts.add(new PagePart(items, new RoutingPoison(event, poison)));
+        items = new ArrayList<>();
       }
     }
-    return items;
+    parts.add(new PagePart(items, null));
+    return parts;
   }
 
   /**
-   * Records an event no routing method could name a saga for, after the steps of its page. An entry
-   * of the same failure at the offset is kept and nothing is written: the page was delivered again
-   * after the entry was recorded and before the checkpoint was saved, and a PostgreSQL or SQLite
-   * null-saga entry is a new row on every publish.
+   * Records an event no routing method could name a saga for, after the steps before it. A
+   * null-saga entry at the offset is kept, whatever failure it names, and nothing is written: the
+   * page was delivered again after the entry was recorded and before the checkpoint was saved, and
+   * a PostgreSQL or SQLite null-saga entry is a new row on every publish.
    */
   private void quarantineUnroutable(RoutingPoison unroutable) {
     EventEnvelope event = unroutable.event();
-    String errorType = errorTypeOf(unroutable.poison().getCause());
-    boolean recorded =
-        sagaDeadLetterStore
-            .findNullSagaEntry(sagaType, event.globalOffset())
-            .filter(entry -> entry.errorType().equals(errorType))
-            .isPresent();
-    if (recorded) {
+    if (sagaDeadLetterStore.findNullSagaEntry(sagaType, event.globalOffset()).isPresent()) {
       LOG.debug(
           "The event at offset {} cannot be routed to a saga and is already recorded in the saga"
               + " dead-letter store; the redelivery keeps that entry",
@@ -1084,11 +1123,16 @@ public final class SagaRunner<S extends SagaState> {
 
   /**
    * The WARN of a page that is delivered again while it holds events no routing method could name a
-   * saga for: until its steps succeed those events have no dead-letter entry, and this line is
-   * where they show. The first such page is reported, then at most one per 5 minutes.
+   * saga for: until the steps before them succeed those events have no dead-letter entry, and this
+   * line is where they show. The first such page is reported, then at most one per 5 minutes.
    */
-  private void warnUnroutableNotRecorded(PageResult result, List<RoutingPoison> unroutable) {
-    if (result.failure() == null || unroutable.isEmpty()) {
+  private void warnUnroutableNotRecorded(PageResult result, List<PagePart> notRecorded) {
+    if (result.failure() == null) {
+      return;
+    }
+    List<RoutingPoison> unroutable =
+        notRecorded.stream().map(PagePart::unroutable).filter(Objects::nonNull).toList();
+    if (unroutable.isEmpty()) {
       return;
     }
     unroutablePages.count();
@@ -1098,8 +1142,8 @@ public final class SagaRunner<S extends SagaState> {
     RoutingPoison first = unroutable.getFirst();
     LOG.warn(
         "Saga type {}: {} event(s) of a page cannot be routed to a saga, the first at offset {}."
-            + " Another step of the page failed, so the page is delivered again; these events are"
-            + " recorded in the saga dead-letter store once every step of the page has succeeded."
+            + " A step before it failed, so the page is delivered again; each of these events is"
+            + " recorded in the saga dead-letter store once every step before it has succeeded."
             + " This line is written at most once per {} minutes.",
         sagaType.value(),
         unroutable.size(),
@@ -1488,8 +1532,9 @@ public final class SagaRunner<S extends SagaState> {
       // order, so an event at or below the recorded applied maximum was delivered before and was
       // applied (dedup), held (its entry already exists; a re-publish would only refresh it) or
       // dropped (dropping again is right). Holding it instead would record an already-applied
-      // event as a NEW entry that the drain — whose replay rule is exact-match by design — feeds
-      // a second time. A COMPENSATING row is exempt on purpose: the executor RESUMES the claimed
+      // event as a NEW entry that the drain feeds a second time: a replay dedups the last event the
+      // saga applied and the last one it replayed, not every earlier one. A COMPENSATING row is
+      // exempt on purpose: the executor RESUMES the claimed
       // episode and never consumes the event, so nothing can double-apply there and the
       // executor keeps deciding that route alone. A genesis-pending row carries no applied offset,
       // so its GENESIS_PENDING hold is untouched.

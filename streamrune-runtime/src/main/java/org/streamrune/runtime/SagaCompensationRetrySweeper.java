@@ -139,7 +139,7 @@ import org.streamrune.core.types.SubscriptionName;
  * UnreadableSagas#NEW_BATCHES_PER_CYCLE} batches of new ones. While there are any, a WARN names
  * their number at most once per {@value FailureLogLimiter#INTERVAL_MINUTES} minutes and the health
  * check reports the sweeper {@code DEGRADED}. At most {@value UnreadableSagas#MAX_REMEMBERED} are
- * read past.
+ * read past; one beyond them takes a place in its batch.
  *
  * @param <S> the saga state type
  */

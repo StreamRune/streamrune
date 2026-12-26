@@ -261,6 +261,11 @@ public interface SagaDeadLetterStore {
    * <p>The default implementation is a correct but unindexed scan of {@link #findAll};
    * implementations that can index the offset SHOULD override it.
    *
+   * <p><b>Called on the delivery path too.</b> {@code SagaRunner} calls it once for each event of a
+   * page that no routing method can name a saga for, before it records the event, and never for a
+   * page whose events all route. A store that keeps this default reads its whole table there, on
+   * each delivery of such a page.
+   *
    * @param sagaType the replayer's saga type (required)
    * @param eventOffset the quarantined event's global offset
    * @return the newest type-matching null-saga entry at that offset, or empty

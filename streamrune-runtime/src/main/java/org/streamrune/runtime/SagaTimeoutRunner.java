@@ -151,7 +151,8 @@ import org.streamrune.core.types.SagaType;
  * most {@value UnreadableSagas#NEW_BATCHES_PER_CYCLE} batches of new ones; a saga that has become
  * readable is acted on by the poll that loads it. While there are any, a WARN names their number at
  * most once per {@value FailureLogLimiter#INTERVAL_MINUTES} minutes and the health check reports
- * the runner {@code DEGRADED}. At most {@value UnreadableSagas#MAX_REMEMBERED} are read past.
+ * the runner {@code DEGRADED}. At most {@value UnreadableSagas#MAX_REMEMBERED} are read past; of
+ * those beyond them a poll loads the same ten batches at most, without a WARN for each.
  *
  * <p><b>Fair batches:</b> each batch takes up to {@code batchSize} sagas from {@link
  * SagaStore#findTimedOut}, which serves forward timeouts (oldest deadline start first) and {@code
@@ -941,17 +942,21 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
           toClaim.add(sagaId);
         }
       }
+      PageCounts page = PageCounts.NONE;
       for (int from = 0; from < toClaim.size(); from += pageSize) {
         if (from > 0) {
           // Only a query that asked for more because of unreadable sagas returns a second page.
           if (stopRequested() || !follower.mayAct() || !unreadable.maySearchOn()) {
             return new Batch(false, acted, passedOver, postponed);
           }
-          if (drainTicker.getAsLong() - cycleStart >= drainBudgetNanos) {
+          // A page of which every claim failed or found no slot ends the batch: the store, the key
+          // store or the slots are the reason, and the next page would meet it too.
+          if (page.acted() + page.deferred() + page.unreadable() == 0
+              || drainTicker.getAsLong() - cycleStart >= drainBudgetNanos) {
             return new Batch(true, acted, passedOver, postponed);
           }
         }
-        PageCounts page =
+        page =
             claimPage(
                 toClaim.subList(from, Math.min(from + pageSize, toClaim.size())),
                 slotsStayedHeld,
@@ -975,11 +980,11 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
   }
 
   /**
-   * What a page of sagas came to: how many the runner acted on, how many it deferred, and how many
-   * it postponed to the next poll for want of a slot.
+   * What a page of sagas came to: how many the runner acted on, how many it deferred, how many it
+   * postponed to the next poll for want of a slot, and how many this release cannot read.
    */
-  private record PageCounts(int acted, int deferred, int postponed) {
-    static final PageCounts NONE = new PageCounts(0, 0, 0);
+  private record PageCounts(int acted, int deferred, int postponed, int unreadable) {
+    static final PageCounts NONE = new PageCounts(0, 0, 0, 0);
   }
 
   /**
@@ -1019,17 +1024,19 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     int acted = 0;
     int deferred = 0;
     int postponed = 0;
+    int cannotBeRead = 0;
     for (ClaimOutcome outcome : outcomes.values()) {
       switch (outcome) {
         case ACTED -> acted++;
         case DEFERRED -> deferred++;
         case POSTPONED -> postponed++; // neither progress nor a saga passed over
-        case FAILED, UNREADABLE, NOT_RUN -> {
+        case UNREADABLE -> cannotBeRead++;
+        case FAILED, NOT_RUN -> {
           // neither progress nor a saga passed over
         }
       }
     }
-    return new PageCounts(acted, deferred, postponed);
+    return new PageCounts(acted, deferred, postponed, cannotBeRead);
   }
 
   /** A page never stops on the failure of a saga: each saga's failure is its own. */

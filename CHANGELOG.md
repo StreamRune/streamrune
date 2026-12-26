@@ -79,7 +79,9 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     runner is started. Remove the `start()` call; call `stop()` before a `reset` and `start()`
     after.
 11. **`MultiProjectionRunner` and `ScheduledProjectionRunner` refuse a batch or fetch size below 1
-    in `build()`.**
+    in `build()`.** So does `SagaDeadLetterReplayer` with another `SagaStore` than its runner's:
+    two stores built over two `DataSource` objects of one database count as two. Pass it the store
+    object its `SagaRunner` was built with.
 12. **An id with half of a surrogate pair is refused** by the id types and by the read-model
     repositories. Data `1.0.0` stored under such an id is found under the id with `?` in its place.
 
@@ -123,7 +125,9 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
     in its place every `NOTIFY` wakes every loop at that pace. The bean methods that
     produce the `AppendSignal` take more parameters. A `SagaStore` that wraps another one returns
     the `storageIdentity()` of the wrapped one, or `SagaDeadLetterReplayer` refuses to be built
-    with it beside a runner over the wrapped store.
+    with it beside a runner over the wrapped store. A `SagaDeadLetterStore` overrides
+    `findNullSagaEntry` with an indexed look-up: the saga runner calls it while it delivers a page
+    with an event it cannot route, and the default reads the whole table.
 
 **After every instance runs `1.1.0`**
 
@@ -408,9 +412,10 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
 - **`SagaDeadLetterReplayer` refuses a saga store that is not the runner's.** `build()` throws
   `IllegalArgumentException` when the `sagaStore` and the store of the `SagaRunner` answer different
   `storageIdentity()` values, as `SagaTimeoutRunner` does. A store that wraps another must return
-  the wrapped store's identity. In `1.0.0` such a pair is built, reads the sagas in one store and
-  steps them in the other. `SagaCompensationRetrySweeper`, which the integrations build over the
-  `SagaStore` bean, logs a WARN for such a pair.
+  the wrapped store's identity. In `1.0.0` such a pair is built, and when the two stores do not keep
+  the same rows it reads the sagas in one and steps them in the other.
+  `SagaCompensationRetrySweeper`, which the integrations build over the `SagaStore` bean, logs a
+  WARN for such a pair.
 - **Stopping a `SagaTimeoutRunner` on the leading replica logs an INFO,** as closing the
   compensation-retry sweeper does. In `1.0.0` it is a WARN on every normal shutdown.
 
@@ -554,17 +559,20 @@ with `-Xlint:deprecation -Werror` stops at each use.
   has one command rejected for good and another that fails transiently stays `COMPENSATING` and is
   retried; it ends `FAILED` when only rejections are left. In `1.0.0` the rejection ends it `FAILED`
   at once, and the other command, a refund for example, is never sent again.
-- **`SagaDeadLetterReplayer.replayAll` drains events that arrive while it runs.** The answer to a
-  replayed command can arrive before the drain ends, and is then held. `replayAll` reads the backlog
-  again and feeds it, so it can return more outcomes than the saga had entries. In `1.0.0` the entry
+- **`SagaDeadLetterReplayer` drains events that arrive while it runs.** The answer to a replayed
+  command can arrive before the drain ends, and is then held. `replayAll` reads the backlog again
+  and feeds it, so it can return more outcomes than the saga had entries. `replay` does so when it
+  replayed the only entry of the saga, and returns the outcome of that entry. In `1.0.0` the entry
   stays behind, the saga holds every later event, and its deadline compensates it although all its
   events arrived.
-- **An event no router can name a saga for is recorded after the steps of its page have succeeded.**
-  While the page is delivered again, a WARN names such events and no dead-letter entry exists. In
-  `1.0.0` the entry is written before the steps and once more on each redelivery, and replaying it
-  before the page is acknowledged makes the saga skip its earlier events of the page.
-- **A null-saga entry whose event the saga has applied is moot.** `SagaDeadLetterReplayer` discards
-  it. In `1.0.0` a replay applies the event a second time when it is the last one the saga applied.
+- **An event no router can name a saga for is recorded in its place in the page:** after the steps
+  before it succeeded and before the steps behind it start. While a step before it fails, a WARN
+  names such events and no dead-letter entry exists. In `1.0.0` the entry is written before the
+  steps and once more on each redelivery, and replaying it before the page is acknowledged makes the
+  saga skip its earlier events of the page.
+- **A null-saga entry whose event is the last one the saga applied is moot.**
+  `SagaDeadLetterReplayer` discards it. In `1.0.0` a replay applies the event a second time when it
+  is the last one the saga applied.
 - **`InMemoryDeadLetterQueue` refuses JSON the PostgreSQL and SQLite queues cannot store,** with
   `UnstorableValueException`: U+0000, a number `numeric` cannot hold, half of a surrogate pair
   written as an escape. In `1.0.0` it keeps them, so a test can pass on a payload the PostgreSQL

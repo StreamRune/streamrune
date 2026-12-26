@@ -173,7 +173,11 @@ class UnreadableSagasTest {
   }
 
   private List<SagaId> unreadableSagas(int count, SagaStatus status) {
-    var ids = sagas("unreadable-" + status, count, status);
+    return unreadableSagas("unreadable-" + status, count, status);
+  }
+
+  private List<SagaId> unreadableSagas(String name, int count, SagaStatus status) {
+    var ids = sagas(name, count, status);
     unreadable.addAll(ids);
     return ids;
   }
@@ -271,6 +275,57 @@ class UnreadableSagasTest {
     timeouts.pollOnce();
 
     assertThat(timeouts.unreadableSagas()).isEqualTo(1);
+  }
+
+  @Test
+  void beyondTheBoundLoadsAndLogLinesStayBounded_andReadableSagasGoOn() {
+    var early = sagas("early", BATCH, SagaStatus.RUNNING);
+    unreadableSagas(UnreadableSagas.MAX_REMEMBERED + 3 * BATCH, SagaStatus.RUNNING);
+    var among = sagas("among", BATCH, SagaStatus.RUNNING);
+    var stuck = sagas("stuck", BATCH, SagaStatus.COMPENSATING);
+    clock.advance(Duration.ofHours(2));
+
+    try (var perSaga = new CapturedLog(SagaTimeoutRunner.class);
+        var log = new CapturedLog(UnreadableSagas.class)) {
+      cycles(UnreadableSagas.MAX_REMEMBERED / (10 * BATCH) + 5, timeouts::pollOnce);
+
+      assertThat(perSaga.warnings()).as("no line per saga").isEmpty();
+      assertThat(log.warnings()).hasSize(1);
+    }
+    assertThat(timeouts.unreadableSagas()).isEqualTo(UnreadableSagas.MAX_REMEMBERED);
+    assertThat(compensated(early)).isEqualTo(BATCH);
+    assertThat(compensated(stuck)).isEqualTo(BATCH);
+    assertThat(compensated(among)).as("due after more than the bound").isEqualTo(BATCH);
+  }
+
+  @Test
+  void compensationsBeyondTheBoundStayBounded() {
+    var early = sagas("early", BATCH, SagaStatus.COMPENSATING);
+    unreadableSagas(UnreadableSagas.MAX_REMEMBERED + 3 * BATCH, SagaStatus.COMPENSATING);
+    clock.advance(Duration.ofMinutes(2));
+
+    try (var perSaga = new CapturedLog(SagaCompensationRetrySweeper.class)) {
+      cycles(UnreadableSagas.MAX_REMEMBERED / (10 * BATCH) + 5, sweeper::sweepOnce);
+
+      assertThat(perSaga.warnings()).as("no line per saga").isEmpty();
+    }
+    assertThat(sweeper.unreadableSagas()).isEqualTo(UnreadableSagas.MAX_REMEMBERED);
+    assertThat(compensated(early)).isEqualTo(BATCH);
+  }
+
+  @Test
+  void anOutageIsNotAmplifiedWhileSagasAreRemembered() {
+    unreadableSagas(20 * BATCH, SagaStatus.RUNNING);
+    clock.advance(Duration.ofHours(2));
+    cycles(3, timeouts::pollOnce);
+    unreadableSagas("late", 20 * BATCH, SagaStatus.RUNNING);
+    clock.advance(Duration.ofHours(2));
+    cause = () -> new SQLException("the key store is down", "08006");
+
+    failedLoads.set(0);
+    timeouts.pollOnce();
+
+    assertThat(failedLoads).as("one batch, as without remembered sagas").hasValue(BATCH);
   }
 
   /** A key store that does not answer is an outage of every saga, not a property of a few. */

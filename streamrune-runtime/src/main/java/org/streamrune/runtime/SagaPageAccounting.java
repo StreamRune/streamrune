@@ -138,9 +138,10 @@ final class SagaPageAccounting {
   }
 
   /**
-   * After a page whose steps all succeeded and whose events without a saga could not be recorded (a
-   * quarantine write that failed): the {@code page.failed} sample, tagged as the stop rule tags a
-   * page that never asked it, and the page WARN as {@link #pageWarnings} allows.
+   * After a page that ended at an event without a saga that could not be recorded (a quarantine
+   * write that failed; the steps before it succeeded): the {@code page.failed} sample, tagged as
+   * the stop rule tags a page that never asked it, and the page WARN as {@link #pageWarnings}
+   * allows.
    *
    * @param failure what the quarantine write threw; the listener throws it
    * @param events the events of the page
@@ -154,8 +155,9 @@ final class SagaPageAccounting {
     long since = claimPageWarning();
     if (since > 0) {
       LOG.warn(
-          "Saga type {}: a page of {} event(s) was not acknowledged: its steps succeeded and"
-              + " recording an event that cannot be routed to a saga failed, {}: {}. The subscription delivers the page again.{}",
+          "Saga type {}: a page of {} event(s) was not acknowledged: the steps before an event that"
+              + " cannot be routed to a saga succeeded and recording that event failed, {}: {}. No"
+              + " step behind it was started. The subscription delivers the page again.{}",
           sagaType.value(),
           events,
           MetricNames.STOP_CONNECTION.equals(stop.get())

@@ -727,7 +727,7 @@ disposition and remedy.
 ```java
 SagaDeadLetterReplayer replayer = SagaDeadLetterReplayer.builder()
     .sagaDeadLetterStore(sagaDeadLetterStore)
-    .sagaStore(sagaStore)
+    .sagaStore(sagaStore)         // the store object the SagaRunner was built with
     .eventStore(eventStore)
     .sagaRunner(sagaRunner)
     .inboxRetentionMaxAge(Duration.ofDays(7))  // = streamrune.inbox.retention-max-age

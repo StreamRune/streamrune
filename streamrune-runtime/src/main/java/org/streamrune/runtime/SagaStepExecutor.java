@@ -92,8 +92,8 @@ import org.streamrune.core.types.SagaType;
  * correlated replay feed over a genesis-pending row that is not a claimed compensation episode is
  * {@code SKIPPED_GENESIS_PENDING} (nothing dispatched, nothing written — the live path holds such
  * an event, and a drain defers it); a correlated redelivery at or below {@code last_applied_offset}
- * (live) or equal to {@code last_replayed_offset} (replay) is {@code SKIPPED_DEDUP}. Both
- * genesis-path creates carry {@code ForwardStep.sagaOwnsDeadLetterRecord} as the row's initial
+ * (live), or equal to it or to {@code last_replayed_offset} (replay), is {@code SKIPPED_DEDUP}.
+ * Both genesis-path creates carry {@code ForwardStep.sagaOwnsDeadLetterRecord} as the row's initial
  * shield: a saga that already owns dead-letter entries (the row-less residual, and the correlated
  * events held behind it) must not get an unshielded row when its genesis finally lands. A live
  * event never revives a FAULTED saga; a replay re-drive routes on {@link
@@ -1457,11 +1457,8 @@ final class SagaStepExecutor<S extends SagaState> {
    * reaches this guard as {@code ForwardStep.operatorForced}: a stale episode is then resumed
    * rather than refused — every compensation command re-dispatches under its ORIGINAL episode key,
    * so one whose key was pruned executes again, which is exactly what the operator acknowledged. It
-   * is loud: a WARNING naming the saga and {@link StreamRuneMetrics#recordSagaForcedStaleResume}.
-   * Before, the replayer let the forced entry past its own refusal and this guard refused the same
-   * episode, so the documented remedy re-recorded the fault ({@code STILL_POISON}) and the saga
-   * could never be resumed. A live delivery and a non-forced replay cannot set the flag, so for
-   * them the guard is unchanged.
+   * is loud: a WARNING naming the saga and {@link StreamRuneMetrics#recordSagaForcedStaleResume}. A
+   * live delivery and a non-forced replay cannot set the flag, so for them the guard is unchanged.
    *
    * <p><b>No triggering event.</b> The operator's {@code SagaDeadLetterReplayer.resumeFaulted}
    * resumes a give-up FAULTED episode through {@link SagaTrigger.ResumeFaultedEpisode} with {@code
