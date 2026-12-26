@@ -232,8 +232,8 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   configured with `HEAD` whose checkpoint has no recorded start logs a `WARN` at each start.
   `InMemoryEventSubscription` takes the position as a constructor argument. Finish the rollout from
   `1.0.0` on every instance before you configure `HEAD`, and do not reset a checkpoint from a
-  `1.0.0` instance in between. See [Where a saga, a subscription or a projection
-  starts](docs/guide/advanced/start-positions.md).
+  `1.0.0` instance in between. See
+  [Where a saga, a subscription or a projection starts](docs/guide/advanced/start-positions.md).
 - **`startAt(StartPosition)` for projections, and `ProjectionOptions`.** A registration takes its
   optional settings as one immutable `ProjectionOptions`: `startAt(StartPosition)` and
   `batching(ProjectionBatching)`. `MultiProjectionRunner.Builder.register`,
@@ -281,8 +281,8 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   `db/readmodel-migration/V002__readmodel_start_offset.sql` on PostgreSQL,
   `db/sqlite-migration/V002__subscription_start_offset.sql` and
   `db/sqlite-readmodel-migration/V002__readmodel_start_offset.sql` on SQLite. `1.0.0` starts and
-  runs on a migrated database, with a warning that the schema is ahead of it. See [Flyway in
-  production](docs/guide/production.md#flyway-in-production).
+  runs on a migrated database, with a warning that the schema is ahead of it. See
+  [Flyway in production](docs/guide/production.md#flyway-in-production).
 
 ### Changed
 
@@ -310,8 +310,8 @@ of what *Deprecated* lists, among it the facade's projection methods, `HybridEve
   that has run before starts as it did, and so does one whose events the application appends while
   it starts, with one `WARN`. Deploy a new saga only when no `1.0.0` instance runs: one that takes
   the lease handles the whole history. A database restored without its checkpoints is refused as
-  well; the guide says how to go on ([Restarting after a
-  restore](docs/guide/production.md#backup-restore-and-disaster-recovery)).
+  well; the guide says how to go on
+  ([Restarting after a restore](docs/guide/production.md#backup-restore-and-disaster-recovery)).
 - **`DLQ` dead-letters a batch at once when the database refuses one of its rows.** The default
   `ProjectionErrorClassifier` calls an `SQLException` of SQLSTATE class `22` (a value too long, out
   of range or malformed), `23` (a violated constraint) or `44` (a view's `WITH CHECK OPTION`)
