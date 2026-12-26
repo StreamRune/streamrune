@@ -87,6 +87,17 @@ public final class MetricNames {
    */
   public static final String DLQ_UNKNOWN_COMMAND_TYPE = "streamrune.dlq.unknown_command_type";
 
+  /**
+   * Dead-letter replays that ended for a cause outside the command and counted no attempt, so the
+   * entry is replayed again after its backoff. {@link #TAG_REASON} is {@code circuit_open} (the
+   * circuit breaker is open), {@code vetoed} (an interceptor vetoed the command), {@code outage}
+   * (the store or the key store was not available) or {@code payload} (the stored payload has a
+   * field or type the release does not know). Such an entry never reaches {@link #DLQ_EXHAUSTED}:
+   * alert on a rate that stays above zero. Tagged by {@link #TAG_COMMAND_TYPE} and {@link
+   * #TAG_REASON}. Counter.
+   */
+  public static final String DLQ_NOT_COUNTED = "streamrune.dlq.not_counted";
+
   /** Command dead-letter-queue rows swept by the housekeeping job */
   public static final String DLQ_SWEPT_ROWS = "streamrune.dlq.swept_rows";
 

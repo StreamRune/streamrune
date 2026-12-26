@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -302,6 +303,12 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   private final List<CommandInterceptor> interceptors;
 
   /**
+   * The command classes a dispatch found to need no enforcement this bus lacks. A class that needs
+   * it is not added: its next dispatch is refused again. Bounded by the classes the bus names.
+   */
+  private final Set<Class<?>> authorizationChecked = ConcurrentHashMap.newKeySet();
+
+  /**
    * The interceptor whose {@code command/{CommandType}} span the events of a command link to, the
    * first traced {@link TracingCommandInterceptor} of the chain, whether {@link Builder#tracing}
    * added it or the application registered it; {@code null} when the chain holds none. {@link
@@ -328,6 +335,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   private final Predicate<Throwable> dlqEligible;
   private final DeadLetterRetryPolicy deadLetterRetryPolicy;
   private final Duration inboxRetentionMaxAge;
+  private final boolean statesInboxRetention;
   // Cleared the first time the queue answers findByIdempotencyKey with
   // UnsupportedOperationException: such a queue stores an entry for every failed send, and the bus
   // does not ask again.
@@ -379,6 +387,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
             : DeadLetterRetryPolicy.DEFAULT;
     // Zero or negative is the inbox sweeper's "pruning disabled", which DeadLetterRetryRunner
     // normalizes the same way: no entry is ever too old.
+    this.statesInboxRetention = builder.inboxRetentionMaxAge != null;
     this.inboxRetentionMaxAge =
         builder.inboxRetentionMaxAge == null
                 || builder.inboxRetentionMaxAge.isZero()
@@ -431,6 +440,14 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    */
   Duration inboxRetentionMaxAge() {
     return inboxRetentionMaxAge;
+  }
+
+  /**
+   * Whether the builder was given an inbox window; zero or negative, an inbox that is never pruned,
+   * is one.
+   */
+  boolean statesInboxRetention() {
+    return statesInboxRetention;
   }
 
   /**
@@ -743,6 +760,19 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     }
   }
 
+  /**
+   * Refuses a command that declares {@code @RequireRole}/{@code @RequirePermission} on a bus
+   * without the interceptor that enforces them. The build refuses every type the command type
+   * registry lists. An application's own registry can name a class it does not list, and such a
+   * command is met here first.
+   */
+  private void requireAuthorizationEnforced(Class<?> commandClass) {
+    if (!authorizationChecked.contains(commandClass)) {
+      AuthorizationConfigurationValidator.requireEnforcement(List.of(commandClass), interceptors);
+      authorizationChecked.add(commandClass);
+    }
+  }
+
   /** The registration, name, aggregate id and stream id a command targets. */
   private record CommandTarget<C extends Command>(
       DeciderRegistration<C, ?, ?> reg,
@@ -771,6 +801,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       DeciderRegistration<C, ?, ?> reg = (DeciderRegistration<C, ?, ?>) findRegistration(command);
       // The command's one name, before anything about it is looked up or written.
       String commandType = nameOf(command.getClass());
+      requireAuthorizationEnforced(command.getClass());
       AggregateId aggregateId = reg.idExtractor().apply(command);
       if (aggregateId == null) {
         throw new IllegalArgumentException(
@@ -1266,7 +1297,9 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       IdempotencyKey key,
       StreamId streamId,
       RuntimeException rejection) {
-    try {
+    // A decider that was interrupted rejects with the flag set; the lookup decides whether the
+    // caller gets that rejection.
+    try (var _ = HeldInterrupt.hold()) {
       java.util.Optional<CommandInbox.InboxResult> recorded = commandInbox.find(key);
       if (recorded.isEmpty()) {
         return null;
@@ -1299,13 +1332,17 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   /**
    * Invokes after() in reverse registration order on the first {@code count} interceptors. The
    * command outcome is already decided when after() runs, so exceptions are logged and swallowed: a
-   * throwing callback must neither change the outcome nor starve sibling interceptors.
+   * throwing callback must neither change the outcome nor starve sibling interceptors. A pending
+   * interrupt is held back during each callback, the application's included ({@link
+   * HeldInterrupt}): the audit row and an inline projection's write belong to a command that has
+   * its outcome. A callback that waits without a bound is not woken by an interrupt that was
+   * pending when it started; one that arrives during the callback reaches it.
    */
   private void notifyAfter(CommandContext ctx, int count) {
     Error error = null;
     for (int i = count - 1; i >= 0; i--) {
       CommandInterceptor interceptor = interceptors.get(i);
-      try {
+      try (var _ = HeldInterrupt.hold()) {
         interceptor.after(ctx);
       } catch (Error e) {
         error = firstError(error, e);
@@ -1446,13 +1483,13 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    * callback throws never drops the failure being delivered: when that failure is an {@code Error}
    * itself it stays the primary one and the callback's is suppressed on it; when it is an
    * exception, the callback's {@code Error} is thrown after the loop with the failure suppressed on
-   * it.
+   * it. A pending interrupt is held back during each callback, as in {@link #notifyAfter}.
    */
   private void notifyOnError(CommandContext ctx, Throwable error, int count) {
     Error callbackError = null;
     for (int i = count - 1; i >= 0; i--) {
       CommandInterceptor interceptor = interceptors.get(i);
-      try {
+      try (var _ = HeldInterrupt.hold()) {
         interceptor.onError(ctx, error);
       } catch (Error e) {
         // A callback that rethrows the very failure it was given adds nothing to collect.
@@ -2005,6 +2042,15 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           // retried here nor dead-lettered: a replay could only repeat the recorded outcome (an
           // inbox no-op) or re-run a decision the domain rejected, and a re-run after the state
           // has moved on could execute a command whose caller was told it was rejected.
+          if (outcomeUnknownFailure instanceof IdempotencyKeyConflictException) {
+            LOG.info(
+                "Not dead-lettering command {} ({}): the decider rejected it, and its idempotency"
+                    + " key is recorded for another command or stream; the caller gets the key"
+                    + " conflict with the rejection attached",
+                LogSanitizer.sanitizeForLog(commandId.value()),
+                command.getClass().getSimpleName());
+            throw outcomeUnknownFailure;
+          }
           LOG.info(
               "Not dead-lettering command {} ({}): the decider rejected it and the inbox lookup"
                   + " for its idempotency key failed ({}), so the outcome is unknown; the caller"
@@ -2267,7 +2313,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
 
     @Override
     public void close() throws Exception {
-      try {
+      try (var _ = HeldInterrupt.hold()) {
         real.close();
       } finally {
         held.remove(streamId);
@@ -2342,7 +2388,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       finalEnvelopes = rebuilt;
     }
 
-    try {
+    try (var _ = HeldInterrupt.hold()) {
       maybeSnapshot(streamId, decider, stateBeforeDecide, newEvents, history, finalEnvelopes);
     } catch (RuntimeException e) {
       LOG.error(
@@ -2390,8 +2436,12 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           exception.getClass().getSimpleName());
       return null;
     }
-    return publishToDeadLetterQueue(
-        command, commandType, commandId, streamId, exception, attempts, timestamp, key);
+    // The command can fail because its thread is interrupted, and the entry must be stored all the
+    // same: the caller is told of it by the entry's id.
+    try (var _ = HeldInterrupt.hold()) {
+      return publishToDeadLetterQueue(
+          command, commandType, commandId, streamId, exception, attempts, timestamp, key);
+    }
   }
 
   /**
@@ -2415,6 +2465,15 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    * own it answers its caller with that entry, exactly as a re-send after the first is answered.
    * The read after the insert is a read too and adds no crash point: a crash between the insert and
    * the read leaves the row the insert stored, or none when it lost to the other send.
+   *
+   * <p><b>An interrupt during the insert.</b> One that is pending before the insert is held back.
+   * One that arrives while the insert runs is not, and on a virtual thread it fails the socket
+   * call: the caller gets the original failure, with the failed publish suppressed in it. In
+   * auto-commit the row is stored when the statement reached the database; in manual commit, when
+   * the commit did. No row is what a crash before the insert leaves, a stored row what a crash
+   * after it leaves: a keyed entry is replayed under its key, which the inbox answers when the
+   * caller's own retry ran first, and an unkeyed one waits for an operator. A re-send under the key
+   * finds the stored entry or stores one.
    *
    * @return the entry that holds the command — the one this call stored, or the one the queue held
    *     under the key already — or {@code null} when none does: no queue is configured, the
@@ -2536,7 +2595,9 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       userId = ctx.userId();
       traceId = ctx.traceId();
     }
-    try {
+    // An interrupt can arrive after the caller's hold began, for example during the lookup. The
+    // insert and the read after it start without it.
+    try (var _ = HeldInterrupt.hold()) {
       deadLetterQueue.publish(
           new DeadLetterQueue.DeadLetterPublishRequest(
               commandPayload,
@@ -3277,10 +3338,35 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      * refused configuration acquires nothing; {@link #build()} runs it again.
      *
      * @throws IllegalStateException if both {@link #commandNames} and {@link #commandTypeRegistry}
-     *     are set, if the given registry does not name a command the bus routes, or if the
-     *     derivation refuses the names
+     *     are set, if the given registry does not name a command the bus routes, if the derivation
+     *     refuses the names, if a named command requires authorization and no {@link
+     *     AnnotationAuthorizationInterceptor} is among the interceptors, or if a named command
+     *     inherits two different {@code @RequireRole} or {@code @RequirePermission} from the same
+     *     distance and an {@link AnnotationAuthorizationInterceptor} enforces them
      */
     CommandTypeRegistry resolveCommandTypes() {
+      CommandTypeRegistry commandTypes = resolveCommandNames();
+      if (AuthorizationConfigurationValidator.isEnforced(interceptors)) {
+        AuthorizationConfigurationValidator.requireUnambiguous(routedTypes(commandTypes));
+      } else {
+        AuthorizationConfigurationValidator.requireEnforcement(
+            routedTypes(commandTypes), interceptors);
+      }
+      return commandTypes;
+    }
+
+    /** The classes {@code commandTypes} names that a registered root of this bus routes. */
+    private List<Class<?>> routedTypes(CommandTypeRegistry commandTypes) {
+      List<Class<?>> routed = new ArrayList<>();
+      for (Class<?> type : commandTypes.registeredTypes()) {
+        if (registry.keySet().stream().anyMatch(root -> root.isAssignableFrom(type))) {
+          routed.add(type);
+        }
+      }
+      return routed;
+    }
+
+    private CommandTypeRegistry resolveCommandNames() {
       List<Class<?>> roots = List.copyOf(registry.keySet());
       if (commandTypeRegistry != null) {
         if (commandNames != null) {
@@ -3464,8 +3550,8 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      * command was first received longer ago than the window is one the runner refuses to replay on
      * its schedule, so a keyed command that fails again under its key is answered {@link
      * CommandDeadLetteredException.PendingOutcome#AWAITING_OPERATOR}. The age is measured on {@link
-     * #clock}. A runner built over a bus with a command inbox logs one WARN when its window differs
-     * from this one.
+     * #clock}. A runner that is given no window takes this one, zero and negative included. A
+     * runner over a bus with a command inbox logs one WARN when its window differs from this one.
      *
      * @param inboxRetentionMaxAge the window; {@code null} removes it
      * @return this builder
@@ -3754,7 +3840,13 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      * among the {@link #interceptors}. The rule is checked against what this builder was given, so
      * a bus built by hand is held to it exactly like one a framework integration assembles; see
      * {@code AuthorizationConfigurationValidator}. The interceptor counts only as a member of the
-     * chain itself: wrapped in {@link CommandInterceptor#compose} or a decorator it is not seen.
+     * chain itself: wrapped in {@link CommandInterceptor#compose} or a decorator it is not seen. An
+     * implementation of a registered type that is not sealed is checked when the {@link
+     * CommandTypeRegistry} lists it. One that an application's own registry names without listing
+     * it is refused by its dispatch, with the same {@link IllegalStateException}: no interceptor
+     * and no decider runs, and nothing is stored. With the interceptor in the chain, the build
+     * refuses a command that inherits two different annotations of one kind from the same distance,
+     * because nothing says which of them applies.
      *
      * <p>It first runs {@code GraalJitGuard} on the running JVM, and {@code JdkUpdateCheck}, which
      * logs a {@code WARN} line on a JDK 25 before {@code 25.0.3}.
@@ -3765,7 +3857,8 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      *     EventTypeRegistry#eventTypeOf} with {@link UnsupportedOperationException}, or if a
      *     registered command type requires authorization and no {@link
      *     AnnotationAuthorizationInterceptor} is among the interceptors — the annotations would be
-     *     ignored and the command would run unguarded
+     *     ignored and the command would run unguarded — or if one is and a command inherits two
+     *     different annotations of one kind from the same distance
      * @throws IllegalArgumentException if a dead letter queue is configured without an objectMapper
      *     — without one, {@code publishToDeadLetterQueue} cannot serialize the command, and failing
      *     fast here is clearer than a later NullPointerException that would shadow the original

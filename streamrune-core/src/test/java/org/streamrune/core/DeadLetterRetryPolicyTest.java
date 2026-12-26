@@ -38,6 +38,21 @@ class DeadLetterRetryPolicyTest {
   }
 
   @Test
+  void rejectsBackoffMultiplierThatIsNotFinite() {
+    for (double multiplier : new double[] {Double.NaN, Double.POSITIVE_INFINITY}) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              new DeadLetterRetryPolicy(
+                  3,
+                  Duration.ofSeconds(30),
+                  multiplier,
+                  false,
+                  DeadLetterRetryPolicy.UnkeyedReplay.OPERATOR_ONLY));
+    }
+  }
+
+  @Test
   void rejectsMaxRetriesBelowOne() {
     assertThrows(
         IllegalArgumentException.class,
