@@ -75,7 +75,10 @@ class LoopThreadEndTest {
     }
   }
 
-  /** A retention sweeper says that it has ended, and why; of the others only the health does. */
+  /**
+   * The outbox relay and a retention sweeper say that they have ended, and why; of the others only
+   * the health tells.
+   */
   @ParameterizedTest
   @EnumSource(Loop.class)
   void anInterruptThatIsNoStopEndsTheThread(Loop loop) {
@@ -90,7 +93,7 @@ class LoopThreadEndTest {
       LoopHarness.awaitEnd(harness.awaitStep(1));
 
       assertThat(harness.steps()).isEqualTo(1);
-      if (loop.isRetention()) {
+      if (loop.isABackgroundLoop()) {
         assertThat(harness.complaints())
             .singleElement()
             .asString()

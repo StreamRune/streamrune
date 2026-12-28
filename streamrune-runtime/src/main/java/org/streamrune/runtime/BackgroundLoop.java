@@ -38,7 +38,8 @@ import org.slf4j.LoggerFactory;
  *       is logged here at WARN.
  * </ul>
  *
- * <p>Whoever ends the thread, {@link Work#ended()} runs on it last.
+ * <p>{@link Work#begins()} runs first on the thread, and {@link Work#ended()} last, whoever ends
+ * it.
  */
 final class BackgroundLoop {
 
@@ -237,9 +238,19 @@ final class BackgroundLoop {
     return run != null && run.thread.isAlive();
   }
 
-  /** The rounds that failed in a row. */
-  int consecutiveFailures() {
-    return pollLoop.consecutiveFailures();
+  /**
+   * The poll loop that repeats the rounds: it counts the failures, and a round reports progress.
+   */
+  ResilientPollLoop pollLoop() {
+    return pollLoop;
+  }
+
+  /**
+   * A run on the calling thread, for one round that the caller runs itself. No close stops it; an
+   * interrupt of the caller does.
+   */
+  Run detached() {
+    return new Run(Thread.currentThread());
   }
 
   /** Whether the caller is the thread of the last run, or of one before it that is still ending. */
@@ -261,6 +272,7 @@ final class BackgroundLoop {
     boolean returned = false;
     try {
       polling = run;
+      begin();
       pollLoop.run(() -> work.round(run));
       returned = true;
     } finally {
@@ -272,6 +284,14 @@ final class BackgroundLoop {
       if (returned) {
         warnUnlessAskedToStop(run);
       }
+    }
+  }
+
+  private void begin() {
+    try {
+      work.begins();
+    } catch (RuntimeException e) {
+      LOG.warn("The first step of the thread {} failed; it goes on to its work", threadName, e);
     }
   }
 
@@ -321,6 +341,12 @@ final class BackgroundLoop {
   interface Work {
 
     /**
+     * The first step of a thread, before its rounds and after the end of every run before it: the
+     * place to forget what those left behind. An exception is logged, and the rounds follow.
+     */
+    default void begins() {}
+
+    /**
      * One round. An exception is retried by the poll loop; an {@link Error} ends the thread.
      *
      * @param run the run the round belongs to, which tells whether to stop
@@ -337,8 +363,7 @@ final class BackgroundLoop {
   /** One start of the loop, and its thread. */
   final class Run {
 
-    private final Thread thread =
-        Thread.ofVirtual().name(threadName).unstarted(() -> runThread(this));
+    private final Thread thread;
     private final InterruptDeferral interrupts = new InterruptDeferral();
     private volatile boolean askedToStop;
 
@@ -349,7 +374,13 @@ final class BackgroundLoop {
     private volatile Run previous;
 
     private Run(Run previous) {
+      this.thread = Thread.ofVirtual().name(threadName).unstarted(() -> runThread(this));
       this.previous = previous;
+    }
+
+    /** A {@linkplain #detached() detached} run. */
+    private Run(Thread caller) {
+      this.thread = caller;
     }
 
     private void requestStop() {
@@ -363,10 +394,11 @@ final class BackgroundLoop {
 
     /**
      * Whether the run has been asked to stop, or its thread is interrupted. Any thread may ask. An
-     * answer that comes from a stop stays {@code true} when the work clears the interrupt.
+     * answer that comes from a stop stays {@code true} when the work clears the interrupt. Inside
+     * {@link #held(Supplier)} an interrupt that is held back counts.
      */
     boolean stopRequested() {
-      return askedToStop || thread.isInterrupted();
+      return askedToStop || interrupts.stopRequested() || thread.isInterrupted();
     }
 
     /**
@@ -374,9 +406,18 @@ final class BackgroundLoop {
      * thread of the run, and not nested.
      */
     void held(Runnable write) {
+      held(
+          () -> {
+            write.run();
+            return null;
+          });
+    }
+
+    /** As {@link #held(Runnable)}, for a call with an answer. */
+    <T> T held(Supplier<T> call) {
       interrupts.defer();
       try {
-        write.run();
+        return call.get();
       } finally {
         interrupts.resume();
       }

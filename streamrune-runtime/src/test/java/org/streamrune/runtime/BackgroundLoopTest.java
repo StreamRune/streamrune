@@ -53,6 +53,7 @@ class BackgroundLoopTest {
 
   private volatile Duration stopTimeout = LONG;
   private volatile Round round = (_, _) -> {};
+  private volatile Runnable atTheBeginning = () -> {};
   private volatile Runnable atTheEnd = () -> {};
   private Duration interval = LoopHarness.HOUR;
   private BackgroundLoop loop;
@@ -87,6 +88,11 @@ class BackgroundLoopTest {
                 new ResilientPollLoop(
                     "test-loop", goesOn, () -> interval, interval, LoopHarness.HOUR),
             new BackgroundLoop.Work() {
+              @Override
+              public void begins() {
+                atTheBeginning.run();
+              }
+
               @Override
               public void round(BackgroundLoop.Run run) {
                 int number = rounds.incrementAndGet();
@@ -194,7 +200,7 @@ class BackgroundLoopTest {
             throw new IllegalStateException("the store is down");
           }
           if (number == 2) {
-            countedAtTheSecond.set(loop.consecutiveFailures());
+            countedAtTheSecond.set(loop.pollLoop().consecutiveFailures());
           }
           if (number == 3) {
             hold.stay();
@@ -204,7 +210,7 @@ class BackgroundLoopTest {
     hold.awaitEntered();
 
     assertThat(countedAtTheSecond).hasValue(1);
-    assertThat(loop.consecutiveFailures()).isZero();
+    assertThat(loop.pollLoop().consecutiveFailures()).isZero();
     assertThat(ends).hasValue(0);
   }
 
@@ -817,7 +823,76 @@ class BackgroundLoopTest {
     assertThat(complaints()).isEmpty();
   }
 
-  // --- the end of the thread ---
+  @Test
+  void anInterruptThatIsHeldBackCountsAsAStopInside() {
+    var stopSeenInside = new AtomicReference<Boolean>();
+    var interruptedInside = new AtomicBoolean(true);
+    round =
+        (_, run) -> {
+          Thread.currentThread().interrupt();
+          stopSeenInside.set(
+              run.held(
+                  () -> {
+                    interruptedInside.set(Thread.currentThread().isInterrupted());
+                    return run.stopRequested();
+                  }));
+        };
+    loop().start();
+    LoopHarness.awaitEnd(awaitRound(1));
+
+    assertThat(stopSeenInside).hasValue(true);
+    assertThat(interruptedInside).isFalse();
+  }
+
+  @Test
+  void aDetachedRunBelongsToItsCallerAndNoCloseStopsIt() {
+    var answers = new CopyOnWriteArrayList<Boolean>();
+    loop();
+    Thread caller =
+        onAnotherThread(
+            () -> {
+              BackgroundLoop.Run run = loop.detached();
+              loop.close();
+              answers.add(run.stopRequested());
+              Thread.currentThread().interrupt();
+              answers.add(run.stopRequested());
+              answers.add(run.held(() -> Thread.currentThread().isInterrupted()));
+              answers.add(Thread.currentThread().isInterrupted());
+            });
+    LoopHarness.awaitEnd(caller);
+
+    assertThat(answers).containsExactly(false, true, false, true);
+    assertThat(loop.isStarted()).isFalse();
+  }
+
+  // --- the beginning and the end of the thread ---
+
+  @Test
+  void theFirstStepOfARunFollowsTheEndOfTheRunBefore() {
+    atTheBeginning = () -> events.add("begins");
+    Hold hold = startAndCloseFromInside();
+    loop.start();
+    assertThat(events).containsExactly("begins", "round 1");
+
+    hold.release();
+    awaitRound(2);
+
+    assertThat(events).containsExactly("begins", "round 1", "ended", "begins", "round 2");
+  }
+
+  @Test
+  void aFirstStepThatFailsIsLoggedAndTheRoundsFollow() {
+    atTheBeginning =
+        () -> {
+          throw new IllegalStateException("the registry is down");
+        };
+    loop().start();
+    awaitRound(1);
+
+    assertThat(complaints())
+        .containsExactly("The first step of the thread test-loop failed; it goes on to its work");
+    assertThat(loop.isAlive()).isTrue();
+  }
 
   @Test
   void anErrorOutOfARoundEndsTheThread_andTheLastStepRuns() {

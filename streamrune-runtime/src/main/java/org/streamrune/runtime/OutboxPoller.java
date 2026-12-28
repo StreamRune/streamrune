@@ -12,9 +12,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -38,6 +35,7 @@ import org.streamrune.core.tracing.TraceScope;
 import org.streamrune.core.tracing.TracingArea;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.StreamId;
+import org.streamrune.runtime.BackgroundLoop.Run;
 
 /**
  * Background poller that delivers {@link OutboxEntry outbox entries} to an {@link OutboxPublisher}.
@@ -212,8 +210,8 @@ public final class OutboxPoller implements AutoCloseable {
   private static final Duration MIN_PUBLISH_BUDGET = Duration.ofSeconds(1);
 
   /**
-   * Upper bound {@link #close()} waits to join the poll thread before proceeding. The interrupted
-   * thread exits promptly in practice; this only caps a pathologically stuck poll.
+   * How long {@link #close()} waits for the poll thread to end. The interrupted thread exits
+   * promptly in practice; this only caps a pathologically stuck poll.
    */
   private static final long CLOSE_JOIN_TIMEOUT_MS = 30_000L;
 
@@ -249,7 +247,6 @@ public final class OutboxPoller implements AutoCloseable {
   private static final OutboxPublisher.BatchResult NOTHING_ATTEMPTED =
       new OutboxPublisher.BatchResult(Set.of(), Map.of());
 
-  private final long closeJoinTimeoutMs;
   private final OutboxStore store;
   private final OutboxPublisher publisher;
   // The maximum in-flight horizon across this poller's wired publisher(s), retained
@@ -267,41 +264,33 @@ public final class OutboxPoller implements AutoCloseable {
   // The monotonic time the drain budget is measured on: System::nanoTime, or a test's ticker.
   private final LongSupplier drainTicker;
   // Consecutive poll cycles that ended on the drain budget; reset by a cycle that ended otherwise.
-  // Atomic for the same self-close race as transportStreak.
-  private final AtomicInteger budgetYieldStreak = new AtomicInteger();
+  // Like the other state of the cycles it belongs to the poll thread, and the BackgroundLoop hands
+  // it from one poll thread to the next: the next one works once the one before it has ended.
+  private int budgetYieldStreak;
   private final StreamRuneMetrics metrics;
   // What ends the idle wait early; NOOP when the event store signals nothing.
   private final AppendSignal appendSignal;
   // The signal's value before the claim that found the backlog delivered: an append that claim did
-  // not see changes the value later, so the idle wait ends at once. This state of the idle wait is
-  // written and read on the poll thread; volatile for the same self-close race as transportStreak,
-  // where a lost update costs one empty claim or one poll interval.
-  private volatile long servedSignal;
+  // not see changes the value later, so the idle wait ends at once.
+  private long servedSignal;
   // Whether an append may end the next idle wait (see settle).
-  private volatile boolean wakeable = true;
+  private boolean wakeable = true;
   // Whether the last cycle that claimed something, or failed with a batch in hand, ended on a
   // failure.
-  private volatile boolean deliveryTroubled;
+  private boolean deliveryTroubled;
   // When the publish that is running began, on the drain ticker; null while none runs.
   private volatile Long publishStartedNanos;
   // The last batch that delivered nothing because of the transport; null once a batch delivers.
   private volatile DeliveryTrouble deliveryTrouble;
   // Whether an append ended the last idle wait.
-  private volatile boolean wokenByAppend;
+  private boolean wokenByAppend;
   // When the gauges were last sampled, on the drain ticker.
-  private volatile long sampledAtNanos;
-  private final ResilientPollLoop pollLoop;
+  private long sampledAtNanos;
+  private final BackgroundLoop loop;
   // The identity this relay claims and marks entries under. Read once from the store; every mark*
   // is guarded on claimed_by = this value, so a stolen lease cannot clobber another relay's
   // outcome.
   private final String claimedBy;
-  // The running poll thread and the interrupt deferral it shares with close(); null when stopped.
-  private volatile PollThread pollThread;
-
-  /** Serializes {@link #start()} and {@link #close()}. */
-  private final ReentrantLock closeLock = new ReentrantLock();
-
-  private final AtomicBoolean started = new AtomicBoolean(false);
   // Set false the first time countByStatus throws UnsupportedOperationException (a custom store
   // that does not support counting), so the backlog gauge degrades gracefully without retrying
   // every cycle. Delivery is never affected.
@@ -338,16 +327,9 @@ public final class OutboxPoller implements AutoCloseable {
    * <p>Soft, <b>relay-local</b> state on purpose — no schema column: the streak describes this
    * relay's current view of the transport, and losing it on restart merely costs one fast retry
    * cycle before it re-escalates. Maintained in {@link #recordOutcome} (see there for the exact
-   * evidence rules) and read by {@link #recordFailure}. An {@link AtomicInteger} rather than a
-   * {@code volatile int}: normally only the single thread running a cycle mutates it, but when
-   * {@link #close()} is invoked from within the poll thread itself (see {@link
-   * #entryTransportStreaks}) a new poll thread can start its own cycle while the closing one is
-   * still unwinding, and a plain read-modify-write would then lose the other thread's update (an
-   * old {@code +1} overwriting a new reset). The atomic keeps each reset and each increment whole;
-   * which of two racing threads lands last can still leave the streak one rung off, which this soft
-   * pacing state tolerates.
+   * evidence rules) and read by {@link #recordFailure}.
    */
-  private final AtomicInteger transportStreak = new AtomicInteger();
+  private int transportStreak;
 
   /**
    * per-ENTRY consecutive-transport-failure streaks, the second (and per-entry) half of the cadence
@@ -365,20 +347,8 @@ public final class OutboxPoller implements AutoCloseable {
    * <p>Bounded, access-order LRU — {@link #MAX_TRACKED_TRANSPORT_ENTRIES} caps it and documents the
    * memory bound. Like the relay-wide streak it is soft, <b>relay-local</b> state on purpose — no
    * schema column: losing a rung (restart, eviction) merely costs one fast retry cycle before the
-   * entry re-escalates. Normally mutated only by the single thread running a cycle, with the
-   * happens-before chain join-then-{@code started.set(false)} / {@code started.compareAndSet} in
-   * {@link #start()} ordering one cycle's mutations before the next poll thread's — <b>except</b>
-   * when {@link #close()} is invoked FROM WITHIN the poll thread itself (its self-join guard: a
-   * thread cannot join itself), in which case {@code started} is reset immediately with no join, so
-   * a new poll thread from a subsequent {@code start()} can begin its own cycle while the closing
-   * thread is still unwinding the tail of its current one. That path has no happens-before edge
-   * between the two threads' mutations, so the map is wrapped in {@link
-   * Collections#synchronizedMap} to keep the underlying {@link LinkedHashMap} (including its
-   * access-order relinking and {@code removeEldestEntry} eviction) from corrupting under genuinely
-   * concurrent access; individual per-entry read-then-write sequences (e.g. in {@link
-   * #recordFailure}) are still only atomic within one synchronized call, which is sufficient here
-   * since the self-close race is rare and merely risks one entry's rung being off by a step, never
-   * map corruption.
+   * entry re-escalates. Mutated only by the poll thread; synchronized because the health check
+   * reads it ({@link #waitingEntries}).
    */
   private final Map<OutboxEntryId, TransportRung> entryTransportStreaks =
       Collections.synchronizedMap(
@@ -405,12 +375,9 @@ public final class OutboxPoller implements AutoCloseable {
    * of one entry, so the full explanation is logged once per relay: a post-hand-off outage
    * classifies the whole claimed batch {@code IN_FLIGHT} every cycle, and one ERROR per entry per
    * cycle would be a log storm. The {@code streamrune.outbox.in_flight_horizon_violation} metric
-   * still fires per held entry, so the RATE stays observable after the one-time log. {@code
-   * volatile} because a {@code close()}/{@code start()} pair hands the poll body to a different
-   * thread. Normally mutated only by the thread running a cycle; on the self-close path two threads
-   * may both set it, which is harmless for a flag that is only ever set to {@code true}.
+   * still fires per held entry, so the RATE stays observable after the one-time log.
    */
-  private volatile boolean zeroHorizonViolationLogged;
+  private boolean zeroHorizonViolationLogged;
 
   // Reads "now" for the age of the oldest FAILED entry (streamrune.outbox.blockage_age_seconds),
   // compared with the instant the store stamped it with. The builder's clock, or the system's.
@@ -428,7 +395,6 @@ public final class OutboxPoller implements AutoCloseable {
   private final OutboxEntrySpans entrySpans;
 
   private OutboxPoller(Builder builder) {
-    this.closeJoinTimeoutMs = builder.closeJoinTimeoutMs;
     this.store = builder.store;
     this.publisher = builder.publisher;
     this.tracing = GuardedTracing.of(builder.tracing, builder.metrics);
@@ -449,17 +415,39 @@ public final class OutboxPoller implements AutoCloseable {
     this.claimedBy = builder.store.claimedBy();
     Duration maxBackoff =
         pollInterval.compareTo(MAX_FAILURE_BACKOFF) > 0 ? pollInterval : MAX_FAILURE_BACKOFF;
+    Duration stopTimeout = Duration.ofMillis(builder.closeJoinTimeoutMs);
     // The degradation gauge hears every change of the failure count at once: a failure after a
     // stored batch shows on it before the next cycle samples it.
-    this.pollLoop =
-        new ResilientPollLoop(
+    this.loop =
+        new BackgroundLoop(
+            "OutboxPoller",
             "outbox-poller",
-            () -> !Thread.currentThread().isInterrupted(),
-            () -> pollInterval,
-            this::awaitNextCycle,
-            pollInterval,
-            maxBackoff,
-            this::reportRelayDegradation);
+            "OutboxPoller poll thread did not stop",
+            () -> stopTimeout,
+            goesOn ->
+                new ResilientPollLoop(
+                    "outbox-poller",
+                    goesOn,
+                    () -> pollInterval,
+                    this::awaitNextCycle,
+                    pollInterval,
+                    maxBackoff,
+                    this::reportRelayDegradation),
+            new Relaying());
+  }
+
+  /** What the relay's thread does: poll cycles, which the poll loop retries with backoff. */
+  private final class Relaying implements BackgroundLoop.Work {
+
+    @Override
+    public void begins() {
+      deliveryTrouble = null;
+    }
+
+    @Override
+    public void round(Run run) {
+      pollCycle(run);
+    }
   }
 
   /**
@@ -482,44 +470,21 @@ public final class OutboxPoller implements AutoCloseable {
   /**
    * Starts the background virtual thread. start()/close() pairs are repeatable; may be restarted
    * after close(). A start() that runs while a close() waits for the poll thread waits for that
-   * close() first, so a close() never finds a relay that is started and has no thread yet.
+   * close() first. After a close() from inside a publish or a store call of the relay, the new
+   * thread begins its first cycle once the old one has ended.
    *
-   * @throws IllegalStateException if already started
+   * @throws IllegalStateException if already started, or if called on the relay's own thread while
+   *     another thread starts or closes the relay
    */
   public void start() {
-    closeLock.lock();
-    try {
-      startSerially();
-    } finally {
-      closeLock.unlock();
-    }
-  }
-
-  private void startSerially() {
-    if (!started.compareAndSet(false, true)) {
-      throw new IllegalStateException("OutboxPoller already started — call start() exactly once");
-    }
+    loop.start();
     LOG.info(
         "Outbox relay started: orderingMode={}, batchSize={}, pollInterval={}, claimLease={}",
         orderingMode,
         batchSize,
         pollInterval,
         claimLease);
-    deliveryTrouble = null;
-    var interrupts = new InterruptDeferral();
-    Thread t = Thread.ofVirtual().name("outbox-poller").unstarted(() -> loop(interrupts));
-    pollThread = new PollThread(t, interrupts);
-    t.start();
   }
-
-  private void loop(InterruptDeferral interrupts) {
-    // ResilientPollLoop logs cycle failures (e.g. EventStoreException from loadPending) and
-    // retries with capped exponential backoff. The relay only stops on close()/interrupt.
-    pollLoop.run(() -> pollCycle(interrupts));
-  }
-
-  /** A started poll thread and the interrupt deferral {@link #close()} stops it through. */
-  private record PollThread(Thread thread, InterruptDeferral interrupts) {}
 
   /**
    * Number of poll cycles that failed in a row; {@code 0} once a cycle completes, and from the
@@ -529,7 +494,7 @@ public final class OutboxPoller implements AutoCloseable {
    * running, retrying with backoff.
    */
   public int consecutiveFailures() {
-    return pollLoop.consecutiveFailures();
+    return loop.pollLoop().consecutiveFailures();
   }
 
   /**
@@ -537,7 +502,7 @@ public final class OutboxPoller implements AutoCloseable {
    * #start()}.
    */
   void pollCycle() {
-    pollCycle(new InterruptDeferral());
+    pollCycle(loop.detached());
   }
 
   /**
@@ -549,7 +514,7 @@ public final class OutboxPoller implements AutoCloseable {
    * interval. A failure of any batch ends the cycle as a failed one; the outcomes of the batches
    * before it are already stored.
    */
-  private void pollCycle(InterruptDeferral interrupts) {
+  private void pollCycle(Run run) {
     // The first-cycle legacy-data check runs before the gauges and independently
     // of them (a WARN must not depend on metrics wiring); it never aborts the cycle either.
     checkLegacyNullAggregateFailedOnce();
@@ -568,11 +533,11 @@ public final class OutboxPoller implements AutoCloseable {
     var drain = new Drain();
     CycleEnd end = CycleEnd.FAILED;
     try {
-      end = drainBatches(interrupts, drain, cycleStart);
+      end = drainBatches(run, drain, cycleStart);
     } finally {
       // Any cycle that did not reach the budget — a normal ending or a failure — ends a streak.
       if (end != CycleEnd.BUDGET) {
-        budgetYieldStreak.set(0);
+        budgetYieldStreak = 0;
       }
       settle(end, drain);
       if (drain.claimedEntries > 0) {
@@ -629,14 +594,14 @@ public final class OutboxPoller implements AutoCloseable {
   }
 
   /** Claims and publishes batches until one ends the cycle; returns why it ended. */
-  private CycleEnd drainBatches(InterruptDeferral interrupts, Drain drain, long cycleStart) {
+  private CycleEnd drainBatches(Run run, Drain drain, long cycleStart) {
     while (true) {
-      CycleEnd end = processBatch(interrupts, drain);
+      CycleEnd end = processBatch(run, drain);
       if (end != null) {
         return end;
       }
-      // A stop delivered by the batch's resume() ends the cycle before the next claim.
-      if (Thread.currentThread().isInterrupted()) {
+      // A stop that arrived while the outcome was stored ends the cycle before the next claim.
+      if (run.stopRequested()) {
         return CycleEnd.STOP;
       }
       if (drainTicker.getAsLong() - cycleStart >= drainBudgetNanos) {
@@ -718,7 +683,7 @@ public final class OutboxPoller implements AutoCloseable {
    * visible in the logs as well as in {@code streamrune.outbox.pending}.
    */
   private void reportDrainBudgetReached(int batches) {
-    int streak = budgetYieldStreak.incrementAndGet();
+    int streak = ++budgetYieldStreak;
     if (streak == 1 || streak % BUDGET_YIELD_LOG_EVERY == 0) {
       LOG.info(
           "Outbox relay is draining a backlog at its full rate: {} consecutive poll cycle(s)"
@@ -756,7 +721,7 @@ public final class OutboxPoller implements AutoCloseable {
    * @param drain the state of the cycle; updated with this batch
    * @return {@code null} to claim the next batch at once, otherwise why the cycle ends
    */
-  private CycleEnd processBatch(InterruptDeferral interrupts, Drain drain) {
+  private CycleEnd processBatch(Run run, Drain drain) {
     // Anchor the publish deadline BEFORE loadPending claims anything. loadPending stamps
     // claimed_at (the DB clock) as it runs; capturing the base here — rather than after it returns
     // — charges the claim-query latency (RECLAIM_EXPIRED + claim CTE on a large backlog, or a GC
@@ -768,7 +733,7 @@ public final class OutboxPoller implements AutoCloseable {
     Duration lease = claimLease;
     drain.signalBeforePreviousClaim = drain.signalBeforeClaim;
     drain.signalBeforeClaim = appendSignal.current();
-    List<OutboxEntry> pending = claim(interrupts);
+    List<OutboxEntry> pending = claim(run);
     if (pending == null) {
       return CycleEnd.STOP;
     }
@@ -787,14 +752,14 @@ public final class OutboxPoller implements AutoCloseable {
     drain.batchInHand = true;
     BatchOutcome outcome =
         traced
-            ? publishTraced(pending, claimBase, lease, interrupts)
-            : publishAndRecord(pending, claimBase, lease, interrupts);
+            ? publishTraced(pending, claimBase, lease, run)
+            : publishAndRecord(pending, claimBase, lease, run);
     drain.batchInHand = false;
     // The batch's outcome is stored: the relay works, whatever the outcome was. Clearing the
     // failure count now, rather than when the cycle returns, keeps health and the degradation
     // gauge (which the poll loop updates on every change) from reading degraded through a whole
     // drain after one failed cycle.
-    pollLoop.recordProgress();
+    loop.pollLoop().recordProgress();
     drain.failedInPreviousBatch.clear();
     drain.failedInPreviousBatch.addAll(outcome.failed());
     if (outcome.end() != null) {
@@ -838,21 +803,13 @@ public final class OutboxPoller implements AutoCloseable {
    *
    * @return the claimed entries, or {@code null} when a stop was requested before the claim
    */
-  private List<OutboxEntry> claim(InterruptDeferral interrupts) {
-    if (interrupts.defer()) {
-      interrupts.resume();
-      return null;
-    }
-    try {
-      return store.loadPending(batchSize);
-    } finally {
-      interrupts.resume();
-    }
+  private List<OutboxEntry> claim(Run run) {
+    return run.held(() -> run.stopRequested() ? null : store.loadPending(batchSize));
   }
 
   /** {@link #publishAndRecord} inside the batch's {@code outbox/relay} span. */
   private BatchOutcome publishTraced(
-      List<OutboxEntry> pending, Instant claimBase, Duration lease, InterruptDeferral interrupts) {
+      List<OutboxEntry> pending, Instant claimBase, Duration lease, Run run) {
     TraceScope scope =
         guardedStart(
             TraceAttributes.OUTBOX_RELAY,
@@ -860,7 +817,7 @@ public final class OutboxPoller implements AutoCloseable {
             SpanAttributes.builder().put(TraceAttributes.BATCH_SIZE, pending.size()).build(),
             SpanLink.NONE);
     try {
-      BatchOutcome outcome = publishAndRecord(pending, claimBase, lease, interrupts);
+      BatchOutcome outcome = publishAndRecord(pending, claimBase, lease, run);
       scope.setAttribute(TraceAttributes.OUTBOX_PUBLISHED, outcome.confirmed());
       scope.setAttribute(TraceAttributes.OUTBOX_FAILED, outcome.failed().size());
       scope.recordSuccess();
@@ -892,25 +849,19 @@ public final class OutboxPoller implements AutoCloseable {
 
   /** Publishes one claimed, non-empty batch and stores its outcome. */
   private BatchOutcome publishAndRecord(
-      List<OutboxEntry> pending, Instant claimBase, Duration lease, InterruptDeferral interrupts) {
+      List<OutboxEntry> pending, Instant claimBase, Duration lease, Run run) {
     // Bound this batch's publish to a deadline strictly below the claim lease. The publisher
     // stops attempting entries once the deadline passes; the never-attempted ones are released at
     // the end of the batch — never left for a second relay racing this one past the lease.
     Instant publishDeadline = publishDeadlineFor(claimBase, lease);
     // A stop that arrived while the batch was being claimed: hand nothing off, release it all.
-    var result =
-        Thread.currentThread().isInterrupted()
-            ? NOTHING_ATTEMPTED
-            : publish(pending, publishDeadline);
+    var result = run.stopRequested() ? NOTHING_ATTEMPTED : publish(pending, publishDeadline);
     // Record the outcome with close()'s interrupt held back: on a virtual thread every JDBC call
     // made with the flag set fails at the socket, which would lose the deliveries the transport
     // has already confirmed. A stop requested meanwhile is delivered once the outcome is stored.
-    boolean stopping = interrupts.defer();
-    try {
-      return recordOutcome(pending, result, claimBase, publishDeadline, lease, stopping);
-    } finally {
-      interrupts.resume();
-    }
+    return run.held(
+        () ->
+            recordOutcome(pending, result, claimBase, publishDeadline, lease, run.stopRequested()));
   }
 
   /** Hands the batch to the publisher, and says since when for {@link #publishOverdue()}. */
@@ -1193,7 +1144,7 @@ public final class OutboxPoller implements AutoCloseable {
    */
   private void updateTransportStreak(Set<OutboxEntryId> confirmed, int transportFailures) {
     if (!confirmed.isEmpty()) {
-      transportStreak.set(0);
+      transportStreak = 0;
       // A confirm also proves the CONFIRMED entries' own delivery paths — clear their
       // per-entry streaks so the bounded map tracks only entries that are still failing. Entries
       // that KEEP failing transport keep their rungs; that is the point of the per-entry streak:
@@ -1202,7 +1153,7 @@ public final class OutboxPoller implements AutoCloseable {
         entryTransportStreaks.remove(id);
       }
     } else if (transportFailures > 0) {
-      transportStreak.updateAndGet(streak -> Math.min(streak + 1, MAX_TRANSPORT_STREAK));
+      transportStreak = Math.min(transportStreak + 1, MAX_TRANSPORT_STREAK);
     }
   }
 
@@ -1240,7 +1191,7 @@ public final class OutboxPoller implements AutoCloseable {
     // Non-null here: set from entry.id() (never null) in the same branch that counts
     // transportFailures.
     int representativeEntryStreak = transportStreakOf(tally.representativeEntryId);
-    int relayStreak = transportStreak.get();
+    int relayStreak = transportStreak;
     boolean brokerWide =
         everyResolvedEntryFailedTransport
             && resolvedEntries > 1
@@ -1523,7 +1474,7 @@ public final class OutboxPoller implements AutoCloseable {
    * signal the health check reports DOWN.
    */
   public boolean isStarted() {
-    return started.get();
+    return loop.isStarted();
   }
 
   /**
@@ -1532,8 +1483,7 @@ public final class OutboxPoller implements AutoCloseable {
    * #isStarted()}.
    */
   public boolean isAlive() {
-    PollThread running = pollThread;
-    return running != null && running.thread().isAlive();
+    return loop.isAlive();
   }
 
   /**
@@ -1752,7 +1702,7 @@ public final class OutboxPoller implements AutoCloseable {
       int entryStreak = 0;
       if (transport) {
         entryStreak = transportStreakOf(entry.id());
-        backoffAttempt = attempts + Math.max(transportStreak.get(), entryStreak);
+        backoffAttempt = attempts + Math.max(transportStreak, entryStreak);
       }
       // Pass the backoff as a Duration; the store DB-stamps next_retry_at = storeNow + backoff on
       // the same clock the claim gate reads, so a skewed relay wall clock cannot collapse the
@@ -1920,61 +1870,21 @@ public final class OutboxPoller implements AutoCloseable {
    * transport short. While the thread is claiming a batch or storing a batch's outcome the
    * interrupt is held back until that store call returns (so this call waits for the claim
    * statement or the store writes): a batch claimed meanwhile is released before anything is handed
-   * off, and the thread stops right after. Waits up to 30s for the thread to end; a thread still
-   * running after that stays the relay's poll thread, the relay stays started and not restartable
-   * (logged), and a later close() interrupts and joins it again, resetting the guard once it has
-   * stopped.
+   * off, and the thread stops right after. A publisher or a store that swallows the interrupt does
+   * not hide the stop: no further batch is claimed and no failed cycle is retried.
+   *
+   * <p>Waits for the thread to end, up to 30s from the first close(). A thread still running after
+   * that stays the relay's poll thread and the relay stays started and not restartable (logged). A
+   * later close() interrupts it again and waits for what is left of the 30s, but for one second at
+   * least, resetting the guard once the thread has stopped.
+   *
+   * <p>Called from inside a publish or a store call of the relay, it asks for the stop and returns
+   * at once. The relay then reads as stopped, and a close() from another thread waits for the
+   * publish or the store call to return.
    */
   @Override
   public void close() {
-    closeLock.lock();
-    try {
-      closeSerially();
-    } finally {
-      closeLock.unlock();
-    }
-  }
-
-  /**
-   * The body of {@link #close()}, run by one caller at a time: a close() that starts while another
-   * waits on a stuck poll thread waits for that verdict, so it cannot find no thread and reset the
-   * started guard underneath it.
-   */
-  private void closeSerially() {
-    PollThread running = pollThread;
-    boolean stuck = false;
-    if (running != null) {
-      Thread t = running.thread();
-      running.interrupts().interrupt(t);
-      // Join the poll thread before resetting `started`, so a stale poll thread cannot
-      // still be running when a subsequent start() spawns a new one (a leaked duplicate relay).
-      // Self-join guard: a thread cannot join itself (close() invoked from within the poll thread).
-      if (t != Thread.currentThread()) {
-        try {
-          t.join(closeJoinTimeoutMs);
-        } catch (InterruptedException _) {
-          Thread.currentThread().interrupt();
-        }
-        // The join timed out and the poll thread is still alive (a black-holed poll
-        // body). Do NOT reset `started` — refuse to become restartable, because a restart would run
-        // a SECOND poll thread alongside the stuck one (silent duplicate relay). Leave it started
-        // so start() throws until the stuck thread is dealt with, and log loudly so it is
-        // observable.
-        stuck = t.isAlive();
-      }
-    }
-    if (stuck) {
-      // The stuck thread stays the poll thread: isAlive() keeps reporting it, and a later close()
-      // interrupts and joins it again instead of finding no thread and resetting the guard while
-      // it still runs.
-      LOG.warn(
-          "OutboxPoller poll thread did not stop within {}ms; leaving the runner not-restartable so"
-              + " a restart cannot spawn a duplicate relay. Investigate the stuck poll.",
-          closeJoinTimeoutMs);
-    } else {
-      pollThread = null;
-      started.set(false);
-    }
+    loop.close();
   }
 
   public static Builder builder() {

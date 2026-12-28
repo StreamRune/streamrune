@@ -3,7 +3,6 @@ package org.streamrune.runtime;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import ch.qos.logback.classic.Level;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -76,15 +75,15 @@ class LoopCloseTest {
   }
 
   /**
-   * The loop closes itself while a close from outside waits for its thread. Except in the retention
-   * sweepers, the thread then waits for the outside close, which waits for the thread until its
-   * bound and reports a stuck loop. Nothing is stuck, and the wait is not intended.
+   * The loop closes itself while a close from outside waits for its thread. In the loops with a
+   * lifecycle of their own the thread then waits for the outside close, which waits for the thread
+   * until its bound and reports a stuck loop. Nothing is stuck, and the wait is not intended.
    */
   @ParameterizedTest
   @EnumSource(Loop.class)
   void aCloseOnTheLoopsOwnThread_whileAnotherCloseWaits(Loop loop) {
     try (var harness = new LoopHarness(loop)) {
-      if (!loop.isRetention()) {
+      if (!loop.isABackgroundLoop()) {
         harness.joinBound(Duration.ofMillis(500));
       }
       var inTheStep = new CountDownLatch(1);
@@ -102,7 +101,7 @@ class LoopCloseTest {
       harness.closeLoop();
       LoopHarness.awaitEnd(harness.awaitStep(1));
 
-      if (loop.isRetention()) {
+      if (loop.isABackgroundLoop()) {
         assertThat(harness.complaints()).isEmpty();
       } else {
         assertThat(harness.complaints())
@@ -196,8 +195,9 @@ class LoopCloseTest {
   }
 
   /**
-   * A closing thread that is interrupted does not wait, and keeps its interrupt. The warning of a
-   * retention sweeper gives that reason; the others name the whole bound as the time that passed.
+   * A closing thread that is interrupted does not wait, and keeps its interrupt. The warning of the
+   * outbox relay and of a retention sweeper gives that reason; the others name the whole bound as
+   * the time that passed.
    */
   @ParameterizedTest
   @EnumSource(Loop.class)
@@ -225,7 +225,7 @@ class LoopCloseTest {
           .singleElement()
           .asString()
           .contains(
-              loop.isRetention()
+              loop.isABackgroundLoop()
                   ? "before the thread that called close() was interrupted"
                   : "within 30000ms");
       assertThat(harness.isStarted()).isTrue();
@@ -234,17 +234,12 @@ class LoopCloseTest {
 
   /**
    * The work answers the interrupt of a stop with an exception and leaves the flag cleared. The
-   * outbox relay takes that for a failure of its own: it reports an error and sleeps its backoff
-   * (at least half an hour here), which outlasts the close. This is not intended; the other loops
-   * end.
+   * loop ends all the same, without the sleep after a failure (at least half an hour here).
    */
   @ParameterizedTest
   @EnumSource(Loop.class)
   void aStopThatComesBackAsAnException(Loop loop) {
     try (var harness = new LoopHarness(loop)) {
-      if (loop == Loop.OUTBOX_RELAY) {
-        harness.joinBound(Duration.ofMillis(500));
-      }
       var inTheStep = new CountDownLatch(1);
       harness.onStep(
           _ -> {
@@ -257,21 +252,7 @@ class LoopCloseTest {
 
       harness.closeLoop();
 
-      if (loop == Loop.OUTBOX_RELAY) {
-        LoopHarness.awaitThat("the error", () -> !harness.messages(Level.ERROR).isEmpty());
-        assertThat(harness.messages(Level.ERROR))
-            .singleElement()
-            .asString()
-            .contains("Poll loop 'outbox-poller' failed", "retrying in");
-        assertThat(harness.messages(Level.WARN))
-            .singleElement()
-            .asString()
-            .contains("did not stop within 500ms");
-        assertThat(harness.isStarted()).isTrue();
-        harness.closeLoop();
-      } else {
-        assertThat(harness.complaints()).isEmpty();
-      }
+      assertThat(harness.complaints()).isEmpty();
       assertThat(thread.isAlive()).isFalse();
       assertThat(harness.isStarted()).isFalse();
       assertThat(harness.steps()).isEqualTo(1);

@@ -95,7 +95,7 @@ final class RetentionSweepLoop {
 
   /** The sweeps that failed in a row. */
   int consecutiveFailures() {
-    return loop.consecutiveFailures();
+    return loop.pollLoop().consecutiveFailures();
   }
 
   /** Stops the sweep thread by the rules of {@link BackgroundLoop}, or ends a disabled start. */
