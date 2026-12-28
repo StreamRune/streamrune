@@ -55,6 +55,7 @@ class BackgroundLoopTest {
   private volatile Round round = (_, _) -> {};
   private volatile Runnable atTheBeginning = () -> {};
   private volatile Runnable atTheEnd = () -> {};
+  private volatile Runnable atAnUnstartedClose = () -> {};
   private Duration interval = LoopHarness.HOUR;
   private BackgroundLoop loop;
 
@@ -106,6 +107,12 @@ class BackgroundLoopTest {
                 events.add("ended");
                 ends.incrementAndGet();
                 atTheEnd.run();
+              }
+
+              @Override
+              public void closedUnstarted() {
+                events.add("closed unstarted");
+                atAnUnstartedClose.run();
               }
             });
     return loop;
@@ -185,8 +192,64 @@ class BackgroundLoopTest {
     loop.start();
     assertThat(awaitRound(2)).isNotEqualTo(first);
     loop.close();
-    assertThat(events).containsExactly("round 1", "ended", "round 2", "ended");
+    assertThat(events).containsExactly("closed unstarted", "round 1", "ended", "round 2", "ended");
     assertThat(complaints()).isEmpty();
+  }
+
+  /** A start that comes meanwhile waits, so what the step gives back is not the new run's. */
+  @Test
+  void aCloseOfALoopThatWasNeverStartedDoesItsStepBeforeAnyStart() {
+    Hold hold = hold();
+    var interruptedInTheStep = new AtomicBoolean(true);
+    var interruptedAfterwards = new AtomicBoolean();
+    atAnUnstartedClose =
+        () -> {
+          interruptedInTheStep.set(Thread.currentThread().isInterrupted());
+          hold.stay();
+        };
+    loop();
+    Thread closer =
+        onAnotherThread(
+            () -> {
+              Thread.currentThread().interrupt();
+              loop.close();
+              interruptedAfterwards.set(Thread.currentThread().isInterrupted());
+            });
+    hold.awaitEntered();
+    Thread starter = onAnotherThread(loop::start);
+    awaitWaiting("the start waits for the close", starter);
+    assertThat(loop.isStarted()).isFalse();
+
+    hold.release();
+    LoopHarness.awaitEnd(starter);
+    LoopHarness.awaitEnd(closer);
+    awaitRound(1);
+
+    assertThat(events).containsExactly("closed unstarted", "round 1");
+    assertThat(interruptedInTheStep).isFalse();
+    assertThat(interruptedAfterwards).isTrue();
+  }
+
+  /** The work asks on the thread of the loop, and another thread that does the same work asks. */
+  @Test
+  void theRunOfTheCallerIsItsOwnOnAThreadOfTheLoopOnly() {
+    var own = new AtomicReference<BackgroundLoop.Run>();
+    var given = new AtomicReference<BackgroundLoop.Run>();
+    Hold hold = hold();
+    round =
+        (_, run) -> {
+          loop.close();
+          own.set(loop.runOfTheCaller());
+          given.set(run);
+          hold.stay();
+        };
+    loop().start();
+    hold.awaitEntered();
+
+    assertThat(own.get()).isSameAs(given.get());
+    assertThat(own.get().stopRequested()).isTrue();
+    assertThat(loop.runOfTheCaller()).isNotSameAs(own.get());
+    assertThat(loop.runOfTheCaller().stopRequested()).isFalse();
   }
 
   @Test

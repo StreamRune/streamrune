@@ -83,11 +83,11 @@ class LoopWorkInFlightTest {
 
   /**
    * Two processes, one queue, one lease. The close of the first one gives up on a command that does
-   * not return, and gives the lease back; the second one replays the same entry beside it. This is
-   * not intended.
+   * not return and keeps the lease, so the second one replays nothing beside it. Once the command
+   * has returned, the second one takes over.
    */
   @Test
-  void aCloseThatGaveUpOnAReplayLetsAnotherProcessReplayTheSameEntry() {
+  void aCloseThatGaveUpOnAReplayKeepsOtherProcessesOutUntilItReturns() {
     var queue = new InMemoryDeadLetterQueue();
     LoopHarness.publishDeadLetter(queue, "c1", IdempotencyKey.of("c1"));
     var hold = new Hold();
@@ -112,8 +112,16 @@ class LoopWorkInFlightTest {
       first.close();
       second.pollCycle();
 
-      assertThat(elsewhere).as("beside the command that has not returned").hasValue(1);
+      assertThat(elsewhere).as("beside the command that has not returned").hasValue(0);
       assertThat(executions).hasValue(1);
+
+      LoopHarness.publishDeadLetter(queue, "c2", IdempotencyKey.of("c2"));
+      hold.release();
+      LoopHarness.awaitThat("the first process ends", () -> !first.isRunning());
+      second.pollCycle();
+      assertThat(elsewhere).as("only the entry that is left").hasValue(1);
+      assertThat(executions).hasValue(1);
+      assertThat(queue.all()).isEmpty();
     } finally {
       hold.release();
       first.closeJoinTimeoutMs(LoopHarness.LIMIT.toMillis());
@@ -149,9 +157,9 @@ class LoopWorkInFlightTest {
     assertThat(queue.all()).isEmpty();
   }
 
-  /** The stop cuts the read of the check short, and the runner reports it as a failed read. */
+  /** The stop cuts the read of the check short, which is no failure to report. */
   @Test
-  void aCloseDuringTheStartUpCheckIsReportedAsAFailedRead() {
+  void aCloseDuringTheStartUpCheckIsNotReported() {
     var inTheCheck = new CountDownLatch(1);
     DeadLetterQueue queue = mock(DeadLetterQueue.class);
     when(queue.storedCommandTypes())
@@ -169,11 +177,7 @@ class LoopWorkInFlightTest {
     runner.close();
 
     assertThat(runner.isStarted()).isFalse();
-    assertThat(warnings())
-        .singleElement()
-        .extracting(ILoggingEvent::getFormattedMessage)
-        .asString()
-        .contains("Could not read the command types", "broken by the interrupt");
+    assertThat(warnings()).isEmpty();
   }
 
   /** What a database call on a virtual thread does when its thread is interrupted. */

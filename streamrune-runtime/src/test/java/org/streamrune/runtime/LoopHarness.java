@@ -81,7 +81,7 @@ final class LoopHarness implements AutoCloseable {
 
     /** Whether {@link BackgroundLoop} starts and stops the loop. */
     boolean isABackgroundLoop() {
-      return this == OUTBOX_RELAY || isRetention();
+      return this == OUTBOX_RELAY || this == DEAD_LETTER_RETRY || isRetention();
     }
 
     /** Whether the loop takes a lease of its own. */

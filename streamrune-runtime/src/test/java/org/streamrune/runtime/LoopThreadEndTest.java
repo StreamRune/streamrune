@@ -75,10 +75,7 @@ class LoopThreadEndTest {
     }
   }
 
-  /**
-   * The outbox relay and a retention sweeper say that they have ended, and why; of the others only
-   * the health tells.
-   */
+  /** The loop says that it has ended, and why; of the two saga loops only the health tells. */
   @ParameterizedTest
   @EnumSource(Loop.class)
   void anInterruptThatIsNoStopEndsTheThread(Loop loop) {

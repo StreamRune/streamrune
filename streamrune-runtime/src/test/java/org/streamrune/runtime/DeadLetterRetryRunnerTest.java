@@ -1693,6 +1693,7 @@ class DeadLetterRetryRunnerTest {
     runner.start();
 
     assertTrue(closed.await(5, TimeUnit.SECONDS), "the replayed command closes the runner");
+    runner.close(); // waits for the poll thread, which resigns as its last step
     assertEquals(Boolean.FALSE, interruptedInResign.get(), "interrupted in the resign");
     assertEquals(Boolean.TRUE, interruptedAfterClose.get(), "interrupted after close()");
   }

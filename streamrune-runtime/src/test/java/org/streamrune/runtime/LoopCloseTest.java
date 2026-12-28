@@ -149,10 +149,7 @@ class LoopCloseTest {
     }
   }
 
-  /**
-   * The thread runs in all of them. The dead-letter retry runner reports a flag that the close has
-   * cleared, so it alone reads as dead.
-   */
+  /** The thread runs, and the health says so. */
   @ParameterizedTest
   @EnumSource(Loop.class)
   void theHealthAfterACloseThatGaveUp(Loop loop) {
@@ -167,18 +164,22 @@ class LoopCloseTest {
       assertThat(harness.awaitStep(1).isAlive()).isTrue();
       var health = harness.health();
       assertThat(health.started()).isTrue();
-      assertThat(health.alive()).isEqualTo(loop != Loop.DEAD_LETTER_RETRY);
-      assertThat(health.status())
-          .isEqualTo(loop == Loop.DEAD_LETTER_RETRY ? Status.DOWN : Status.UP);
+      assertThat(health.alive()).isTrue();
+      assertThat(health.status()).isEqualTo(Status.UP);
     }
   }
 
-  /** The lease is free although the work done under it has not returned; this is not intended. */
+  /**
+   * The dead-letter retry runner keeps its lease until the work done under it has returned, and
+   * gives it back once. The compensation retry sweeper gives it back while the work runs; this is
+   * not intended.
+   */
   @ParameterizedTest
   @EnumSource(
       value = Loop.class,
       names = {"DEAD_LETTER_RETRY", "COMPENSATION_RETRY"})
-  void aCloseThatGaveUpGivesTheLeaseBackWhileTheWorkRuns(Loop loop) {
+  void theLeaseAfterACloseThatGaveUp(Loop loop) {
+    boolean kept = loop.isABackgroundLoop();
     try (var harness = new LoopHarness(loop).joinBound(SHORT)) {
       var hold = harness.hold();
       harness.onStep(_ -> hold.stay());
@@ -188,7 +189,13 @@ class LoopCloseTest {
 
       harness.closeLoop();
 
-      assertThat(harness.awaitStep(1).isAlive()).isTrue();
+      Thread held = harness.awaitStep(1);
+      assertThat(held.isAlive()).isTrue();
+      assertThat(harness.holdsTheLease()).isEqualTo(kept);
+      assertThat(harness.leadership.resignations()).isEqualTo(kept ? 0 : 1);
+
+      hold.release();
+      LoopHarness.awaitEnd(held);
       assertThat(harness.holdsTheLease()).isFalse();
       assertThat(harness.leadership.resignations()).isEqualTo(1);
     }
@@ -196,8 +203,7 @@ class LoopCloseTest {
 
   /**
    * A closing thread that is interrupted does not wait, and keeps its interrupt. The warning of the
-   * outbox relay and of a retention sweeper gives that reason; the others name the whole bound as
-   * the time that passed.
+   * two saga loops names the whole bound as the time that passed; the others give the reason.
    */
   @ParameterizedTest
   @EnumSource(Loop.class)

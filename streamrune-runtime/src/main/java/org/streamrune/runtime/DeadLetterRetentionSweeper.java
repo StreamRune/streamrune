@@ -84,12 +84,14 @@ public final class DeadLetterRetentionSweeper implements RetentionSweeper {
 
   /**
    * Starts the background virtual thread. start()/close() pairs are repeatable; may be restarted
-   * after close().
+   * after close(). When a sweep has closed the sweeper itself and a close() from another thread
+   * waits for that sweep, start() waits for that close(), for up to its bound of 30 s.
    *
    * <p>If retention is disabled ({@code maxAge} is zero or negative) this method logs a message and
    * returns immediately without starting a thread.
    *
-   * @throws IllegalStateException if already started
+   * @throws IllegalStateException if already started, or if called on the sweep thread while
+   *     another thread starts or closes the sweeper
    */
   @Override
   public void start() {

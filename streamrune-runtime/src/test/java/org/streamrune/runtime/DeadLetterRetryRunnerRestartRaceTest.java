@@ -20,10 +20,8 @@ import org.streamrune.core.CommandBus;
 import org.streamrune.core.DeadLetterQueue;
 
 /**
- * Regression: {@link DeadLetterRetryRunner#close()} must JOIN the poll thread before resetting the
- * {@code started} guard. Without the join, {@code close()} returns while the poll thread is still
- * winding down, and its {@code finally { running = false }} can then run <em>after</em> a
- * subsequent {@code start()} set {@code running = true} — silently killing the restarted runner.
+ * {@link DeadLetterRetryRunner#close()} waits for the poll thread to end before the runner can be
+ * started again, so a thread that is still winding down never works beside the next one.
  */
 class DeadLetterRetryRunnerRestartRaceTest {
 

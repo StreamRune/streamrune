@@ -1,6 +1,7 @@
 package org.streamrune.runtime;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
@@ -40,16 +41,15 @@ class LoopRestartTest {
   private static final Duration TICK = Duration.ofMillis(20);
 
   /**
-   * The work closes the loop, which is started again before the work returns. The second run of the
-   * outbox relay and of a retention sweeper waits for the first one; in the other loops both run at
-   * once. In the dead-letter retry runner and the compensation retry sweeper the end of the first
-   * one stops the second one too, without a line in the log: the loop reads as dead. This is not
-   * intended.
+   * The work closes the loop, which is started again before the work returns. The second run waits
+   * for the first one; in the two saga loops both run at once. In the compensation retry sweeper
+   * the end of the first one stops the second one too, without a line in the log: the loop reads as
+   * dead. This is not intended.
    */
   @ParameterizedTest
   @EnumSource(Loop.class)
   void aRestartBeforeTheThreadThatClosedTheLoopHasEnded(Loop loop) {
-    boolean theRestartIsUndone = loop.hasItsOwnLease();
+    boolean theRestartIsUndone = loop == Loop.COMPENSATION_RETRY;
     try (var harness = new LoopHarness(loop).interval(TICK)) {
       var hold = harness.hold();
       harness.onStep(
@@ -91,15 +91,17 @@ class LoopRestartTest {
   }
 
   /**
-   * The lease after such a restart. The end of the first run of the dead-letter retry runner gives
-   * back the lease the second one works under; the compensation retry sweeper, dead as well, keeps
-   * it, so no other process retries. Neither is intended.
+   * The lease after such a restart. The dead-letter retry runner gives it back when the first run
+   * has ended, and the second run takes it again. The compensation retry sweeper gives it back
+   * while the first run works, and then keeps it although it is dead, so no other process retries.
+   * That is not intended.
    */
   @ParameterizedTest
   @EnumSource(
       value = Loop.class,
       names = {"DEAD_LETTER_RETRY", "COMPENSATION_RETRY"})
-  void theLeaseAfterARestartThatWasUndone(Loop loop) {
+  void theLeaseAfterARestartFromInside(Loop loop) {
+    boolean givenBackAtTheEnd = loop.isABackgroundLoop();
     try (var harness = new LoopHarness(loop).interval(LoopHarness.HOUR)) {
       var hold = harness.hold();
       harness.onStep(
@@ -111,24 +113,29 @@ class LoopRestartTest {
           });
       harness.start();
       hold.awaitEntered();
-      assertThat(harness.leadership.resignations()).as("by the close").isEqualTo(1);
+      assertThat(harness.leadership.resignations())
+          .as("by the close")
+          .isEqualTo(givenBackAtTheEnd ? 0 : 1);
       harness.start();
+      if (givenBackAtTheEnd) {
+        assertThat(harness.holdsTheLease()).as("while the first run works").isTrue();
+        hold.release();
+      }
       harness.awaitStep(2);
       assertThat(harness.holdsTheLease()).isTrue();
 
       hold.release();
       LoopHarness.awaitEnd(harness.awaitStep(1));
 
-      assertThat(harness.holdsTheLease()).isEqualTo(loop == Loop.COMPENSATION_RETRY);
-      assertThat(harness.leadership.resignations())
-          .isEqualTo(loop == Loop.COMPENSATION_RETRY ? 1 : 2);
+      assertThat(harness.holdsTheLease()).isTrue();
+      assertThat(harness.leadership.resignations()).isEqualTo(1);
     }
   }
 
   /**
-   * As above, and the work swallows the interrupt of its own close. The first run of the three
-   * loops that share a running flag between their runs then goes on beside the second one, which is
-   * not intended. A close ends both.
+   * As above, and the work swallows the interrupt of its own close. The first run of the two saga
+   * loops, which share a running flag between their runs, then goes on beside the second one, which
+   * is not intended. A close ends both.
    */
   @ParameterizedTest
   @EnumSource(Loop.class)
@@ -186,9 +193,9 @@ class LoopRestartTest {
     }
   }
 
-  /** The thread runs, the runner reads as not started and takes a second start; not intended. */
+  /** The close comes before the start: one thread runs, and the runner knows it. */
   @Test
-  void aCloseDuringAStartOfTheDeadLetterRetryRunnerLeavesAThreadBehind() {
+  void aCloseDuringAStartOfTheDeadLetterRetryRunnerLosesNoThread() {
     var queue = new InMemoryDeadLetterQueue();
     var bus = mock(CommandBus.class);
     var duringTheStart = new AtomicBoolean();
@@ -218,12 +225,14 @@ class LoopRestartTest {
       runner[0].start();
 
       threads.await(1);
-      assertThat(runner[0].isStarted()).isFalse();
+      assertThat(duringTheStart).as("the start asked the bus").isFalse();
+      assertThat(runner[0].isStarted()).isTrue();
       assertThat(runner[0].isRunning()).isTrue();
+      assertThatThrownBy(runner[0]::start).isInstanceOf(IllegalStateException.class);
 
-      runner[0].start();
-      threads.await(2);
-      assertThat(threads.seen).allMatch(Thread::isAlive);
+      runner[0].close();
+      assertThat(runner[0].isStarted()).isFalse();
+      assertThat(threads.seen).hasSize(1).noneMatch(Thread::isAlive);
     } finally {
       runner[0].close();
       threads.awaitTheEndOfAll();

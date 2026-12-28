@@ -39,7 +39,8 @@ import org.slf4j.LoggerFactory;
  * </ul>
  *
  * <p>{@link Work#begins()} runs first on the thread, and {@link Work#ended()} last, whoever ends
- * it.
+ * it. What the rounds hold, a lease for one, is given back there and not after a close: the work
+ * may outlast a close that gave up, and a start may follow a close at once.
  */
 final class BackgroundLoop {
 
@@ -175,6 +176,10 @@ final class BackgroundLoop {
     }
     lifecycle.lock();
     try {
+      if (latest == null) {
+        detached().held(work::closedUnstarted);
+        return true;
+      }
       // The current run is the latest one. Those before it were closed from inside.
       for (Run run = latest; run != null; run = run.previous) {
         run.requestStop();
@@ -253,14 +258,28 @@ final class BackgroundLoop {
     return new Run(Thread.currentThread());
   }
 
+  /**
+   * The run the calling thread works for: its own on a thread of the loop, and a {@linkplain
+   * #detached() detached} one on any other. For work deep inside a round that other threads do too.
+   */
+  Run runOfTheCaller() {
+    Run own = ownRun();
+    return own != null ? own : detached();
+  }
+
   /** Whether the caller is the thread of the last run, or of one before it that is still ending. */
   private boolean isOnAThreadOfTheLoop() {
+    return ownRun() != null;
+  }
+
+  /** The run whose thread the caller is, or {@code null}. */
+  private Run ownRun() {
     for (Run run = latest; run != null; run = run.previous) {
       if (run.thread == Thread.currentThread()) {
-        return true;
+        return run;
       }
     }
-    return false;
+    return null;
   }
 
   private void runThread(Run run) {
@@ -358,6 +377,13 @@ final class BackgroundLoop {
      * the place to give back what the rounds hold. The next run begins after it.
      */
     default void ended() {}
+
+    /**
+     * What a close from outside does when no thread was ever started: the place to give back what a
+     * {@linkplain #detached() detached} round took. Runs on the closing thread with its interrupt
+     * held back, and no start overlaps it. An exception leaves that close.
+     */
+    default void closedUnstarted() {}
   }
 
   /** One start of the loop, and its thread. */
