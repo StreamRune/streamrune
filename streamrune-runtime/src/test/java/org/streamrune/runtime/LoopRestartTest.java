@@ -40,10 +40,10 @@ class LoopRestartTest {
   private static final Duration TICK = Duration.ofMillis(20);
 
   /**
-   * The work closes the loop, which is started again before the work returns. Two runs then exist
-   * at once. In the dead-letter retry runner and the compensation retry sweeper the end of the
-   * first one stops the second one too, without a line in the log: the loop reads as dead. This is
-   * not intended.
+   * The work closes the loop, which is started again before the work returns. The second run of a
+   * retention sweeper waits for the first one; in the other loops both run at once. In the
+   * dead-letter retry runner and the compensation retry sweeper the end of the first one stops the
+   * second one too, without a line in the log: the loop reads as dead. This is not intended.
    */
   @ParameterizedTest
   @EnumSource(Loop.class)
@@ -63,9 +63,13 @@ class LoopRestartTest {
       Thread first = harness.awaitStep(1);
 
       harness.start();
+      if (loop.isRetention()) {
+        assertThat(harness.steps()).as("the second run waits for the first").isEqualTo(1);
+        hold.release();
+      }
       Thread second = harness.awaitStep(2);
       assertThat(second).isNotEqualTo(first);
-      assertThat(first.isAlive()).as("the second run did not wait for the first").isTrue();
+      assertThat(first.isAlive()).isEqualTo(!loop.isRetention());
 
       hold.release();
       LoopHarness.awaitEnd(first);
@@ -143,6 +147,10 @@ class LoopRestartTest {
       hold.awaitEntered();
       Thread first = harness.awaitStep(1);
       harness.start();
+      if (loop.isRetention()) {
+        assertThat(harness.steps()).as("the second run waits for the first").isEqualTo(1);
+        hold.release();
+      }
       Thread second = harness.awaitStep(2);
 
       hold.release();

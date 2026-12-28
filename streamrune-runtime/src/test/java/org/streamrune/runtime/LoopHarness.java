@@ -154,7 +154,7 @@ final class LoopHarness implements AutoCloseable {
   private final SagaStepLockFixture sagas = new SagaStepLockFixture();
   private volatile Step step = _ -> {};
   private Duration interval = HOUR;
-  private long joinBoundMs = RetentionSweeperThreads.CLOSE_JOIN_TIMEOUT_MS;
+  private long joinBoundMs = RetentionSweepLoop.CLOSE_JOIN_TIMEOUT_MS;
   private volatile Component component;
 
   LoopHarness(Loop loop) {

@@ -116,10 +116,7 @@ class LoopCloseTest {
     }
   }
 
-  /**
-   * After a close that gave up waiting, a retention sweeper can be started beside the sweep that
-   * still runs; the other loops refuse the start until a later close finds the thread ended.
-   */
+  /** A loop refuses the start until a later close finds the thread ended. */
   @ParameterizedTest
   @EnumSource(Loop.class)
   void aStartAfterACloseThatGaveUp(Loop loop) {
@@ -142,27 +139,20 @@ class LoopCloseTest {
           .singleElement()
           .asString()
           .contains(loop.isRetention() ? "did not end its sweep within" : "did not stop within");
-      if (loop.isRetention()) {
-        assertThat(harness.isStarted()).isFalse();
-        harness.start();
-        assertThat(harness.awaitStep(2)).isNotEqualTo(held);
-        assertThat(held.isAlive()).isTrue();
-      } else {
-        assertThat(harness.isStarted()).isTrue();
-        assertThatThrownBy(harness::start).isInstanceOf(IllegalStateException.class);
-        hold.release();
-        LoopHarness.awaitEnd(held);
-        harness.closeLoop();
-        assertThat(harness.isStarted()).isFalse();
-        harness.start();
-        harness.awaitStep(2);
-      }
+      assertThat(harness.isStarted()).isTrue();
+      assertThatThrownBy(harness::start).isInstanceOf(IllegalStateException.class);
+      hold.release();
+      LoopHarness.awaitEnd(held);
+      harness.closeLoop();
+      assertThat(harness.isStarted()).isFalse();
+      harness.start();
+      harness.awaitStep(2);
     }
   }
 
   /**
    * The thread runs in all of them. The dead-letter retry runner reports a flag that the close has
-   * cleared, so it alone reads as dead; a retention sweeper reads as stopped.
+   * cleared, so it alone reads as dead.
    */
   @ParameterizedTest
   @EnumSource(Loop.class)
@@ -177,8 +167,8 @@ class LoopCloseTest {
 
       assertThat(harness.awaitStep(1).isAlive()).isTrue();
       var health = harness.health();
-      assertThat(health.started()).isEqualTo(!loop.isRetention());
-      assertThat(health.alive()).isEqualTo(!loop.isRetention() && loop != Loop.DEAD_LETTER_RETRY);
+      assertThat(health.started()).isTrue();
+      assertThat(health.alive()).isEqualTo(loop != Loop.DEAD_LETTER_RETRY);
       assertThat(health.status())
           .isEqualTo(loop == Loop.DEAD_LETTER_RETRY ? Status.DOWN : Status.UP);
     }
@@ -206,12 +196,12 @@ class LoopCloseTest {
   }
 
   /**
-   * A closing thread that is interrupted does not wait, and keeps its interrupt. The warning names
-   * the whole bound as the time that passed, which is not the reason.
+   * A closing thread that is interrupted does not wait, and keeps its interrupt. The warning of a
+   * retention sweeper gives that reason; the others name the whole bound as the time that passed.
    */
   @ParameterizedTest
   @EnumSource(Loop.class)
-  void anInterruptedCloserReportsTheWholeBound(Loop loop) {
+  void anInterruptedCloserLeavesTheLoopStarted(Loop loop) {
     try (var harness = new LoopHarness(loop)) {
       var hold = harness.hold();
       harness.onStep(_ -> hold.stay());
@@ -234,8 +224,11 @@ class LoopCloseTest {
       assertThat(harness.complaints())
           .singleElement()
           .asString()
-          .contains(loop.isRetention() ? "within 30000 ms of close()" : "within 30000ms");
-      assertThat(harness.isStarted()).isEqualTo(!loop.isRetention());
+          .contains(
+              loop.isRetention()
+                  ? "before the thread that called close() was interrupted"
+                  : "within 30000ms");
+      assertThat(harness.isStarted()).isTrue();
     }
   }
 

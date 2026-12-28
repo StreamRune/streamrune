@@ -75,10 +75,10 @@ class LoopThreadEndTest {
     }
   }
 
-  /** Nothing in the log says that the loop has ended, or why; only its health does. */
+  /** A retention sweeper says that it has ended, and why; of the others only the health does. */
   @ParameterizedTest
   @EnumSource(Loop.class)
-  void anInterruptThatIsNoStopEndsTheThreadWithoutALine(Loop loop) {
+  void anInterruptThatIsNoStopEndsTheThread(Loop loop) {
     try (var harness = new LoopHarness(loop).interval(Duration.ofMillis(20))) {
       harness.onStep(
           number -> {
@@ -90,7 +90,14 @@ class LoopThreadEndTest {
       LoopHarness.awaitEnd(harness.awaitStep(1));
 
       assertThat(harness.steps()).isEqualTo(1);
-      assertThat(harness.complaints()).isEmpty();
+      if (loop.isRetention()) {
+        assertThat(harness.complaints())
+            .singleElement()
+            .asString()
+            .contains("something interrupted it, and that was not a close()");
+      } else {
+        assertThat(harness.complaints()).isEmpty();
+      }
       assertThat(harness.messages(Level.INFO)).noneMatch(line -> line.contains("ended"));
       assertTheLeaseAfterTheEnd(harness);
       assertDeadUntilClosed(harness);

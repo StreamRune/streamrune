@@ -221,15 +221,16 @@ public final class SagaDeadLetterRetentionSweeper implements RetentionSweeper {
   }
 
   /**
-   * Interrupts the background thread, waits for a sweep in flight to return, and resets the started
-   * guard so start() may be called again. A retention delete in flight stops before its next batch:
-   * its store consults the sweep's {@link StopSignal}, so the wait covers the batch in flight, not
-   * the rest of the purge. It returns once the sweep thread has ended, so nothing of this sweeper
-   * touches the store any more, with two exceptions: the wait timed out after 30 s or the closing
-   * thread was interrupted while it waited (both log a WARN, and the sweep may still be running),
-   * or close() ran on the sweep thread itself, from a store calling back, which returns at once
-   * without a WARN while that sweep finishes. A second close() that runs while the first one waits
-   * returns at once as well, without waiting for the sweep.
+   * Stops the background thread and waits for a sweep in flight to return; start() may be called
+   * again afterwards. A retention delete in flight stops before its next batch: its store consults
+   * the sweep's {@link StopSignal}, so the wait covers the batch in flight, not the rest of the
+   * purge. It returns once the sweep thread has ended, so nothing of this sweeper touches the store
+   * any more, with two exceptions. The first is a wait that ends after 30 s, or by an interrupt of
+   * the closing thread: both log a WARN, the sweep may still be running, and the sweeper stays
+   * started, so start() is refused until a later close() finds the thread ended. The second is a
+   * close() on the sweep thread itself, from a store calling back: it returns at once without a
+   * WARN while that sweep finishes, and the sweeps of a start() after it begin once that sweep has
+   * ended. A close() that runs while another one waits, waits as well.
    */
   @Override
   public void close() {

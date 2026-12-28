@@ -14,6 +14,35 @@ migration; a migration that no release has shipped yet can still change between 
 database created by an earlier snapshot can fail Flyway's checksum validation: recreate it (with
 Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
+## [Unreleased]
+
+### Fixed
+
+- **A retention sweeper that something other than `close()` interrupts says so.** Its thread ends
+  and the health entry reads `DOWN`, as in `1.1.0`, and a `WARN` names the thread and says that it
+  was not a stop. This concerns the four sweepers: `InboxRetentionSweeper`,
+  `OutboxRetentionSweeper`, `DeadLetterRetentionSweeper` and `SagaDeadLetterRetentionSweeper`.
+- **The `WARN` of a retention sweeper's `close()` gives the right reason when the closing thread is
+  interrupted.** It says that an interrupt ended the wait, where `1.1.0` says that the sweep did not
+  end within 30000 ms.
+- **A `close()` of a retention sweeper that meets a `start()` leaves no sweep thread behind.** It
+  waits for the start and ends the thread, where `1.1.0` can return with the thread running.
+
+### Changed
+
+- **A retention sweeper whose `close()` gave up waiting stays started.** `close()` waits up to 30
+  seconds for a sweep in flight. When the sweep outlasts that, or the closing thread is interrupted,
+  `isStarted()` and the health entry say that the sweeper is started, and `start()` throws an
+  `IllegalStateException` until the sweep has ended and `close()` was called again. Another `close()`
+  waits for the sweep again. `1.1.0` reads as stopped and lets a second sweep start beside the
+  first.
+- **`isStarted()` of a retention sweeper stays `true` until `close()` has seen the sweep end**, where
+  `1.1.0` answers `false` as soon as `close()` is called.
+- **A second `close()` of a retention sweeper waits for the sweep in flight as the first one does**,
+  where `1.1.0` returns at once.
+- **A retention sweeper that is closed from inside its own sweep and started again begins to sweep
+  once that sweep has ended**, where `1.1.0` runs both side by side.
+
 ## [1.1.0] — 2026-12-31
 
 On PostgreSQL projections usually follow an append within milliseconds, and they can read and write
