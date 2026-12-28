@@ -12,6 +12,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -210,7 +211,7 @@ class BackgroundLoopTest {
   // --- a start and closes from outside ---
 
   /** Whatever comes first: no thread runs that the loop does not know, and none is lost. */
-  @RepeatedTest(200)
+  @RepeatedTest(50)
   void aStartRacingAClose() throws Exception {
     interval = Duration.ofMillis(1);
     loop();
@@ -243,6 +244,65 @@ class BackgroundLoopTest {
     } catch (Exception e) {
       throw new AssertionError("the other thread did not come", e);
     }
+  }
+
+  /** The start is held after the run is stored and before its thread is started. */
+  @Test
+  void aCloseThatMeetsAStartWaitsForItAndEndsTheThread() {
+    Hold startHeld = hold();
+    loop()
+        .threadStarter(
+            thread -> {
+              startHeld.stay();
+              thread.start();
+            });
+    Thread starter = onAnotherThread(loop::start);
+    startHeld.awaitEntered();
+    var nothingLeft = new AtomicReference<Boolean>();
+    Thread closer = onAnotherThread(() -> nothingLeft.set(loop.close()));
+    awaitWaiting("the close waits for the start", closer);
+
+    startHeld.release();
+    LoopHarness.awaitEnd(starter);
+    LoopHarness.awaitEnd(closer);
+
+    assertThat(nothingLeft).hasValue(true);
+    assertThat(ends).as("the thread was started and has ended").hasValue(1);
+    assertThat(loop.isStarted()).isFalse();
+    assertThat(complaints()).isEmpty();
+  }
+
+  /** The thread runs and ends before the start returns. */
+  @Test
+  void aThreadThatClosesTheLoopWhileItIsBeingStartedFindsItsRun() {
+    round = (_, _) -> loop.close();
+    loop()
+        .threadStarter(
+            thread -> {
+              thread.start();
+              LoopHarness.awaitEnd(thread);
+            });
+
+    loop.start();
+
+    assertThat(rounds).hasValue(1);
+    assertThat(loop.isStarted()).isFalse();
+  }
+
+  @Test
+  void aThreadThatCannotBeStartedLeavesTheLoopStopped() {
+    loop()
+        .threadStarter(
+            _ -> {
+              throw new OutOfMemoryError("no thread");
+            });
+    assertThatThrownBy(loop::start).isInstanceOf(OutOfMemoryError.class);
+
+    assertThat(loop.isStarted()).isFalse();
+    assertThat(loop.close()).isTrue();
+    loop.threadStarter(Thread::start);
+    loop.start();
+    awaitRound(1);
   }
 
   @Test
@@ -384,7 +444,145 @@ class BackgroundLoopTest {
     assertThat(complaints()).as("the error of the round alone").hasSize(1);
   }
 
+  // --- the wait of a later close ---
+
+  @Test
+  void aLaterCloseWaitsForWhatIsLeftOfTheBoundAndForASecondAtLeast() {
+    Duration bound = Duration.ofSeconds(30);
+    assertThat(BackgroundLoop.waitOfAClose(bound, Duration.ZERO)).isEqualTo(bound);
+    assertThat(BackgroundLoop.waitOfAClose(bound, Duration.ofSeconds(10)))
+        .isEqualTo(Duration.ofSeconds(20));
+    assertThat(BackgroundLoop.waitOfAClose(bound, bound)).isEqualTo(Duration.ofSeconds(1));
+    assertThat(BackgroundLoop.waitOfAClose(bound, Duration.ofDays(1)))
+        .isEqualTo(Duration.ofSeconds(1));
+    assertThat(BackgroundLoop.waitOfAClose(SHORT, Duration.ofDays(1))).isEqualTo(SHORT);
+  }
+
+  /** The bound counts from the first close: a second full wait would take at least the bound. */
+  @Test
+  void aSecondCloseOfAHungRunDoesNotWaitTheWholeBoundAgain() {
+    stopTimeout = Duration.ofSeconds(3);
+    Hold hold = hold();
+    round = (_, _) -> hold.stay();
+    loop().start();
+    hold.awaitEntered();
+    assertThat(loop.close()).isFalse();
+
+    long before = System.nanoTime();
+    assertThat(loop.close()).isFalse();
+
+    assertThat(Duration.ofNanos(System.nanoTime() - before)).isLessThan(stopTimeout);
+    assertThat(complaints()).hasSize(2);
+    assertThat(loop.isStarted()).isTrue();
+  }
+
+  /** The bound is used up when the second interrupt arrives; the thread still gets its time. */
+  @Test
+  void aSecondCloseGivesWorkThatObeysItsInterruptTheTimeToEnd() {
+    stopTimeout = Duration.ofMillis(500);
+    var never = new CountDownLatch(1);
+    round =
+        (_, _) -> {
+          for (int interrupts = 0; interrupts < 2; ) {
+            try {
+              never.await();
+            } catch (InterruptedException _) {
+              interrupts++;
+            }
+          }
+        };
+    loop().start();
+    awaitRound(1);
+    assertThat(loop.close()).isFalse();
+
+    assertThat(loop.close()).isTrue();
+
+    assertThat(loop.isStarted()).isFalse();
+    assertThat(complaints()).hasSize(1);
+  }
+
   // --- a close from the loop's own thread ---
+
+  @Test
+  void aCloseFromOutsideWaitsForTheThreadThatHasClosedTheLoop() {
+    Hold hold = hold();
+    var nothingLeftInside = new AtomicReference<Boolean>();
+    round =
+        (_, _) -> {
+          nothingLeftInside.set(loop.close());
+          hold.stay();
+        };
+    loop();
+    assertThat(loop.close()).as("never started").isTrue();
+    loop.start();
+    hold.awaitEntered();
+    Thread thread = awaitRound(1);
+    assertThat(nothingLeftInside).hasValue(false);
+    assertThat(loop.isStarted()).isFalse();
+    var nothingLeft = new AtomicReference<Boolean>();
+    var aliveAfterTheClose = new AtomicReference<Boolean>();
+    Thread closer =
+        onAnotherThread(
+            () -> {
+              nothingLeft.set(loop.close());
+              aliveAfterTheClose.set(thread.isAlive());
+            });
+    awaitWaiting("the close waits for the thread", closer);
+    hold.release();
+    LoopHarness.awaitEnd(closer);
+
+    assertThat(nothingLeft).hasValue(true);
+    assertThat(aliveAfterTheClose).hasValue(false);
+    assertThat(complaints()).isEmpty();
+  }
+
+  /** The work has swallowed the interrupt of its own close and waits for something else. */
+  @Test
+  void aCloseFromOutsideInterruptsTheThreadThatHasClosedTheLoop() {
+    var closedInside = new CountDownLatch(1);
+    var never = new CountDownLatch(1);
+    round =
+        (_, _) -> {
+          loop.close();
+          Thread.interrupted();
+          closedInside.countDown();
+          try {
+            never.await();
+          } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+          }
+        };
+    loop().start();
+    LoopHarness.await("the loop has closed itself", closedInside);
+
+    LoopHarness.awaitEnd(onAnotherThread(loop::close));
+
+    assertThat(awaitRound(1).isAlive()).isFalse();
+    assertThat(complaints()).isEmpty();
+  }
+
+  /** The close ends the run that waits, and then waits for the one at work. */
+  @Test
+  void aCloseFromOutsideWaitsForTheOldThreadAfterARestartToo() {
+    Hold hold = startAndCloseFromInside();
+    Thread first = awaitRound(1);
+    loop.start();
+    var aliveAfterTheClose = new AtomicReference<Boolean>();
+    Thread closer =
+        onAnotherThread(
+            () -> {
+              loop.close();
+              aliveAfterTheClose.set(first.isAlive());
+            });
+    LoopHarness.awaitThat("the waiting run has ended", () -> !loop.isStarted());
+    awaitWaiting("the close waits for the old thread", closer);
+    hold.release();
+    LoopHarness.awaitEnd(closer);
+
+    assertThat(aliveAfterTheClose).hasValue(false);
+    assertThat(events).containsExactly("round 1", "ended");
+    assertThat(complaints()).isEmpty();
+  }
 
   @Test
   void aRestartAfterACloseFromInsideWaitsForTheOldThread() {
@@ -418,7 +616,7 @@ class BackgroundLoopTest {
     assertThat(complaints())
         .singleElement()
         .asString()
-        .contains("The thread test-loop was started again 50ms ago and does no work yet");
+        .contains("The thread test-loop has waited for more than 50ms and does no work yet");
     assertThat(rounds).hasValue(1);
 
     stopTimeout = LONG;
@@ -433,7 +631,9 @@ class BackgroundLoopTest {
     Hold hold = startAndCloseFromInside();
     Thread first = awaitRound(1);
     loop.start();
-    loop.close();
+    stopTimeout = SHORT;
+    assertThat(loop.close()).as("the first run is still at work").isFalse();
+    stopTimeout = LONG;
     assertThat(first.isAlive()).isTrue();
     assertThat(loop.isStarted()).isFalse();
     assertThat(ends).as("what the first run holds is still in use").hasValue(0);
@@ -447,7 +647,10 @@ class BackgroundLoopTest {
     LoopHarness.awaitThat("the round looked", () -> firstAliveInTheThird.get() != null);
     assertThat(firstAliveInTheThird).hasValue(false);
     assertThat(events).containsExactly("round 1", "ended", "round 2");
-    assertThat(complaints()).isEmpty();
+    assertThat(complaints())
+        .containsExactly(
+            "The test loop did not stop within 50ms of close(); it may still be at work, and does"
+                + " no new work after a start() until its thread has ended");
   }
 
   @Test

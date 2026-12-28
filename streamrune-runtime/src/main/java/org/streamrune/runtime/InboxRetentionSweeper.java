@@ -153,12 +153,19 @@ public final class InboxRetentionSweeper implements RetentionSweeper {
    * again afterwards. A retention delete in flight stops before its next batch: its store consults
    * the sweep's {@link StopSignal}, so the wait covers the batch in flight, not the rest of the
    * purge. It returns once the sweep thread has ended, so nothing of this sweeper touches the store
-   * any more, with two exceptions. The first is a wait that ends after 30 s, or by an interrupt of
-   * the closing thread: both log a WARN, the sweep may still be running, and the sweeper stays
-   * started, so start() is refused until a later close() finds the thread ended. The second is a
-   * close() on the sweep thread itself, from a store calling back: it returns at once without a
-   * WARN while that sweep finishes, and the sweeps of a start() after it begin once that sweep has
-   * ended. A close() that runs while another one waits, waits as well.
+   * any more, with two exceptions:
+   *
+   * <ul>
+   *   <li>The wait ends after 30 s, or by an interrupt of the closing thread. Both log a WARN, and
+   *       the sweep may still be running. The sweeper stays started, so start() is refused until a
+   *       later close() finds the thread ended. The 30 s count from the first close(); a later one
+   *       waits for what is left of them, but for 1 s at least.
+   *   <li>A close() on the sweep thread itself, from a store calling back, returns at once without
+   *       a WARN while that sweep finishes, and the sweeper reads as stopped. A close() from
+   *       another thread waits for that sweep, and the sweeps of a start() begin once it has ended.
+   * </ul>
+   *
+   * <p>A close() that runs while another one waits, waits as well.
    */
   @Override
   public void close() {

@@ -37,7 +37,10 @@ public interface RetentionSweeper extends AutoCloseable {
    */
   boolean isStarted();
 
-  /** Whether the sweep thread is currently alive; {@code false} once it died or was closed. */
+  /**
+   * Whether the sweep thread is currently alive; {@code false} once it died, and after a {@link
+   * #close()}, unless that close gave up waiting for a sweep that still runs.
+   */
   boolean isAlive();
 
   /** Consecutive failed sweep cycles; {@code 0} when the last sweep succeeded. */

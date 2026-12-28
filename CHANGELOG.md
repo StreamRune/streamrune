@@ -33,15 +33,19 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 - **A retention sweeper whose `close()` gave up waiting stays started.** `close()` waits up to 30
   seconds for a sweep in flight. When the sweep outlasts that, or the closing thread is interrupted,
   `isStarted()` and the health entry say that the sweeper is started, and `start()` throws an
-  `IllegalStateException` until the sweep has ended and `close()` was called again. Another `close()`
-  waits for the sweep again. `1.1.0` reads as stopped and lets a second sweep start beside the
-  first.
+  `IllegalStateException` until the sweep has ended and `close()` was called again. Between the end
+  of that sweep and that `close()` the health entry reads `DOWN`. The 30 seconds count from the first
+  `close()`: another one waits for what is left of them, but for one second at least. `1.1.0` reads
+  as stopped and lets a second sweep start beside the first.
 - **`isStarted()` of a retention sweeper stays `true` until `close()` has seen the sweep end**, where
   `1.1.0` answers `false` as soon as `close()` is called.
 - **A second `close()` of a retention sweeper waits for the sweep in flight as the first one does**,
   where `1.1.0` returns at once.
 - **A retention sweeper that is closed from inside its own sweep and started again begins to sweep
   once that sweep has ended**, where `1.1.0` runs both side by side.
+- **A `close()` of a retention sweeper waits for a sweep that has closed the sweeper itself.** When
+  the sweep goes on after its own `close()`, a `close()` from another thread returns once it has
+  ended, or logs a `WARN` after 30 seconds, where `1.1.0` returns at once.
 
 ## [1.1.0] — 2026-12-31
 

@@ -139,7 +139,9 @@ are the points that matter in production:
 - **Shutdown waits for the batch in flight of each retention sweeper** that is mid-sweep: a
   sweeper's `close()` waits for its sweep so nothing writes after the guard is released. The
   store's retention delete consults the sweeper's `StopSignal` before every batch, so the wait
-  covers the batch in flight, not the rest of a long purge, and is bounded at 30 seconds.
+  covers the batch in flight, not the rest of a long purge, and is bounded at 30 seconds. A
+  sweeper that is closed again after that, as by a container that destroys the bean it has stopped,
+  waits for one second more.
 - **Back up with `VACUUM INTO` or SQLite's online backup API**, never by copying the database file
   without its `-wal` file; see [Backup and restore](sqlite.md#backup-and-restore). Use `VACUUM
   INTO` for backups that must not carry what erasures deleted: the online backup API copies pages
