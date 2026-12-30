@@ -7,8 +7,9 @@ the health check. The domain code of the quick start (`OrderEvent`, `OrderComman
 `OrderDecider`) is used unchanged; every class below is in the package `com.example`, one public
 type per file.
 
-The build files name the release, `1.1.0`. To build against the preview of the next release before
-it is on Maven Central, add the snapshot repository and use the version that
+The build files name the release, `1.1.0`, and the repository it is in,
+`https://maven.streamrune.com` (see [Add StreamRune](getting-started.md#add-streamrune)). To
+build against the preview of the next release, add the snapshot repository and use the version that
 [Preview builds](https://github.com/StreamRune/streamrune/blob/main/README.md#preview-builds) names. Each build file goes with a
 `settings.gradle.kts` of one line, `rootProject.name = "orders"`.
 
@@ -93,6 +94,9 @@ java {
 
 repositories {
     mavenCentral()
+    maven("https://maven.streamrune.com") {
+        content { includeGroup("org.streamrune") }
+    }
 }
 
 dependencies {
@@ -352,6 +356,9 @@ java {
 
 repositories {
     mavenCentral()
+    maven("https://maven.streamrune.com") {
+        content { includeGroup("org.streamrune") }
+    }
 }
 
 micronaut {

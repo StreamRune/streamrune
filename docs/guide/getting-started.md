@@ -18,11 +18,54 @@ an in-memory event store, and a simple read model — all tested without a datab
 
 ## Add StreamRune
 
-StreamRune's modules all share the `org.streamrune` group and one version, and a release resolves
-from `mavenCentral()` — there is no local build step, and each module pulls in the rest of the
-framework it needs transitively. The next section shows a complete `build.gradle.kts` for `1.1.0`,
-the latest release (the [CHANGELOG](../../CHANGELOG.md) says what it contains). The unsigned preview
-of the next release, its version and the Maven Central snapshot repository it needs are in
+StreamRune's modules all share the `org.streamrune` group and one version. Releases from `1.1.0` on
+are in StreamRune's own Maven repository, `https://maven.streamrune.com`; `1.0.0` is on Maven
+Central. Add the repository to your build beside Maven Central, which serves the libraries
+StreamRune needs. There is no local build step, and each module pulls in the rest of the framework
+it needs transitively.
+
+Gradle (Kotlin DSL), in `build.gradle.kts`, or inside `dependencyResolutionManagement` in
+`settings.gradle.kts` when your build declares its repositories there:
+
+```kotlin
+repositories {
+    mavenCentral()
+    maven("https://maven.streamrune.com") {
+        content { includeGroup("org.streamrune") }
+    }
+}
+```
+
+Maven, in `pom.xml`:
+
+```xml
+<repositories>
+  <repository>
+    <id>streamrune</id>
+    <url>https://maven.streamrune.com</url>
+    <releases><enabled>true</enabled></releases>
+    <snapshots><enabled>false</enabled></snapshots>
+  </repository>
+</repositories>
+```
+
+Maven asks the repositories a POM names before Maven Central, and for every dependency. To have it
+ask Maven Central first, name that one above `streamrune`:
+
+```xml
+<repository>
+  <id>central</id>
+  <url>https://repo.maven.apache.org/maven2</url>
+</repository>
+```
+
+**Behind a repository proxy.** If your builds reach the internet only through a repository manager,
+such as Artifactory or Nexus, add `https://maven.streamrune.com` there as a remote (proxy) Maven
+repository for the group `org.streamrune`.
+
+The next section shows a complete `build.gradle.kts` for `1.1.0`, the latest release (the
+[CHANGELOG](../../CHANGELOG.md) says what it contains). The unsigned preview of the next
+release, its version and the Maven Central snapshot repository it needs are in
 [Preview builds](../../README.md#preview-builds).
 
 ---
@@ -45,6 +88,9 @@ java {
 
 repositories {
     mavenCentral()
+    maven("https://maven.streamrune.com") {
+        content { includeGroup("org.streamrune") }
+    }
 }
 
 dependencies {
@@ -67,7 +113,7 @@ tasks.test {
 }
 ```
 
-> Every `org.streamrune` coordinate is at version `1.1.0`, resolved from Maven Central — Gradle
+> Every `org.streamrune` coordinate is at version `1.1.0`, resolved from `https://maven.streamrune.com`. Gradle
 > pulls in each module's own framework dependencies (e.g. `streamrune-crypto-api`) transitively, so
 > you only declare the modules you use directly.
 

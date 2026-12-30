@@ -30,10 +30,27 @@ Step-by-step guide to building your first event-sourced application with StreamR
 
 ## 1. Add StreamRune
 
-StreamRune's modules all share the `org.streamrune` group and one version, and a release resolves
-from `mavenCentral()` — there is no local build step, and each module pulls in the rest of the
-framework it needs transitively. The next section shows a complete `build.gradle.kts` for `1.1.0`, the
-latest release (the [CHANGELOG](https://github.com/StreamRune/streamrune/blob/main/CHANGELOG.md) says what it contains). The unsigned
+StreamRune's modules all share the `org.streamrune` group and one version. Releases from `1.1.0` on
+are in StreamRune's own Maven repository, `https://maven.streamrune.com`, which your build names
+beside Maven Central; `1.0.0` is on Maven Central. There is no local build step, and each module
+pulls in the rest of the framework it needs transitively. For a build behind a repository proxy see
+[Add StreamRune](guide/getting-started.md#add-streamrune) in the getting-started guide.
+
+With Gradle, the next section shows a complete `build.gradle.kts`. With Maven, add this to `pom.xml`:
+
+```xml
+<repositories>
+  <repository>
+    <id>streamrune</id>
+    <url>https://maven.streamrune.com</url>
+    <releases><enabled>true</enabled></releases>
+    <snapshots><enabled>false</enabled></snapshots>
+  </repository>
+</repositories>
+```
+
+The coordinates of this guide name `1.1.0`, the latest release (the
+[CHANGELOG](https://github.com/StreamRune/streamrune/blob/main/CHANGELOG.md) says what it contains). The unsigned
 preview of the next release, its version and the Maven Central snapshot repository it needs are in
 [Preview builds](https://github.com/StreamRune/streamrune/blob/main/README.md#preview-builds).
 
@@ -58,6 +75,9 @@ java {
 
 repositories {
     mavenCentral()
+    maven("https://maven.streamrune.com") {
+        content { includeGroup("org.streamrune") }
+    }
 }
 
 dependencies {
@@ -413,6 +433,9 @@ java {
 
 repositories {
     mavenCentral()
+    maven("https://maven.streamrune.com") {
+        content { includeGroup("org.streamrune") }
+    }
 }
 
 dependencies {

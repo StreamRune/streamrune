@@ -5,21 +5,27 @@ Event sourcing framework for Java.
 ## Status
 
 `1.1.0` is the latest release of StreamRune; the coordinates under [Installation](#installation)
-name it. Releases are published to Maven Central, signed, with every module under the
-`org.streamrune` group at the release's version; the
+name it. Releases are signed, with every module under the `org.streamrune` group at the release's
+version: `1.1.0` and later are published to StreamRune's own Maven repository,
+`https://maven.streamrune.com`, and `1.0.0` is on Maven Central. The
 [releases page](https://github.com/StreamRune/streamrune/releases) and the
 [CHANGELOG](CHANGELOG.md) say what each release contains. The unsigned preview of the next release
 is published from `main` (see [Preview builds](#preview-builds)).
 
 ## Installation
 
-A release resolves from a plain `mavenCentral()` repository.
+StreamRune resolves from `https://maven.streamrune.com`, and the libraries it needs from Maven
+Central. [Add StreamRune](docs/guide/getting-started.md#add-streamrune) says more, also for a build
+behind a repository proxy.
 
 Gradle (Kotlin DSL):
 
 ```kotlin
 repositories {
     mavenCentral()
+    maven("https://maven.streamrune.com") {
+        content { includeGroup("org.streamrune") }
+    }
 }
 
 dependencies {
@@ -32,6 +38,15 @@ dependencies {
 Maven:
 
 ```xml
+<repositories>
+  <repository>
+    <id>streamrune</id>
+    <url>https://maven.streamrune.com</url>
+    <releases><enabled>true</enabled></releases>
+    <snapshots><enabled>false</enabled></snapshots>
+  </repository>
+</repositories>
+
 <dependencies>
   <dependency>
     <groupId>org.streamrune</groupId>
@@ -47,9 +62,9 @@ The other modules in the [Modules](#modules) table use the same group and versio
 
 `1.2.0-SNAPSHOT` is the unsigned preview of the next release, rebuilt from `main` each time
 the Build workflow passes on it. It is published only to the Maven Central snapshot repository, not
-to Maven Central itself, its artifacts are not signed, and it can change or break at any time. It is
-licensed under the Business Source License 1.1, like every StreamRune version (see
-[License](#license)).
+to Maven Central itself or to `https://maven.streamrune.com`, its artifacts are not signed, and it
+can change or break at any time. It is licensed under the Business Source License 1.1, like every
+StreamRune version (see [License](#license)).
 
 Each module of the preview is published on its own. A Publish Snapshot run that stops part-way
 leaves the modules it did not reach on an earlier commit until a later run completes, so while the

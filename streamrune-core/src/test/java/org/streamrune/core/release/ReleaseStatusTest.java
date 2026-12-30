@@ -21,16 +21,15 @@ import org.junit.jupiter.api.Test;
  *
  * <p>The version the README's Installation names is the release the pages are about. While its
  * {@code CHANGELOG.md} entry is undated ({@code ## [1.0.0] — unreleased}), the README, the
- * quickstart and the getting-started guide say that it is not on Maven Central yet. The pull
- * request that dates the entry is the commit that is released, so once it is dated, none of them
- * says so or calls it the release to come, the README's Status names it as released ({@code `1.0.0`
- * is the ...}), and the development version, the default {@code version} of the root build, has
- * moved above it: the tag then freezes a README whose preview is the next one, and Publish
- * Snapshot, which refuses a version below a tagged release, keeps publishing. A later undated entry
- * ({@code ## [1.0.1] — unreleased}) changes nothing while the Installation still names a released
- * version; once it is dated, the Installation must name it, and every page that installs a release
- * names the same version, so the pull request that dates the next release moves the coordinates
- * too.
+ * quickstart and the getting-started guide say that it is not released yet. The pull request that
+ * dates the entry is the commit that is released, so once it is dated, none of them says so or
+ * calls it the release to come, the README's Status names it as released ({@code `1.0.0` is the
+ * ...}), and the development version, the default {@code version} of the root build, has moved
+ * above it: the tag then freezes a README whose preview is the next one, and Publish Snapshot,
+ * which refuses a version below a tagged release, keeps publishing. A later undated entry ({@code
+ * ## [1.0.1] — unreleased}) changes nothing while the Installation still names a released version;
+ * once it is dated, the Installation must name it, and every page that installs a release names the
+ * same version, so the pull request that dates the next release moves the coordinates too.
  *
  * <p>The README's "Preview builds" section names the development version, and no other page does:
  * the version moves in the build and the README only.
@@ -47,7 +46,7 @@ class ReleaseStatusTest {
   private static final Pattern INSTALLED =
       Pattern.compile("org\\.streamrune:streamrune-core:([0-9]+\\.[0-9]+\\.[0-9]+[0-9A-Za-z.-]*)");
 
-  private static final Pattern NOT_YET = Pattern.compile("is not on Maven Central yet");
+  private static final Pattern NOT_YET = Pattern.compile("is not released yet");
 
   private static final Pattern DATED_ENTRY =
       Pattern.compile(
@@ -60,7 +59,7 @@ class ReleaseStatusTest {
   private static final Pattern TO_COME = Pattern.compile("will be the (?:first|next) release");
 
   @Test
-  void theStatusPagesSayWhetherTheInstalledReleaseIsOnMavenCentral() {
+  void theStatusPagesSayWhetherTheInstalledVersionIsReleased() {
     Map<String, String> pages = new LinkedHashMap<>();
     STATUS_PAGES.forEach(page -> pages.put(page, RepositoryScripts.read(page)));
     assertThat(statusProblems(RepositoryScripts.read("CHANGELOG.md"), pages, developmentVersion()))
@@ -70,7 +69,7 @@ class ReleaseStatusTest {
   @Test
   void beforeTheReleaseThePagesMustSayItIsNotOutYet() {
     Map<String, String> pages =
-        pages("`1.0.0` will be the first release. `1.0.0` is not on Maven Central yet.");
+        pages("`1.0.0` will be the first release. `1.0.0` is not released yet.");
     assertThat(statusProblems(changelog("unreleased"), pages, "1.0.0-alpha-SNAPSHOT")).isEmpty();
 
     pages.put("docs/QUICKSTART.md", "Installation: org.streamrune:streamrune-core:1.0.0");
@@ -78,7 +77,7 @@ class ReleaseStatusTest {
         .singleElement()
         .asString()
         .contains("docs/QUICKSTART.md")
-        .contains("`1.0.0` is not on Maven Central yet");
+        .contains("`1.0.0` is not released yet");
   }
 
   @Test
@@ -89,9 +88,9 @@ class ReleaseStatusTest {
     assertThat(
             statusProblems(
                 changelog("2026-12-01"),
-                pages("`1.0.0` will be the first release. `1.0.0` is not on Maven Central yet."),
+                pages("`1.0.0` will be the first release. `1.0.0` is not released yet."),
                 "1.0.1-SNAPSHOT"))
-        .anyMatch(p -> p.contains("is not on Maven Central yet"))
+        .anyMatch(p -> p.contains("is not released yet"))
         .anyMatch(p -> p.contains("will be the first release"))
         .anyMatch(p -> p.contains("does not say"));
     assertThat(statusProblems(changelog("2026-12-01"), released, "1.0.0-alpha-SNAPSHOT"))
@@ -258,17 +257,17 @@ class ReleaseStatusTest {
     pages.forEach(
         (page, raw) -> {
           String text = raw.replaceAll("\\s+", " ");
-          if (!released && !text.contains("`" + version + "` is not on Maven Central yet")) {
+          if (!released && !text.contains("`" + version + "` is not released yet")) {
             problems.add(
                 page
                     + " must say \"`"
                     + version
-                    + "` is not on Maven Central yet\" while its "
+                    + "` is not released yet\" while its "
                     + "CHANGELOG entry is undated");
           }
           if (released && NOT_YET.matcher(text).find()) {
             problems.add(
-                page + " says a version is not on Maven Central yet, but " + version + " is dated");
+                page + " says a version is not released yet, but " + version + " is dated");
           }
           if (released && TO_COME.matcher(text).find()) {
             problems.add(
@@ -332,8 +331,7 @@ class ReleaseStatusTest {
             + status
             + "\n\n## Installation\n\n"
             + "implementation(\"org.streamrune:streamrune-core:1.0.0\")\n");
-    String rest =
-        status.contains("not on Maven Central yet") ? "`1.0.0` is not on Maven Central yet." : "";
+    String rest = status.contains("not released yet") ? "`1.0.0` is not released yet." : "";
     pages.put("docs/QUICKSTART.md", rest);
     pages.put("docs/guide/getting-started.md", rest);
     return pages;
