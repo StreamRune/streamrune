@@ -36,6 +36,8 @@ with the exceptions listed here. Read them in this order.
    `https://maven.streamrune.com`; `1.0.0` stays on Maven Central. Add the repository to the build
    beside Maven Central, and to the repository proxy if your company has one:
    [Add StreamRune](docs/guide/getting-started.md#add-streamrune) has the lines for Gradle and Maven.
+   Dependabot and Renovate look for versions in the repositories the build names, so neither offers
+   `1.1.0` before the repository is in the build.
 2. **JDK.** Run JDK 25.0.3 or later, and build native images with a GraalVM based on it. On an
    earlier 25 a subscription can stand still without an error; `1.1.0` logs a `WARN` there.
 3. **The database migration `V002`.** It adds the column `start_offset` to `subscription_checkpoint`

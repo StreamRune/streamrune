@@ -36,6 +36,18 @@ repositories {
 }
 ```
 
+The same in the Groovy DSL, for `build.gradle` or `settings.gradle`:
+
+```groovy
+repositories {
+    mavenCentral()
+    maven {
+        url = 'https://maven.streamrune.com'
+        content { includeGroup 'org.streamrune' }
+    }
+}
+```
+
 Maven, in `pom.xml`:
 
 ```xml
@@ -60,6 +72,21 @@ dependency: without that entry it asks `https://maven.streamrune.com` for all ot
 **Behind a repository proxy.** If your builds reach the internet only through a repository manager,
 such as Artifactory or Nexus, add `https://maven.streamrune.com` there as a remote (proxy) Maven
 repository for the group `org.streamrune`.
+
+**Checking a signature.** Every file of a release has a signature beside it, the file name with
+`.asc` added. The signing key is the subkey `DD5FB919F9840BAC98C2A75BBFCD57F788AF7AA9` of the primary
+key `21A592D07E39676CC2A9094A58B38729D260BCA4`. To check a file, here the jar of `streamrune-core`:
+
+```bash
+url=https://maven.streamrune.com/org/streamrune/streamrune-core/1.1.0/streamrune-core-1.1.0.jar
+curl -fO "$url" -fO "$url.asc"
+gpg --keyserver hkps://keyserver.ubuntu.com --recv-keys 21A592D07E39676CC2A9094A58B38729D260BCA4
+gpg --verify streamrune-core-1.1.0.jar.asc streamrune-core-1.1.0.jar
+```
+
+`gpg` reports a good signature and prints both fingerprints; compare them with the two above. It adds
+a warning that the key is not certified, because you have not signed the key yourself. The files of
+`1.0.0` on Maven Central are signed with the same key.
 
 The next section shows a complete `build.gradle.kts` for `1.1.0`, the latest release (the
 [CHANGELOG](../../CHANGELOG.md) says what it contains). The unsigned preview of the next
