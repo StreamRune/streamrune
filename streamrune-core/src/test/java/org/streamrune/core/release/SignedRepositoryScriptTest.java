@@ -4,10 +4,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.jar.JarOutputStream;
+import java.util.zip.ZipEntry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -28,6 +32,8 @@ class SignedRepositoryScriptTest {
   @TempDir Path dir;
 
   private Path repository;
+
+  private String keyId = "";
 
   @BeforeEach
   void aCompleteSignedRepository() throws IOException {
@@ -101,6 +107,63 @@ class SignedRepositoryScriptTest {
     assertRefused("No module was published");
   }
 
+  @Test
+  void aMissingAndAnUnexpectedModuleAreRefused() throws IOException {
+    module("streamrune-e2e", "1.1.0");
+    Files.move(
+        repository.resolve("org/streamrune/streamrune-runtime"), dir.resolve("streamrune-runtime"));
+
+    assertRefused("The module streamrune-runtime is missing.");
+    assertRefused("streamrune-e2e is not a module of this release.");
+  }
+
+  @Test
+  void aSignedPomAndGradleMetadataOfAnotherVersionAreRefused() throws IOException {
+    Files.writeString(file("streamrune-core", ".pom"), pom("streamrune-core", "1.0.0"));
+    Files.writeString(
+        file("streamrune-runtime", ".module"), metadata("streamrune-runtime", "1.2.0-SNAPSHOT"));
+
+    assertRefused("The POM of streamrune-core names org.streamrune:streamrune-core:1.0.0");
+    assertRefused("The Gradle metadata of streamrune-runtime names");
+    assertRefused("streamrune-runtime-1.1.0.module names a snapshot.");
+  }
+
+  @Test
+  void aSignedJarThatIsCutOffIsRefused() throws IOException {
+    Path jar = file("streamrune-core", ".jar");
+    byte[] whole = Files.readAllBytes(jar);
+    Files.write(jar, Arrays.copyOf(whole, whole.length / 2));
+
+    assertRefused("streamrune-core-1.1.0.jar is not a whole archive.");
+  }
+
+  @Test
+  void aFileBesideTheModulesIsRefused() throws IOException {
+    Files.writeString(repository.resolve("org/streamrune/loose.jar"), "x");
+
+    assertRefused("org/streamrune/loose.jar belongs to no module at 1.1.0.");
+  }
+
+  @Test
+  void aKeyOtherThanTheConfiguredOneIsRefused() {
+    keyId = "KEY1";
+    assertThat(check().exitCode()).isZero();
+
+    keyId = "KEY2";
+    assertRefused("The key KEY1 signed, not the one SIGNING_KEY_ID names (KEY2).");
+  }
+
+  @Test
+  void withoutNamesTheModulesOfTheCheckoutAreExpected() {
+    RepositoryScripts.Result result = check(repository.toString(), "1.1.0");
+
+    assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+    assertThat(result.output())
+        .contains("The module streamrune-postgres is missing.")
+        .contains("The module streamrune-spring-boot-starter is missing.")
+        .doesNotContain("is not a module of this release");
+  }
+
   private void assertRefused(String problem) {
     RepositoryScripts.Result result = check();
     assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
@@ -108,9 +171,13 @@ class SignedRepositoryScriptTest {
   }
 
   private RepositoryScripts.Result check() {
+    return check(repository.toString(), "1.1.0", "streamrune-core", "streamrune-runtime");
+  }
+
+  private RepositoryScripts.Result check(String... args) {
     String path = dir.resolve("bin") + File.pathSeparator + System.getenv("PATH");
     return RepositoryScripts.runScript(
-        SCRIPT, dir, Map.of("PATH", path, "SIGNING_KEY", "key"), repository.toString(), "1.1.0");
+        SCRIPT, dir, Map.of("PATH", path, "SIGNING_KEY", "key", "SIGNING_KEY_ID", keyId), args);
   }
 
   private Path file(String module, String suffix) {
@@ -122,8 +189,45 @@ class SignedRepositoryScriptTest {
         Files.createDirectories(repository.resolve("org/streamrune/" + module + "/" + version));
     for (String suffix : SUFFIXES) {
       String name = module + "-" + version + suffix;
-      Files.writeString(target.resolve(name), name);
+      if (suffix.endsWith(".jar")) {
+        jar(target.resolve(name));
+      } else if (suffix.equals(".pom")) {
+        Files.writeString(target.resolve(name), pom(module, version));
+      } else {
+        Files.writeString(target.resolve(name), metadata(module, version));
+      }
       Files.writeString(target.resolve(name + ".asc"), "GOODSIG KEY1\n");
     }
+  }
+
+  private static void jar(Path file) throws IOException {
+    try (JarOutputStream jar = new JarOutputStream(Files.newOutputStream(file))) {
+      jar.putNextEntry(new ZipEntry("META-INF/LICENSE"));
+      jar.write("text".getBytes(StandardCharsets.UTF_8));
+    }
+  }
+
+  private static String pom(String module, String version) {
+    return """
+        <project>
+          <groupId>org.streamrune</groupId>
+          <artifactId>%s</artifactId>
+          <version>%s</version>
+        </project>
+        """
+        .formatted(module, version);
+  }
+
+  private static String metadata(String module, String version) {
+    return """
+        {
+          "component": {
+            "group": "org.streamrune",
+            "module": "%s",
+            "version": "%s"
+          }
+        }
+        """
+        .formatted(module, version);
   }
 }

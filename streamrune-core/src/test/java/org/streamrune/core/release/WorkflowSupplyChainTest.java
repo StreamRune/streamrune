@@ -259,16 +259,21 @@ class WorkflowSupplyChainTest {
     assertThat(jobs.get("publish")).contains("    if: ${{ inputs.target == 'central' }}");
   }
 
-  /** The files handed out are checked before they are kept, in the job that signs them. */
+  /**
+   * The files handed out are checked before they are kept, in the job that signs them, and a
+   * rehearsal loses its signatures in between.
+   */
   @Test
   void theSignedRepositoryIsCheckedBeforeItIsKept() throws IOException {
     String sign = String.join("\n", jobs(workflows().get("release.yml")).get("sign"));
     int signed = sign.indexOf("./gradlew publishToMavenLocal");
     int checked = sign.indexOf("bash .github/scripts/check-signed-repository.sh");
+    int emptied = sign.indexOf("Take the signatures out of a rehearsal");
     int kept = sign.indexOf("uses: actions/upload-artifact@");
     assertThat(signed).isPositive();
     assertThat(checked).isGreaterThan(signed);
-    assertThat(kept).isGreaterThan(checked);
+    assertThat(emptied).isGreaterThan(checked);
+    assertThat(kept).isGreaterThan(emptied);
   }
 
   @Test

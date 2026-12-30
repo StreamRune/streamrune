@@ -16,16 +16,18 @@ name: Release
 #                     secrets the target needs (below) are set, the version is a release version,
 #                     the tag v<version> is absent or on this commit, Maven Central and, for its own
 #                     target, maven.streamrune.com do not have the version and CHANGELOG.md has a
-#                     dated `## [<version>]` section. An address that does not answer refuses the
-#                     run too. The branch of a version is release/<major>.<minor>.x if origin has
-#                     it, otherwise main. It then confirms that the CI checks the upload requires
-#                     succeeded in the newest run of their workflow on this commit, runs the full
-#                     build at the release version and keeps the release notes as the
-#                     `release-notes` artifact.
+#                     `## [<version>]` section dated with the day of the run or the day before, UTC
+#                     (a tag that is on the commit already froze the date: then any). An address
+#                     that does not answer refuses the run too. The branch of a version is
+#                     release/<major>.<minor>.x if origin has it, otherwise main. It then confirms
+#                     that the CI checks the upload requires succeeded in the newest run of their
+#                     workflow on this commit, runs the full build at the release version and keeps
+#                     the release notes as the `release-notes` artifact.
 #   tag               Pushes the annotated tag v<version> on this commit, unless it is there.
 #   sign              The target maven.streamrune.com, and every dry run: signs every module at the
-#                     release version into an empty Maven repository on the runner, checks that each
-#                     module is complete and each file has a good signature by the one signing key
+#                     release version into an empty Maven repository on the runner, checks that it
+#                     holds every published module, each complete and at this version, and that each
+#                     file has a good signature by the signing key
 #                     (.github/scripts/check-signed-repository.sh), and keeps the repository as the
 #                     artifact `maven-repository-<version>`.
 #   publish           The target central only: signs the artifacts, uploads them to the Central
@@ -33,12 +35,13 @@ name: Release
 #                     until the Portal has validated the deployment, up to 40 minutes.
 #   release           Creates the GitHub release v<version> as a draft, with the release notes.
 #
-# A dry run (the dry_run input) runs verify in full, reporting an undated CHANGELOG section instead
-# of refusing it, and a maven.streamrune.com that does not answer, and sign; tag, publish and release
-# do not run, and nothing leaves the runner but the run's artifacts. Its repository is the artifact
-# `maven-repository-<version>-dry-run`, kept for seven days, to rehearse the deployment with. It is
-# signed with the release key, and whoever is signed in to GitHub can download an artifact of a public
-# repository: never deploy it to the public address. The release run builds and signs its own files.
+# A dry run (the dry_run input) runs verify in full, reporting an undated CHANGELOG section or one
+# of another day instead of refusing it, and a maven.streamrune.com that does not answer, and sign;
+# tag, publish and release do not run, and nothing leaves the runner but the run's artifacts. Its
+# repository is the artifact `maven-repository-<version>-dry-run`, kept for seven days, to rehearse
+# the deployment with. Whoever is signed in to GitHub can download an artifact of a public
+# repository, so its signatures are replaced by a text once they are checked. Never deploy it to the
+# public address. The release run builds and signs its own files.
 #
 # The tag comes before the signed files because the build demands it. Every POM's licence URL points
 # at v<version>, and two tasks (root build.gradle.kts), which the Central upload task depends on and
@@ -91,9 +94,12 @@ name: Release
 # workflow checks it, and no workflow of this repository builds a native image.
 #
 # Two steps stay manual, on purpose. First the version is made public, which cannot be undone:
-#   - maven.streamrune.com: nothing serves the version until the artifact `maven-repository-<version>`
-#     of the run is deployed. Deploy the files of that artifact as they are and those of one run only:
-#     a second run signs again, so its files differ. A version that has been served never changes.
+#   - maven.streamrune.com: nothing serves the version until the artifact
+#     `maven-repository-<version>` of the run is deployed. Before that, run
+#     .github/scripts/check-signed-repository.sh of the tag on the unpacked artifact, with the
+#     public signing key in SIGNING_KEY. Deploy the files of that artifact as they are and those of
+#     one run only: a second run signs again, so its files differ. A version that has been served
+#     never changes.
 #   - central: the upload is a user-managed deployment: Maven Central serves nothing until Publish
 #     is pressed on the validated deployment at https://central.sonatype.com/publishing/deployments.
 #     Maven Central never replaces or deletes a version.
@@ -162,6 +168,17 @@ name: Release
 # origin :refs/tags/v<version>), the three checks on the new commit and a new run. A green run that
 # is not to be released: drop its deployment (central) or delete its artifact, and delete the draft
 # release and the tag.
+#
+# GitHub re-runs a run for 30 days, on the run's own commit, wherever main is by then. After that a
+# release that is tagged but not public (its artifact is lost, for example) needs a new run on the
+# tag's commit. A run started on main takes the head of main, and once main has moved verify refuses
+# it, because the tag is on another commit. Create the branch release/<major>.<minor>.x at the tag's
+# commit (git push origin 'v<version>^{commit}:refs/heads/release/<major>.<minor>.x'; its ruleset
+# restricts creation) and start the release on that branch with the same version and target: verify
+# and tag accept the tag that is there. The runs of Build and Broker E2E Tests that commit has from
+# main count; start one on the branch when the newest is not green. From then on the versions of that
+# minor line are released on the branch. Do this only while nothing of the version has been served: a
+# new run signs again.
 on:
   workflow_dispatch:
     inputs:
@@ -334,11 +351,23 @@ jobs:
             esac
           fi
 
-          # The CHANGELOG section of the version, dated at release time: ## [<version>] — YYYY-MM-DD
+          # The CHANGELOG section of the version, dated at release time: ## [<version>] — YYYY-MM-DD.
+          # Yesterday counts too, for a run that waits for an approval over midnight UTC. A tag on this
+          # commit froze the date with the commit, so a later run on it does not compare the day.
           header=$(awk -v h="## [$VERSION]" 'index($0, h) == 1 { print; exit }' CHANGELOG.md)
           [ -n "$header" ] || fail "CHANGELOG.md has no '## [$VERSION]' section."
-          if [[ "$header" =~ ^"## [$VERSION] "(—|-)" "[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
-            :
+          if [[ "$header" =~ ^"## [$VERSION] "(—|-)" "([0-9]{4}-[0-9]{2}-[0-9]{2})$ ]]; then
+            date=${BASH_REMATCH[2]}
+            today=$(TZ=UTC printf '%(%F)T' -1)
+            yesterday=$(TZ=UTC printf '%(%F)T' $((EPOCHSECONDS - 86400)))
+            if [ "$date" != "$today" ] && [ "$date" != "$yesterday" ] && [ -z "$peeled" ]; then
+              wrong="CHANGELOG.md dates $VERSION $date, and today is $today (UTC)"
+              if [ "$DRY_RUN" = true ]; then
+                echo "::notice::Dry run: $wrong. The release needs the day of its run or the day before."
+              else
+                fail "$wrong. Correct the date in a pull request and release the commit that has it."
+              fi
+            fi
           elif [ "$DRY_RUN" = true ]; then
             echo "::notice::Dry run: '$header' is not dated; the release needs '## [$VERSION] — YYYY-MM-DD'."
           else
@@ -524,10 +553,20 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_KEY_ID: ${{ vars.SIGNING_KEY_ID }}
         run: |
           bash .github/scripts/check-signed-repository.sh "$RUNNER_TEMP/m2" "$VERSION" > "$RUNNER_TEMP/check.txt" \
             || { cat "$RUNNER_TEMP/check.txt"; exit 1; }
           cat "$RUNNER_TEMP/check.txt"
+
+      # Anyone signed in to GitHub can download the artifact, and a signature cannot be taken back: the
+      # signatures of a rehearsal, checked above, stay on the runner. A text in the place of each keeps
+      # the set of files, so the deployment can be rehearsed with it.
+      - name: Take the signatures out of a rehearsal
+        if: ${{ inputs.dry_run }}
+        run: |
+          find "$RUNNER_TEMP/m2" -type f -name '*.asc' -exec sh -c \
+            'for f; do echo "Rehearsal: not a signature." > "$f"; done' sh {} +
 
       # Gradle's maven-metadata-local.xml describes the scratch repository, not the release.
       - name: Keep the signed repository
@@ -551,13 +590,15 @@ jobs:
             if [ "$DRY_RUN" = true ]; then
               echo "### Rehearsal: StreamRune $VERSION is signed"
               echo
-              echo "The artifact **maven-repository-$VERSION-dry-run** of this run holds the repository."
+              echo "The artifact **maven-repository-$VERSION-dry-run** of this run holds the repository,"
+              echo "with a text in the place of each signature."
               echo "Use it to rehearse the deployment and never deploy it to a public address."
             else
               echo "### StreamRune $VERSION is signed and nothing serves it"
               echo
-              echo "Deploy the artifact **maven-repository-$VERSION** of this run to"
-              echo "https://maven.streamrune.com by hand; that cannot be undone. Then publish the draft release."
+              echo "Download the artifact **maven-repository-$VERSION** of this run, run"
+              echo "\`.github/scripts/check-signed-repository.sh\` of the tag on it with the public key, and deploy"
+              echo "it to https://maven.streamrune.com by hand; that cannot be undone. Then publish the draft release."
             fi
             echo
             echo "Signed by the key \`$signer\`: both key servers must return its certificate."
