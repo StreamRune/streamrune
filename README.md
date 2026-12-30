@@ -40,6 +40,11 @@ Maven:
 ```xml
 <repositories>
   <repository>
+    <id>central</id>
+    <url>https://repo.maven.apache.org/maven2</url>
+    <snapshots><enabled>false</enabled></snapshots>
+  </repository>
+  <repository>
     <id>streamrune</id>
     <url>https://maven.streamrune.com</url>
     <releases><enabled>true</enabled></releases>

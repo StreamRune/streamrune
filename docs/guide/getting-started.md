@@ -41,6 +41,11 @@ Maven, in `pom.xml`:
 ```xml
 <repositories>
   <repository>
+    <id>central</id>
+    <url>https://repo.maven.apache.org/maven2</url>
+    <snapshots><enabled>false</enabled></snapshots>
+  </repository>
+  <repository>
     <id>streamrune</id>
     <url>https://maven.streamrune.com</url>
     <releases><enabled>true</enabled></releases>
@@ -49,15 +54,8 @@ Maven, in `pom.xml`:
 </repositories>
 ```
 
-Maven asks the repositories a POM names before Maven Central, and for every dependency. To have it
-ask Maven Central first, name that one above `streamrune`:
-
-```xml
-<repository>
-  <id>central</id>
-  <url>https://repo.maven.apache.org/maven2</url>
-</repository>
-```
+`central` stands first because Maven asks the repositories in the order of the POM, for every
+dependency: without that entry it asks `https://maven.streamrune.com` for all other libraries too.
 
 **Behind a repository proxy.** If your builds reach the internet only through a repository manager,
 such as Artifactory or Nexus, add `https://maven.streamrune.com` there as a remote (proxy) Maven
