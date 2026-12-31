@@ -18,11 +18,79 @@ an in-memory event store, and a simple read model — all tested without a datab
 
 ## Add StreamRune
 
-StreamRune's modules all share the `org.streamrune` group and one version, and a release resolves
-from `mavenCentral()` — there is no local build step, and each module pulls in the rest of the
-framework it needs transitively. The next section shows a complete `build.gradle.kts` for `1.0.0`,
-the first release (the [CHANGELOG](../../CHANGELOG.md) says what it contains). The unsigned preview
-of the next release, its version and the Maven Central snapshot repository it needs are in
+StreamRune's modules all share the `org.streamrune` group and one version. Releases from `1.1.0` on
+are in StreamRune's own Maven repository, `https://maven.streamrune.com`; `1.0.0` is on Maven
+Central. Add the repository to your build beside Maven Central, which serves the libraries
+StreamRune needs. There is no local build step, and each module pulls in the rest of the framework
+it needs transitively.
+
+Gradle (Kotlin DSL), in `build.gradle.kts`, or inside `dependencyResolutionManagement` in
+`settings.gradle.kts` when your build declares its repositories there:
+
+```kotlin
+repositories {
+    mavenCentral()
+    maven("https://maven.streamrune.com") {
+        content { includeGroup("org.streamrune") }
+    }
+}
+```
+
+The same in the Groovy DSL, for `build.gradle` or `settings.gradle`:
+
+```groovy
+repositories {
+    mavenCentral()
+    maven {
+        url = 'https://maven.streamrune.com'
+        content { includeGroup 'org.streamrune' }
+    }
+}
+```
+
+Maven, in `pom.xml`:
+
+```xml
+<repositories>
+  <repository>
+    <id>central</id>
+    <url>https://repo.maven.apache.org/maven2</url>
+    <snapshots><enabled>false</enabled></snapshots>
+  </repository>
+  <repository>
+    <id>streamrune</id>
+    <url>https://maven.streamrune.com</url>
+    <releases><enabled>true</enabled></releases>
+    <snapshots><enabled>false</enabled></snapshots>
+  </repository>
+</repositories>
+```
+
+`central` stands first because Maven asks the repositories in the order of the POM, for every
+dependency: without that entry it asks `https://maven.streamrune.com` for all other libraries too.
+
+**Behind a repository proxy.** If your builds reach the internet only through a repository manager,
+such as Artifactory or Nexus, add `https://maven.streamrune.com` there as a remote (proxy) Maven
+repository for the group `org.streamrune`.
+
+**Checking a signature.** Every file of a release has a signature beside it, the file name with
+`.asc` added. The signing key is the subkey `DD5FB919F9840BAC98C2A75BBFCD57F788AF7AA9` of the primary
+key `21A592D07E39676CC2A9094A58B38729D260BCA4`. To check a file, here the jar of `streamrune-core`:
+
+```bash
+url=https://maven.streamrune.com/org/streamrune/streamrune-core/1.1.0/streamrune-core-1.1.0.jar
+curl -fO "$url" -fO "$url.asc"
+gpg --keyserver hkps://keyserver.ubuntu.com --recv-keys 21A592D07E39676CC2A9094A58B38729D260BCA4
+gpg --verify streamrune-core-1.1.0.jar.asc streamrune-core-1.1.0.jar
+```
+
+`gpg` reports a good signature and prints both fingerprints; compare them with the two above. It adds
+a warning that the key is not certified, because you have not signed the key yourself. The files of
+`1.0.0` on Maven Central are signed with the same key.
+
+The next section shows a complete `build.gradle.kts` for `1.1.0`, the latest release (the
+[CHANGELOG](../../CHANGELOG.md) says what it contains). The unsigned preview of the next
+release, its version and the Maven Central snapshot repository it needs are in
 [Preview builds](../../README.md#preview-builds).
 
 ---
@@ -45,17 +113,20 @@ java {
 
 repositories {
     mavenCentral()
+    maven("https://maven.streamrune.com") {
+        content { includeGroup("org.streamrune") }
+    }
 }
 
 dependencies {
     // Core abstractions: Decider, EventStore, DomainEvent, AggregateState
-    implementation("org.streamrune:streamrune-core:1.0.0")
+    implementation("org.streamrune:streamrune-core:1.1.0")
 
     // Runtime: StreamRune facade, VirtualThreadCommandBus, MultiProjectionRunner
-    implementation("org.streamrune:streamrune-runtime:1.0.0")
+    implementation("org.streamrune:streamrune-runtime:1.1.0")
 
     // Testing: InMemoryEventStore, EventStoreFixture
-    testImplementation("org.streamrune:streamrune-test:1.0.0")
+    testImplementation("org.streamrune:streamrune-test:1.1.0")
 
     // JUnit: the test kit runs on JUnit Jupiter 5.12.2 or newer and leaves the version to you
     testImplementation("org.junit.jupiter:junit-jupiter:6.1.3")
@@ -67,7 +138,7 @@ tasks.test {
 }
 ```
 
-> Every `org.streamrune` coordinate is at version `1.0.0`, resolved from Maven Central — Gradle
+> Every `org.streamrune` coordinate is at version `1.1.0`, resolved from `https://maven.streamrune.com`. Gradle
 > pulls in each module's own framework dependencies (e.g. `streamrune-crypto-api`) transitively, so
 > you only declare the modules you use directly.
 
@@ -75,7 +146,7 @@ For production persistence add the PostgreSQL module:
 
 ```kotlin
 // PostgreSQL-backed event store
-implementation("org.streamrune:streamrune-postgres:1.0.0")
+implementation("org.streamrune:streamrune-postgres:1.1.0")
 ```
 
 or, for a small service that runs as one instance, the SQLite module (see
@@ -83,7 +154,7 @@ or, for a small service that runs as one instance, the SQLite module (see
 
 ```kotlin
 // SQLite-backed event store and every other store, on one file
-implementation("org.streamrune:streamrune-sqlite:1.0.0")
+implementation("org.streamrune:streamrune-sqlite:1.1.0")
 ```
 
 ---

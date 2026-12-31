@@ -213,16 +213,16 @@ Every encryption, its check and every decryption attempt take a cipher of their 
 
 ```groovy
 // build.gradle
-implementation("org.streamrune:streamrune-aws-kms-crypto:1.0.0")
+implementation("org.streamrune:streamrune-aws-kms-crypto:1.1.0")
 ```
 
 ```kotlin
 // build.gradle.kts
-implementation("org.streamrune:streamrune-aws-kms-crypto:1.0.0")
+implementation("org.streamrune:streamrune-aws-kms-crypto:1.1.0")
 ```
 
-> A release resolves from `mavenCentral()`; the [Status](../../README.md#status) of the README says
-> whether it is published yet. The unsigned preview of the next release has a version of its
+> A release resolves from `https://maven.streamrune.com`: see
+> [Add StreamRune](../../docs/guide/getting-started.md#add-streamrune). The unsigned preview of the next release has a version of its
 > own and needs the Maven Central snapshot repository: see
 > [Preview builds](../../README.md#preview-builds). The [CHANGELOG](../../CHANGELOG.md) says what
 > each release contains.

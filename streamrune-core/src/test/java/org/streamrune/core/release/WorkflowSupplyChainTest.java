@@ -91,7 +91,7 @@ class WorkflowSupplyChainTest {
     // The rule holds for the jobs it is meant for: a parser that found none would pass vacuously.
     assertThat(secretJobs)
         .containsEntry("publish-snapshot.yml", List.of("publish-snapshot"))
-        .containsEntry("release.yml", List.of("verify", "rehearse-signing", "publish"));
+        .containsEntry("release.yml", List.of("verify", "sign", "publish"));
     assertThat(problems).isEmpty();
   }
 
@@ -165,8 +165,7 @@ class WorkflowSupplyChainTest {
     Map<String, List<String>> signingJobs = new TreeMap<>();
     List<String> problems = environmentProblems(workflows(), signingJobs);
     // The rule holds for the jobs it is meant for: a parser that found none would pass vacuously.
-    assertThat(signingJobs)
-        .isEqualTo(Map.of("release.yml", List.of("verify", "rehearse-signing", "publish")));
+    assertThat(signingJobs).isEqualTo(Map.of("release.yml", List.of("verify", "sign", "publish")));
     assertThat(problems).isEmpty();
     List<String> unaccounted = new ArrayList<>();
     workflows()
@@ -234,6 +233,47 @@ class WorkflowSupplyChainTest {
     assertThat(environmentProblems(job.formatted("environment: release"))).isEmpty();
     assertThat(environmentProblems(job.formatted("timeout-minutes: 5"))).containsExactly(refused);
     assertThat(environmentProblems(job.formatted("environment: staging"))).containsExactly(refused);
+  }
+
+  /**
+   * The Release workflow has two targets. A run for {@code maven.streamrune.com} hands its files
+   * out and reaches Maven Central with nothing: the only job that uploads there, and the only one
+   * that is given the Portal token rather than whether it is set, runs for the target {@code
+   * central}.
+   */
+  @Test
+  void onlyTheCentralTargetOfTheReleaseUploadsToMavenCentral() throws IOException {
+    Map<String, List<String>> jobs = jobs(workflows().get("release.yml"));
+    Pattern token =
+        Pattern.compile("\\$\\{\\{ secrets\\.MAVEN_CENTRAL_(?:USERNAME|PASSWORD) \\}\\}");
+    List<String> uploading = new ArrayList<>();
+    jobs.forEach(
+        (job, body) -> {
+          if (body.stream()
+              .filter(l -> !l.trim().startsWith("#"))
+              .anyMatch(l -> l.contains("publishToMavenCentral") || token.matcher(l).find())) {
+            uploading.add(job);
+          }
+        });
+    assertThat(uploading).containsExactly("publish");
+    assertThat(jobs.get("publish")).contains("    if: ${{ inputs.target == 'central' }}");
+  }
+
+  /**
+   * The files handed out are checked before they are kept, in the job that signs them, and a
+   * rehearsal loses its signatures in between.
+   */
+  @Test
+  void theSignedRepositoryIsCheckedBeforeItIsKept() throws IOException {
+    String sign = String.join("\n", jobs(workflows().get("release.yml")).get("sign"));
+    int signed = sign.indexOf("./gradlew publishToMavenLocal");
+    int checked = sign.indexOf("bash .github/scripts/check-signed-repository.sh");
+    int emptied = sign.indexOf("Take the signatures out of a rehearsal");
+    int kept = sign.indexOf("uses: actions/upload-artifact@");
+    assertThat(signed).isPositive();
+    assertThat(checked).isGreaterThan(signed);
+    assertThat(emptied).isGreaterThan(checked);
+    assertThat(kept).isGreaterThan(emptied);
   }
 
   @Test

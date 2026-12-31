@@ -698,7 +698,7 @@ subprojects {
     // "Preview builds" names (ReleaseStatusTest holds the two equal and the default above a dated
     // release; Publish Snapshot refuses a version below a tagged release); the header of
     // .github/workflows/release.yml lists the steps.
-    version = (project.findProperty("releaseVersion") as String?) ?: "1.1.0-SNAPSHOT"
+    version = (project.findProperty("releaseVersion") as String?) ?: "1.2.0-SNAPSHOT"
 
     java {
         toolchain {
@@ -1647,7 +1647,12 @@ subprojects {
             tasks.named("check") { dependsOn(verifyApiSurface) }
         }
 
-        // Publishing goes through the Sonatype Central Portal (https://central.sonatype.com).
+        // A release goes to https://maven.streamrune.com or to Maven Central
+        // (.github/workflows/release.yml, the `target` input); snapshots go to the Central Portal.
+        // For maven.streamrune.com the workflow signs with publishToMavenLocal into an empty
+        // repository and hands the files out; the rest of this comment is about the Portal.
+        //
+        // Publishing to Central goes through the Sonatype Central Portal (https://central.sonatype.com).
         // Plain `maven-publish` cannot speak the Portal's upload REST API (it is a bundle
         // upload, not a Maven repository), so the vanniktech plugin drives the upload:
         // it stages signed artifacts locally, zips them into a Portal bundle, and POSTs it.
@@ -1675,7 +1680,7 @@ subprojects {
         // defaulting to the development version), never hardcoded, so a release build and a snapshot
         // build each emit a URL pointing at the licence text of the code being published. A release
         // pins the tag `v<version>` rather than a branch: a release tag is never moved or deleted
-        // once its version is on Maven Central (the header of .github/workflows/release.yml asks for
+        // once its version is public (the header of .github/workflows/release.yml asks for
         // a tag ruleset that enforces it), so the text a consumer reads years later is the text
         // that shipped. A snapshot has no tag by
         // construction and is published only to the snapshot repository, where it is replaced by
@@ -1861,13 +1866,14 @@ subprojects {
 
         // ── A release cannot be uploaded before its tag exists ─────────────────────
         //
-        // The POM's licence <url> is pinned to `v<version>` on GitHub. Maven Central is immutable:
+        // The POM's licence <url> is pinned to `v<version>` on GitHub. A published release is immutable:
         // if the artifacts go up before that tag is pushed and the tag is then never created (or is
         // created on a different commit), the licence URL of that release 404s forever and cannot
         // be corrected. This task turns that ordering into a build failure. It fires only for
         // non-SNAPSHOT versions — a snapshot has no tag by construction and its POM points at
-        // `main` — and it is wired below as a dependency of the Central upload task, i.e. it runs
-        // in the release publish path and nowhere else; `check` and `build` never invoke git.
+        // `main` — and it is wired below as a dependency of the Central upload task, and the sign job of
+        // .github/workflows/release.yml runs it before it signs the files for maven.streamrune.com;
+        // `check` and `build` never invoke git.
         // It is also runnable on its own: `./gradlew verifyReleaseTag -PreleaseVersion=<version>`.
         //
         // Fails closed when git itself cannot be run: for a release upload, "cannot confirm the tag
@@ -1925,7 +1931,7 @@ subprojects {
                             throw GradleException(
                                 "$label: could not run git to verify the release tag $tag " +
                                     "(${e.message}). A release publish is refused when the tag " +
-                                    "cannot be confirmed, because Maven Central uploads are " +
+                                    "cannot be confirmed, because a published release is " +
                                     "immutable and the POM's licence URL is pinned to that tag.", e)
                         }
 
@@ -1934,9 +1940,9 @@ subprojects {
                         git("rev-parse", "-q", "--verify", "refs/tags/$tag^{commit}")
                     if (localExit != 0 || localCommit.isEmpty()) {
                         throw GradleException(
-                            "$label: git tag $tag does not exist, but this publish would upload " +
-                                "version $versionUnderRelease to Maven Central with the licence " +
-                                "URL $licenseUrlUnderRelease. Central is immutable, so that URL " +
+                            "$label: git tag $tag does not exist, but this would release " +
+                                "version $versionUnderRelease with the licence " +
+                                "URL $licenseUrlUnderRelease. A release is immutable, so that URL " +
                                 "would 404 forever. Tag and push the release commit first: " +
                                 "git tag -a $tag -m '$tag' && git push origin $tag.")
                     }
@@ -1971,7 +1977,7 @@ subprojects {
                                 "exited $remoteExit) while verifying release tag $tag. A release " +
                                 "publish is refused when the tag cannot be confirmed on the remote, " +
                                 "because the POM licence URL $licenseUrlUnderRelease resolves " +
-                                "against the PUBLISHED repository and Central is immutable.")
+                                "against the PUBLISHED repository and a release is immutable.")
                     }
                     val remoteRefs =
                         remoteOutput.lines().filter { it.isNotBlank() }.associate { line ->
@@ -1985,7 +1991,7 @@ subprojects {
                             "$label: git tag $tag exists locally but is NOT on `origin`, and the " +
                                 "POM licence URL $licenseUrlUnderRelease resolves against the " +
                                 "published repository — it would 404 for every consumer of an " +
-                                "immutable Central artifact. Push it first: " +
+                                "immutable artifact. Push it first: " +
                                 "git push origin $tag.")
                     }
                     if (remoteCommit != localCommit) {
@@ -2020,14 +2026,14 @@ subprojects {
                             "$label: could not run `git status` to verify the working tree is " +
                                 "clean before publishing release tag $tag (git exited " +
                                 "$dirtyExit). A release publish is refused when this cannot be " +
-                                "confirmed, because publishToMavenCentral builds from the working " +
+                                "confirmed, because a publish builds from the working " +
                                 "tree, not the tagged commit.")
                     }
                     if (dirtyOutput.isNotBlank()) {
                         throw GradleException(
                             "$label: the working tree has uncommitted changes to TRACKED files, " +
                                 "so this publish would upload bytes that do NOT match release tag " +
-                                "$tag's tree — irreversibly, since Maven Central is immutable " +
+                                "$tag's tree — irreversibly, since a release is immutable " +
                                 "(untracked files are fine; only tracked ones are checked). " +
                                 "`git status --porcelain --untracked-files=no`:\n$dirtyOutput\n" +
                                 "Commit or discard these changes before publishing.")
@@ -2061,7 +2067,7 @@ subprojects {
                         throw GradleException(
                             "$label: untracked file(s) under a src/main or src/test tree would be " +
                                 "compiled into the published artifacts for release tag $tag while " +
-                                "being absent from that tag — Central is immutable, so the " +
+                                "being absent from that tag — a release is immutable, so the " +
                                 "published jar would permanently contain code that is in no commit " +
                                 "(untracked files OUTSIDE src/ — scratchpad/, editor state, etc. — " +
                                 "remain tolerated, same as arm 4):\n" +
@@ -2279,9 +2285,8 @@ subprojects {
                     " snapshot and is published unsigned (signing is required only for releases)."
             } else {
                 "SIGNING_KEY / SIGNING_PASSWORD environment variables are not" +
-                    " set — artifacts of ${project.path} will NOT be signed. Maven Central rejects" +
-                    " unsigned release artifacts. Export both variables before publishing" +
-                    " (an unsigned artifact cannot be published to Maven Central)."
+                    " set — artifacts of ${project.path} will NOT be signed, and a release is" +
+                    " published signed only. Export both variables before publishing."
             }
             tasks.withType<org.gradle.api.publish.maven.tasks.AbstractPublishToMaven>().configureEach {
                 doFirst {
