@@ -690,7 +690,9 @@ class LeaseAcquireInterruptIT {
 
   /**
    * Two instances contend for one lease under random interrupts: never do both lead, and none is
-   * left. As in the loops of the runtime, a stop does not interrupt the resign.
+   * left. As in the loops of the runtime, a stop does not interrupt the resign. Every tenth round
+   * goes without an interrupt: a machine on which every acquire takes longer than the wait for the
+   * interrupt has leaders too.
    */
   @Test
   void twoInstancesUnderInterruptsNeverLeadTogether() throws Exception {
@@ -706,6 +708,7 @@ class LeaseAcquireInterruptIT {
               .start(
                   () -> {
                     for (int i = 0; i < 200; i++) {
+                      boolean stopped = i % 10 != 0;
                       var resigning = new AtomicBoolean();
                       var loop =
                           Thread.ofVirtual()
@@ -727,7 +730,7 @@ class LeaseAcquireInterruptIT {
                                   });
                       java.util.concurrent.locks.LockSupport.parkNanos(random.nextInt(8_000_000));
                       synchronized (resigning) {
-                        if (!resigning.get()) {
+                        if (stopped && !resigning.get()) {
                           loop.interrupt();
                         }
                       }
