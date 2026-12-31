@@ -7,6 +7,7 @@ import io.micronaut.context.event.ApplicationEventListener;
 import io.micronaut.context.event.StartupEvent;
 import io.micronaut.core.order.Ordered;
 import jakarta.annotation.Nullable;
+import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import java.time.Duration;
 import java.util.List;
@@ -19,7 +20,9 @@ import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.integration.SagaForwardFenceSetting;
+import org.streamrune.integration.StartupSettings;
 import org.streamrune.runtime.BackgroundRelayHealthContributor;
+import org.streamrune.runtime.BackgroundStopTimeout;
 import org.streamrune.runtime.SagaAppendSignal;
 import org.streamrune.runtime.SagaEventPathRetention;
 import org.streamrune.runtime.SagaForwardFenceDefault;
@@ -67,6 +70,10 @@ import org.streamrune.runtime.SagaTypeOwnership;
  * by an append: on SQLite through the database file's signal, on PostgreSQL through the event
  * store's {@code NOTIFY} unless {@code streamrune.subscription.listen-notify.enabled=false}.
  *
+ * <p><b>Stop timeout.</b> The same hook applies {@code streamrune.background.stop-timeout} to every
+ * {@code SagaTimeoutRunner} bean whose builder names no stop timeout ({@link
+ * BackgroundStopTimeout#applyDefault}).
+ *
  * <p><b>Saga types nobody drives.</b> The same hook refuses a start while the saga stores hold
  * sagas that are not over, or saga dead letters, of a saga type no {@link SagaRunner} bean drives
  * ({@link SagaTypeOwnership#requireNoUnclaimedRows}), unless {@code
@@ -109,6 +116,7 @@ public class SagaEventPathRetentionConfigurer
   private final List<String> otherServiceTypes;
   private final BeanProvider<EventStore> eventStore;
   private final BeanProvider<BackgroundRelayHealthContributor> relayHealth;
+  private Duration stopTimeout = StartupSettings.BACKGROUND_STOP_TIMEOUT_DEFAULT;
 
   public SagaEventPathRetentionConfigurer(
       List<SagaRunner<?>> sagaRunners,
@@ -134,6 +142,14 @@ public class SagaEventPathRetentionConfigurer
     this.otherServiceTypes = otherServiceTypes != null ? otherServiceTypes : List.of();
     this.eventStore = eventStore;
     this.relayHealth = relayHealth;
+  }
+
+  /** What a stop of a {@link SagaTimeoutRunner} waits that names no stop timeout itself. */
+  @Inject
+  void stopTimeout(
+      @Property(name = StartupSettings.BACKGROUND_STOP_TIMEOUT, defaultValue = "30s")
+          Duration stopTimeout) {
+    this.stopTimeout = stopTimeout;
   }
 
   // The validators' tier: a lower value than the listeners that start the integration's runners
@@ -179,6 +195,8 @@ public class SagaEventPathRetentionConfigurer
   void apply(List<SagaRunner<?>> runners) {
     SagaTypeOwnership.requireOneRunnerPerSagaType(runners);
     SagaTypeOwnership.requireTimeoutRunnersMatchTheirSagas(runners, timeoutRunners);
+    BackgroundStopTimeout.applyDefault(
+        timeoutRunners, StartupSettings.requireBackgroundStopTimeout(stopTimeout));
     if (properties.sagaEnabled() && sagaStore != null) {
       // The event store's creation applies the schema migration: the stores are read after it.
       if (eventStore != null) {

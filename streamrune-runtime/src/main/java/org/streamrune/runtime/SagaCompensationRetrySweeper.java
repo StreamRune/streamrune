@@ -9,7 +9,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -126,10 +125,14 @@ import org.streamrune.core.types.SubscriptionName;
  * WARN past it, and {@link #leaseUnanchored()} turns its health {@code DEGRADED}. A sweeper of a
  * runner without a lease is gated like {@link DeadLetterRetryRunner}: only the instance holding
  * leadership for {@code "saga-compensation-retry:<sagaType>"} polls; a non-leader returns before
- * reading a single row. That default is {@link SubscriptionLeadership#NOOP} (always leader), so
- * single-instance behavior is unchanged. Either gate is defense-in-depth on top of the
- * shared-episode-key + terminal-CAS invariant, which already makes even a concurrent double-drive
- * safe. The backlog gauges are sampled on every replica either way.
+ * reading a single row. When its thread ends, whether by {@link #close()} or on its own, the
+ * sweeper resigns that name so a standby replica can take over immediately. Until then it keeps the
+ * lease, also when a {@link #close()} has given up on a compensation command that does not return:
+ * no other replica retries a compensation beside that command. The default leadership is {@link
+ * SubscriptionLeadership#NOOP} (always leader), so single-instance behavior is unchanged. Either
+ * gate is defense-in-depth on top of the shared-episode-key + terminal-CAS invariant, which already
+ * makes even a concurrent double-drive safe. The backlog gauges are sampled on every replica either
+ * way.
  *
  * <p><b>A saga this release cannot read holds nothing up.</b> An episode whose stored state does
  * not convert to the runner's state class, on a failure no retry can change, is neither re-driven
@@ -152,16 +155,8 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
 
   private static final Duration MAX_FAILURE_BACKOFF = Duration.ofSeconds(60);
 
-  /**
-   * Upper bound {@link #close()} waits to join the sweep thread before proceeding. The interrupted
-   * thread exits promptly in practice; this only caps a pathologically stuck sweep.
-   */
-  private static final long CLOSE_JOIN_TIMEOUT_MS = 30_000L;
-
-  /**
-   * The join bound {@link #close()} uses; {@link #CLOSE_JOIN_TIMEOUT_MS} unless a test shrinks it.
-   */
-  private volatile long closeJoinTimeoutMs = CLOSE_JOIN_TIMEOUT_MS;
+  /** How long {@link #close()} waits for the sweep thread, unless a test shortens it. */
+  private volatile Duration stopTimeout;
 
   /**
    * How many retry intervals one sweep cycle may keep draining full batches before it yields to the
@@ -212,14 +207,10 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
    */
   private final LeaseFollower follower;
 
-  private final ResilientPollLoop pollLoop;
-  private final AtomicBoolean started = new AtomicBoolean(false);
-  private volatile Thread thread;
+  private final BackgroundLoop loop;
 
-  /** Serializes {@link #close()}. */
-  private final ReentrantLock closeLock = new ReentrantLock();
-
-  private volatile boolean running;
+  /** Whether a close has logged that this process leads; one line per start, whoever closes. */
+  private final AtomicBoolean closeWhileLeadingLogged = new AtomicBoolean();
 
   // Set false the first time countByStatus throws UnsupportedOperationException (a custom
   // store that does not support counting), so the backlog gauge degrades gracefully without probing
@@ -234,13 +225,13 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
    * recoverable COMPENSATING saga with zero attempts. The evidence expires with the cycle that
    * produced it: {@link #sweepOnce()} replaces it on every exit, so a cycle that re-drives nothing
    * — standby at the leadership gate, a failed {@code findCompensating}, retry switched off —
-   * leaves it empty. Every saga therefore gets one real attempt after a restart, an outage of the
-   * store or a standby period alike; bounded by the sagas one cycle re-drives, each at most once. A
-   * re-drive that fails transiently writes nothing, so the same due sagas head the first batch of
-   * every cycle and the horizon applies to them; while more than {@code batchSize} of them keep
-   * failing, the sagas behind them wait until the head ones end or are given up (the drain ends on
-   * a batch that ended no episode). Only ever touched by the single sweep thread (or a test
-   * thread), never concurrently.
+   * leaves it empty, and a new sweep thread begins without any. Every saga therefore gets one real
+   * attempt after a restart, an outage of the store or a standby period alike; bounded by the sagas
+   * one cycle re-drives, each at most once. A re-drive that fails transiently writes nothing, so
+   * the same due sagas head the first batch of every cycle and the horizon applies to them; while
+   * more than {@code batchSize} of them keep failing, the sagas behind them wait until the head
+   * ones end or are given up (the drain ends on a batch that ended no episode). Only ever touched
+   * by the single sweep thread (or a test thread), never concurrently.
    */
   private volatile java.util.Set<org.streamrune.core.saga.SagaId> previouslyReDriven =
       java.util.Set.of();
@@ -249,6 +240,7 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
   private final UnreadableSagas unreadable;
 
   private SagaCompensationRetrySweeper(Builder<S> b) {
+    this.stopTimeout = b.stopTimeout;
     this.compensationRetryEnabled = b.compensationRetryEnabled;
     this.sagaRunner = b.sagaRunner;
     this.sagaStore = b.sagaStore;
@@ -290,31 +282,83 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
         GuardedMetrics.of(b.metrics, "SagaCompensationRetrySweeper[" + sagaTypeName + "]");
     Duration maxBackoff =
         retryInterval.compareTo(MAX_FAILURE_BACKOFF) > 0 ? retryInterval : MAX_FAILURE_BACKOFF;
-    this.pollLoop =
-        new ResilientPollLoop(
-            "saga-compensation-retry-" + sagaType.value(),
-            () -> running,
-            () -> retryInterval,
-            retryInterval,
-            maxBackoff);
+    String threadName = "saga-compensation-retry-" + sagaType.value();
+    this.loop =
+        new BackgroundLoop(
+            "SagaCompensationRetrySweeper",
+            threadName,
+            "SagaCompensationRetrySweeper thread did not stop",
+            this::stopTimeout,
+            goesOn ->
+                new ResilientPollLoop(
+                    threadName, goesOn, () -> retryInterval, retryInterval, maxBackoff),
+            new Sweeping());
+  }
+
+  /** What the sweep thread does: sweep cycles, under the sweeper's own lease if it takes one. */
+  private final class Sweeping implements BackgroundLoop.Work {
+
+    // A start after a stop, like a fresh process, gives each saga a re-drive before it is given up.
+    @Override
+    public void begins() {
+      previouslyReDriven = Set.of();
+    }
+
+    @Override
+    public void round(BackgroundLoop.Run run) {
+      sweepOnce();
+    }
+
+    // The leadership renews a held lease for as long as it lives: kept by a dead thread, no other
+    // replica would retry the compensations while this one retries none.
+    @Override
+    public void ended() {
+      resignTheOwnLease();
+    }
+
+    @Override
+    public void closedUnstarted() {
+      previouslyReDriven = Set.of();
+      resignTheOwnLease();
+    }
+  }
+
+  /**
+   * Gives back the lease this sweeper takes itself. In sampling-only mode it takes none, and a
+   * lease it follows is the subscription's to resign.
+   */
+  private void resignTheOwnLease() {
+    if (!compensationRetryEnabled || follower != null) {
+      return;
+    }
+    try {
+      leadership.resign(consumerName);
+    } catch (RuntimeException resignFailure) {
+      LOG.warn(
+          "SagaCompensationRetrySweeper could not resign leadership; the lease will expire"
+              + " naturally at its TTL",
+          resignFailure);
+    }
   }
 
   /**
    * Starts the sweep loop on a virtual thread. Not idempotent — call exactly once, or after a
    * preceding {@link #close()}.
    *
-   * @throws IllegalStateException if already started
+   * <p>After a close() from inside a compensation command, the new thread begins its first cycle
+   * once the old one has ended and has given its lease back. A start() that meets a close() from
+   * another thread which waits for that command waits for that close() first.
+   *
+   * @throws IllegalStateException if already started, also while a close() waits for the sweep
+   *     thread, or if called on the sweep thread while another thread closes the sweeper
    */
   public void start() {
-    if (!started.compareAndSet(false, true)) {
-      throw new IllegalStateException(
-          "SagaCompensationRetrySweeper already started — call start() exactly once, or close()"
-              + " first");
-    }
-    running = true;
+    loop.refuseIfStarted();
+    closeWhileLeadingLogged.set(false);
     if (follower != null) {
       follower.started();
     }
+    loop.start();
     if (!compensationRetryEnabled) {
       // Worded by mode — with no metrics wired this loop is a pure idle no-op (still
       // health-registered, so a dead thread would still surface DOWN), so the log must not claim
@@ -333,150 +377,104 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
             sagaTypeName);
       }
     }
-    // Stored before it runs: a close() called on the thread itself must find the thread it stops.
-    Thread t =
-        Thread.ofVirtual()
-            .name("saga-compensation-retry-" + sagaType.value())
-            .unstarted(this::runLoop);
-    thread = t;
-    t.start();
-  }
-
-  private void runLoop() {
-    try {
-      pollLoop.run(this::sweepOnce);
-    } finally {
-      running = false;
-    }
   }
 
   /**
-   * Stops the sweep loop, resigns leadership so a standby can take over immediately, and resets the
-   * started guard so {@link #start()} can be called again (restartable lifecycle).
+   * Stops the sweep thread and waits for it to end; start() may be called again afterwards. A
+   * re-drive in progress is finished: the interrupt of the stop is held back until its outcome is
+   * stored, and no further saga is re-driven.
+   *
+   * <p>The wait ends after the {@linkplain Builder#stopTimeout(Duration) stop timeout} (30 seconds
+   * by default), or by an interrupt of the closing thread. Both log a WARN: the compensation may
+   * still be running, and the sweeper stays started, alive and not restartable until a later
+   * close() finds the thread ended. A compensation command that hangs is not broken. The timeout
+   * counts from the first close(); a later one waits for what is left of it, but for one second at
+   * least.
+   *
+   * <p>A sweeper with a lease of its own gives it back as the last step of its thread. After a
+   * close() that gave up it therefore keeps the lease until the command has returned, or until the
+   * {@link SubscriptionLeadership} itself is closed.
+   *
+   * <p>Called from inside a compensation command, it asks for the stop and returns at once. The
+   * sweeper then reads as stopped, and a close() from another thread waits for that command to
+   * return.
    *
    * <p>A started sweeper that re-drives under a lease this process holds logs an INFO: while its
    * subscription keeps the lease, no replica retries the compensations of the saga type.
    */
   @Override
   public void close() {
-    closeLock.lock();
     try {
-      closeSerially();
+      logAStopWhileLeading();
     } finally {
-      closeLock.unlock();
+      loop.close();
     }
   }
 
-  /**
-   * The body of {@link #close()}, run by one caller at a time: a close() that starts while another
-   * waits on a stuck sweep thread waits for that verdict, so it cannot find no thread and reset the
-   * started guard underneath it.
-   */
-  private void closeSerially() {
+  /** Asks for the stop that {@link #close()} asks for, and returns at once; a close() follows. */
+  void askToStop() {
+    try {
+      logAStopWhileLeading();
+    } finally {
+      loop.askToStop();
+    }
+  }
+
+  private void logAStopWhileLeading() {
     // INFO, not WARN: the integration closes the sweeper in an order, relative to the
     // application's saga subscription, that the application does not control, so on a normal
     // shutdown it usually closes while the subscription still anchors the lease.
-    if (started.get()
+    if (loop.isStarted()
         && compensationRetryEnabled
         && follower != null
-        && sagaRunner.lease().isLeadingHere()) {
+        && sagaRunner.lease().isLeadingHere()
+        && closeWhileLeadingLogged.compareAndSet(false, true)) {
       LOG.info(
           "The compensation-retry sweeper of saga type {} closes while this process leads that saga"
               + " type: no replica retries its compensations until the sweeper is started again or"
               + " this process stops leading the saga type",
           sagaTypeName);
     }
-    running = false;
-    Thread t = thread;
-    boolean stuck = false;
-    if (t != null) {
-      t.interrupt();
-      // Join the sweep thread before resetting `started`, so its
-      // finally { running = false } cannot run AFTER a subsequent start() set running = true —
-      // which would silently kill the restarted sweeper. Self-join guard: a thread cannot join
-      // itself (close() invoked from within the sweep thread).
-      if (t != Thread.currentThread()) {
-        try {
-          t.join(closeJoinTimeoutMs);
-        } catch (InterruptedException _) {
-          Thread.currentThread().interrupt();
-        }
-        // The join timed out and the sweep thread is still alive — a restart would run
-        // a SECOND sweeper whose stale finally { running = false } then silently kills the
-        // restarted one. Stay not-restartable and log loudly instead of resetting the guard.
-        stuck = t.isAlive();
-      }
-    }
-    // The SubscriptionLeadership contract requires resign to be no-throw for transient
-    // failures, but close() must complete its lifecycle bookkeeping (re-drive evidence reset,
-    // stuck warning, restartability reset below) even against a contract-breaking implementation —
-    // a resign throw escaping close() into the shutting-down lifecycle adapter would leave the
-    // sweeper permanently not-restartable.
-    // Sampling-only mode (compensationRetryEnabled=false) returns out of sweepOnce()
-    // before the leadership gate (see below), so it never calls tryAcquire and never holds a
-    // lease to give back. Resigning anyway was a harmless no-op UPDATE per saga type per replica
-    // on every shutdown — or, if the DB is already gone by then, a misleading "resign(...) failed;
-    // lease will expire naturally" WARN for a lease this instance never took.
-    // A follower of the runner's lease never took a lease of its own, and the lease it follows is
-    // its subscription's to resign.
-    if (compensationRetryEnabled && follower == null) {
-      // On the sweep thread the interrupt above is the closing thread's own, and on a virtual
-      // thread it would fail the resign.
-      try (var _ = HeldInterrupt.hold()) {
-        leadership.resign(consumerName);
-      } catch (RuntimeException resignFailure) {
-        LOG.warn(
-            "SagaCompensationRetrySweeper could not resign leadership on close; the lease will"
-                + " expire naturally at its TTL",
-            resignFailure);
-      }
-    }
-    // Drop the re-drive evidence so a restart (start() after close()) treats the next cycle as a
-    // fresh attempt window — a resume after a stop, like a fresh process, gives each saga ≥1 re-
-    // drive before the give-up horizon is honored.
-    previouslyReDriven = java.util.Set.of();
-    if (stuck) {
-      // The stuck thread stays the sweep thread: isAlive() keeps reporting it, and a later close()
-      // interrupts and joins it again instead of finding no thread and resetting the guard while
-      // it still runs.
-      LOG.warn(
-          "SagaCompensationRetrySweeper thread did not stop within {}ms; leaving the sweeper"
-              + " not-restartable so a restart cannot duplicate or silently kill it. Investigate"
-              + " the stuck sweep.",
-          closeJoinTimeoutMs);
-    } else {
-      thread = null;
-      started.set(false);
-    }
   }
 
-  /** Shrinks the join bound of {@link #close()}; for the tests of this package. */
+  /** How long a close waits for the work in flight. */
+  Duration stopTimeout() {
+    return stopTimeout;
+  }
+
+  /** Lowers the bound on the wait of {@link #close()}; for the tests of this package. */
   void closeJoinTimeoutMs(long millis) {
-    this.closeJoinTimeoutMs = millis;
+    this.stopTimeout = Duration.ofMillis(millis);
   }
 
-  /** Whether the sweep thread is currently active. */
+  /** The same answer as {@link #isAlive()}. */
   public boolean isRunning() {
-    return running;
+    return loop.isAlive();
   }
 
   /**
-   * Whether {@link #start()} has been called and {@link #close()} has not. Combined with {@link
+   * Whether {@link #start()} has been called and no {@link #close()} has seen the sweep thread end
+   * since. A close() from inside a compensation command ends this at once. Combined with {@link
    * #isAlive()} this distinguishes a sweeper that was never started (or was cleanly closed) from
    * one whose sweep thread <em>died</em> — {@code isStarted() && !isAlive()} is the dead-driver
    * signal the saga health check reports DOWN. Mirrors the outbox/DLQ relay liveness surface.
    */
   public boolean isStarted() {
-    return started.get();
+    return loop.isStarted();
+  }
+
+  /** What the health check reads of the loop, at one moment. */
+  BackgroundLoop.State loopState() {
+    return loop.state();
   }
 
   /**
-   * Whether the sweeper's thread is currently alive. A started sweeper whose thread is not alive
-   * died unexpectedly (e.g. an {@link Error} escaped the sweep loop) — see {@link #isStarted()}.
+   * Whether the sweeper's thread is alive, also after a {@link #close()} that gave up waiting for
+   * it. A started sweeper whose thread is not alive died unexpectedly: an {@link Error} escaped the
+   * sweep loop, or something other than close() interrupted it — see {@link #isStarted()}.
    */
   public boolean isAlive() {
-    Thread t = thread;
-    return t != null && t.isAlive();
+    return loop.isAlive();
   }
 
   /**
@@ -485,7 +483,7 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
    * the sweeper is DEGRADED but still alive. Mirrors {@code OutboxPoller.consecutiveFailures()}.
    */
   public int consecutiveFailures() {
-    return pollLoop.consecutiveFailures();
+    return loop.pollLoop().consecutiveFailures();
   }
 
   /**
@@ -654,7 +652,10 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
         if (!seen.add(cs.sagaId())) {
           continue; // re-driven earlier in this cycle and left as it was: not twice in one cycle
         }
-        if (reDrive(cs, now, reDrivenThisCycle)) {
+        // The interrupt of a stop would break the compensation command it meets, on a virtual
+        // thread the database call as well, and leave the saga COMPENSATING.
+        BackgroundLoop.Run run = loop.runOfTheCaller();
+        if (run.held(() -> !run.stopRequested() && reDrive(cs, now, reDrivenThisCycle))) {
           ended = true;
         }
         if (unreadable.contains(cs.sagaId())) {
@@ -682,11 +683,11 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
   }
 
   /**
-   * Whether a {@link #close()} has asked the sweeper to stop, or the calling thread is interrupted.
-   * A sweeper that was never started is not stopping: a cycle a test drives runs to its end.
+   * Whether a {@link #close()} has asked the sweep thread to stop, when that is the calling thread,
+   * or the calling thread is interrupted.
    */
   private boolean stopRequested() {
-    return (started.get() && !running) || Thread.currentThread().isInterrupted();
+    return loop.runOfTheCaller().stopRequested();
   }
 
   /**
@@ -963,6 +964,7 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
     private StreamRuneMetrics metrics = StreamRuneMetrics.NOOP;
     private boolean compensationRetryEnabled = true;
     private Duration anchorGrace = LeaseFollower.DEFAULT_ANCHOR_GRACE;
+    private Duration stopTimeout = StopTimeouts.DEFAULT;
     private LongSupplier drainTicker = System::nanoTime;
 
     /** The saga runner whose compensation logic (and saga type) this sweeper re-drives. */
@@ -1111,12 +1113,28 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
      * @throws NullPointerException if a required dependency is missing
      * @throws IllegalArgumentException if a duration or the batch size is not positive
      */
+    /**
+     * How long {@link SagaCompensationRetrySweeper#close()} waits for the re-drive in progress
+     * before it gives up with a WARN. It counts from the first close(); a later one waits for what
+     * is left of it, but for one second at least, or for a shorter timeout as a whole. Defaults to
+     * 30 seconds. {@link #build()} refuses {@code null} and less than one millisecond. A
+     * compensation command that takes longer is not broken: it goes on after the close.
+     *
+     * @param timeout the longest wait of a close
+     * @return this builder
+     */
+    public Builder<S> stopTimeout(Duration timeout) {
+      this.stopTimeout = timeout;
+      return this;
+    }
+
     public SagaCompensationRetrySweeper<S> build() {
       Objects.requireNonNull(sagaRunner, "sagaRunner is required");
       Objects.requireNonNull(sagaStore, "sagaStore is required");
       Objects.requireNonNull(clock, "clock is required");
       requirePositive(retryInterval, "retryInterval");
       requirePositive(giveUpAfter, "giveUpAfter");
+      StopTimeouts.require(stopTimeout);
       if (batchSize <= 0) {
         throw new IllegalArgumentException("batchSize must be positive");
       }

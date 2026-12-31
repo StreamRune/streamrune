@@ -20,7 +20,9 @@ import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.integration.SagaForwardFenceSetting;
+import org.streamrune.integration.StartupSettings;
 import org.streamrune.runtime.BackgroundRelayHealthContributor;
+import org.streamrune.runtime.BackgroundStopTimeout;
 import org.streamrune.runtime.SagaAppendSignal;
 import org.streamrune.runtime.SagaEventPathRetention;
 import org.streamrune.runtime.SagaForwardFenceDefault;
@@ -63,6 +65,10 @@ import org.streamrune.runtime.SagaTypeOwnership;
  * per-subscription keys are read from the application's {@code Config} bean. An unreadable value
  * fails startup; a subscription name no runner is bound to fails it later, in {@link
  * SagaParallelismStartupCheck}, once every subscription is built.
+ *
+ * <p><b>Stop timeout.</b> The same hook applies {@code streamrune.background.stop-timeout} to every
+ * {@code SagaTimeoutRunner} bean whose builder names no stop timeout ({@link
+ * BackgroundStopTimeout#applyDefault}).
  *
  * <p><b>Saga types nobody drives.</b> The same hook refuses a start while the saga stores hold
  * sagas that are not over, or saga dead letters, of a saga type no {@link SagaRunner} bean drives
@@ -199,6 +205,9 @@ public class SagaEventPathRetentionConfigurer {
     // Every timeout runner, whatever its qualifiers, as the command-name validators read the buses.
     List<SagaTimeoutRunner<?>> timeouts = timeoutRunners.stream().toList();
     SagaTypeOwnership.requireTimeoutRunnersMatchTheirSagas(sagaRunners, timeouts);
+    BackgroundStopTimeout.applyDefault(
+        timeouts,
+        StartupSettings.requireBackgroundStopTimeout(properties.background().stopTimeout()));
     if (properties.saga().enabled()) {
       // The event store's creation applies the schema migration: the stores are read after it.
       if (eventStore.isResolvable()) {

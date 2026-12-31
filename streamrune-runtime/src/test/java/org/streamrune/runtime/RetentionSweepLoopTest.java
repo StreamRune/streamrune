@@ -36,7 +36,9 @@ class RetentionSweepLoopTest {
   }
 
   private RetentionSweepLoop stoppableLoop(Duration interval, RetentionSweepLoop.Sweep sweep) {
-    var loop = new RetentionSweepLoop("TestSweeper", "test-retention-sweeper", interval, sweep);
+    var loop =
+        new RetentionSweepLoop(
+            "TestSweeper", "test-retention-sweeper", interval, StopTimeouts.DEFAULT, sweep);
     loops.add(loop);
     return loop;
   }

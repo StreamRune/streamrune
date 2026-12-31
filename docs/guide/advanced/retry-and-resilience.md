@@ -573,11 +573,13 @@ itself is down, a poll fails as a whole: it changes no entry, is retried with ba
 relay health reports it.
 
 A replay that `close()` cuts short changes nothing on its entry. The next run replays it under the
-same key. A command that ignores the interrupt holds `close()` for up to 30 seconds, counted from the
-first `close()`. Then `close()` logs a `WARN` and returns, and the runner cannot be started again
-until a later `close()` finds the command ended. The runner keeps its lease until then, so no other
-instance replays the entry beside it; closing the `SubscriptionLeadership` gives every lease back at
-once.
+same key. A command that ignores the interrupt holds `close()` for up to the stop timeout, counted from the
+first `close()`: 30 seconds, unless `DeadLetterRetryRunner.Builder.stopTimeout`, or
+`streamrune.background.stop-timeout` with an integration, says otherwise. Then `close()` logs a `WARN` and returns, and the runner cannot be started again
+until a later `close()` finds the command ended. The runner keeps its lease until the command returns,
+so no other instance replays the entry beside it. Do not start a second runner object on the same
+`SubscriptionLeadership` meanwhile: the two share the lease, and the first one gives it back when its
+command returns. Closing the `SubscriptionLeadership` gives every lease back at once.
 
 An interrupt that does not come from `close()`, such as one a replayed command leaves on the thread,
 ends the runner as well. A `WARN` says so, another instance takes over, and the health entry reads

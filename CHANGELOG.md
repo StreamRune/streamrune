@@ -16,6 +16,18 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
 ## [Unreleased]
 
+### Added
+
+- **`streamrune.background.stop-timeout`** (default `30s`) for Spring Boot, Quarkus and Micronaut:
+  how long a stop waits for the work a background loop has in flight. One value for the outbox
+  relay, the dead-letter retry, the saga timeouts, the compensation retry and the four retention
+  sweepers; a value below `1ms` fails the start.
+  [Stopping an application](docs/guide/production.md#stopping-an-application) says how long a
+  shutdown can take, and what the platform's grace period has to cover.
+- **`stopTimeout(Duration)`** on the builders of `OutboxPoller`, `DeadLetterRetryRunner`,
+  `SagaTimeoutRunner` and `SagaCompensationRetrySweeper`, as on that of `MultiProjectionRunner`, and
+  a constructor with a stop timeout for each of the four retention sweepers.
+
 ### Fixed
 
 - **A retention sweeper that something other than `close()` interrupts says so.** Its thread ends
@@ -67,17 +79,126 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 - **Closing a dead-letter retry runner during its start-up check logs no `WARN` about a failed
   read.** The check reads the stored command types, and `1.1.0` reports the read that the stop cuts
   short.
-
-- **A health check during the start of a dead-letter retry runner, an outbox relay or a retention
-  sweeper does not read `DOWN`.** `1.1.0` can take a thread that is being started, or one that has
+- **A compensation retry sweeper that dies lets another instance take over.** Its thread ends on an
+  `Error`, or on an interrupt that is no stop, and gives the sweeper's own lease back. In `1.1.0` the
+  dead sweeper of a process that goes on keeps the lease, so no instance retries the compensations of
+  that saga type. A sweeper that follows the lease of its saga's subscription has no lease of its own
+  to give back. This and the entries below concern `SagaCompensationRetrySweeper`.
+- **A compensation retry sweeper that a compensation command closes and starts again goes on.** In
+  `1.1.0` the end of the old thread stops the new one: the sweeper retries nothing and keeps its
+  lease, the health entry reads `DOWN`, and nothing in the log says why. The new thread begins once
+  that command has returned. If the command hangs, the restarted sweeper retries nothing, and a
+  `WARN` says so after 30 seconds.
+- **No other instance retries a compensation beside a command that has outlasted the `close()` of its
+  sweeper.** A sweeper with a lease of its own keeps it until that command returns, and gives it back
+  then. `1.1.0` gives the lease back when `close()` stops waiting. If the command never returns, the
+  other instances take over when the application closes its `SubscriptionLeadership`, as the
+  integrations do at shutdown, or ends.
+- **A `close()` of a compensation retry sweeper that meets a `start()` leaves no sweep thread
+  behind.** In `1.1.0` the sweeper can, in a very short window, read as stopped with a thread running.
+- **A compensation retry sweeper that something other than `close()` interrupts says so.** Its thread
+  ends and the health entry reads `DOWN`, as in `1.1.0`, and a `WARN` names the thread and says that
+  it was not a stop. A compensation command that leaves the thread's interrupt flag set does this.
+- **A `close()` of a compensation retry sweeper from inside a compensation command returns at once
+  also while another `close()` waits.** In `1.1.0` the two wait for each other for 30 seconds, and a
+  `WARN` reports a stuck sweep.
+- **The `WARN` of a compensation retry sweeper's `close()` gives the right reason when the closing
+  thread is interrupted.** It says that an interrupt ended the wait, where `1.1.0` says that the
+  thread did not stop within 30000 ms.
+- **A compensation command can close the `SagaTimeoutRunner` that runs it, and start it again.** The
+  `close()` returns at once, the runner reads as stopped, and the new poll thread begins once that
+  command has returned. In `1.1.0` such a `close()` on a claim worker logs a `WARN` about a stuck
+  poll thread, the health entry reads `DOWN`, and `start()` throws an `IllegalStateException` until
+  the runner is closed once more. A claim runs on the poll thread when the parallelism is 1 or a
+  single saga is due: there `1.1.0` starts the new thread at once, and the old one polls on beside it
+  when the command has cleared the interrupt flag. If the command hangs, the restarted runner claims
+  nothing, and a `WARN` says so after 30 seconds. This and the entries below concern
+  `SagaTimeoutRunner`.
+- **A `close()` of a saga timeout runner from inside a compensation command returns at once also
+  while another `close()` waits.** In `1.1.0` the two wait for each other for 30 seconds, and a
+  `WARN` reports a stuck poll thread.
+- **A saga timeout runner that something other than `close()` interrupts says so.** Its poll thread
+  ends and the health entry reads `DOWN`, as in `1.1.0`, and a `WARN` names the thread and says that
+  it was not a stop. A compensation command on the poll thread that leaves the thread's interrupt
+  flag set does this. The runner goes on when such a command runs on a claim worker.
+- **A `close()` of a saga timeout runner that meets a `start()` leaves no poll thread behind.** In
+  `1.1.0` the runner can, in a very short window, read as stopped with a thread running.
+- **The `WARN` of a saga timeout runner's `close()` gives the right reason when the closing thread is
+  interrupted.** It says that an interrupt ended the wait, where `1.1.0` says that the poll thread
+  did not stop within 30000 ms.
+- **A `close()` of a saga timeout runner interrupts no thread whose `pollOnce()` has returned.** In
+  `1.1.0` the interrupt can, in a very short window, reach what the caller's thread does next.
+- **A stop during the acquire of a lease leaves the lease free on PostgreSQL.** In `1.1.0` the
+  interrupt of a stop can end the acquire on the client while the server still commits it, after the
+  lease was resigned. Nobody leads under that name then until the lease time to live has passed (15
+  seconds by default). This concerns everything that takes a lease: the projection runners, the
+  leased subscriptions, the dead-letter retry and the compensation retry. The instance gives back
+  what such an acquire was granted, and no lease that was taken since. A stop waits for the acquire
+  for one second at most per lease, and not at all when the resign fails. The acquire keeps its pool
+  connection until the database answers it, so on a pool with no other connection free the resign
+  waits for one, up to the pool's connection timeout.
+- **Closing a leased `PostgresNotificationSubscription` that is ending by itself leaves its lease
+  free.** After an unrecoverable error the subscription gives its lease back. In `1.1.0` the
+  interrupt of a `close()` that comes meanwhile can break that statement. A `WARN` says so, and
+  nobody leads under that name then until the lease time to live has passed.
+- **A health check during the start of a background loop does not read `DOWN`.** This concerns the
+  outbox relay, the dead-letter retry, the saga timeouts, the compensation retry and the retention
+  sweepers. `1.1.0` can take a thread that is being started, or one that has
   ended for a `close()`, for one that has died. A thread that ends by itself still reads `DOWN`.
 
 ### Changed
 
-- **The health entry says when a restarted loop waits for the work that restarted it.** A dead-letter
-  retry runner, an outbox relay or a retention sweeper that is closed and started again from inside
-  its own work begins once that work has ended. When that takes longer than the 30 seconds of a
-  `close()`, the entry reads `DEGRADED` with the detail `waiting`, until the work has ended.
+- **The health entry says when a restarted loop waits for the work that restarted it.** An outbox
+  relay, a dead-letter retry runner, a saga timeout runner, a compensation retry sweeper or a
+  retention sweeper that is closed and started again from inside its own work begins once that work
+  has ended. When that takes longer than the stop timeout, the entry reads `DEGRADED` with the detail
+  `waiting`, until the work has ended.
+- **Background loops that hang at a shutdown are waited for together.** Spring Boot, Quarkus and
+  Micronaut ask the outbox relay, the dead-letter retry, the four retention sweepers and the
+  compensation retries to stop before they wait for the first of them, so several that hang take one
+  stop timeout and not one each: five take about 30 seconds, where `1.1.0` takes 150. On Spring Boot
+  and Micronaut each that is a bean adds one second. On Quarkus the compensation retries stop before
+  the application's own observers of the shutdown event and the other loops after them, so a
+  compensation retry that hangs together with another loop makes it about 60 seconds. A
+  `SagaTimeoutRunner` bean and the projections keep their own waits.
+- **A stop lets a running saga compensation finish.** A `close()` of a `SagaTimeoutRunner` or a
+  `SagaCompensationRetrySweeper` holds its interrupt back while a saga is claimed, compensated or
+  re-driven, and the outcome is stored. No further saga is begun, and a claim that still waits for a
+  slot, for the timeout runner's first read of the saga or for a step in flight is interrupted and
+  not made. `1.1.0` interrupts the compensation command: a command that breaks on it leaves the saga
+  `COMPENSATING` until it is picked up again, and logs a stack trace during an ordinary shutdown. A
+  stop therefore lasts as long as the compensation, and in the retry sweeper as long as its read of
+  the saga too, for 30 seconds at most; a command that hangs is not broken, also not one that waits
+  in an interruptible call.
+- **A saga timeout runner that hangs in a compensation command holds a second `close()` for a second
+  only.** The 30 seconds count from the first `close()`: another one waits for what is left of them,
+  but for one second at least. In `1.1.0` each `close()` waits 30 seconds, so an application that
+  closes the runner twice waits 60. A compensation that ends between those two times is recorded by
+  `1.1.0`. Here the application may have closed its database by then, and the saga stays
+  `COMPENSATING` until it is picked up again; the command inbox answers the commands that already
+  ran. The `WARN` of the first `close()` still begins with `SagaTimeoutRunner poll thread did not
+  stop within 30000ms`, that of a later one names the time it has waited, and the rest of the line is
+  worded differently.
+- **A `close()` of a saga timeout runner waits for a compensation command that has closed the runner
+  itself**, for 30 seconds at most, also when that command runs on the poll thread, where `1.1.0`
+  returns at once. A `start()` from another thread waits for that `close()`. A `start()` from inside
+  a compensation command throws an `IllegalStateException` while another thread closes the runner.
+- **`isRunning()` of a compensation retry sweeper gives the same answer as `isAlive()`.** After a
+  `close()` that gave up waiting it is `true` until the compensation command has returned, where
+  `1.1.0` answers `false` at once. The health entry reads `isAlive()`, as in `1.1.0`.
+- **A compensation retry sweeper that hangs in a compensation command holds a second `close()` for a
+  second only.** The 30 seconds count from the first `close()`: another one waits for what is left of
+  them, but for one second at least. In `1.1.0` each `close()` waits 30 seconds, so a container that
+  stops the sweeper and then destroys the bean takes 60. If the application has closed its database
+  by the time the command ends, the outcome is not stored, and the next retry finds the command in
+  the command inbox. The `WARN` of the first `close()` still begins with
+  `SagaCompensationRetrySweeper thread did not stop within 30000ms`, that of a later one names the
+  time it has waited, and the rest of the line is worded differently.
+- **A `close()` of a compensation retry sweeper waits for a compensation command that has closed the
+  sweeper itself**, for 30 seconds at most, where `1.1.0` returns at once. The sweeper's own lease is
+  given back when that command has returned. A `start()` from another thread waits for that `close()`.
+  A `start()` on the sweeper's own thread throws an `IllegalStateException` while another thread
+  closes the sweeper.
 - **A dead-letter retry runner whose `close()` gave up waiting reads alive while its thread runs.**
   `isRunning()` answers `true` and the health entry `UP` until the replayed command has returned, as
   for the outbox relay; `1.1.0` reads `DOWN` at once. Between the end of the thread and the next
@@ -85,24 +206,33 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 - **A dead-letter retry runner that hangs in a replayed command holds a second `close()` for a second
   only.** The 30 seconds count from the first `close()`: another one waits for what is left of them,
   but for one second at least. In `1.1.0` each `close()` waits 30 seconds, so a container that stops
-  the runner and then destroys the bean takes 60. The `WARN` still begins with `DeadLetterRetryRunner
-  poll thread did not stop within 30000ms`; the rest of the line is worded differently.
+  the runner and then destroys the bean takes 60. The entry of a command that ends between those two
+  times is removed by `1.1.0`. Here the application may have closed its database by then, and the
+  entry is replayed again: the command inbox answers a replay with an idempotency key, and a command
+  without one, which only `UnkeyedReplay.AUTOMATIC` replays on the schedule, runs twice. The `WARN`
+  of the first `close()` still begins with `DeadLetterRetryRunner poll thread did not stop within
+  30000ms`, that of a later one names the time it has waited, and the rest of the line is worded
+  differently.
 - **A `close()` of a dead-letter retry runner waits for a replayed command that has closed the runner
   itself**, for 30 seconds at most, where `1.1.0` returns at once. The lease is given back when that
-  command has returned. A `start()` on the runner's own thread throws an `IllegalStateException`
-  while another thread closes the runner.
+  command has returned. A `start()` from another thread waits for that `close()`. A `start()` on the
+  runner's own thread throws an `IllegalStateException` while another thread closes the runner.
 - **An outbox relay that hangs in a publish or a store call holds a second `close()` for a second
   only.** The 30 seconds count from the first `close()`: another one waits for what is left of them,
   but for one second at least. In `1.1.0` each `close()` waits 30 seconds, so a container that stops
-  the relay and then destroys the bean takes 60. The `WARN` still begins with `OutboxPoller poll
-  thread did not stop within 30000ms`; the rest of the line is worded differently.
+  the relay and then destroys the bean takes 60. A batch that ends between those two times is stored
+  by `1.1.0`. Here the application may have closed its database by then, and the messages the
+  transport took are sent again after the claim lease. The `WARN` of the first `close()` still begins
+  with `OutboxPoller poll thread did not stop within 30000ms`, that of a later one names the time it
+  has waited, and the rest of the line is worded differently.
 - **An outbox relay that is closed from inside a publish or a store call and started again begins to
   work once that call has returned and the batch is stored**, where `1.1.0` runs both threads side by
   side. If the call hangs, the restarted relay delivers nothing, and a `WARN` says so after 30
   seconds.
 - **A `close()` of an outbox relay waits for a publish or a store call that has closed the relay
-  itself**, for 30 seconds at most, where `1.1.0` returns at once. A `start()` on the relay's own
-  thread throws an `IllegalStateException` while another thread closes the relay.
+  itself**, for 30 seconds at most, where `1.1.0` returns at once. A `start()` from
+  another thread waits for that `close()`. A `start()` on the relay's own thread throws an
+  `IllegalStateException` while another thread closes the relay.
 - **A retention sweeper whose `close()` gave up waiting stays started.** `close()` waits up to 30
   seconds for a sweep in flight. When the sweep outlasts that, or the closing thread is interrupted,
   `isStarted()` and the health entry say that the sweeper is started, and `start()` throws an

@@ -93,6 +93,28 @@ public class StreamRuneMicronautModule {
   private static final org.slf4j.Logger LOG =
       org.slf4j.LoggerFactory.getLogger(StreamRuneMicronautModule.class);
 
+  private java.time.Duration backgroundStopTimeout =
+      org.streamrune.integration.StartupSettings.BACKGROUND_STOP_TIMEOUT_DEFAULT;
+
+  /**
+   * How long a stop waits for the work in flight of a background loop. Injected here because the
+   * signatures of the factory methods that need it are public API.
+   */
+  @jakarta.inject.Inject
+  void backgroundStopTimeout(
+      @io.micronaut.context.annotation.Property(
+              name = org.streamrune.integration.StartupSettings.BACKGROUND_STOP_TIMEOUT,
+              defaultValue = "30s")
+          java.time.Duration stopTimeout) {
+    this.backgroundStopTimeout = stopTimeout;
+  }
+
+  /** The configured stop timeout, refused by its property's name when it is below 1 ms. */
+  private java.time.Duration backgroundStopTimeout() {
+    return org.streamrune.integration.StartupSettings.requireBackgroundStopTimeout(
+        backgroundStopTimeout);
+  }
+
   /** The property that sets the subscription health lag threshold. */
   static final String SUBSCRIPTION_HEALTH_LAG_THRESHOLD_PROPERTY =
       "streamrune.subscription.health.lag-threshold";
@@ -1690,6 +1712,7 @@ public class StreamRuneMicronautModule {
     }
     var builder =
         DeadLetterRetryRunner.builder()
+            .stopTimeout(backgroundStopTimeout())
             .deadLetterQueue(deadLetterQueue)
             .commandBus(commandBus)
             .objectMapper(
@@ -1806,6 +1829,7 @@ public class StreamRuneMicronautModule {
       @jakarta.annotation.Nullable org.streamrune.core.subscription.AppendSignal appendSignal) {
     OutboxPoller poller =
         OutboxPoller.builder()
+            .stopTimeout(backgroundStopTimeout())
             .outboxStore(store)
             .publisher(publisher)
             .batchSize(properties.outboxBatchSize())
@@ -1874,7 +1898,8 @@ public class StreamRuneMicronautModule {
             properties.outboxSkippedRetentionMaxAge(),
             java.time.Duration.ofHours(1),
             java.time.Clock.systemUTC(),
-            metrics != null ? metrics : org.streamrune.core.StreamRuneMetrics.NOOP));
+            metrics != null ? metrics : org.streamrune.core.StreamRuneMetrics.NOOP,
+            backgroundStopTimeout()));
   }
 
   /**
@@ -2088,7 +2113,8 @@ public class StreamRuneMicronautModule {
             properties.inboxRetentionMaxAge(),
             java.time.Duration.ofHours(1),
             java.time.Clock.systemUTC(),
-            metrics != null ? metrics : org.streamrune.core.StreamRuneMetrics.NOOP));
+            metrics != null ? metrics : org.streamrune.core.StreamRuneMetrics.NOOP,
+            backgroundStopTimeout()));
   }
 
   /**
@@ -2135,7 +2161,8 @@ public class StreamRuneMicronautModule {
             properties.sagaDeadLetterRetentionMaxAge(),
             java.time.Duration.ofHours(1),
             java.time.Clock.systemUTC(),
-            metrics != null ? metrics : org.streamrune.core.StreamRuneMetrics.NOOP));
+            metrics != null ? metrics : org.streamrune.core.StreamRuneMetrics.NOOP,
+            backgroundStopTimeout()));
   }
 
   /**
@@ -2226,7 +2253,8 @@ public class StreamRuneMicronautModule {
             properties.deadLetterRetentionMaxAge(),
             java.time.Duration.ofHours(1),
             java.time.Clock.systemUTC(),
-            metrics != null ? metrics : org.streamrune.core.StreamRuneMetrics.NOOP));
+            metrics != null ? metrics : org.streamrune.core.StreamRuneMetrics.NOOP,
+            backgroundStopTimeout()));
   }
 
   /**

@@ -93,7 +93,8 @@ class OutboxPollerRestartRaceTest {
             .outboxStore(store)
             .publisher(blockingPublisher)
             .pollInterval(Duration.ofSeconds(1))
-            .closeJoinTimeoutMs(100) // join times out well before the 500ms slow shutdown
+            .stopTimeout(
+                Duration.ofMillis(100)) // join times out well before the 500ms slow shutdown
             .build();
     poller.start();
     assertTrue(entered.await(5, TimeUnit.SECONDS), "poll thread should have entered the publish");
@@ -132,7 +133,7 @@ class OutboxPollerRestartRaceTest {
             .outboxStore(blockingStore)
             .publisher(mock(OutboxPublisher.class))
             .pollInterval(Duration.ofSeconds(1))
-            .closeJoinTimeoutMs(20)
+            .stopTimeout(Duration.ofMillis(20))
             .build();
     poller.start();
     assertTrue(entered.await(5, TimeUnit.SECONDS), "poll thread should have entered loadPending");
@@ -173,7 +174,7 @@ class OutboxPollerRestartRaceTest {
             .outboxStore(blockingStore)
             .publisher(mock(OutboxPublisher.class))
             .pollInterval(Duration.ofSeconds(1))
-            .closeJoinTimeoutMs(300)
+            .stopTimeout(Duration.ofMillis(300))
             .build();
     poller.start();
     assertTrue(entered.await(5, TimeUnit.SECONDS), "poll thread should have entered loadPending");

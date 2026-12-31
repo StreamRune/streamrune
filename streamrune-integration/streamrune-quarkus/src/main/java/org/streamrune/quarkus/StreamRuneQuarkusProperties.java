@@ -130,6 +130,9 @@ public interface StreamRuneQuarkusProperties {
    */
   SubscriptionConfig subscription();
 
+  /** Configuration of all background loops, {@code streamrune.background.*}. */
+  BackgroundConfig background();
+
   /** HTTP configuration, {@code streamrune.web.*}. */
   WebConfig web();
 
@@ -316,6 +319,20 @@ public interface StreamRuneQuarkusProperties {
       @WithConverter(StrictBooleanConverter.class)
       Optional<Boolean> autoInitialize();
     }
+  }
+
+  /** Section of all background loops, {@code streamrune.background.*}. */
+  interface BackgroundConfig {
+
+    /**
+     * How long a stop waits for the work in flight of each background loop before it gives up with
+     * a WARN: the outbox relay, the dead-letter retry, the saga timeouts, the compensation retry
+     * and the retention sweepers. At least 1 ms; less, zero and a negative value included, fails
+     * the start. Default 30s.
+     */
+    @WithDefault("30s")
+    @WithConverter(StrictDurationConverter.class)
+    java.time.Duration stopTimeout();
   }
 
   /** Saga section, {@code streamrune.saga.*}. */

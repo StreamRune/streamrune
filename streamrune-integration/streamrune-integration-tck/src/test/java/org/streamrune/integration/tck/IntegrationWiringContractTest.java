@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import javax.sql.DataSource;
@@ -16,6 +17,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.opentest4j.AssertionFailedError;
 import org.streamrune.integration.tck.ReferenceApplication.Rule;
+import org.streamrune.runtime.SagaCompensationRetrySweeper;
 
 /**
  * The contract run against {@link ReferenceApplication}, which keeps every rule: each inherited
@@ -47,6 +49,12 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
   @Override
   protected boolean runsOnPostgresServer() {
     return false;
+  }
+
+  @Override
+  protected List<SagaCompensationRetrySweeper<?>> compensationRetrySweepers(
+      Application application) {
+    return ((ReferenceApplication) application).compensationRetrySweepers();
   }
 
   @Override
@@ -155,6 +163,8 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
       case MISSPELLED_NAMES -> this::aMisspelledPropertyNameRefusesStart;
       case ZERO_WITH_ITS_UNIT -> this::zeroWithItsUnitReachesTheRetentionCheck;
       case LOCK_TIMEOUT -> this::aNegativeLockTimeoutRefusesStart;
+      case STOP_TIMEOUT_REACHES_THE_LOOPS -> this::theStopTimeoutReachesEveryBackgroundLoop;
+      case STOP_TIMEOUT_FLOOR -> this::aStopTimeoutBelowOneMillisecondRefusesStart;
       case BARE_NUMBERS -> this::aDurationWithoutItsUnitRefusesStart;
       case SWITCHES -> this::aSwitchSpelledOtherThanTrueOrFalseRefusesStart;
       case GLOBAL_SAGA_PARALLELISM -> this::theGlobalSagaParallelismReachesARunnerThatNamedNothing;

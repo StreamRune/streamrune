@@ -1,9 +1,11 @@
 package org.streamrune.integration;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -42,5 +44,17 @@ class StartupSettingsTest {
     assertThatThrownBy(() -> StartupSettings.requireLagThreshold(0))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("streamrune.subscription.health.lag-threshold must be at least 1, got: 0");
+  }
+
+  @Test
+  void aStopTimeoutIsAtLeastOneMillisecond() {
+    assertThat(StartupSettings.requireBackgroundStopTimeout(Duration.ofMillis(1)))
+        .isEqualTo(Duration.ofMillis(1));
+    for (Duration refused :
+        List.of(Duration.ZERO, Duration.ofSeconds(-1), Duration.ofNanos(999_999))) {
+      assertThatThrownBy(() -> StartupSettings.requireBackgroundStopTimeout(refused))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessage("streamrune.background.stop-timeout must be at least 1ms, got: " + refused);
+    }
   }
 }

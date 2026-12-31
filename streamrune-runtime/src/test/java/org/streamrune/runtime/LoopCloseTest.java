@@ -74,18 +74,11 @@ class LoopCloseTest {
     }
   }
 
-  /**
-   * The loop closes itself while a close from outside waits for its thread. In the loops with a
-   * lifecycle of their own the thread then waits for the outside close, which waits for the thread
-   * until its bound and reports a stuck loop. Nothing is stuck, and the wait is not intended.
-   */
+  /** The loop closes itself while a close from outside waits for its thread: neither is held up. */
   @ParameterizedTest
   @EnumSource(Loop.class)
   void aCloseOnTheLoopsOwnThread_whileAnotherCloseWaits(Loop loop) {
     try (var harness = new LoopHarness(loop)) {
-      if (!loop.isABackgroundLoop()) {
-        harness.joinBound(Duration.ofMillis(500));
-      }
       var inTheStep = new CountDownLatch(1);
       harness.onStep(
           number -> {
@@ -101,14 +94,7 @@ class LoopCloseTest {
       harness.closeLoop();
       LoopHarness.awaitEnd(harness.awaitStep(1));
 
-      if (loop.isABackgroundLoop()) {
-        assertThat(harness.complaints()).isEmpty();
-      } else {
-        assertThat(harness.complaints())
-            .singleElement()
-            .asString()
-            .contains("did not stop within 500ms");
-      }
+      assertThat(harness.complaints()).isEmpty();
       assertThat(harness.isStarted()).isFalse();
       harness.start();
       harness.awaitStep(2);
@@ -119,7 +105,7 @@ class LoopCloseTest {
   @ParameterizedTest
   @EnumSource(Loop.class)
   void aStartAfterACloseThatGaveUp(Loop loop) {
-    try (var harness = new LoopHarness(loop).joinBound(SHORT)) {
+    try (var harness = new LoopHarness(loop).stopTimeout(SHORT)) {
       var hold = harness.hold();
       harness.onStep(
           number -> {
@@ -153,7 +139,7 @@ class LoopCloseTest {
   @ParameterizedTest
   @EnumSource(Loop.class)
   void theHealthAfterACloseThatGaveUp(Loop loop) {
-    try (var harness = new LoopHarness(loop).joinBound(SHORT)) {
+    try (var harness = new LoopHarness(loop).stopTimeout(SHORT)) {
       var hold = harness.hold();
       harness.onStep(_ -> hold.stay());
       harness.start();
@@ -170,17 +156,15 @@ class LoopCloseTest {
   }
 
   /**
-   * The dead-letter retry runner keeps its lease until the work done under it has returned, and
-   * gives it back once. The compensation retry sweeper gives it back while the work runs; this is
-   * not intended.
+   * A loop with a lease of its own keeps it until the work done under it has returned, and gives it
+   * back once.
    */
   @ParameterizedTest
   @EnumSource(
       value = Loop.class,
       names = {"DEAD_LETTER_RETRY", "COMPENSATION_RETRY"})
   void theLeaseAfterACloseThatGaveUp(Loop loop) {
-    boolean kept = loop.isABackgroundLoop();
-    try (var harness = new LoopHarness(loop).joinBound(SHORT)) {
+    try (var harness = new LoopHarness(loop).stopTimeout(SHORT)) {
       var hold = harness.hold();
       harness.onStep(_ -> hold.stay());
       harness.start();
@@ -191,8 +175,8 @@ class LoopCloseTest {
 
       Thread held = harness.awaitStep(1);
       assertThat(held.isAlive()).isTrue();
-      assertThat(harness.holdsTheLease()).isEqualTo(kept);
-      assertThat(harness.leadership.resignations()).isEqualTo(kept ? 0 : 1);
+      assertThat(harness.holdsTheLease()).isTrue();
+      assertThat(harness.leadership.resignations()).isZero();
 
       hold.release();
       LoopHarness.awaitEnd(held);
@@ -202,8 +186,8 @@ class LoopCloseTest {
   }
 
   /**
-   * A closing thread that is interrupted does not wait, and keeps its interrupt. The warning of the
-   * two saga loops names the whole bound as the time that passed; the others give the reason.
+   * A closing thread that is interrupted does not wait, and keeps its interrupt. The warning gives
+   * the reason.
    */
   @ParameterizedTest
   @EnumSource(Loop.class)
@@ -230,10 +214,7 @@ class LoopCloseTest {
       assertThat(harness.complaints())
           .singleElement()
           .asString()
-          .contains(
-              loop.isABackgroundLoop()
-                  ? "before the thread that called close() was interrupted"
-                  : "within 30000ms");
+          .contains("before the thread that called close() was interrupted");
       assertThat(harness.isStarted()).isTrue();
     }
   }

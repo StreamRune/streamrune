@@ -72,7 +72,7 @@ class CatchThrowableRatchetTest {
           entry("streamrune-postgres/src/main/java/org/streamrune/postgres/AppendBatcher.java", 2),
           entry(
               "streamrune-postgres/src/main/java/org/streamrune/postgres/LeaseBasedLeadership.java",
-              1),
+              2),
           entry(
               "streamrune-postgres/src/main/java/org/streamrune/postgres/PgAdvisoryLocker.java", 7),
           entry(
@@ -81,6 +81,7 @@ class CatchThrowableRatchetTest {
           entry(
               "streamrune-postgres/src/main/java/org/streamrune/postgres/PostgresTransactions.java",
               2),
+          entry("streamrune-runtime/src/main/java/org/streamrune/runtime/BackgroundLoop.java", 1),
           entry(
               "streamrune-runtime/src/main/java/org/streamrune/runtime/ContinuousProjectionRunner.java",
               1),

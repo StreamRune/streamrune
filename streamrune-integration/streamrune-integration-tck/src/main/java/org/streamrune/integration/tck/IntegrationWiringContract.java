@@ -154,15 +154,22 @@ import org.streamrune.integration.tck.ContractBeans.UnsizedScheduledProjection;
 import org.streamrune.integration.tck.ContractBeans.UnstatedStartProjection;
 import org.streamrune.integration.tck.ContractBeans.UnstatedStartScheduledProjection;
 import org.streamrune.integration.tck.ContractBeans.ZeroSizedProjection;
+import org.streamrune.runtime.BackgroundStopTimeout;
 import org.streamrune.runtime.CommandConstraints;
+import org.streamrune.runtime.DeadLetterRetentionSweeper;
 import org.streamrune.runtime.DeadLetterRetryRunner;
 import org.streamrune.runtime.GraalJitGuard;
+import org.streamrune.runtime.InboxRetentionSweeper;
 import org.streamrune.runtime.MultiProjectionRunner;
 import org.streamrune.runtime.OutboxPoller;
+import org.streamrune.runtime.OutboxRetentionSweeper;
 import org.streamrune.runtime.PollingEventSubscription;
 import org.streamrune.runtime.ProjectionState;
 import org.streamrune.runtime.PushListenerAware;
+import org.streamrune.runtime.SagaCompensationRetrySweeper;
+import org.streamrune.runtime.SagaDeadLetterRetentionSweeper;
 import org.streamrune.runtime.SagaRunner;
+import org.streamrune.runtime.SagaTimeoutRunner;
 import org.streamrune.runtime.ScheduledProjectionRunner;
 import org.streamrune.runtime.SseEventFeed;
 import org.streamrune.runtime.SseEventPublisher;
@@ -301,6 +308,15 @@ public abstract class IntegrationWiringContract {
    * @return each key with its default as {@link DefaultRendering} writes it
    */
   protected abstract Map<String, String> configurationDefaults(Application application);
+
+  /**
+   * The compensation-retry sweepers of a started application, one per {@code SagaRunner} bean. They
+   * are no beans: the integration builds and owns them.
+   *
+   * @param application a started application
+   */
+  protected abstract List<SagaCompensationRetrySweeper<?>> compensationRetrySweepers(
+      Application application);
 
   /**
    * Whether the integration, as this test JVM runs it, checks the Jakarta constraints of {@link
@@ -726,6 +742,7 @@ public abstract class IntegrationWiringContract {
             Map.entry("streamrune.inbox.retention-max-age", "a week"),
             Map.entry("streamrune.saga.compensation-retry-interval", "often"),
             Map.entry("streamrune.subscription.listen-notify.min-interval", "shortly"),
+            Map.entry("streamrune.background.stop-timeout", "patiently"),
             Map.entry("streamrune.subscription.listen-notify.enabled", "maybe"),
             Map.entry(AuthorizationExceptionMapping.PROPERTY, "maybe"),
             Map.entry("streamrune.stripe-count", "many"))) {
@@ -779,6 +796,7 @@ public abstract class IntegrationWiringContract {
             Map.entry("streamrune.polling-jitter", "0"),
             Map.entry("streamrune.subscription.listen-notify.min-interval", "0"),
             Map.entry("streamrune.subscription.listen-notify.min-interval", "250"),
+            Map.entry("streamrune.background.stop-timeout", "30"),
             Map.entry("streamrune.saga.compensation-retry-interval", "60"))) {
       try (Application application =
           start(null, Map.of(bare.getKey(), bare.getValue()), Set.of())) {
@@ -2947,6 +2965,89 @@ public abstract class IntegrationWiringContract {
           String.valueOf(details(health).get("relay.event-notify-listen.state")),
           () -> "the health check must report the push listener disabled: " + health);
       assertEquals("UP", String.valueOf(details(health).get("relay.event-notify-listen.status")));
+    }
+  }
+
+  /** What an application needs to run every background loop, its own timeout runner included. */
+  private static final Set<Class<?>> EVERY_BACKGROUND_LOOP =
+      Set.of(
+          ContractEventTypes.class,
+          BackendOutboxStore.class,
+          ContractOutboxMapper.class,
+          AcceptingOutboxPublisher.class,
+          DeadLetterQueueBean.class,
+          UngatedSagaRunner.class,
+          ContractBeans.TimeoutRunnerOfASagaNobodyDrives.class);
+
+  /** The background loops that are beans; the compensation-retry sweeper is none. */
+  private static final List<Class<? extends AutoCloseable>> BACKGROUND_LOOP_BEANS =
+      List.of(
+          OutboxPoller.class,
+          DeadLetterRetryRunner.class,
+          SagaTimeoutRunner.class,
+          InboxRetentionSweeper.class,
+          OutboxRetentionSweeper.class,
+          DeadLetterRetentionSweeper.class,
+          SagaDeadLetterRetentionSweeper.class);
+
+  /**
+   * {@code streamrune.background.stop-timeout} reaches every background loop, the application's
+   * {@code SagaTimeoutRunner} bean that names no stop timeout included; unset, each waits 30
+   * seconds.
+   */
+  @Test
+  public void theStopTimeoutReachesEveryBackgroundLoop() {
+    for (Map.Entry<Map<String, String>, Duration> configured :
+        List.of(
+            Map.entry(Map.<String, String>of(), Duration.ofSeconds(30)),
+            Map.entry(
+                Map.of("streamrune.background.stop-timeout", "1500ms"), Duration.ofMillis(1500)))) {
+      Map<String, String> properties = new HashMap<>(configured.getKey());
+      properties.put("streamrune.outbox.enabled", "true");
+      try (Application application = start(database(), properties, EVERY_BACKGROUND_LOOP)) {
+        assertStarted(application);
+        for (Class<? extends AutoCloseable> loop : BACKGROUND_LOOP_BEANS) {
+          assertEquals(
+              configured.getValue(),
+              BackgroundStopTimeout.effectiveOf(application.bean(loop)),
+              () -> loop.getSimpleName() + " with " + configured.getKey());
+        }
+        List<SagaCompensationRetrySweeper<?>> sweepers = compensationRetrySweepers(application);
+        assertEquals(1, sweepers.size(), "one sweeper for the application's saga runner");
+        assertEquals(
+            configured.getValue(),
+            BackgroundStopTimeout.effectiveOf(sweepers.getFirst()),
+            () -> "SagaCompensationRetrySweeper with " + configured.getKey());
+      }
+    }
+  }
+
+  /**
+   * A stop timeout below one millisecond refuses the start with the property and the value, in an
+   * application with every background loop and in one without any.
+   */
+  @Test
+  public void aStopTimeoutBelowOneMillisecondRefusesStart() {
+    for (Map.Entry<String, String> refused :
+        List.of(Map.entry("0s", "PT0S"), Map.entry("-1s", "PT-1S"))) {
+      Map<String, String> properties =
+          Map.of(
+              "streamrune.background.stop-timeout",
+              refused.getKey(),
+              "streamrune.outbox.enabled",
+              "true");
+      String message =
+          "streamrune.background.stop-timeout must be at least 1ms, got: " + refused.getValue();
+      try (Application application = start(database(), properties, EVERY_BACKGROUND_LOOP)) {
+        assertRefused(application, message);
+      }
+      try (Application application =
+          start(
+              null,
+              Map.of("streamrune.background.stop-timeout", refused.getKey()),
+              Set.<Class<?>>of())) {
+        assertRefused(application, message);
+      }
     }
   }
 

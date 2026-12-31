@@ -13,7 +13,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -235,17 +235,6 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
 
   private static final Logger LOG = LoggerFactory.getLogger(SagaTimeoutRunner.class);
 
-  /**
-   * Upper bound {@link #close()} waits to join the poll thread before proceeding. The interrupted
-   * thread exits promptly in practice; this only caps a pathologically stuck poll.
-   */
-  private static final long STOP_JOIN_TIMEOUT_MS = 30_000L;
-
-  /**
-   * The join bound {@link #close()} uses; {@link #STOP_JOIN_TIMEOUT_MS} unless a test shrinks it.
-   */
-  private volatile long stopJoinTimeoutMs = STOP_JOIN_TIMEOUT_MS;
-
   /** Longest wait between retries of a failing poll, unless the poll interval itself is longer. */
   private static final Duration MAX_FAILURE_BACKOFF = Duration.ofSeconds(60);
 
@@ -327,8 +316,17 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
   /** Runs the sagas of a query as one page, keyed by saga id. */
   private final KeyedPageExecutor claimPages;
 
-  /** The threads acting on a saga at this moment; {@link #close()} interrupts them. */
-  private final Set<Thread> claimThreads = ConcurrentHashMap.newKeySet();
+  /**
+   * The threads acting on a saga at this moment for a poll of the poll thread, each with what holds
+   * its interrupt back while the saga is claimed and compensated.
+   */
+  private final Map<Thread, InterruptDeferral> claimThreads = new ConcurrentHashMap<>();
+
+  /** The same for a {@link #pollOnce()} a caller runs. */
+  private final Map<Thread, InterruptDeferral> claimThreadsOfCallers = new ConcurrentHashMap<>();
+
+  /** How often {@link #close()} was called: a caller's poll ends when it changes. */
+  private final AtomicInteger closes = new AtomicInteger();
 
   /** {@link #DRAIN_BUDGET_POLL_INTERVALS} poll intervals in nanoseconds, saturated. */
   private final long drainBudgetNanos;
@@ -368,26 +366,21 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
   /** What {@link #claimsDeferredPastTheWait()} answers: written at the end of every poll. */
   private volatile int claimsDeferredPastTheWait;
 
-  private final AtomicBoolean started = new AtomicBoolean(false);
+  private final BackgroundLoop loop;
 
-  /**
-   * Drives the poll cycle: a failed poll is logged and retried after a capped exponential backoff,
-   * never immediately, so a store that is down (or a decider that cannot be polled) costs a handful
-   * of attempts a minute instead of a core, a log line per spin and a share of the pool. Its
-   * failure count is {@link #consecutiveFailures()}.
-   */
-  private final ResilientPollLoop pollLoop;
-
-  private volatile boolean running;
-  private volatile Thread pollThread;
-
-  /** Serializes {@link #close()}. */
-  private final ReentrantLock closeLock = new ReentrantLock();
+  /** Whether a close has logged that this process leads; one line per start, whoever closes. */
+  private final AtomicBoolean closeWhileLeadingLogged = new AtomicBoolean();
 
   private final StreamRuneTracing tracing;
 
   /** Whether {@link #tracing} records the saga area, read once. */
   private final boolean traced;
+
+  /** How long {@link #close()} waits for the poll thread. */
+  private volatile Duration stopTimeout;
+
+  /** Whether the builder named the stop timeout, which no deployment default then replaces. */
+  private final boolean stopTimeoutNamed;
 
   private SagaTimeoutRunner(
       SagaDecider<S> decider,
@@ -405,7 +398,11 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
       Duration claimWait,
       Duration anchorGrace,
       StreamRuneTracing tracing,
+      Duration stopTimeout,
+      boolean stopTimeoutNamed,
       LongSupplier drainTicker) {
+    this.stopTimeout = stopTimeout;
+    this.stopTimeoutNamed = stopTimeoutNamed;
     this.tracing = GuardedTracing.of(tracing, metrics);
     this.traced = this.tracing.enabled(TracingArea.SAGA);
     this.stepLock = stepLock;
@@ -455,143 +452,202 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
             this.tracing);
     Duration maxBackoff =
         pollInterval.compareTo(MAX_FAILURE_BACKOFF) > 0 ? pollInterval : MAX_FAILURE_BACKOFF;
-    this.pollLoop =
-        new ResilientPollLoop(
-            THREAD_NAME_PREFIX + sagaType.value(),
-            () -> running,
-            () -> this.pollInterval,
-            pollInterval,
-            maxBackoff);
+    String threadName = THREAD_NAME_PREFIX + sagaType.value();
+    this.loop =
+        new BackgroundLoop(
+            "SagaTimeoutRunner",
+            threadName,
+            "SagaTimeoutRunner poll thread did not stop",
+            this::stopTimeout,
+            // A failed poll is retried after a capped exponential backoff, never immediately: a
+            // store that is down costs a handful of attempts a minute instead of a core.
+            goesOn ->
+                new ResilientPollLoop(
+                    threadName, goesOn, () -> pollInterval, pollInterval, maxBackoff),
+            new Polling());
+  }
+
+  /** What the poll thread does: poll cycles, whose claims run on threads of their own. */
+  private final class Polling implements BackgroundLoop.Work {
+
+    @Override
+    public void round(BackgroundLoop.Run run) {
+      poll(new Poll(run, () -> false, claimThreads));
+    }
+
+    @Override
+    public Map<Thread, InterruptDeferral> helpers() {
+      return claimThreads;
+    }
+  }
+
+  /**
+   * One poll, handed to every thread that works for it.
+   *
+   * @param run what tells the poll to stop: the run of the poll thread, or that of a caller of
+   *     {@link #pollOnce()}, which only the caller's interrupt stops
+   * @param closed whether a {@link #close()} has come since a caller's poll began, which that run
+   *     does not know; the poll thread's own run knows its stop
+   * @param claimThreads where a thread is registered while it acts on a saga for the poll
+   */
+  private record Poll(
+      BackgroundLoop.Run run, BooleanSupplier closed, Map<Thread, InterruptDeferral> claimThreads) {
+
+    /**
+     * Whether the poll is to stop, or the calling thread, which may be a worker, is interrupted.
+     */
+    boolean stopRequested() {
+      return run.stopRequested() || closed.getAsBoolean() || Thread.currentThread().isInterrupted();
+    }
+  }
+
+  /**
+   * What tells the thread that acts on one saga to stop, and holds its interrupt back meanwhile.
+   *
+   * @param poll the poll the thread works for
+   * @param interrupts what a {@link #close()} interrupts the thread through
+   */
+  private record ClaimStop(Poll poll, InterruptDeferral interrupts) {
+
+    /** Whether to stop, also while the interrupt is held back. */
+    boolean requested() {
+      return interrupts.stopRequested() || poll.stopRequested();
+    }
   }
 
   /**
    * Starts polling on a virtual thread. Not idempotent — call exactly once, or after a preceding
-   * {@link #close()}. A second call without an intervening close would spawn a concurrent loop
-   * polling the same saga store.
+   * {@link #close()}.
    *
-   * @throws IllegalStateException if already started
+   * <p>After a close() from inside a compensation command, the new thread begins its first poll
+   * once the old one has ended. A start() that meets a close() from another thread which waits for
+   * that command waits for that close() first.
+   *
+   * @throws IllegalStateException if already started, also while a close() waits for the poll
+   *     thread, or if called from inside a compensation command of the runner while another thread
+   *     closes it
    */
   public void start() {
-    if (!started.compareAndSet(false, true)) {
-      throw new IllegalStateException(
-          "SagaTimeoutRunner already started — call start() exactly once, or close() first");
-    }
-    running = true;
+    loop.refuseIfStarted();
+    closeWhileLeadingLogged.set(false);
     follower.started();
-    // Stored before it runs: a close() called on the thread itself must find the thread it stops.
-    Thread t =
-        Thread.ofVirtual()
-            .name(THREAD_NAME_PREFIX + sagaType.value())
-            .unstarted(() -> pollLoop.run(this::pollOnce));
-    pollThread = t;
-    t.start();
+    loop.start();
   }
 
   /**
-   * Stops polling. Interrupts the threads acting on a saga and the poll thread, which starts no
-   * further saga, query or batch and waits for those threads, and resets the started guard so
-   * {@link #start()} can be called again on the same instance — matches the restartable lifecycle
-   * contract (actuator restart, context refresh) of the other background components. Idempotent:
-   * closing a runner that is not started does nothing. A DI container's destroy callback, a
-   * try-with-resources block or a lifecycle that closes its {@link AutoCloseable} components stops
-   * it like them.
+   * Stops polling: the poll thread starts no further saga, query or batch, and the call waits for
+   * it and for the threads acting on a saga to end. A saga that is being claimed or compensated is
+   * finished: the interrupt of the stop is held back until its outcome is stored. A thread that
+   * still waits for a slot or for a step in flight is interrupted, and claims nothing. {@link
+   * #start()} may be called again afterwards — the restartable lifecycle contract (actuator
+   * restart, context refresh) of the other background components. Idempotent: a runner that is not
+   * started has no poll thread to stop. A DI container's destroy callback, a try-with-resources
+   * block or a lifecycle that closes its {@link AutoCloseable} components stops it like them.
    *
-   * <p>A poll thread that does not stop within the join bound keeps the runner started and alive,
-   * so {@link #start()} is refused; a later {@code close()} interrupts and joins that thread again
-   * and resets the guard once it has stopped.
+   * <p>The wait ends after the {@linkplain Builder#stopTimeout(Duration) stop timeout} (30 seconds
+   * by default), or by an interrupt of the closing thread. Both log a WARN: a compensation may
+   * still be running, and the runner stays started, alive and not restartable until a later close()
+   * finds the poll thread ended. A compensation command that hangs is not broken. The timeout
+   * counts from the first close(); a later one waits for what is left of it, but for one second at
+   * least.
+   *
+   * <p>Called from inside a compensation command of the runner, it asks for the stop and returns at
+   * once. The runner then reads as stopped, and a close() from another thread waits for that
+   * command to return.
+   *
+   * <p>A {@link #pollOnce()} in progress on another thread is stopped in the same way, before the
+   * wait for the poll thread begins; that call is not waited for.
    *
    * <p>A started runner that follows a lease this process holds logs an INFO: while its
    * subscription keeps the lease, no replica claims the deadlines of the saga type.
    */
   @Override
   public void close() {
-    closeLock.lock();
-    try {
-      closeSerially();
-    } finally {
-      closeLock.unlock();
-    }
-  }
-
-  /**
-   * The body of {@link #close()}, run by one caller at a time: a close() that starts while another
-   * waits on a stuck poll thread waits for that verdict, so it cannot find no thread and reset the
-   * started guard underneath it.
-   */
-  private void closeSerially() {
     // INFO, not WARN: the integration closes the runner in an order, relative to the application's
     // saga subscription, that the application does not control, so on a normal shutdown it usually
     // closes while the subscription still anchors the lease.
-    if (started.get() && lease.isGated() && lease.isLeadingHere()) {
+    if (loop.isStarted()
+        && lease.isGated()
+        && lease.isLeadingHere()
+        && closeWhileLeadingLogged.compareAndSet(false, true)) {
       LOG.info(
           "The timeout runner of saga type {} stops while this process leads that saga type: no"
               + " replica claims its deadlines until the runner is started again or this process"
               + " stops leading the saga type (its subscription paused or closed)",
           sagaType.value());
     }
-    running = false;
-    // The workers acting on a saga first, then the poll thread that waits for them: a worker that
-    // waits for a slot, for a step in flight or inside a compensation command is told to stop.
-    for (Thread worker : claimThreads) {
-      worker.interrupt();
+    // Before the interrupts, as for the poll thread: a claim that begins now finds the stop, and so
+    // does one whose command swallows its interrupt.
+    closes.incrementAndGet();
+    Thread self = Thread.currentThread();
+    claimThreadsOfCallers.forEach(
+        (thread, interrupts) -> {
+          if (thread != self) {
+            // Under the map's lock on the entry, which the claim's end waits for: an interrupt that
+            // came later would reach whatever the caller's thread does after its poll.
+            claimThreadsOfCallers.computeIfPresent(
+                thread,
+                (_, registered) -> {
+                  if (registered == interrupts) {
+                    interrupts.interrupt(thread);
+                  }
+                  return registered;
+                });
+          }
+        });
+    loop.close();
+    InterruptDeferral own = claimThreadsOfCallers.get(self);
+    if (own != null) {
+      own.interrupt(self); // last: where nothing holds it back, it would end the wait
     }
-    Thread t = pollThread;
-    boolean stuck = false;
-    if (t != null) {
-      t.interrupt();
-      // Join the poll thread before resetting `started`, so a stale poll thread cannot
-      // still be running when a subsequent start() spawns a new one (a leaked duplicate poller).
-      // Self-join guard: a thread cannot join itself (close() invoked from within the poll thread).
-      if (t != Thread.currentThread()) {
-        try {
-          t.join(stopJoinTimeoutMs);
-        } catch (InterruptedException _) {
-          Thread.currentThread().interrupt();
-        }
-        // The join timed out and the stale poll thread is still alive — a restart would
-        // resume a SECOND timeout poller alongside it. Stay not-restartable and log loudly instead
-        // of resetting the guard.
-        stuck = t.isAlive();
-      }
-    }
-    if (stuck) {
-      // The stuck thread stays the poll thread: isAlive() keeps reporting it, and a later close()
-      // interrupts and joins it again instead of finding no thread and resetting the guard while
-      // it still runs.
-      LOG.warn(
-          "SagaTimeoutRunner poll thread did not stop within {}ms; leaving the runner"
-              + " not-restartable so a restart cannot spawn a duplicate poller. Investigate the"
-              + " stuck poll.",
-          stopJoinTimeoutMs);
-    } else {
-      // Reset so start() can be called again after close().
-      pollThread = null;
-      started.set(false);
-    }
-  }
-
-  /** Shrinks the join bound of {@link #close()}; for the tests of this package. */
-  void stopJoinTimeoutMs(long millis) {
-    this.stopJoinTimeoutMs = millis;
   }
 
   /**
-   * Whether {@link #start()} has been called and {@link #close()} has not. Combined with {@link
+   * Takes a deployment's stop timeout, unless the builder named one.
+   *
+   * @return whether the runner took it
+   */
+  boolean applyStopTimeoutDefault(Duration configured) {
+    if (stopTimeoutNamed) {
+      return false;
+    }
+    stopTimeout = configured;
+    return true;
+  }
+
+  /** How long a close waits for the work in flight. */
+  Duration stopTimeout() {
+    return stopTimeout;
+  }
+
+  /** Lowers the bound on the wait of {@link #close()}; for the tests of this package. */
+  void stopJoinTimeoutMs(long millis) {
+    this.stopTimeout = Duration.ofMillis(millis);
+  }
+
+  /**
+   * Whether {@link #start()} has been called and no {@link #close()} has seen the poll thread end
+   * since. A close() from inside a compensation command ends this at once. Combined with {@link
    * #isAlive()} this distinguishes a runner that was never started (or was cleanly stopped) from
    * one whose poll thread <em>died</em> — {@code isStarted() && !isAlive()} is the dead-driver
    * signal the saga health check reports DOWN. Mirrors the outbox/DLQ relay liveness surface.
    */
   public boolean isStarted() {
-    return started.get();
+    return loop.isStarted();
+  }
+
+  /** What the health check reads of the loop, at one moment. */
+  BackgroundLoop.State loopState() {
+    return loop.state();
   }
 
   /**
-   * Whether the runner's poll thread is currently alive. A started runner whose thread is not alive
-   * died unexpectedly (e.g. an {@link Error} escaped the poll loop) — see {@link #isStarted()}.
+   * Whether the runner's poll thread is alive, also after a {@link #close()} that gave up waiting
+   * for it. A started runner whose thread is not alive died unexpectedly: an {@link Error} escaped
+   * the poll loop, or something other than close() interrupted it — see {@link #isStarted()}.
    */
   public boolean isAlive() {
-    Thread t = pollThread;
-    return t != null && t.isAlive();
+    return loop.isAlive();
   }
 
   /**
@@ -600,7 +656,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * alive. Mirrors {@code OutboxPoller.consecutiveFailures()}.
    */
   public int consecutiveFailures() {
-    return pollLoop.consecutiveFailures();
+    return loop.pollLoop().consecutiveFailures();
   }
 
   /**
@@ -685,6 +741,16 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * on its own thread; a call made beside it is one more poll.
    */
   public void pollOnce() {
+    poll(pollOfTheCaller());
+  }
+
+  /** A poll on the calling thread, beside the poll thread or without one. */
+  private Poll pollOfTheCaller() {
+    int closesBefore = closes.get();
+    return new Poll(loop.detached(), () -> closes.get() != closesBefore, claimThreadsOfCallers);
+  }
+
+  private void poll(Poll poll) {
     if (!follower.mayAct()) {
       // Not leading here: read nothing, write nothing. A new leadership period counts deferrals
       // from zero.
@@ -695,7 +761,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     }
     Duration timeout =
         decider.timeout().orElseThrow(() -> new IllegalStateException("No timeout configured"));
-    pollCycle(() -> clock.instant().minus(timeout));
+    pollCycle(poll, () -> clock.instant().minus(timeout));
   }
 
   /**
@@ -714,7 +780,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    */
   void pollCycle(Instant cutoff) {
     Objects.requireNonNull(cutoff, "cutoff is required");
-    pollCycle(() -> cutoff);
+    pollCycle(pollOfTheCaller(), () -> cutoff);
   }
 
   /**
@@ -732,7 +798,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * failed or resumed in one batch is read past in the next instead of being tried twice in one
    * cycle. The sagas the cycle has to wait for are tried last, after its last batch, as one page.
    */
-  private void pollCycle(Supplier<Instant> cutoffs) {
+  private void pollCycle(Poll poll, Supplier<Instant> cutoffs) {
     long cycleStart = drainTicker.getAsLong();
     unreadable.beginCycle();
     Set<SagaId> seen = new HashSet<>();
@@ -748,12 +814,13 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     try {
       while (true) {
         lastCutoff = cutoffs.get();
-        Batch batch = processBatch(lastCutoff, seen, toWaitFor, readPast, batches == 1, cycleStart);
+        Batch batch =
+            processBatch(poll, lastCutoff, seen, toWaitFor, readPast, batches == 1, cycleStart);
         postponed += batch.postponed();
         if (!batch.full() || batch.acted() == 0) {
           break;
         }
-        if (stopRequested() || !follower.mayAct()) {
+        if (poll.stopRequested() || !follower.mayAct()) {
           goesOn = false;
           break;
         }
@@ -773,17 +840,17 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     // A saga this cycle did not read is not a forward saga past its deadline within the poll's
     // reach: forget how often its claim was passed over.
     deferredClaims.keySet().retainAll(seen);
-    if (goesOn && !stopRequested()) {
+    if (goesOn && !poll.stopRequested()) {
       unreadable.endCycle();
     }
-    if (!goesOn || toWaitFor.isEmpty() || stopRequested() || !follower.mayAct()) {
+    if (!goesOn || toWaitFor.isEmpty() || poll.stopRequested() || !follower.mayAct()) {
       claimsDeferredPastTheWait = 0;
       reportPostponed(postponed);
       return;
     }
     // The sagas to wait for run as one page: at a limit above 1 their bounded waits overlap
     // instead of adding up.
-    PageCounts waited = claimPage(toWaitFor, new AtomicBoolean(), lastCutoff);
+    PageCounts waited = claimPage(poll, toWaitFor, new AtomicBoolean(), lastCutoff);
     claimsDeferredPastTheWait = waited.deferred();
     reportPostponed(postponed + waited.postponed());
   }
@@ -891,6 +958,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * so its wait delays no other claim. Nothing here starves it: it stays selected, by its deadline
    * start, and is tried on every poll.
    *
+   * @param poll the poll the batch belongs to
    * @param seen the sagas read earlier in the cycle; this batch adds the ones it reads
    * @param toWaitFor the sagas to wait for; this batch adds the ones it finds
    * @param readPast how many sagas the first query expects to read past
@@ -898,6 +966,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * @param cycleStart when the cycle started, on the drain ticker
    */
   private Batch processBatch(
+      Poll poll,
       Instant cutoff,
       Set<SagaId> seen,
       List<SagaId> toWaitFor,
@@ -949,7 +1018,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
       for (int from = 0; from < toClaim.size(); from += pageSize) {
         if (from > 0) {
           // Only a query that asked for more because of unreadable sagas returns a second page.
-          if (stopRequested() || !follower.mayAct() || !unreadable.maySearchOn()) {
+          if (poll.stopRequested() || !follower.mayAct() || !unreadable.maySearchOn()) {
             return new Batch(false, acted, passedOver, postponed);
           }
           // A page of which every claim failed or found no slot ends the batch: the store, the key
@@ -961,6 +1030,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
         }
         page =
             claimPage(
+                poll,
                 toClaim.subList(from, Math.min(from + pageSize, toClaim.size())),
                 slotsStayedHeld,
                 cutoff);
@@ -975,7 +1045,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
         // nothing more is selected, or every saga passed over was read past, or the bound
         return new Batch(timedOut.size() >= limit, acted, passedOver, postponed);
       }
-      if (stopRequested() || !follower.mayAct()) {
+      if (poll.stopRequested() || !follower.mayAct()) {
         return new Batch(false, acted, passedOver, postponed);
       }
       readPast = Math.max(readPast, Math.min(passedOver, batchSize));
@@ -998,13 +1068,14 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * others; an {@link Error} ends the page and is thrown. A page cut short by an interrupt of the
    * calling thread returns what ran and leaves the thread's interrupt status set.
    *
+   * @param poll the poll the page belongs to, which every worker asks whether to stop
    * @param slotsStayedHeld set by the first claim that waited its whole claim wait for a slot and
    *     got none; read by the later claims of a saga not waited for, which then ask once
    * @param cutoff the cutoff of the query that selected the page's sagas: a forward row whose
    *     deadline start is not before it is left alone ({@link #deadlineRestartedSinceSelection})
    */
   private PageCounts claimPage(
-      List<SagaId> sagaIds, AtomicBoolean slotsStayedHeld, Instant cutoff) {
+      Poll poll, List<SagaId> sagaIds, AtomicBoolean slotsStayedHeld, Instant cutoff) {
     if (sagaIds.isEmpty()) {
       return PageCounts.NONE;
     }
@@ -1015,7 +1086,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
             sagaIds,
             Function.identity(),
             parallelism,
-            sagaId -> outcomes.put(sagaId, actInASlot(sagaId, slotsStayedHeld, cutoff)),
+            sagaId -> outcomes.put(sagaId, actInASlot(poll, sagaId, slotsStayedHeld, cutoff)),
             NEVER_STOPS,
             PageObserver.NONE);
     if (result.failure() instanceof Error error) {
@@ -1069,7 +1140,9 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * Acts on one saga while holding one of the bound runner's slots: the slot first, then, inside,
    * the saga's step lock — never the other way round, so a claim never waits for a slot while it
    * holds a step lock. A runner built with {@link Builder#stepLock} has no slots and acts at once.
-   * The thread is registered for {@link #close()} to interrupt while it runs.
+   * The thread is registered for {@link #close()} to interrupt while it runs; the interrupt ends
+   * its wait for the slot and for the step lock and the first read of the saga, and is held back
+   * over the rest ({@link #timeOutOne}).
    *
    * <p>A claim whose saga has a step in flight at that moment, and that would ask for the step lock
    * once, is passed over at once, without a slot, and nothing is read for it.
@@ -1093,18 +1166,20 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * is postponed like any other: nothing is left to wait for, and the saga competes for a slot from
    * the next poll on.
    */
-  private ClaimOutcome actInASlot(SagaId sagaId, AtomicBoolean slotsStayedHeld, Instant cutoff) {
+  private ClaimOutcome actInASlot(
+      Poll poll, SagaId sagaId, AtomicBoolean slotsStayedHeld, Instant cutoff) {
     Thread self = Thread.currentThread();
-    claimThreads.add(self);
+    var stop = new ClaimStop(poll, poll.run().interruptsOfTheCaller());
+    poll.claimThreads().put(self, stop.interrupts());
     try {
       // After the registration: a close() that set the stop before it interrupted the registered
       // threads is seen here, and one that set it later interrupts this thread.
-      if (stopRequested()) {
+      if (poll.stopRequested()) {
         return ClaimOutcome.NOT_RUN;
       }
       long claimDeadline = System.nanoTime() + claimWait.toNanos();
       if (slots == null) {
-        return timeOutOne(sagaId, claimDeadline, false, cutoff);
+        return timeOutOne(stop, sagaId, claimDeadline, false, cutoff);
       }
       boolean waitsForTheStep = deferredClaims.getOrDefault(sagaId, 0) >= DEFERRALS_BEFORE_WAITING;
       if (!waitsForTheStep && stepLock.heldNow(sagaType, sagaId)) {
@@ -1145,23 +1220,14 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
               LogSanitizer.sanitizeForLog(sagaId.value()));
           return ClaimOutcome.POSTPONED;
         }
-        return timeOutOne(sagaId, claimDeadline, true, cutoff);
+        return timeOutOne(stop, sagaId, claimDeadline, true, cutoff);
       }
       try (slot) {
-        return timeOutOne(sagaId, claimDeadline, false, cutoff);
+        return timeOutOne(stop, sagaId, claimDeadline, false, cutoff);
       }
     } finally {
-      claimThreads.remove(self);
+      poll.claimThreads().remove(self);
     }
-  }
-
-  /**
-   * Whether a {@link #close()} has asked the runner to stop, or the calling thread is interrupted.
-   * A runner that was never started is not stopping: {@link #pollOnce()} driven by a test runs its
-   * whole cycle.
-   */
-  private boolean stopRequested() {
-    return (started.get() && !running) || Thread.currentThread().isInterrupted();
   }
 
   /**
@@ -1173,7 +1239,9 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    *     this process: nothing was written, and the saga holds no slot of the batch
    */
   boolean processTimedOutSaga(SagaId sagaId) {
-    return timeOutOne(sagaId, System.nanoTime() + claimWait.toNanos(), false, null)
+    Poll poll = pollOfTheCaller();
+    var stop = new ClaimStop(poll, poll.run().interruptsOfTheCaller());
+    return timeOutOne(stop, sagaId, System.nanoTime() + claimWait.toNanos(), false, null)
         == ClaimOutcome.DEFERRED;
   }
 
@@ -1203,13 +1271,22 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    *
    * <p>A failure is caught and logged here, so one failing saga never stops the others of its page.
    *
+   * <p>The interrupt of a stop is held back after the first read until the last write, the wait for
+   * the step lock excepted: it would break the compensation command it meets, on a virtual thread
+   * the database call as well, and leave the saga {@code COMPENSATING}. A stop that comes before
+   * the saga is claimed or resumed leaves it as it is.
+   *
+   * @param stop what tells this thread to stop
    * @param claimDeadline the {@link System#nanoTime()} at which the claim wait of a saga the poll
    *     has to wait for ends; what is left of it bounds the wait for the step lock
    * @param slotless whether the claim holds no slot: a saga the poll waited for, for which no slot
    *     freed within the claim wait; it acts only while a step of the saga is in flight
    */
   private ClaimOutcome timeOutOne(
-      SagaId sagaId, long claimDeadline, boolean slotless, Instant cutoff) {
+      ClaimStop stop, SagaId sagaId, long claimDeadline, boolean slotless, Instant cutoff) {
+    if (stop.requested()) {
+      return ClaimOutcome.NOT_RUN;
+    }
     try {
       // Type-scoped load so a row owned by a different saga type (a cross-type SagaId collision)
       // reads as "no saga for this type" — never deserialized, routed, or compensated from —
@@ -1222,6 +1299,15 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
           return ClaimOutcome.UNREADABLE;
         }
         throw failure;
+      } catch (RuntimeException e) {
+        if (stop.requested()) {
+          return ClaimOutcome.NOT_RUN; // the stop cut the read short; nothing is claimed
+        }
+        throw e;
+      }
+      stop.interrupts().defer();
+      if (stop.requested()) {
+        return ClaimOutcome.NOT_RUN;
       }
       unreadable.forget(sagaId);
       // HALTED GUARD: skip terminal | FAULTED before routing. The executor's ClaimTimeout case
@@ -1232,11 +1318,13 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
           || deadlineRestartedSinceSelection(sagaId, selected.get(), cutoff)) {
         return ClaimOutcome.ACTED;
       }
-      return timeOut(sagaId, selected.get(), claimDeadline, slotless, cutoff);
+      return timeOut(stop, sagaId, selected.get(), claimDeadline, slotless, cutoff);
     } catch (Exception e) {
       LOG.warn(
           "Failed to process timed-out saga: {}", LogSanitizer.sanitizeForLog(sagaId.value()), e);
       return ClaimOutcome.FAILED;
+    } finally {
+      stop.interrupts().resume();
     }
   }
 
@@ -1251,10 +1339,18 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * postponed otherwise.
    */
   private ClaimOutcome timeOut(
-      SagaId sagaId, LoadedSaga<S> selected, long claimDeadline, boolean slotless, Instant cutoff) {
+      ClaimStop stop,
+      SagaId sagaId,
+      LoadedSaga<S> selected,
+      long claimDeadline,
+      boolean slotless,
+      Instant cutoff) {
     SagaTimeoutException cause =
         new SagaTimeoutException(sagaId, decider.timeout().orElse(Duration.ZERO));
     if (selected.status() == SagaStatus.COMPENSATING) {
+      if (stop.requested()) {
+        return ClaimOutcome.NOT_RUN;
+      }
       int passedOver = deferredClaims.getOrDefault(sagaId, 0);
       deferredClaims.remove(sagaId);
       if (slotless) {
@@ -1279,7 +1375,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
       }
       return ClaimOutcome.ACTED;
     }
-    return claimAtTheDeadline(sagaId, cause, claimDeadline, slotless, cutoff);
+    return claimAtTheDeadline(stop, sagaId, cause, claimDeadline, slotless, cutoff);
   }
 
   /**
@@ -1356,6 +1452,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * @param slotless whether the claim holds no slot
    */
   private ClaimOutcome claimAtTheDeadline(
+      ClaimStop stop,
       SagaId sagaId,
       SagaTimeoutException cause,
       long claimDeadline,
@@ -1366,13 +1463,21 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     Duration wait =
         waits ? Duration.ofNanos(Math.max(0L, claimDeadline - System.nanoTime())) : Duration.ZERO;
     SagaStepLock.Hold claimHold;
+    stop.interrupts().resume(); // a stop ends the wait for the step
     try {
       claimHold = stepLock.tryEnterClaim(sagaType, sagaId, wait);
     } catch (SagaStepLockException _) {
-      // close() interrupts the poll thread; its interrupt status is set and the loop ends on it.
+      // close() interrupts this thread; its interrupt status is set and the loop ends on it.
       LOG.debug(
           "The timeout claim of saga {} was interrupted while it waited for a step in flight",
           LogSanitizer.sanitizeForLog(sagaId.value()));
+      return ClaimOutcome.NOT_RUN;
+    }
+    stop.interrupts().defer();
+    if (stop.requested()) {
+      if (claimHold != null) {
+        claimHold.close();
+      }
       return ClaimOutcome.NOT_RUN;
     }
     if (claimHold == null) {
@@ -1676,6 +1781,8 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     private StreamRuneTracing tracing = StreamRuneTracing.NOOP;
     private Duration claimWait = DEFAULT_CLAIM_WAIT;
     private Duration anchorGrace = LeaseFollower.DEFAULT_ANCHOR_GRACE;
+    private Duration stopTimeout = StopTimeouts.DEFAULT;
+    private boolean stopTimeoutNamed;
     private LongSupplier drainTicker = System::nanoTime;
 
     public Builder<S> decider(SagaDecider<S> decider) {
@@ -1882,6 +1989,25 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     }
 
     /** Builds the {@link SagaTimeoutRunner}. All required fields must be set. */
+    /**
+     * How long {@link SagaTimeoutRunner#close()} waits for the claims and compensations in progress
+     * before it gives up with a WARN. It counts from the first close(); a later one waits for what
+     * is left of it, but for one second at least, or for a shorter timeout as a whole. Defaults to
+     * 30 seconds. {@link #build()} refuses {@code null} and less than one millisecond. A
+     * compensation command that takes longer is not broken: it goes on after the close.
+     *
+     * <p>The Spring, Quarkus and Micronaut integrations apply {@code
+     * streamrune.background.stop-timeout} to a runner whose builder does not call this method.
+     *
+     * @param timeout the longest wait of a close
+     * @return this builder
+     */
+    public Builder<S> stopTimeout(Duration timeout) {
+      this.stopTimeout = timeout;
+      this.stopTimeoutNamed = true;
+      return this;
+    }
+
     public SagaTimeoutRunner<S> build() {
       Objects.requireNonNull(decider, "decider is required");
       Objects.requireNonNull(sagaStore, "sagaStore is required");
@@ -1903,6 +2029,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
       if (pollInterval == null || pollInterval.isZero() || pollInterval.isNegative()) {
         throw new IllegalArgumentException("pollInterval must be positive, was " + pollInterval);
       }
+      StopTimeouts.require(stopTimeout);
       // A runner measures a saga's age against decider.timeout(); with none, every poll could only
       // fail. Fail at wiring time, naming what recovers a saga that has no deadline.
       if (decider.timeout().isEmpty()) {
@@ -1986,6 +2113,8 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
           claimWait,
           anchorGrace,
           tracing,
+          stopTimeout,
+          stopTimeoutNamed,
           drainTicker);
     }
   }

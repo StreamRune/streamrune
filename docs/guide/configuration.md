@@ -198,6 +198,12 @@ on `postgres`, `SqliteProjectionRepository` on `sqlite`) or one the application 
 key the repository refuses, an index that cannot be created, or index beans without a repository
 bean fail the start.
 
+## Background loops
+
+| Property | Default | Meaning |
+|---|---|---|
+| `streamrune.background.stop-timeout` | `30s` | How long a stop waits for the work a background loop has in flight: one value for the outbox relay, the dead-letter retry, the saga timeouts, the compensation retry and the four retention sweepers, each of which waits for itself. A shutdown asks them to stop together, so these waits run side by side; a `SagaTimeoutRunner` bean adds its own. At least `1ms`; a shorter, zero or negative value fails the start. A `SagaTimeoutRunner` bean whose builder names a `stopTimeout` keeps it, and any other loop the application builds itself has the one it was built with. Projections have their own: `MultiProjectionRunner.Builder.stopTimeout`. See [Stopping an application](production.md#stopping-an-application). |
+
 ## Sagas
 
 | Property | Default | Meaning |

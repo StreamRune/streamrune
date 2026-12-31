@@ -79,11 +79,6 @@ final class LoopHarness implements AutoCloseable {
       };
     }
 
-    /** Whether {@link BackgroundLoop} starts and stops the loop. */
-    boolean isABackgroundLoop() {
-      return this == OUTBOX_RELAY || this == DEAD_LETTER_RETRY || isRetention();
-    }
-
     /** Whether the loop takes a lease of its own. */
     boolean hasItsOwnLease() {
       return this == DEAD_LETTER_RETRY || this == COMPENSATION_RETRY;
@@ -135,6 +130,7 @@ final class LoopHarness implements AutoCloseable {
 
   /** The loop under test, behind one face. */
   private record Component(
+      AutoCloseable loop,
       Runnable start,
       Runnable close,
       BooleanSupplier started,
@@ -159,7 +155,8 @@ final class LoopHarness implements AutoCloseable {
   private final SagaStepLockFixture sagas = new SagaStepLockFixture();
   private volatile Step step = _ -> {};
   private Duration interval = HOUR;
-  private long joinBoundMs = RetentionSweepLoop.CLOSE_JOIN_TIMEOUT_MS;
+  private Duration stopTimeout = StopTimeouts.DEFAULT;
+  private boolean namesStopTimeout = true;
   private volatile Component component;
 
   LoopHarness(Loop loop) {
@@ -177,8 +174,14 @@ final class LoopHarness implements AutoCloseable {
   }
 
   /** How long a close waits for the thread; 30 s, as in production, unless set. */
-  LoopHarness joinBound(Duration bound) {
-    this.joinBoundMs = bound.toMillis();
+  LoopHarness stopTimeout(Duration timeout) {
+    this.stopTimeout = timeout;
+    return this;
+  }
+
+  /** Builds the loop as an application that says nothing about the stop timeout. */
+  LoopHarness noStopTimeout() {
+    this.namesStopTimeout = false;
     return this;
   }
 
@@ -212,6 +215,14 @@ final class LoopHarness implements AutoCloseable {
 
   boolean isStarted() {
     return component.started().getAsBoolean();
+  }
+
+  /** The object of the framework that runs the loop, built if it was not. */
+  AutoCloseable loop() {
+    if (component == null) {
+      component = build();
+    }
+    return component.loop();
   }
 
   /** What the health check reads of the loop. */
@@ -286,6 +297,14 @@ final class LoopHarness implements AutoCloseable {
         .until(condition::getAsBoolean);
   }
 
+  /** Closes on another thread, and lets the work at {@code hold} go on once the close waits. */
+  static void closeDuring(Runnable close, Hold hold) {
+    Thread closer = Thread.ofPlatform().start(close);
+    awaitThat("the close waits", () -> closer.getState() == Thread.State.TIMED_WAITING);
+    hold.release();
+    awaitEnd(closer);
+  }
+
   static void awaitEnd(Thread thread) {
     try {
       assertThat(thread.join(LIMIT)).as("%s ends", thread).isTrue();
@@ -354,15 +373,18 @@ final class LoopHarness implements AutoCloseable {
     OutboxPublisher publisher = mock(OutboxPublisher.class);
     when(publisher.publishBatch(any(), any(), any()))
         .thenAnswer(_ -> stepThen(new OutboxPublisher.BatchResult(Set.of(entry), Map.of())));
-    var relay =
-        OutboxPoller.builder()
-            .outboxStore(store)
-            .publisher(publisher)
-            .pollInterval(interval)
-            .closeJoinTimeoutMs(joinBoundMs)
-            .build();
+    var builder =
+        OutboxPoller.builder().outboxStore(store).publisher(publisher).pollInterval(interval);
+    if (namesStopTimeout) {
+      builder.stopTimeout(stopTimeout);
+    }
+    var relay = builder.build();
     return new Component(
-        relay::start, relay::close, relay::isStarted, health -> health.registerOutboxPoller(relay));
+        relay,
+        relay::start,
+        relay::close,
+        relay::isStarted,
+        health -> health.registerOutboxPoller(relay));
   }
 
   private Component deadLetterRetry() {
@@ -383,9 +405,13 @@ final class LoopHarness implements AutoCloseable {
               refill.run();
               return stepThen(null);
             });
-    var runner = deadLetterRunner(queue, bus).leadership(leadership).pollInterval(interval).build();
-    runner.closeJoinTimeoutMs(joinBoundMs);
+    var builder = deadLetterRunner(queue, bus).leadership(leadership).pollInterval(interval);
+    if (namesStopTimeout) {
+      builder.stopTimeout(stopTimeout);
+    }
+    var runner = builder.build();
     return new Component(
+        runner,
         runner::start,
         runner::close,
         runner::isStarted,
@@ -427,16 +453,19 @@ final class LoopHarness implements AutoCloseable {
   private Component sagaTimeout() {
     SagaStore store = mock(SagaStore.class);
     when(store.findTimedOut(any(), any(), anyInt())).thenAnswer(_ -> stepThen(List.of()));
-    var runner =
+    var builder =
         SagaTimeoutRunner.<SagaStepLockFixture.State>builder()
             .decider(sagas.saga)
             .sagaStore(store)
             .commandBus(sagas.bus)
             .stepLock(new SagaStepLock())
-            .pollInterval(interval)
-            .build();
-    runner.stopJoinTimeoutMs(joinBoundMs);
+            .pollInterval(interval);
+    if (namesStopTimeout) {
+      builder.stopTimeout(stopTimeout);
+    }
+    var runner = builder.build();
     return new Component(
+        runner,
         runner::start,
         runner::close,
         runner::isStarted,
@@ -447,16 +476,19 @@ final class LoopHarness implements AutoCloseable {
     SagaStore store = mock(SagaStore.class);
     when(store.storageIdentity()).thenReturn(sagas.sagaStore.storageIdentity());
     when(store.findCompensating(any(), any(), anyInt())).thenAnswer(_ -> stepThen(List.of()));
-    var sweeper =
+    var builder =
         SagaCompensationRetrySweeper.<SagaStepLockFixture.State>builder()
             .sagaRunner(sagas.runner)
             .sagaStore(store)
             .leadership(leadership)
             .retryInterval(interval)
-            .giveUpAfter(HOUR)
-            .build();
-    sweeper.closeJoinTimeoutMs(joinBoundMs);
+            .giveUpAfter(HOUR);
+    if (namesStopTimeout) {
+      builder.stopTimeout(stopTimeout);
+    }
+    var sweeper = builder.build();
     return new Component(
+        sweeper,
         sweeper::start,
         sweeper::close,
         sweeper::isStarted,
@@ -466,44 +498,52 @@ final class LoopHarness implements AutoCloseable {
   private Component inboxRetention() {
     CommandInbox inbox = mock(CommandInbox.class);
     when(inbox.deleteProcessedBefore(any(), any())).thenAnswer(_ -> stepThen(0));
-    var sweeper =
-        new InboxRetentionSweeper(inbox, HOUR, interval, Clock.systemUTC(), StreamRuneMetrics.NOOP);
-    sweeper.closeJoinTimeoutMs(joinBoundMs);
-    return retention(sweeper);
+    var clock = Clock.systemUTC();
+    return retention(
+        namesStopTimeout
+            ? new InboxRetentionSweeper(
+                inbox, HOUR, interval, clock, StreamRuneMetrics.NOOP, stopTimeout)
+            : new InboxRetentionSweeper(inbox, HOUR, interval, clock, StreamRuneMetrics.NOOP));
   }
 
   private Component outboxRetention() {
     OutboxStore store = mock(OutboxStore.class);
     when(store.deleteDelivered(any(), any())).thenAnswer(_ -> stepThen(0));
-    var sweeper =
-        new OutboxRetentionSweeper(
-            store, HOUR, Duration.ZERO, interval, Clock.systemUTC(), StreamRuneMetrics.NOOP);
-    sweeper.closeJoinTimeoutMs(joinBoundMs);
-    return retention(sweeper);
+    var clock = Clock.systemUTC();
+    return retention(
+        namesStopTimeout
+            ? new OutboxRetentionSweeper(
+                store, HOUR, Duration.ZERO, interval, clock, StreamRuneMetrics.NOOP, stopTimeout)
+            : new OutboxRetentionSweeper(
+                store, HOUR, Duration.ZERO, interval, clock, StreamRuneMetrics.NOOP));
   }
 
   private Component deadLetterRetention() {
     DeadLetterQueue queue = mock(DeadLetterQueue.class);
     when(queue.deleteOlderThan(any(), any())).thenAnswer(_ -> stepThen(0));
-    var sweeper =
-        new DeadLetterRetentionSweeper(
-            queue, HOUR, interval, Clock.systemUTC(), StreamRuneMetrics.NOOP);
-    sweeper.closeJoinTimeoutMs(joinBoundMs);
-    return retention(sweeper);
+    var clock = Clock.systemUTC();
+    return retention(
+        namesStopTimeout
+            ? new DeadLetterRetentionSweeper(
+                queue, HOUR, interval, clock, StreamRuneMetrics.NOOP, stopTimeout)
+            : new DeadLetterRetentionSweeper(queue, HOUR, interval, clock, StreamRuneMetrics.NOOP));
   }
 
   private Component sagaDeadLetterRetention() {
     SagaDeadLetterStore store = mock(SagaDeadLetterStore.class);
     when(store.deleteOlderThan(any(), any())).thenAnswer(_ -> stepThen(0));
-    var sweeper =
-        new SagaDeadLetterRetentionSweeper(
-            store, HOUR, interval, Clock.systemUTC(), StreamRuneMetrics.NOOP);
-    sweeper.closeJoinTimeoutMs(joinBoundMs);
-    return retention(sweeper);
+    var clock = Clock.systemUTC();
+    return retention(
+        namesStopTimeout
+            ? new SagaDeadLetterRetentionSweeper(
+                store, HOUR, interval, clock, StreamRuneMetrics.NOOP, stopTimeout)
+            : new SagaDeadLetterRetentionSweeper(
+                store, HOUR, interval, clock, StreamRuneMetrics.NOOP));
   }
 
   private static Component retention(RetentionSweeper sweeper) {
     return new Component(
+        sweeper,
         sweeper::start,
         sweeper::close,
         sweeper::isStarted,

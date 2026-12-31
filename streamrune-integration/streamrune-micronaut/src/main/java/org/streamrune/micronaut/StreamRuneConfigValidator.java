@@ -77,6 +77,11 @@ public class StreamRuneConfigValidator implements ApplicationEventListener<Start
     } catch (IllegalArgumentException e) {
       throw new IllegalStateException(e.getMessage(), e);
     }
+    // Read here too: an application may have none of the background loops that take it.
+    ctx.getProperty(
+            org.streamrune.integration.StartupSettings.BACKGROUND_STOP_TIMEOUT,
+            java.time.Duration.class)
+        .ifPresent(org.streamrune.integration.StartupSettings::requireBackgroundStopTimeout);
     // The contributor that reads the threshold is built only when something injects it.
     ctx.getProperty(org.streamrune.integration.StartupSettings.LAG_THRESHOLD, Long.class)
         .ifPresent(org.streamrune.integration.StartupSettings::requireLagThreshold);

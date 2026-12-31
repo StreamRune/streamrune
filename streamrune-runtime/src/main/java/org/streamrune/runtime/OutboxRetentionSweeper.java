@@ -49,7 +49,8 @@ public final class OutboxRetentionSweeper implements RetentionSweeper {
   private final RetentionSweepLoop loop;
 
   /**
-   * Creates a retention sweeper with independent DELIVERED and SKIPPED retention windows.
+   * Creates a retention sweeper with independent DELIVERED and SKIPPED retention windows. Its
+   * {@link #close()} waits up to 30 seconds for a sweep in flight.
    *
    * @param store the outbox store to prune (required)
    * @param maxAge how far back to keep DELIVERED entries; zero or negative disables DELIVERED
@@ -68,6 +69,34 @@ public final class OutboxRetentionSweeper implements RetentionSweeper {
       Duration interval,
       Clock clock,
       StreamRuneMetrics metrics) {
+    this(store, maxAge, skippedMaxAge, interval, clock, metrics, StopTimeouts.DEFAULT);
+  }
+
+  /**
+   * Creates a retention sweeper with independent DELIVERED and SKIPPED retention windows.
+   *
+   * @param store the outbox store to prune (required)
+   * @param maxAge how far back to keep DELIVERED entries; zero or negative disables DELIVERED
+   *     retention
+   * @param skippedMaxAge how far back to keep SKIPPED entries (the audit of an operator decision);
+   *     zero or negative disables the SKIPPED sweep. Defaults to 30d in the integrations — keep it
+   *     at least as long as your audit requires
+   * @param interval how often to sweep; must be positive
+   * @param clock the clock the cutoff instant is computed from (required)
+   * @param metrics metrics collector (required; pass {@link StreamRuneMetrics#NOOP} to disable)
+   * @param stopTimeout how long {@link #close()} waits for a sweep in flight before it gives up
+   *     with a WARN
+   * @throws IllegalArgumentException if {@code interval} is not positive, or if {@code stopTimeout}
+   *     is {@code null} or less than one millisecond
+   */
+  public OutboxRetentionSweeper(
+      OutboxStore store,
+      Duration maxAge,
+      Duration skippedMaxAge,
+      Duration interval,
+      Clock clock,
+      StreamRuneMetrics metrics,
+      Duration stopTimeout) {
     Objects.requireNonNull(store, "store is required");
     Objects.requireNonNull(maxAge, "maxAge is required");
     Objects.requireNonNull(skippedMaxAge, "skippedMaxAge is required");
@@ -85,7 +114,11 @@ public final class OutboxRetentionSweeper implements RetentionSweeper {
     this.metrics = GuardedMetrics.of(metrics, "OutboxRetentionSweeper");
     this.loop =
         new RetentionSweepLoop(
-            OutboxRetentionSweeper.class.getSimpleName(), NAME, interval, this::sweepOnce);
+            OutboxRetentionSweeper.class.getSimpleName(),
+            NAME,
+            interval,
+            stopTimeout,
+            this::sweepOnce);
   }
 
   private boolean deliveredRetentionEnabled() {
@@ -99,7 +132,7 @@ public final class OutboxRetentionSweeper implements RetentionSweeper {
   /**
    * Starts the background virtual thread. start()/close() pairs are repeatable; may be restarted
    * after close(). When a sweep has closed the sweeper itself and a close() from another thread
-   * waits for that sweep, start() waits for that close(), for up to its bound of 30 s.
+   * waits for that sweep, start() waits for that close(), for up to its stop timeout.
    *
    * <p>If both retention windows are disabled ({@code maxAge} and {@code skippedMaxAge} are each
    * zero or negative) this method logs a message and returns immediately without starting a thread.
@@ -220,10 +253,11 @@ public final class OutboxRetentionSweeper implements RetentionSweeper {
    * any more, with two exceptions:
    *
    * <ul>
-   *   <li>The wait ends after 30 s, or by an interrupt of the closing thread. Both log a WARN, and
-   *       the sweep may still be running. The sweeper stays started, so start() is refused until a
-   *       later close() finds the thread ended. The 30 s count from the first close(); a later one
-   *       waits for what is left of them, but for 1 s at least.
+   *   <li>The wait ends after the stop timeout the constructor names (30 seconds by default), or by
+   *       an interrupt of the closing thread. Both log a WARN, and the sweep may still be running.
+   *       The sweeper stays started, so start() is refused until a later close() finds the thread
+   *       ended. The timeout counts from the first close(); a later one waits for what is left of
+   *       it, but for 1 s at least.
    *   <li>A close() on the sweep thread itself, from a store calling back, returns at once without
    *       a WARN while that sweep finishes, and the sweeper reads as stopped. A close() from
    *       another thread waits for that sweep, and the sweeps of a start() begin once it has ended.
@@ -234,6 +268,16 @@ public final class OutboxRetentionSweeper implements RetentionSweeper {
   @Override
   public void close() {
     loop.close();
+  }
+
+  /** Asks for the stop that {@link #close()} asks for, and returns at once; a close() follows. */
+  void askToStop() {
+    loop.askToStop();
+  }
+
+  /** How long a close waits for the work in flight. */
+  Duration stopTimeout() {
+    return loop.stopTimeout();
   }
 
   /** Lowers the bound on the wait for a sweep in flight; for tests. */

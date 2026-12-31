@@ -79,6 +79,19 @@ class SagaTimeoutRunnerFollowerTest {
   }
 
   @Test
+  void aRestartedFollowerWarnsAgain() {
+    try (var p = new SagaStepLockFixture(leadership, Duration.ZERO)) {
+      for (int starts = 1; starts <= 2; starts++) {
+        int expected = starts;
+        p.timeoutRunner.start();
+        SagaStepLockFixture.awaitUntil(
+            "start " + starts + " writes its WARN", () -> lines(Level.WARN).size() == expected);
+        p.timeoutRunner.close();
+      }
+    }
+  }
+
+  @Test
   void pastTheGraceWithNoAnchorEver_itWarnsOnce_andItsHealthIsDegraded() {
     leadership.grant(LEASE);
     try (var p = new SagaStepLockFixture(leadership, Duration.ZERO)) {
@@ -254,6 +267,35 @@ class SagaTimeoutRunnerFollowerTest {
                       .contains(SagaStepLockFixture.TYPE.value())
                       .contains("stops while this process leads that saga type")
                       .contains("no replica claims its deadlines"));
+      anchor.close();
+    }
+  }
+
+  @Test
+  void twoClosesAtOnceOfALeadingRunner_logOneLine() {
+    leadership.grant(LEASE);
+    try (var p = new SagaStepLockFixture(leadership, Duration.ZERO)) {
+      SubscriptionLease.Anchor anchor = p.runner.lease().anchor();
+      assertThat(anchor.lead(Duration.ZERO)).isTrue();
+      p.deliver(p.append(new Opened("1")));
+      p.clock.advance(SagaStepLockFixture.TIMEOUT.plusSeconds(1));
+      var hold = new LoopHarness.Hold();
+      p.bus.runOnceBefore(SagaStepLockFixture.Release.class, hold::stay);
+      p.timeoutRunner.start();
+      hold.awaitEntered();
+
+      Thread one = Thread.ofPlatform().start(p.timeoutRunner::close);
+      LoopHarness.awaitThat("one waits", () -> one.getState() == Thread.State.TIMED_WAITING);
+      Thread two = Thread.ofPlatform().start(p.timeoutRunner::close);
+      LoopHarness.awaitThat("both wait", () -> two.getState() == Thread.State.WAITING);
+      hold.release();
+      LoopHarness.awaitEnd(one);
+      LoopHarness.awaitEnd(two);
+
+      assertThat(stopLines(Level.INFO)).hasSize(1);
+      p.timeoutRunner.start();
+      p.timeoutRunner.close();
+      assertThat(stopLines(Level.INFO)).as("a new start may say it again").hasSize(2);
       anchor.close();
     }
   }

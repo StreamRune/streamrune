@@ -34,8 +34,7 @@ import org.streamrune.test.ScriptedSubscriptionLeadership;
 
 /**
  * A background loop that is started again before the thread of its last run has ended, and a close
- * that meets a start. The outcomes that differ between the loops are listed by a condition over
- * them.
+ * that meets a start.
  */
 class LoopRestartTest {
 
@@ -43,14 +42,11 @@ class LoopRestartTest {
 
   /**
    * The work closes the loop, which is started again before the work returns. The second run waits
-   * for the first one; in the two saga loops both run at once. In the compensation retry sweeper
-   * the end of the first one stops the second one too, without a line in the log: the loop reads as
-   * dead. This is not intended.
+   * for the first one.
    */
   @ParameterizedTest
   @EnumSource(Loop.class)
   void aRestartBeforeTheThreadThatClosedTheLoopHasEnded(Loop loop) {
-    boolean theRestartIsUndone = loop == Loop.COMPENSATION_RETRY;
     try (var harness = new LoopHarness(loop).interval(TICK)) {
       var hold = harness.hold();
       harness.onStep(
@@ -65,26 +61,16 @@ class LoopRestartTest {
       Thread first = harness.awaitStep(1);
 
       harness.start();
-      if (loop.isABackgroundLoop()) {
-        assertThat(harness.steps()).as("the second run waits for the first").isEqualTo(1);
-        hold.release();
-      }
+      assertThat(harness.steps()).as("the second run waits for the first").isEqualTo(1);
+      hold.release();
       Thread second = harness.awaitStep(2);
       assertThat(second).isNotEqualTo(first);
-      assertThat(first.isAlive()).isEqualTo(!loop.isABackgroundLoop());
+      assertThat(first.isAlive()).isFalse();
 
-      hold.release();
-      LoopHarness.awaitEnd(first);
-
-      if (theRestartIsUndone) {
-        LoopHarness.awaitEnd(second);
-        assertThat(harness.health().status()).isEqualTo(Status.DOWN);
-      } else {
-        int soFar = harness.steps();
-        harness.awaitStep(soFar + 2);
-        assertThat(second.isAlive()).isTrue();
-        assertThat(harness.health().status()).isEqualTo(Status.UP);
-      }
+      int soFar = harness.steps();
+      harness.awaitStep(soFar + 2);
+      assertThat(second.isAlive()).isTrue();
+      assertThat(harness.health().status()).isEqualTo(Status.UP);
       assertThat(harness.stepsOn(first)).isEqualTo(1);
       assertThat(harness.isStarted()).isTrue();
       assertThat(harness.complaints()).isEmpty();
@@ -96,12 +82,9 @@ class LoopRestartTest {
    * the stop timeout has passed, its health says so, for as long as it waits.
    */
   @ParameterizedTest
-  @EnumSource(
-      value = Loop.class,
-      mode = EnumSource.Mode.EXCLUDE,
-      names = {"SAGA_TIMEOUT", "COMPENSATION_RETRY"})
+  @EnumSource(Loop.class)
   void aRestartedLoopThatWaitsForItsPredecessorReadsDegraded(Loop loop) {
-    try (var harness = new LoopHarness(loop).joinBound(Duration.ofMillis(50))) {
+    try (var harness = new LoopHarness(loop).stopTimeout(Duration.ofMillis(50))) {
       var hold = harness.hold();
       harness.onStep(
           number -> {
@@ -141,17 +124,14 @@ class LoopRestartTest {
   }
 
   /**
-   * The lease after such a restart. The dead-letter retry runner gives it back when the first run
-   * has ended, and the second run takes it again. The compensation retry sweeper gives it back
-   * while the first run works, and then keeps it although it is dead, so no other process retries.
-   * That is not intended.
+   * The lease after such a restart: the loop gives it back when the first run has ended, and the
+   * second run takes it again.
    */
   @ParameterizedTest
   @EnumSource(
       value = Loop.class,
       names = {"DEAD_LETTER_RETRY", "COMPENSATION_RETRY"})
   void theLeaseAfterARestartFromInside(Loop loop) {
-    boolean givenBackAtTheEnd = loop.isABackgroundLoop();
     try (var harness = new LoopHarness(loop).interval(LoopHarness.HOUR)) {
       var hold = harness.hold();
       harness.onStep(
@@ -163,18 +143,12 @@ class LoopRestartTest {
           });
       harness.start();
       hold.awaitEntered();
-      assertThat(harness.leadership.resignations())
-          .as("by the close")
-          .isEqualTo(givenBackAtTheEnd ? 0 : 1);
+      assertThat(harness.leadership.resignations()).as("by the close").isZero();
       harness.start();
-      if (givenBackAtTheEnd) {
-        assertThat(harness.holdsTheLease()).as("while the first run works").isTrue();
-        hold.release();
-      }
-      harness.awaitStep(2);
-      assertThat(harness.holdsTheLease()).isTrue();
+      assertThat(harness.holdsTheLease()).as("while the first run works").isTrue();
 
       hold.release();
+      harness.awaitStep(2);
       LoopHarness.awaitEnd(harness.awaitStep(1));
 
       assertThat(harness.holdsTheLease()).isTrue();
@@ -183,14 +157,12 @@ class LoopRestartTest {
   }
 
   /**
-   * As above, and the work swallows the interrupt of its own close. The first run of the two saga
-   * loops, which share a running flag between their runs, then goes on beside the second one, which
-   * is not intended. A close ends both.
+   * As above, and the work swallows the interrupt of its own close: the first run ends all the
+   * same.
    */
   @ParameterizedTest
   @EnumSource(Loop.class)
   void aRestartBeforeAThreadThatLostItsInterruptHasEnded(Loop loop) {
-    boolean bothRunsGoOn = !loop.isABackgroundLoop();
     try (var harness = new LoopHarness(loop).interval(TICK)) {
       var hold = harness.hold();
       harness.onStep(
@@ -205,29 +177,17 @@ class LoopRestartTest {
       hold.awaitEntered();
       Thread first = harness.awaitStep(1);
       harness.start();
-      if (loop.isABackgroundLoop()) {
-        assertThat(harness.steps()).as("the second run waits for the first").isEqualTo(1);
-        hold.release();
-      }
+      assertThat(harness.steps()).as("the second run waits for the first").isEqualTo(1);
+      hold.release();
       Thread second = harness.awaitStep(2);
 
-      hold.release();
-
-      if (bothRunsGoOn) {
-        long secondSoFar = harness.stepsOn(second);
-        LoopHarness.awaitThat(
-            "both threads work",
-            () -> harness.stepsOn(first) >= 3 && harness.stepsOn(second) >= secondSoFar + 2);
-      } else {
-        LoopHarness.awaitEnd(first);
-        assertThat(harness.stepsOn(first)).isEqualTo(1);
-        int soFar = harness.steps();
-        harness.awaitStep(soFar + 2);
-      }
+      LoopHarness.awaitEnd(first);
+      assertThat(harness.stepsOn(first)).isEqualTo(1);
+      int soFar = harness.steps();
+      harness.awaitStep(soFar + 2);
 
       harness.closeLoop();
       LoopHarness.awaitEnd(second);
-      LoopHarness.awaitEnd(first);
     }
   }
 
@@ -290,9 +250,8 @@ class LoopRestartTest {
   }
 
   /**
-   * The compensation retry sweeper says that it may run before it writes the line of a
-   * sampling-only start. A close at that line takes the word back, and the thread ends before its
-   * first cycle.
+   * The compensation retry sweeper starts its thread before it writes the line of a sampling-only
+   * start. A close at that line finds the thread and ends it.
    */
   @Test
   void aCloseDuringAStartOfTheCompensationRetrySweeperEndsTheThread() {
@@ -337,10 +296,11 @@ class LoopRestartTest {
 
         LoopHarness.awaitThat("the thread ends", () -> !sweeper.isAlive());
         assertThat(sweeper.isStarted()).isFalse();
-        assertThat(threads.seen).isEmpty();
+        assertThat(threads.seen).noneMatch(Thread::isAlive);
 
+        int soFar = threads.seen.size();
         sweeper.start();
-        threads.await(1);
+        threads.await(soFar + 1);
         assertThat(sweeper.isStarted()).isTrue();
         assertThat(sweeper.isAlive()).isTrue();
       } finally {

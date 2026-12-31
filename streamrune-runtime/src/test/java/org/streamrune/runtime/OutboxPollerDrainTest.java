@@ -1105,6 +1105,42 @@ class OutboxPollerDrainTest {
     assertThat(count(inner, OutboxStatus.PENDING)).isEqualTo(20);
   }
 
+  /** The stop ends the cycle, and the relay does not say that it goes on with the backlog. */
+  @Test
+  @Timeout(20)
+  void aStopAfterTheDrainBudgetIsUsedUp_reportsNoDrainThatGoesOn() {
+    var inner = backlog(30);
+    var tick = new AtomicLong();
+    var relay = new AtomicReference<OutboxPoller>();
+    Runnable useUpTheBudgetAndStop =
+        () -> {
+          tick.set(Duration.ofHours(1).toNanos());
+          relay.get().close();
+        };
+    var store = interruptSensitive(inner, new CopyOnWriteArrayList<>(), useUpTheBudgetAndStop);
+    relay.set(poller(store, RecordingPublisher.confirmingAll()).drainTicker(tick::get).build());
+
+    List<String> lines =
+        logsOf(
+                ch.qos.logback.classic.Level.DEBUG,
+                () -> {
+                  relay.get().start();
+                  Awaitility.await().until(() -> !relay.get().isStarted());
+                  relay.get().close();
+                })
+            .stream()
+            .map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+            .toList();
+
+    assertThat(count(inner, OutboxStatus.DELIVERED)).isEqualTo(10);
+    assertThat(lines).noneMatch(line -> line.contains("drain"));
+    assertThat(lines)
+        .filteredOn(line -> line.startsWith("Outbox relay cycle ended"))
+        .singleElement()
+        .asString()
+        .endsWith("STOP");
+  }
+
   /** Waits until {@code closer} has requested the stop and is joining the poll thread. */
   private static void awaitTheCloserJoining(AtomicReference<Thread> closer) {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);

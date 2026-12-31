@@ -7,6 +7,7 @@ import io.micronaut.context.event.StartupEvent;
 import io.micronaut.core.order.Ordered;
 import jakarta.annotation.Nullable;
 import jakarta.annotation.PreDestroy;
+import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import java.time.Clock;
 import java.time.Duration;
@@ -19,6 +20,7 @@ import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.integration.SagaRetentionValidator;
+import org.streamrune.integration.StartupSettings;
 import org.streamrune.runtime.BackgroundRelayHealthContributor;
 import org.streamrune.runtime.SagaCompensationRetrySweeper;
 import org.streamrune.runtime.SagaRunner;
@@ -61,6 +63,7 @@ public class SagaCompensationRetryLifecycle
   private final Duration inboxRetentionMaxAge;
   private final Duration sagaDeadLetterRetentionMaxAge;
   private final boolean compensationRetryEnabled;
+  private Duration stopTimeout = StartupSettings.BACKGROUND_STOP_TIMEOUT_DEFAULT;
   private final List<SagaCompensationRetrySweeper<?>> sweepers = new ArrayList<>();
 
   public SagaCompensationRetryLifecycle(
@@ -89,6 +92,14 @@ public class SagaCompensationRetryLifecycle
     this.inboxRetentionMaxAge = inboxRetentionMaxAge;
     this.sagaDeadLetterRetentionMaxAge = sagaDeadLetterRetentionMaxAge;
     this.compensationRetryEnabled = compensationRetryEnabled;
+  }
+
+  /** How long the close of each sweeper waits for a re-drive in progress. */
+  @Inject
+  void stopTimeout(
+      @Property(name = StartupSettings.BACKGROUND_STOP_TIMEOUT, defaultValue = "30s")
+          Duration stopTimeout) {
+    this.stopTimeout = stopTimeout;
   }
 
   // This is a second runner-starting startup listener left out of the startup-validator
@@ -184,7 +195,8 @@ public class SagaCompensationRetryLifecycle
             .inboxRetentionMaxAge(inboxRetentionMaxAge)
             .clock(Clock.systemUTC())
             .metrics(metrics)
-            .leadership(leadership);
+            .leadership(leadership)
+            .stopTimeout(StartupSettings.requireBackgroundStopTimeout(stopTimeout));
     return builder.build();
   }
 

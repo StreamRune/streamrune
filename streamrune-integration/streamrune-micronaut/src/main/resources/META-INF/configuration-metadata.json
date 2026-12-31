@@ -240,6 +240,12 @@
       "defaultValue": "required"
     },
     {
+      "name": "streamrune.background.stop-timeout",
+      "type": "java.time.Duration",
+      "description": "How long a stop waits for the work in flight of each background loop before it gives up with a WARN: the outbox relay, the dead-letter retry, the saga timeouts, the compensation retry and the retention sweepers. The waits of several loops add up. At least 1ms: less, zero and a negative value included, fails the start.",
+      "defaultValue": "30s"
+    },
+    {
       "name": "streamrune.subscription.listen-notify.enabled",
       "type": "java.lang.Boolean",
       "description": "PostgreSQL only: whether the projection runners, the saga subscriptions, the outbox relay and the SSE feed are woken by the event store's NOTIFY, through one LISTEN connection per application opened from the DataSource's settings, instead of reading on their polling interval alone. The interval stays the safety net. Set false behind a transaction- or statement-pooling proxy (PgBouncer), where LISTEN receives nothing. true or false; any other value fails startup.",

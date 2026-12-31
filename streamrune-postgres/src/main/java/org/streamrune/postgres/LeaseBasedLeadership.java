@@ -8,10 +8,13 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
@@ -25,7 +28,8 @@ import org.streamrune.core.types.SubscriptionName;
  * monotonic fencing {@code epoch}. Every operation is a single atomic statement over the {@code
  * subscription_leases} table (event-store baseline), so leadership is correct under any connection
  * pooling — including PgBouncer transaction mode, where a session-scoped {@code pg_advisory_lock}
- * would be unsafe. No connection is held across calls.
+ * would be unsafe. No connection is held across calls, except by an acquire that an interrupt of
+ * its caller has left in the database (below).
  *
  * <h2>Acquire</h2>
  *
@@ -95,6 +99,25 @@ import org.streamrune.core.types.SubscriptionName;
  * expiry. Without this the DB would show a live lease held by a resigned replica until the
  * resurrected lease's TTL, leaving the projection leaderless despite a clean stop.
  *
+ * <h2>An interrupted acquire leaves no lease</h2>
+ *
+ * A stop interrupts the thread that acquires and resigns the lease next. On a virtual thread the
+ * interrupt closes the socket, and the server may run the statement that was sent on it after the
+ * resign: the lease would then be live with nobody to lead under it. So a virtual caller has the
+ * statement sent by a thread that nobody interrupts ({@link AcquireInFlight}). An interrupt ends
+ * the caller's wait, not the statement, and the sending thread ends a lease granted after that, by
+ * the epoch it was granted with: a lease another holder has taken since, or a later one of this
+ * instance, is not touched. An interrupt of a platform thread does not reach its socket; it runs
+ * the statement itself.
+ *
+ * <p>{@code resign} waits for the end of such an acquire, at most {@link #ACQUIRE_END_WAIT} from
+ * its own start, and only when its own statement has succeeded: on a database that does not answer
+ * it adds nothing to that statement's time. The acquire keeps its connection until it ends, so on a
+ * pool with no other connection free the resign waits for one, up to the pool's own timeout, and
+ * then leaves the lease to the acquire or to its TTL. An acquire that outlasts this wait gives its
+ * lease back as well. If its connection or the process ends first, the lease ends at its TTL,
+ * because the heartbeat renews only what is held.
+ *
  * <h2>Failure handling</h2>
  *
  * A {@link SQLException} <em>or unchecked {@link RuntimeException}</em> on acquire (a
@@ -145,11 +168,24 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
        WHERE consumer_name = ? AND holder_id = ?
       """;
 
+  private static final String EXPIRE_EPOCH_SQL =
+      """
+      UPDATE subscription_leases
+         SET lease_until = now()
+       WHERE consumer_name = ? AND holder_id = ? AND epoch = ?
+      """;
+
   private static final String HELD_BY_ANOTHER_SQL =
       """
       SELECT 1 FROM subscription_leases
        WHERE consumer_name = ? AND holder_id <> ? AND lease_until > clock_timestamp()
       """;
+
+  /** How long a resign waits, from its start, for an acquire that is still in the database. */
+  static final Duration ACQUIRE_END_WAIT = Duration.ofSeconds(1);
+
+  /** The name of the thread that sends a virtual caller's acquire. */
+  static final String ACQUIRE_THREAD_NAME = "streamrune-lease-acquire";
 
   private final DataSource dataSource;
   private final long ttlMillis;
@@ -157,6 +193,7 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
   private final LongSupplier nanoTime;
   private final String holderId = UUID.randomUUID().toString();
   private final ConcurrentHashMap<SubscriptionName, HeldLease> held = new ConcurrentHashMap<>();
+  private final Set<AcquireInFlight> acquiresInFlight = ConcurrentHashMap.newKeySet();
   private final AtomicBoolean closed = new AtomicBoolean(false);
   private final Thread heartbeat;
 
@@ -231,27 +268,8 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
           "tryAcquire('{}') by an interrupted calling thread; skipping this tick", consumerName);
       return Optional.empty();
     }
-    try (Connection conn = dataSource.getConnection()) {
-      Optional<Long> acquired =
-          PostgresTransactions.commitIfManual(conn, "lease acquire", c -> acquire(c, consumerName));
-      if (acquired.isPresent()) {
-        return hold(conn, consumerName, acquired.get());
-      }
-      // No row: the ON CONFLICT guard (lease_until < now()) did not fire, so a live lease exists.
-      // It may be OURS (a re-acquire of a lease we already hold) — confirm with a renew.
-      HeldLease own = held.get(consumerName);
-      if (own != null) {
-        Optional<Long> renewed =
-            PostgresTransactions.commitIfManual(
-                conn, "lease renew", c -> renew(c, consumerName, own.epoch()));
-        if (renewed.isPresent()) {
-          // Successful renew refreshes the last-successful-renew reading.
-          return hold(conn, consumerName, renewed.get());
-        }
-        // Renew matched no row: another holder took over. Drop it and stand by (fail-closed).
-        held.remove(consumerName, own);
-      }
-      return Optional.empty();
+    try (var acquire = new AcquireInFlight(dataSource.getConnection(), consumerName)) {
+      return acquire.run();
     } catch (SQLException | RuntimeException e) {
       // Fail THIS CALL closed (empty — the caller skips its tick), but do NOT drop a
       // lease we already hold. Runners call tryAcquire on every tick while healthy leader; on a
@@ -280,8 +298,8 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
       // would strand every other runner on this replica.
       if (Thread.currentThread().isInterrupted()) {
         // The caller is being stopped (a subscription's pause or close interrupts its poll
-        // thread), and on a virtual thread the interrupt fails the statement in flight: an
-        // ordinary stop, not a failure to report.
+        // thread), and the interrupt ended its wait for a connection: an ordinary stop, not a
+        // failure to report.
         LOG.debug(
             "tryAcquire('{}') ended by an interrupt of the calling thread; skipping this tick",
             consumerName);
@@ -335,6 +353,7 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
 
   @Override
   public void resign(SubscriptionName consumerName) {
+    long start = System.nanoTime();
     held.remove(consumerName);
     try (Connection conn = dataSource.getConnection()) {
       expire(conn, consumerName);
@@ -351,7 +370,229 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
       // simply expires naturally at lease_until. Errors still propagate — the hardened runner
       // finallys complete their bookkeeping in a nested finally before an Error unwinds.
       LOG.warn("resign('{}') failed; lease will expire naturally at TTL", consumerName, e);
+      return;
     }
+    awaitAcquiresInFlight(consumerName, start + ACQUIRE_END_WAIT.toNanos());
+  }
+
+  /**
+   * Waits until {@code deadline} for the acquires of {@code consumerName} that are in the database:
+   * the caller of {@link #resign} may close the pool next, and an acquire cut there could leave its
+   * lease to the TTL. An interrupt does not end this short wait; it is set again afterwards.
+   */
+  private void awaitAcquiresInFlight(SubscriptionName consumerName, long deadline) {
+    boolean interrupted = false;
+    for (AcquireInFlight acquire : acquiresInFlight) {
+      while (acquire.consumerName.equals(consumerName)) {
+        try {
+          if (!acquire.ended.await(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)) {
+            LOG.debug("resign('{}'): an interrupted acquire is still in flight", consumerName);
+          }
+          break;
+        } catch (InterruptedException _) {
+          interrupted = true;
+        }
+      }
+    }
+    if (interrupted) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  /**
+   * One acquire on a borrowed connection. A virtual caller has it sent by a thread of its own and
+   * waits for the answer until it is interrupted. The caller borrows the connection itself, on the
+   * thread a routing {@code DataSource} may know; a {@code DataSource} that borrows only at the
+   * first statement does so on the sending thread, without the caller's thread locals. The caller
+   * closes the connection, unless it left the acquire to the sending thread: then that thread ends
+   * the lease it was granted and closes the connection.
+   */
+  private final class AcquireInFlight implements AutoCloseable {
+    private final Connection conn;
+    private final SubscriptionName consumerName;
+    private final AtomicReference<Stage> stage = new AtomicReference<>(Stage.NEW);
+    private final CountDownLatch ended = new CountDownLatch(1);
+    // Written by the sending thread before it counts `ended` down.
+    private Optional<Lease> answer = Optional.empty();
+    private Throwable failure;
+
+    AcquireInFlight(Connection conn, SubscriptionName consumerName) {
+      this.conn = conn;
+      this.consumerName = consumerName;
+    }
+
+    /** The outcome for the caller; empty, with its interrupt set, when an interrupt ended it. */
+    Optional<Lease> run() throws SQLException {
+      if (Thread.currentThread().isInterrupted()) {
+        return Optional.empty(); // nothing was sent
+      }
+      if (!Thread.currentThread().isVirtual()) {
+        stage.set(Stage.SENT);
+        return acquireOrRenew();
+      }
+      Thread sender =
+          Thread.ofVirtual()
+              .name(ACQUIRE_THREAD_NAME)
+              .inheritInheritableThreadLocals(false)
+              .unstarted(this::send);
+      sender.setContextClassLoader(LeaseBasedLeadership.class.getClassLoader());
+      acquiresInFlight.add(this);
+      try {
+        sender.start();
+      } catch (RuntimeException | VirtualMachineError refused) {
+        // Error exemption (multi-catch: rethrown unchanged while nothing was sent; dropped once the
+        // sender runs, whose outcome the caller then waits for).
+        // The JVM may still run a thread whose start it reported as failed.
+        if (cancel()) {
+          throw refused;
+        }
+      }
+      return awaitAnswer();
+    }
+
+    private Optional<Lease> awaitAnswer() throws SQLException {
+      boolean interrupted = false;
+      try {
+        while (true) {
+          try {
+            ended.await();
+            break;
+          } catch (InterruptedException _) {
+            interrupted = true;
+            if (leave()) {
+              LOG.debug(
+                  "tryAcquire('{}') left by an interrupt of the calling thread; skipping this tick",
+                  consumerName);
+              return Optional.empty();
+            }
+          }
+        }
+      } finally {
+        if (interrupted) {
+          Thread.currentThread().interrupt();
+        }
+      }
+      return switch (failure) {
+        case null -> answer;
+        case SQLException e -> throw e;
+        case RuntimeException e -> throw e;
+        case Error e -> throw e;
+        default -> throw new IllegalStateException(failure);
+      };
+    }
+
+    /** Leaves the acquire to the sending thread; {@code false} once its outcome is settled. */
+    private boolean leave() {
+      return cancel() || stage.compareAndSet(Stage.SENT, Stage.LEFT);
+    }
+
+    /** Ends an acquire of which nothing was sent; {@code false} once the sending thread runs it. */
+    private boolean cancel() {
+      if (!stage.compareAndSet(Stage.NEW, Stage.CANCELLED)) {
+        return false;
+      }
+      acquiresInFlight.remove(this);
+      ended.countDown();
+      return true;
+    }
+
+    /** Settles the outcome for the caller; {@code false} when the caller has left. */
+    private boolean settle() {
+      return stage.compareAndSet(Stage.SENT, Stage.SETTLED) || stage.get() == Stage.SETTLED;
+    }
+
+    /** The sending thread. */
+    private void send() {
+      if (!stage.compareAndSet(Stage.NEW, Stage.SENT)) {
+        return;
+      }
+      try {
+        answer = acquireOrRenew();
+      } catch (SQLException | RuntimeException | Error e) {
+        // Error exemption (thread top): handed to the caller, or reported when it has left.
+        failure = e;
+      } finally {
+        try {
+          if (!settle()) {
+            endWithoutCaller();
+          }
+        } finally {
+          acquiresInFlight.remove(this);
+          ended.countDown();
+        }
+      }
+    }
+
+    private void endWithoutCaller() {
+      if (failure instanceof Error) {
+        LOG.error("tryAcquire('{}') ended after its caller was stopped", consumerName, failure);
+      } else if (failure != null) {
+        LOG.warn(
+            "tryAcquire('{}') failed after its caller was stopped; a lease it was granted expires"
+                + " at its TTL",
+            consumerName,
+            failure);
+      }
+      try {
+        conn.close();
+      } catch (SQLException | RuntimeException e) {
+        LOG.debug("closing the connection of tryAcquire('{}') failed", consumerName, e);
+      }
+    }
+
+    private Optional<Lease> acquireOrRenew() throws SQLException {
+      Optional<Long> acquired =
+          PostgresTransactions.commitIfManual(conn, "lease acquire", c -> acquire(c, consumerName));
+      if (acquired.isPresent()) {
+        long epoch = acquired.get();
+        if (settle()) {
+          return hold(conn, consumerName, epoch);
+        }
+        // An entry of an earlier epoch is over: this grant took the row from it.
+        held.computeIfPresent(consumerName, (_, own) -> own.epoch() < epoch ? null : own);
+        expire(conn, consumerName, epoch);
+        return Optional.empty();
+      }
+      // No row: the ON CONFLICT guard (lease_until < now()) did not fire, so a live lease exists.
+      // It may be OURS (a re-acquire of a lease we already hold) — confirm with a renew.
+      HeldLease own = held.get(consumerName);
+      if (own != null) {
+        Optional<Long> renewed =
+            PostgresTransactions.commitIfManual(
+                conn, "lease renew", c -> renew(c, consumerName, own.epoch()));
+        if (renewed.isEmpty()) {
+          // Renew matched no row: another holder took over. Drop it and stand by (fail-closed).
+          held.remove(consumerName, own);
+        } else if (settle()) {
+          // Successful renew refreshes the last-successful-renew reading.
+          return hold(conn, consumerName, renewed.get());
+        }
+        // Left by its caller: the entry stays as it is, held or resigned meanwhile.
+      }
+      return Optional.empty();
+    }
+
+    /** Closes the connection, unless the sending thread has it. */
+    @Override
+    public void close() throws SQLException {
+      if (stage.get() != Stage.LEFT) {
+        conn.close();
+      }
+    }
+  }
+
+  /** The stages of an {@link AcquireInFlight}. */
+  private enum Stage {
+    /** Nothing was sent. */
+    NEW,
+    /** The caller was stopped before anything was sent; nothing will be. */
+    CANCELLED,
+    /** In the database; the caller waits. */
+    SENT,
+    /** In the database; the caller was stopped and has left. */
+    LEFT,
+    /** The outcome is the caller's. */
+    SETTLED
   }
 
   /**
@@ -376,6 +617,17 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
     try (PreparedStatement ps = conn.prepareStatement(EXPIRE_SQL)) {
       ps.setString(1, consumerName.value());
       ps.setString(2, holderId);
+      PostgresTransactions.commitIfManual(conn, "lease expire", c -> ps.executeUpdate());
+    }
+  }
+
+  /** Ends this instance's lease on {@code consumerName} if it still has {@code epoch}. */
+  private void expire(Connection conn, SubscriptionName consumerName, long epoch)
+      throws SQLException {
+    try (PreparedStatement ps = conn.prepareStatement(EXPIRE_EPOCH_SQL)) {
+      ps.setString(1, consumerName.value());
+      ps.setString(2, holderId);
+      ps.setLong(3, epoch);
       PostgresTransactions.commitIfManual(conn, "lease expire", c -> ps.executeUpdate());
     }
   }

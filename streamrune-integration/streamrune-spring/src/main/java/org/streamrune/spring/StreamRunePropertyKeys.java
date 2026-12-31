@@ -19,10 +19,11 @@ final class StreamRunePropertyKeys {
 
   /**
    * Every {@code Duration} component of the properties types, as Spring names its key, and the
-   * duration {@link ListenNotifyProperties} reads by name.
+   * durations {@link BackgroundProperties} and {@link ListenNotifyProperties} read by name.
    */
   static final Set<String> DURATIONS =
       Set.of(
+          "streamrune.background.stop-timeout",
           "streamrune.circuit-breaker-cooldown",
           "streamrune.crypto.aws.data-key-cache.expire-after-write",
           "streamrune.crypto.cache.expire-after-access",

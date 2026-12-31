@@ -1,6 +1,7 @@
 package org.streamrune.runtime;
 
 import java.time.Duration;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
@@ -28,11 +29,19 @@ import org.slf4j.LoggerFactory;
  *       waits for what is left of it, but for {@link #LATER_CLOSE} at least. So closing twice, as a
  *       container does that stops a component and then destroys it, takes hardly longer than
  *       closing once.
+ *   <li><b>A request to stop without a close</b>, {@link #askToStop()}, makes several loops end
+ *       side by side: whoever closes them asks them all first. The close that follows waits for
+ *       what is left of the stop timeout, which may be nothing. A loop whose thread has ended
+ *       before that close reads as stopped.
  *   <li><b>A close on a thread of the loop</b> asks the current run to stop and returns at once,
  *       and the loop reads as stopped from then on. A close from outside that follows waits for
  *       that thread all the same.
  *   <li><b>A start after such a close</b> is accepted while the old thread is still ending. The new
  *       thread waits for the old one, so two runs never work at the same time.
+ *   <li><b>The helpers of a round</b>, threads the work hands parts of it to, are threads of the
+ *       loop as long as {@link Work#helpers()} names them: a stop interrupts them too, each through
+ *       its own {@link InterruptDeferral}, and a close or a start on one of them neither waits for
+ *       the run nor for another close.
  *   <li><b>A thread that ends without being asked to</b> leaves the loop started and not alive: an
  *       {@link Error} of the work, which the poll loop logs, or an interrupt that is no stop, which
  *       is logged here at WARN.
@@ -176,6 +185,20 @@ final class BackgroundLoop {
   }
 
   /**
+   * Asks the current run to stop, and returns at once: the close that has to follow does the
+   * waiting. Does nothing when the loop is not started or its thread has died, and on a thread of
+   * the loop, whose own close waits for nothing.
+   */
+  void askToStop() {
+    Run run = current.get();
+    if (run != null
+        && run.thread.getState() != Thread.State.TERMINATED
+        && !isOnAThreadOfTheLoop()) {
+      run.requestStop(true);
+    }
+  }
+
+  /**
    * Stops the current run, as the class comment describes, and waits for every thread of the loop
    * that is still ending; does nothing when there is none.
    *
@@ -186,7 +209,7 @@ final class BackgroundLoop {
     if (isOnAThreadOfTheLoop()) {
       Run run = current.get();
       if (run != null) {
-        run.requestStop();
+        run.requestStop(false);
         current.compareAndSet(run, null);
       }
       return false;
@@ -200,8 +223,7 @@ final class BackgroundLoop {
       }
       // The current run is the latest one. Those before it were closed from inside.
       for (Run run = latest; run != null; run = run.previous) {
-        run.requestStop();
-        if (!hasEndedInTime(run)) {
+        if (!hasEndedInTime(run, run.requestStopForAClose())) {
           return false;
         }
         current.compareAndSet(run, null);
@@ -213,13 +235,23 @@ final class BackgroundLoop {
     }
   }
 
-  /** Waits for the thread of {@code run} to end; logs a WARN when it is alive after the wait. */
-  private boolean hasEndedInTime(Run run) {
+  /**
+   * Waits for the thread of {@code run} to end; logs a WARN when it is alive after the wait.
+   *
+   * @param before the request to stop that this close has found, or {@code null}
+   */
+  private boolean hasEndedInTime(Run run, StopRequest before) {
     Thread thread = run.thread;
-    Duration timeout = stopTimeout.get();
+    boolean askedAhead = before != null && before.awaitsItsClose();
+    Duration wait = stopTimeout.get();
+    if (before != null) {
+      Duration sinceTheFirst = Duration.ofNanos(System.nanoTime() - before.at());
+      // Not positive when the time is up: the join then only looks whether the thread has ended.
+      wait = askedAhead ? wait.minus(sinceTheFirst) : waitOfAClose(wait, sinceTheFirst);
+    }
     boolean interrupted = false;
     try {
-      thread.join(waitOfAClose(timeout, Duration.ofNanos(System.nanoTime() - run.stopRequestedAt)));
+      thread.join(wait);
     } catch (InterruptedException _) {
       Thread.currentThread().interrupt();
       interrupted = true;
@@ -238,8 +270,14 @@ final class BackgroundLoop {
           "{} before the thread that called close() was interrupted, which ended the wait; {}",
           stopFailure,
           consequence);
+    } else if (askedAhead) {
+      LOG.warn(
+          "{} within {}ms of the request to stop; {}",
+          stopFailure,
+          Duration.ofNanos(System.nanoTime() - before.at()).toMillis(),
+          consequence);
     } else {
-      LOG.warn("{} within {}ms of close(); {}", stopFailure, timeout.toMillis(), consequence);
+      LOG.warn("{} within {}ms of close(); {}", stopFailure, wait.toMillis(), consequence);
     }
     return false;
   }
@@ -278,8 +316,10 @@ final class BackgroundLoop {
       if (run.thread.getState() != Thread.State.TERMINATED) {
         return new State(true, true, run.waitsForLong);
       }
-      if (closing) {
-        // The close is about to say so itself, unless the thread had died before.
+      // Asked in this order: a close that takes the first back has set the second.
+      StopRequest stop = run.stop.get();
+      if ((stop != null && stop.awaitsItsClose()) || closing) {
+        // The close says so itself in a moment, unless the thread had died before.
         return State.STOPPED;
       }
       if (current.get() == run) {
@@ -288,7 +328,10 @@ final class BackgroundLoop {
     }
   }
 
-  /** Whether the loop was started and not stopped since; also true once its thread has died. */
+  /**
+   * Whether the loop was started and not stopped since; also true once its thread has died, but not
+   * when it has ended after {@link #askToStop()}.
+   */
   boolean isStarted() {
     return state().started();
   }
@@ -322,19 +365,22 @@ final class BackgroundLoop {
     return own != null ? own : detached();
   }
 
-  /** Whether the caller is the thread of the last run, or of one before it that is still ending. */
+  /**
+   * Whether the caller is the thread of the last run, or of one before it that is still ending, or
+   * a helper of the round at work.
+   */
   private boolean isOnAThreadOfTheLoop() {
     return ownRun() != null;
   }
 
-  /** The run whose thread the caller is, or {@code null}. */
+  /** The run whose thread or helper the caller is, or {@code null}. */
   private Run ownRun() {
     for (Run run = latest; run != null; run = run.previous) {
       if (run.thread == Thread.currentThread()) {
         return run;
       }
     }
-    return null;
+    return work.helpers().containsKey(Thread.currentThread()) ? polling : null;
   }
 
   private void runThread(Run run) {
@@ -346,26 +392,31 @@ final class BackgroundLoop {
     boolean returned = false;
     try {
       polling = run;
-      begin();
+      step("first", work::begins, "The first step of the thread {} failed; it goes on to its work");
       pollLoop.run(() -> work.round(run));
       returned = true;
     } finally {
-      try {
-        run.held(work::ended);
-      } catch (RuntimeException e) {
-        LOG.warn("The thread {} has ended, and its last step failed", threadName, e);
-      }
+      step(
+          "last", () -> run.held(work::ended), "The thread {} has ended, and its last step failed");
       if (returned) {
         warnUnlessAskedToStop(run);
       }
     }
   }
 
-  private void begin() {
+  /** Runs a step around the rounds, whose failure nothing else would log. */
+  private void step(String which, Runnable step, String failure) {
     try {
-      work.begins();
+      step.run();
     } catch (RuntimeException e) {
-      LOG.warn("The first step of the thread {} failed; it goes on to its work", threadName, e);
+      LOG.warn(failure, threadName, e);
+    } catch (Error e) {
+      LOG.error(
+          "The {} step of the thread {} failed on an unrecoverable error, which ends the thread",
+          which,
+          threadName,
+          e);
+      throw e;
     }
   }
 
@@ -379,7 +430,7 @@ final class BackgroundLoop {
       for (Run before = run.previous; before != null; before = before.previous) {
         // The flag, not only the interrupt: Thread.interrupt() promises no effect on a thread that
         // was not started yet.
-        if (run.askedToStop) {
+        if (run.stop.get() != null) {
           return false;
         }
         Duration patience = stopTimeout.get();
@@ -404,7 +455,7 @@ final class BackgroundLoop {
   }
 
   private void warnUnlessAskedToStop(Run run) {
-    if (!run.askedToStop) {
+    if (run.stop.get() == null) {
       LOG.warn(
           "The thread {} has ended because something interrupted it, and that was not a close():"
               + " it does no work until {} is closed and started again",
@@ -419,7 +470,8 @@ final class BackgroundLoop {
 
     /**
      * The first step of a thread, before its rounds and after the end of every run before it: the
-     * place to forget what those left behind. An exception is logged, and the rounds follow.
+     * place to forget what those left behind. A {@link RuntimeException} is logged, and the rounds
+     * follow. An {@link Error} is logged too, and ends the thread after {@link #ended()}.
      */
     default void begins() {}
 
@@ -431,8 +483,20 @@ final class BackgroundLoop {
     void round(Run run);
 
     /**
+     * The threads at work for the round of the loop's thread at this moment, each with what may
+     * hold its interrupt back ({@link Run#interruptsOfTheCaller()}); not those of a {@linkplain
+     * #detached() detached} round. A stop interrupts them after it has set the flag, so a helper
+     * that joins them and then asks {@link Run#stopRequested()} never misses it. The loop's own
+     * thread may be among them. Any thread may ask.
+     */
+    default Map<Thread, InterruptDeferral> helpers() {
+      return Map.of();
+    }
+
+    /**
      * The last step of a thread that has worked, whatever ended it, with the interrupt held back:
-     * the place to give back what the rounds hold. The next run begins after it.
+     * the place to give back what the rounds hold. The next run begins after it. What it throws is
+     * logged.
      */
     default void ended() {}
 
@@ -444,15 +508,26 @@ final class BackgroundLoop {
     default void closedUnstarted() {}
   }
 
+  /**
+   * That a run has been asked to stop. One value, so whoever sees the request sees who asked.
+   *
+   * @param at the {@link System#nanoTime()} of the first request
+   * @param awaitsItsClose whether {@link #askToStop()} was the first to ask, and no close from
+   *     outside has followed yet
+   */
+  private record StopRequest(long at, boolean awaitsItsClose) {}
+
   /** One start of the loop, and its thread. */
   final class Run {
 
     private final Thread thread;
     private final InterruptDeferral interrupts = new InterruptDeferral();
-    private volatile boolean askedToStop;
 
-    /** The {@link System#nanoTime()} of the first request to stop; written before the flag. */
-    private volatile long stopRequestedAt;
+    /**
+     * The request to stop the run, or {@code null}. {@link InterruptDeferral#stopRequested()} is
+     * also true for a foreign interrupt that was held back, and that one is to be reported.
+     */
+    private final AtomicReference<StopRequest> stop = new AtomicReference<>();
 
     /** Whether the thread has waited longer than the stop timeout for the run before it. */
     private volatile boolean waitsForLong;
@@ -470,11 +545,37 @@ final class BackgroundLoop {
       this.thread = caller;
     }
 
-    private void requestStop() {
-      if (!askedToStop) {
-        stopRequestedAt = System.nanoTime();
-        // Before the interrupt: work that swallows the interrupt still finds the stop.
-        askedToStop = true;
+    /** Asks the run to stop, unless that was done before, and interrupts its threads. */
+    private void requestStop(boolean aheadOfItsClose) {
+      stop.compareAndSet(null, new StopRequest(System.nanoTime(), aheadOfItsClose));
+      interruptItsThreads();
+    }
+
+    /**
+     * Asks the run to stop for a close from outside, and interrupts its threads; answers with the
+     * request before this one, or {@code null}.
+     */
+    private StopRequest requestStopForAClose() {
+      long now = System.nanoTime();
+      StopRequest before =
+          stop.getAndUpdate(first -> new StopRequest(first == null ? now : first.at(), false));
+      interruptItsThreads();
+      return before;
+    }
+
+    /**
+     * Interrupts the helpers and then the thread. After the request is set: work that swallows the
+     * interrupt still finds the stop.
+     */
+    private void interruptItsThreads() {
+      if (polling == this) { // the helpers of a run before it are not its own
+        work.helpers()
+            .forEach(
+                (helper, itsInterrupts) -> {
+                  if (helper != thread) { // which comes last
+                    itsInterrupts.interrupt(helper);
+                  }
+                });
       }
       interrupts.interrupt(thread);
     }
@@ -485,7 +586,15 @@ final class BackgroundLoop {
      * {@link #held(Supplier)} an interrupt that is held back counts.
      */
     boolean stopRequested() {
-      return askedToStop || interrupts.stopRequested() || thread.isInterrupted();
+      return stop.get() != null || interrupts.stopRequested() || thread.isInterrupted();
+    }
+
+    /**
+     * What holds the interrupts of the calling thread back while it works for this run: the run's
+     * own on its thread, and a new one on any other, for a helper to use for one piece of work.
+     */
+    InterruptDeferral interruptsOfTheCaller() {
+      return Thread.currentThread() == thread ? interrupts : new InterruptDeferral();
     }
 
     /**

@@ -14,10 +14,12 @@ import jakarta.enterprise.inject.spi.Bean;
 import jakarta.enterprise.inject.spi.BeanManager;
 import jakarta.inject.Named;
 import jakarta.interceptor.Interceptor;
+import java.util.Arrays;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.backend.BackendStores;
 import org.streamrune.core.subscription.SubscriptionLeadership;
+import org.streamrune.runtime.BackgroundStop;
 import org.streamrune.runtime.DeadLetterRetentionSweeper;
 import org.streamrune.runtime.DeadLetterRetryRunner;
 import org.streamrune.runtime.InboxRetentionSweeper;
@@ -47,7 +49,8 @@ import org.streamrune.runtime.VirtualThreadCommandBus;
  * compensation-retry sweepers, which follow the lease of the saga's subscription the application
  * stops, and {@link SseEventFeedLifecycle} stops the SSE event feed, which only publishes to the
  * {@code SseEventPublisher}. At {@link #STOP_AFTER_APPLICATION_PRIORITY}, after them, this
- * lifecycle stops its runners and then closes the shared leadership and the command bus, and last
+ * lifecycle asks its background loops to stop, so that loops that hang take one stop timeout
+ * together, stops its runners and then closes the shared leadership and the command bus, and last
  * asks the {@link BackendStores} bundle, if the container created it, to return the connections it
  * holds for its lifetime ({@link BackendStores#releaseConnections()}): Arc may destroy the
  * application's {@code DataSource} before the singleton context where the bundle closes, so the
@@ -279,6 +282,18 @@ public class StreamRuneLifecycle {
         leadershipInstance.isUnsatisfied() ? null : LeadershipInstances.resolve(leadershipInstance);
   }
 
+  /** So that loops that hang take one stop timeout together: each one's counts from here. */
+  private void askTheBackgroundLoopsToStop() {
+    BackgroundStop.askToStop(
+        Arrays.asList( // which takes the null of a loop that does not run
+            deadLetterRetryRunner,
+            deadLetterRetentionSweeper,
+            sagaDeadLetterRetentionSweeper,
+            inboxRetentionSweeper,
+            outboxRetentionSweeper,
+            outboxPoller));
+  }
+
   // After the application's own shutdown observers (see the class javadoc). public for the same
   // cross-classloader reason as onStart.
   public void onStop(@Observes @Priority(STOP_AFTER_APPLICATION_PRIORITY) ShutdownEvent event) {
@@ -330,6 +345,7 @@ public class StreamRuneLifecycle {
       return;
     }
     stopped = true;
+    askTheBackgroundLoopsToStop();
     closeQuietly(deadLetterRetryRunner, "DeadLetterRetryRunner");
     deadLetterRetryRunner = null;
     closeQuietly(deadLetterRetentionSweeper, "DeadLetterRetentionSweeper");

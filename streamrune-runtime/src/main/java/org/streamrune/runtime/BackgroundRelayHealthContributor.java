@@ -298,7 +298,7 @@ public class BackgroundRelayHealthContributor {
       return;
     }
     register(
-        new RelayStatusSource() {
+        new LoopStatusSource() {
           @Override
           public String name() {
             return RelayComponentNames.sagaCompensationRetry(sweeper.sagaType().value())
@@ -308,13 +308,8 @@ public class BackgroundRelayHealthContributor {
           }
 
           @Override
-          public boolean started() {
-            return sweeper.isStarted();
-          }
-
-          @Override
-          public boolean alive() {
-            return sweeper.isAlive();
+          public BackgroundLoop.State state() {
+            return sweeper.loopState();
           }
 
           @Override
@@ -355,20 +350,15 @@ public class BackgroundRelayHealthContributor {
       return;
     }
     register(
-        new RelayStatusSource() {
+        new LoopStatusSource() {
           @Override
           public String name() {
             return RelayComponentNames.sagaTimeout(runner.sagaType().value());
           }
 
           @Override
-          public boolean started() {
-            return runner.isStarted();
-          }
-
-          @Override
-          public boolean alive() {
-            return runner.isAlive();
+          public BackgroundLoop.State state() {
+            return runner.loopState();
           }
 
           @Override
