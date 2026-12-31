@@ -17,6 +17,7 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.RepeatedTest;
@@ -751,6 +752,47 @@ class BackgroundLoopTest {
     assertThat(complaints()).isEmpty();
   }
 
+  /** The first start holds the lock a moment longer than its thread needs for a round. */
+  @Test
+  void aRestartFromInsideWaitsForTheFirstStartToReturn() {
+    Hold startReturns = hold();
+    round =
+        (number, _) -> {
+          if (number == 1) {
+            startReturns.awaitEntered();
+            loop.close();
+            Thread restarting = Thread.currentThread();
+            onAnotherThread(
+                () -> {
+                  LoopHarness.awaitThat(
+                      "the restart waits", () -> inLockOnAThreadOfTheLoop(restarting));
+                  startReturns.release();
+                });
+            try {
+              loop.start();
+            } finally {
+              startReturns.release(); // also when the restart is refused
+            }
+          }
+        };
+    loop()
+        .threadStarter(
+            thread -> {
+              thread.start();
+              startReturns.stay();
+            });
+    loop.start();
+
+    awaitRound(2);
+    assertThat(loop.isStarted()).isTrue();
+    assertThat(complaints()).isEmpty();
+  }
+
+  private static boolean inLockOnAThreadOfTheLoop(Thread thread) {
+    return Stream.of(thread.getStackTrace())
+        .anyMatch(frame -> frame.getMethodName().equals("lockOnAThreadOfTheLoop"));
+  }
+
   @Test
   void aCloseFromInsideWhileAnotherCloseWaitsHoldsNobodyUp() {
     Hold hold = hold();
@@ -775,7 +817,7 @@ class BackgroundLoopTest {
     hold.release();
     LoopHarness.awaitEnd(closer);
 
-    assertThat(refusal.get()).hasMessageContaining("being closed or started by another thread");
+    assertThat(refusal.get()).hasMessageContaining("being closed by another thread");
     assertThat(loop.isStarted()).isFalse();
     assertThat(rounds).hasValue(1);
     assertThat(complaints()).isEmpty();

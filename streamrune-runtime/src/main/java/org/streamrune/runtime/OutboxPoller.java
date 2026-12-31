@@ -474,7 +474,7 @@ public final class OutboxPoller implements AutoCloseable {
    * thread begins its first cycle once the old one has ended.
    *
    * @throws IllegalStateException if already started, or if called on the relay's own thread while
-   *     another thread starts or closes the relay
+   *     another thread closes the relay
    */
   public void start() {
     loop.start();

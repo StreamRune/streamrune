@@ -56,8 +56,11 @@ final class BackgroundLoop {
   private final ResilientPollLoop pollLoop;
   private final Work work;
 
-  /** Held by a start and by a close from outside; a thread of the loop never waits for it. */
+  /** Held by a start and by a close from outside; a thread of the loop waits for a start only. */
   private final ReentrantLock lifecycle = new ReentrantLock();
+
+  /** Whether a close from outside holds the lock; it may be waiting for a thread of the loop. */
+  private volatile boolean closing;
 
   /**
    * The run that makes the loop started, or {@code null}. A close on a thread of the loop clears it
@@ -104,13 +107,13 @@ final class BackgroundLoop {
    * close may be waiting for: there the start is refused.
    *
    * @throws IllegalStateException if already started, or if called on a thread of the loop while
-   *     another thread starts or closes it
+   *     another thread closes it
    */
   void start() {
     if (!isOnAThreadOfTheLoop()) {
       lifecycle.lock();
-    } else if (!lifecycle.tryLock()) {
-      throw new IllegalStateException(owner + " is being closed or started by another thread");
+    } else {
+      lockOnAThreadOfTheLoop();
     }
     try {
       refuseIfStarted();
@@ -134,6 +137,20 @@ final class BackgroundLoop {
       }
     } finally {
       lifecycle.unlock();
+    }
+  }
+
+  /**
+   * Takes the lock from a start, which never waits for a thread of the loop, and refuses while a
+   * close has it. Not by {@link ReentrantLock#lock()}: a close that waits in front of the caller
+   * would get the lock first, and would wait for the caller.
+   */
+  private void lockOnAThreadOfTheLoop() {
+    while (!lifecycle.tryLock()) {
+      if (closing) {
+        throw new IllegalStateException(owner + " is being closed by another thread");
+      }
+      Thread.yield();
     }
   }
 
@@ -175,6 +192,7 @@ final class BackgroundLoop {
       return false;
     }
     lifecycle.lock();
+    closing = true;
     try {
       if (latest == null) {
         detached().held(work::closedUnstarted);
@@ -190,6 +208,7 @@ final class BackgroundLoop {
       }
       return true;
     } finally {
+      closing = false;
       lifecycle.unlock();
     }
   }

@@ -541,7 +541,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
    * thread which waits for that command waits for that close() first.
    *
    * @throws IllegalStateException if already started, also while a close() waits for the poll
-   *     thread, or if called on the poll thread while another thread starts or closes the runner
+   *     thread, or if called on the poll thread while another thread closes the runner
    */
   public void start() {
     loop.refuseIfStarted();

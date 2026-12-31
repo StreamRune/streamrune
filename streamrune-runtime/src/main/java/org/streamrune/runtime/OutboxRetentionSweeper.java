@@ -105,7 +105,7 @@ public final class OutboxRetentionSweeper implements RetentionSweeper {
    * zero or negative) this method logs a message and returns immediately without starting a thread.
    *
    * @throws IllegalStateException if already started, or if called on the sweep thread while
-   *     another thread starts or closes the sweeper
+   *     another thread closes the sweeper
    */
   @Override
   public void start() {

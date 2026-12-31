@@ -91,7 +91,7 @@ public final class DeadLetterRetentionSweeper implements RetentionSweeper {
    * returns immediately without starting a thread.
    *
    * @throws IllegalStateException if already started, or if called on the sweep thread while
-   *     another thread starts or closes the sweeper
+   *     another thread closes the sweeper
    */
   @Override
   public void start() {
