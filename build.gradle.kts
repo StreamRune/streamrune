@@ -2426,7 +2426,7 @@ tasks.register("frameworkLibrariesTest") {
 // (main, test, jmh, any other source set):
 //   1. no source constructs a PostgreSQLContainer itself: it takes one from
 //      `PostgresTestImage.container()`, which also keeps its connections reliable on a busy machine
-//      (no SSL request, port published on loopback); a mention in a comment or a string does not
+//      (no SSL request, a port Docker forwards reliably); a mention in a comment or a string does not
 //      count. No source names a `"postgres:<tag>"` image literal (the shared class itself aside);
 //   2. only a module in `postgresBackedModules` constructs or imports PostgreSQLContainer — a
 //      module outside it would get neither the shared class nor the postgres-17 job's coverage

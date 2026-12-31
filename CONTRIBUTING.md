@@ -66,7 +66,9 @@ required):
 
 A test never names a PostgreSQL image or constructs a container itself: it takes its container from
 `PostgresTestImage.container()`, which reads the image from that property (default
-`postgres:18-alpine`), sends no SSL request and publishes the port on loopback (set
+`postgres:18-alpine`), sends no SSL request and publishes the port on loopback; on macOS on
+every address, under a free port from 20000 to 32767, because Docker Desktop drops connections to a
+port published on loopback when a suite connects often (set
 `STREAMRUNE_TEST_POSTGRES_BIND_LOOPBACK=false` when the Docker endpoint on loopback is a tunnel to a
 daemon elsewhere).
 `./gradlew verifyPostgresTestImage` (part of `check`) fails the build on a hard-coded image, on a
