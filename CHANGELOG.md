@@ -14,6 +14,23 @@ migration; a migration that no release has shipped yet can still change between 
 database created by an earlier snapshot can fail Flyway's checksum validation: recreate it (with
 Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
+## [Unreleased]
+
+### Fixed
+
+- **A lease that PostgreSQL grants or renews late is not taken for a live one.** When the answer to an
+  acquire or a renew is under way for longer than the lease lives, another instance can have the lease
+  by then. `1.1.0` reports the old lease as held, or puts it in place of a newer one of the same
+  instance, until the next renew. The time of a lease counts from the request, and a lease that is
+  answered too late, or after a resign of its name, is given back. Checks in the database keep
+  a second instance from applying the same work twice, in `1.1.0` too: the epoch of a projection's
+  checkpoint, the compare-and-swap of a saga and the command inbox.
+- **Closing a leased subscription does not end the lease of the one that replaces it in the same
+  process.** In `1.1.0` the old one can give the lease back after the new one has taken it: another
+  instance then takes over at once, while this one still reads as the leader until the next renew.
+  The new one takes the lease once the old one has given it back. This concerns `SubscriptionLease`,
+  and with it the saga timeouts and the compensation retry that follow the subscription's lease.
+
 ## [1.1.0] — 2026-12-31
 
 On PostgreSQL projections usually follow an append within milliseconds, and they can read and write
