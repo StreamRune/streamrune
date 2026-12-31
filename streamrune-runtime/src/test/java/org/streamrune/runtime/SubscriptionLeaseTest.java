@@ -7,6 +7,7 @@ import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.subscription.LeaseRole;
@@ -218,6 +219,105 @@ class SubscriptionLeaseTest {
     assertThat(leadership.resigns(NAME)).isEqualTo(1);
     assertThat(second.stillLeads()).isTrue();
     assertThat(lease.isLeadingHere()).isTrue();
+  }
+
+  /** A close is through with the lease once its resign has returned, and the next one waits. */
+  @Test
+  void aNewAnchorStandsByWhileTheOneBeforeItGivesTheLeaseBack() throws Exception {
+    var resign = new BlockedResign(1, null);
+    SubscriptionLease lease = SubscriptionLease.of(resign, SubscriptionName.of(NAME));
+    SubscriptionLease.Anchor first = lease.anchor();
+    assertThat(first.lead(Duration.ZERO)).isTrue();
+    CompletableFuture<Void> closed =
+        CompletableFuture.runAsync(first::close, Thread::startVirtualThread);
+    assertThat(resign.entered.await(20, TimeUnit.SECONDS)).isTrue();
+
+    SubscriptionLease.Anchor second = lease.anchor();
+    assertStandsBy(lease, second);
+    assertThat(resign.tryAcquires(NAME)).as("no attempt beside the resign").isEqualTo(1);
+
+    resign.release.countDown();
+    closed.get(20, TimeUnit.SECONDS);
+    assertThat(second.lead(Duration.ofHours(1))).as("standing by was no attempt").isTrue();
+    assertThat(second.stillLeads()).isTrue();
+    assertThat(lease.isLeadingHere()).isTrue();
+    assertThat(resign.resigns(NAME)).isEqualTo(1);
+  }
+
+  /** The grant that arrives after the close is given back by a second resign. */
+  @Test
+  void aNewAnchorStandsByWhileALateGrantIsGivenBack() throws Exception {
+    var resign = new BlockedResign(2, null);
+    SubscriptionLease lease = SubscriptionLease.of(resign, SubscriptionName.of(NAME));
+    SubscriptionLease.Anchor first = lease.anchor();
+    var entered = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    resign.blockInsideTryAcquire(entered, release);
+    CompletableFuture<Boolean> led =
+        CompletableFuture.supplyAsync(() -> first.lead(Duration.ZERO), Thread::startVirtualThread);
+    assertThat(entered.await(20, TimeUnit.SECONDS)).isTrue();
+    first.close();
+    release.countDown();
+    assertThat(resign.entered.await(20, TimeUnit.SECONDS)).isTrue();
+
+    SubscriptionLease.Anchor second = lease.anchor();
+    assertStandsBy(lease, second);
+
+    resign.release.countDown();
+    assertThat(led.get(20, TimeUnit.SECONDS)).isFalse();
+    assertThat(second.lead(Duration.ZERO)).isTrue();
+    assertThat(second.stillLeads()).isTrue();
+  }
+
+  @Test
+  void aResignThatThrowsDoesNotKeepTheNextAnchorFromLeading() {
+    var failure = new AssertionError("the resign");
+    var resign = new BlockedResign(1, failure);
+    resign.release.countDown();
+    SubscriptionLease lease = SubscriptionLease.of(resign, SubscriptionName.of(NAME));
+
+    assertThatThrownBy(lease.anchor()::close).isSameAs(failure);
+
+    assertThat(lease.anchor().lead(Duration.ZERO)).isTrue();
+  }
+
+  private static void assertStandsBy(SubscriptionLease lease, SubscriptionLease.Anchor anchor) {
+    assertThat(anchor.lead(Duration.ZERO)).isFalse();
+    assertThat(anchor.stillLeads()).isFalse();
+    assertThat(lease.isLeadingHere()).isFalse();
+    assertThat(lease.role()).isEqualTo(LeaseRole.STANDBY);
+  }
+
+  /** Grants the lease, and holds one resign before it does anything. */
+  private static final class BlockedResign extends RecordingLeadership {
+    private final CountDownLatch entered = new CountDownLatch(1);
+    private final CountDownLatch release = new CountDownLatch(1);
+    private final AtomicInteger untilTheBlocked;
+    private final Error failure;
+
+    BlockedResign(int blocked, Error failure) {
+      this.untilTheBlocked = new AtomicInteger(blocked);
+      this.failure = failure;
+      grant(NAME);
+    }
+
+    @Override
+    public void resign(SubscriptionName consumer) {
+      if (untilTheBlocked.decrementAndGet() == 0) {
+        entered.countDown();
+        try {
+          if (!release.await(20, TimeUnit.SECONDS)) {
+            throw new AssertionError("the test never released the resign");
+          }
+        } catch (InterruptedException _) {
+          Thread.currentThread().interrupt();
+        }
+        if (failure != null) {
+          throw failure;
+        }
+      }
+      super.resign(consumer);
+    }
   }
 
   @Test

@@ -76,11 +76,25 @@ import org.streamrune.core.types.SubscriptionName;
  * TTL has elapsed since then, the DB lease has certainly expired and a standby may have taken over,
  * so {@code current} returns empty (fail-closed) and the heartbeat drops the name — restoring the
  * documented invariant that {@code current} is stale for at most one heartbeat interval past lease
- * expiry. The elapsed time is measured on the JVM's monotonic clock ({@link System#nanoTime()}),
- * not the wall clock: a step of the system clock (an NTP correction after a suspend or a live
- * migration) neither delays the verdict nor brings it forward. Time the host spends suspended is
- * not counted either, so after a resume the verdict comes one TTL after the resume unless the
- * heartbeat's renew prunes the lease first.
+ * expiry. The time counts from the moment the acquire or renew was sent, not from its answer: the
+ * database counts the TTL from when it runs the statement, which is later, so the lease is never
+ * held here for longer than there. The elapsed time is measured on the JVM's monotonic clock
+ * ({@link System#nanoTime()}), not the wall clock: a step of the system clock (an NTP correction
+ * after a suspend or a live migration) neither delays the verdict nor brings it forward. Time the
+ * host spends suspended is not counted either, so after a resume the verdict comes one TTL after
+ * the resume unless the heartbeat's renew prunes the lease first.
+ *
+ * <h2>A late answer</h2>
+ *
+ * The answer to an acquire or a renew can be under way for longer than the lease lives, and another
+ * holder, or a later acquire of this instance, can have the lease by then. {@link #hold} therefore
+ * takes an answer only while its time runs, never in place of a newer epoch, and not when a {@code
+ * resign} of the name has begun since the acquire did. A lease it does not take is ended in the
+ * database by its own epoch, which touches no later one.
+ *
+ * <p>A {@code resign} ends whatever this instance holds under the name, a lease whose answer was
+ * lost included. So a {@code tryAcquire} that comes while one is at work is skipped, and nothing is
+ * taken that the resign would end.
  *
  * <h2>Resign EXPIRES, never DELETEs</h2>
  *
@@ -194,15 +208,21 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
   private final String holderId = UUID.randomUUID().toString();
   private final ConcurrentHashMap<SubscriptionName, HeldLease> held = new ConcurrentHashMap<>();
   private final Set<AcquireInFlight> acquiresInFlight = ConcurrentHashMap.newKeySet();
+  private final ConcurrentHashMap<SubscriptionName, Resigns> resigns = new ConcurrentHashMap<>();
   private final AtomicBoolean closed = new AtomicBoolean(false);
   private final Thread heartbeat;
 
   /**
    * A locally-held lease: its fencing {@code epoch} plus the monotonic-clock reading ({@code
-   * nanoTime}) of the last renew that observably succeeded (seeded at acquire). The reading drives
-   * the fail-closed check — see {@link #isStale(HeldLease)}.
+   * nanoTime}) at which the last renew that observably succeeded was sent (seeded at acquire). The
+   * reading drives the fail-closed check — see {@link #isStale(HeldLease)}.
    */
   private record HeldLease(long epoch, long lastSuccessfulRenewNanos) {}
+
+  /** How many resigns of a name have begun, and how many of them are still in the database. */
+  private record Resigns(long begun, int running) {
+    private static final Resigns NONE = new Resigns(0, 0);
+  }
 
   /**
    * @param dataSource pooled data source used for every (stateless, single-statement) operation
@@ -268,7 +288,12 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
           "tryAcquire('{}') by an interrupted calling thread; skipping this tick", consumerName);
       return Optional.empty();
     }
-    try (var acquire = new AcquireInFlight(dataSource.getConnection(), consumerName)) {
+    Resigns before = resignsOf(consumerName);
+    if (before.running() > 0) {
+      LOG.debug("tryAcquire('{}') beside a resign of it; skipping this tick", consumerName);
+      return Optional.empty();
+    }
+    try (var acquire = new AcquireInFlight(dataSource.getConnection(), consumerName, before)) {
       return acquire.run();
     } catch (SQLException | RuntimeException e) {
       // Fail THIS CALL closed (empty — the caller skips its tick), but do NOT drop a
@@ -354,6 +379,11 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
   @Override
   public void resign(SubscriptionName consumerName) {
     long start = System.nanoTime();
+    // Before the entry goes: an acquire that answers from here on finds the resign.
+    resigns.merge(
+        consumerName,
+        new Resigns(1, 1),
+        (was, _) -> new Resigns(was.begun() + 1, was.running() + 1));
     held.remove(consumerName);
     try (Connection conn = dataSource.getConnection()) {
       expire(conn, consumerName);
@@ -371,8 +401,15 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
       // finallys complete their bookkeeping in a nested finally before an Error unwinds.
       LOG.warn("resign('{}') failed; lease will expire naturally at TTL", consumerName, e);
       return;
+    } finally {
+      resigns.computeIfPresent(
+          consumerName, (_, was) -> new Resigns(was.begun(), was.running() - 1));
     }
     awaitAcquiresInFlight(consumerName, start + ACQUIRE_END_WAIT.toNanos());
+  }
+
+  private Resigns resignsOf(SubscriptionName consumerName) {
+    return resigns.getOrDefault(consumerName, Resigns.NONE);
   }
 
   /**
@@ -410,15 +447,20 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
   private final class AcquireInFlight implements AutoCloseable {
     private final Connection conn;
     private final SubscriptionName consumerName;
+    private final Resigns before;
     private final AtomicReference<Stage> stage = new AtomicReference<>(Stage.NEW);
     private final CountDownLatch ended = new CountDownLatch(1);
     // Written by the sending thread before it counts `ended` down.
     private Optional<Lease> answer = Optional.empty();
     private Throwable failure;
 
-    AcquireInFlight(Connection conn, SubscriptionName consumerName) {
+    /**
+     * @param before the resigns of the name when the caller asked for the lease
+     */
+    AcquireInFlight(Connection conn, SubscriptionName consumerName, Resigns before) {
       this.conn = conn;
       this.consumerName = consumerName;
+      this.before = before;
     }
 
     /** The outcome for the caller; empty, with its interrupt set, when an interrupt ended it. */
@@ -541,12 +583,13 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
     }
 
     private Optional<Lease> acquireOrRenew() throws SQLException {
+      long asked = nanoTime.getAsLong();
       Optional<Long> acquired =
           PostgresTransactions.commitIfManual(conn, "lease acquire", c -> acquire(c, consumerName));
       if (acquired.isPresent()) {
         long epoch = acquired.get();
         if (settle()) {
-          return hold(conn, consumerName, epoch);
+          return hold(conn, consumerName, new HeldLease(epoch, asked), before);
         }
         // An entry of an earlier epoch is over: this grant took the row from it.
         held.computeIfPresent(consumerName, (_, own) -> own.epoch() < epoch ? null : own);
@@ -557,6 +600,7 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
       // It may be OURS (a re-acquire of a lease we already hold) — confirm with a renew.
       HeldLease own = held.get(consumerName);
       if (own != null) {
+        long askedToRenew = nanoTime.getAsLong();
         Optional<Long> renewed =
             PostgresTransactions.commitIfManual(
                 conn, "lease renew", c -> renew(c, consumerName, own.epoch()));
@@ -565,7 +609,7 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
           held.remove(consumerName, own);
         } else if (settle()) {
           // Successful renew refreshes the last-successful-renew reading.
-          return hold(conn, consumerName, renewed.get());
+          return hold(conn, consumerName, new HeldLease(renewed.get(), askedToRenew), before);
         }
         // Left by its caller: the entry stays as it is, held or resigned meanwhile.
       }
@@ -596,19 +640,43 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
   }
 
   /**
-   * Keeps the lease the database just granted, unless {@link #close()} ran meanwhile. Either {@code
-   * close()} finds the entry and resigns it, or this call finds the instance closed: without the
-   * second look the row would stay live for its TTL with no heartbeat, and every other replica
-   * would wait for it after a clean stop.
+   * Keeps the lease the database has granted or renewed, and answers with the one held then: {@code
+   * granted}, or a newer one of this instance. Empty when the answer decides nothing any more: its
+   * time is over, a resign of the name has begun since the caller asked, or {@link #close()} ran.
+   * Then the granted lease is ended in the database, or its row would stay live for its TTL with no
+   * heartbeat, and every other replica would wait for it.
+   *
+   * <p>Either {@code close()} or a resign finds the entry and ends it, or this call finds them.
+   *
+   * @param before the resigns of the name when the caller asked for the lease
    */
-  private Optional<Lease> hold(Connection conn, SubscriptionName consumerName, long epoch)
+  private Optional<Lease> hold(
+      Connection conn, SubscriptionName consumerName, HeldLease granted, Resigns before)
       throws SQLException {
-    held.put(consumerName, new HeldLease(epoch, nanoTime.getAsLong()));
-    if (!closed.get()) {
-      return Optional.of(new Lease(epoch));
+    HeldLease kept =
+        held.compute(
+            consumerName,
+            (_, own) -> {
+              if (own != null && own.epoch() > granted.epoch()) {
+                return own;
+              }
+              boolean over = isStale(granted) || resignsOf(consumerName).begun() != before.begun();
+              if (own == null || own.epoch() < granted.epoch()) {
+                return over ? null : granted;
+              }
+              // The same lease: a heartbeat beside this call may have renewed it later.
+              boolean later =
+                  granted.lastSuccessfulRenewNanos() - own.lastSuccessfulRenewNanos() > 0;
+              return later ? granted : own;
+            });
+    if (kept != null && !isStale(kept) && !closed.get()) {
+      return Optional.of(new Lease(kept.epoch()));
     }
-    held.remove(consumerName);
-    expire(conn, consumerName);
+    if (kept != null) {
+      held.remove(consumerName, kept);
+    }
+    LOG.debug("lease '{}' was granted too late and is given back", consumerName);
+    expire(conn, consumerName, kept != null ? kept.epoch() : granted.epoch());
     return Optional.empty();
   }
 
@@ -716,6 +784,7 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
       for (var entry : held.entrySet()) {
         SubscriptionName consumerName = entry.getKey();
         HeldLease current = entry.getValue();
+        var renewed = new HeldLease(current.epoch(), nanoTime.getAsLong());
         try {
           if (PostgresTransactions.commitIfManual(
                   conn, "lease renew", c -> renew(c, consumerName, current.epoch()))
@@ -723,10 +792,14 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
             // Our lease was stolen or expired-and-taken → drop so current() reports standby.
             held.remove(consumerName, current);
             LOG.info("lease '{}' lost (renew matched no row); standing down", consumerName);
-          } else {
+          } else if (!isStale(renewed)) {
             // Successful renew refreshes the last-successful-renew reading.
-            held.replace(
-                consumerName, current, new HeldLease(current.epoch(), nanoTime.getAsLong()));
+            held.replace(consumerName, current, renewed);
+          } else if (held.remove(consumerName, current)) {
+            LOG.info(
+                "lease '{}': the answer to a renew took longer than the TTL; standing down",
+                consumerName);
+            expire(conn, consumerName, current.epoch());
           }
         } catch (SQLException e) {
           LOG.warn("renew('{}') failed; retrying next heartbeat", consumerName, e);
