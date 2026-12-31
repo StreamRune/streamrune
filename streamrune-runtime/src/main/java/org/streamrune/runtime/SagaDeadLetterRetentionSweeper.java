@@ -114,12 +114,14 @@ public final class SagaDeadLetterRetentionSweeper implements RetentionSweeper {
 
   /**
    * Starts the background virtual thread. start()/close() pairs are repeatable; may be restarted
-   * after close().
+   * after close(). When a sweep has closed the sweeper itself and a close() from another thread
+   * waits for that sweep, start() waits for that close(), for up to its bound of 30 s.
    *
    * <p>If retention is disabled ({@code maxAge} is zero or negative) this method logs a message and
    * returns immediately without starting a thread.
    *
-   * @throws IllegalStateException if already started
+   * @throws IllegalStateException if already started, or if called on the sweep thread while
+   *     another thread closes the sweeper
    */
   @Override
   public void start() {
@@ -147,6 +149,11 @@ public final class SagaDeadLetterRetentionSweeper implements RetentionSweeper {
   @Override
   public boolean isStarted() {
     return loop.isStarted();
+  }
+
+  /** What the health check reads of the loop, at one moment. */
+  BackgroundLoop.State loopState() {
+    return loop.state();
   }
 
   /** {@inheritDoc} */
@@ -221,15 +228,23 @@ public final class SagaDeadLetterRetentionSweeper implements RetentionSweeper {
   }
 
   /**
-   * Interrupts the background thread, waits for a sweep in flight to return, and resets the started
-   * guard so start() may be called again. A retention delete in flight stops before its next batch:
-   * its store consults the sweep's {@link StopSignal}, so the wait covers the batch in flight, not
-   * the rest of the purge. It returns once the sweep thread has ended, so nothing of this sweeper
-   * touches the store any more, with two exceptions: the wait timed out after 30 s or the closing
-   * thread was interrupted while it waited (both log a WARN, and the sweep may still be running),
-   * or close() ran on the sweep thread itself, from a store calling back, which returns at once
-   * without a WARN while that sweep finishes. A second close() that runs while the first one waits
-   * returns at once as well, without waiting for the sweep.
+   * Stops the background thread and waits for a sweep in flight to return; start() may be called
+   * again afterwards. A retention delete in flight stops before its next batch: its store consults
+   * the sweep's {@link StopSignal}, so the wait covers the batch in flight, not the rest of the
+   * purge. It returns once the sweep thread has ended, so nothing of this sweeper touches the store
+   * any more, with two exceptions:
+   *
+   * <ul>
+   *   <li>The wait ends after 30 s, or by an interrupt of the closing thread. Both log a WARN, and
+   *       the sweep may still be running. The sweeper stays started, so start() is refused until a
+   *       later close() finds the thread ended. The 30 s count from the first close(); a later one
+   *       waits for what is left of them, but for 1 s at least.
+   *   <li>A close() on the sweep thread itself, from a store calling back, returns at once without
+   *       a WARN while that sweep finishes, and the sweeper reads as stopped. A close() from
+   *       another thread waits for that sweep, and the sweeps of a start() begin once it has ended.
+   * </ul>
+   *
+   * <p>A close() that runs while another one waits, waits as well.
    */
   @Override
   public void close() {

@@ -20,10 +20,10 @@ final class InterruptDeferral {
 
   private final ReentrantLock lock = new ReentrantLock();
 
-  // Both guarded by lock: the closing thread must never interrupt the poll thread between the
+  // Both written under lock: the closing thread must never interrupt the poll thread between the
   // poll thread clearing its flag and starting the write that the flag would break.
   private boolean deferring;
-  private boolean stopRequested;
+  private volatile boolean stopRequested;
 
   /**
    * Requests a stop: interrupts {@code pollThread} now, or, while it is inside a deferred section,
@@ -39,6 +39,14 @@ final class InterruptDeferral {
     } finally {
       lock.unlock();
     }
+  }
+
+  /**
+   * Whether a stop has been requested, also while a deferred section holds its interrupt back. Any
+   * thread may ask.
+   */
+  boolean stopRequested() {
+    return stopRequested;
   }
 
   /**

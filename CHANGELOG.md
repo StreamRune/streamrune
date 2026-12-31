@@ -14,6 +14,115 @@ migration; a migration that no release has shipped yet can still change between 
 database created by an earlier snapshot can fail Flyway's checksum validation: recreate it (with
 Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
+## [Unreleased]
+
+### Fixed
+
+- **A retention sweeper that something other than `close()` interrupts says so.** Its thread ends
+  and the health entry reads `DOWN`, as in `1.1.0`, and a `WARN` names the thread and says that it
+  was not a stop. This concerns the four sweepers: `InboxRetentionSweeper`,
+  `OutboxRetentionSweeper`, `DeadLetterRetentionSweeper` and `SagaDeadLetterRetentionSweeper`.
+- **The `WARN` of a retention sweeper's `close()` gives the right reason when the closing thread is
+  interrupted.** It says that an interrupt ended the wait, where `1.1.0` says that the sweep did not
+  end within 30000 ms.
+- **A `close()` of a retention sweeper that meets a `start()` leaves no sweep thread behind.** It
+  waits for the start and ends the thread, where `1.1.0` can return with the thread running.
+- **An outbox relay that something other than `close()` interrupts says so.** Its thread ends and the
+  health entry reads `DOWN`, as in `1.1.0`, and a `WARN` names the thread and says that it was not a
+  stop. A publisher that leaves the thread's interrupt flag set without a stop does this.
+- **Closing an outbox relay whose publisher throws on the interrupt neither waits for a retry nor
+  logs the interruption as an error.** `1.1.0` logs an `ERROR` that announces a retry and sleeps the
+  backoff first, up to 60 seconds after several failures. The entries of that batch stay claimed
+  until the claim lease expires, as in `1.1.0`. This concerns a custom publisher whose
+  `publishBatch` throws and clears the interrupt flag; the exception is logged at `INFO` when its
+  cause chain holds the interruption, and at `ERROR`, without a retry, when it does not.
+- **A `close()` of an outbox relay from inside a publish or a store call returns at once also while
+  another `close()` waits.** In `1.1.0` the two wait for each other for 30 seconds, and a `WARN`
+  reports a stuck relay.
+- **The `WARN` of an outbox relay's `close()` gives the right reason when the closing thread is
+  interrupted.** It says that an interrupt ended the wait, where `1.1.0` says that the poll thread
+  did not stop within 30000 ms.
+- **A dead-letter retry runner that a replayed command closes and starts again goes on.** In `1.1.0`
+  the end of the old poll thread stops the new one and gives back its lease: the runner replays
+  nothing, the health entry reads `DOWN`, and nothing in the log says why. The new thread begins
+  once that command has returned. If the command hangs, the restarted runner replays nothing, and a
+  `WARN` says so after 30 seconds.
+- **No other instance replays dead letters beside a command that has outlasted the `close()` of its
+  `DeadLetterRetryRunner`.** The runner keeps its lease until that command returns, and gives it back
+  then. `1.1.0` gives the lease back when `close()` stops waiting, so another instance can replay the
+  same entry at the same time. If the command never returns, the other instances take over when the
+  application closes its `SubscriptionLeadership`, as the integrations do at shutdown, or ends.
+- **A `close()` of a dead-letter retry runner that meets a `start()` leaves no poll thread behind.**
+  In `1.1.0` the runner can read as stopped with a thread running, and take a second start.
+- **A dead-letter retry runner that something other than `close()` interrupts says so.** Its thread
+  ends, the lease is given back and the health entry reads `DOWN`, as in `1.1.0`, and a `WARN` names
+  the thread and says that it was not a stop. A replayed command that leaves the thread's interrupt
+  flag set does this.
+- **A `close()` of a dead-letter retry runner from inside a replayed command returns at once also
+  while another `close()` waits.** In `1.1.0` the two wait for each other for 30 seconds, and a
+  `WARN` reports a stuck poll thread.
+- **The `WARN` of a dead-letter retry runner's `close()` gives the right reason when the closing
+  thread is interrupted.** It says that an interrupt ended the wait, where `1.1.0` says that the poll
+  thread did not stop within 30000 ms.
+- **Closing a dead-letter retry runner during its start-up check logs no `WARN` about a failed
+  read.** The check reads the stored command types, and `1.1.0` reports the read that the stop cuts
+  short.
+
+- **A health check during the start of a dead-letter retry runner, an outbox relay or a retention
+  sweeper does not read `DOWN`.** `1.1.0` can take a thread that is being started, or one that has
+  ended for a `close()`, for one that has died. A thread that ends by itself still reads `DOWN`.
+
+### Changed
+
+- **The health entry says when a restarted loop waits for the work that restarted it.** A dead-letter
+  retry runner, an outbox relay or a retention sweeper that is closed and started again from inside
+  its own work begins once that work has ended. When that takes longer than the 30 seconds of a
+  `close()`, the entry reads `DEGRADED` with the detail `waiting`, until the work has ended.
+- **A dead-letter retry runner whose `close()` gave up waiting reads alive while its thread runs.**
+  `isRunning()` answers `true` and the health entry `UP` until the replayed command has returned, as
+  for the outbox relay; `1.1.0` reads `DOWN` at once. Between the end of the thread and the next
+  `close()` the entry reads `DOWN`.
+- **A dead-letter retry runner that hangs in a replayed command holds a second `close()` for a second
+  only.** The 30 seconds count from the first `close()`: another one waits for what is left of them,
+  but for one second at least. In `1.1.0` each `close()` waits 30 seconds, so a container that stops
+  the runner and then destroys the bean takes 60. The `WARN` still begins with `DeadLetterRetryRunner
+  poll thread did not stop within 30000ms`; the rest of the line is worded differently.
+- **A `close()` of a dead-letter retry runner waits for a replayed command that has closed the runner
+  itself**, for 30 seconds at most, where `1.1.0` returns at once. The lease is given back when that
+  command has returned. A `start()` on the runner's own thread throws an `IllegalStateException`
+  while another thread closes the runner.
+- **An outbox relay that hangs in a publish or a store call holds a second `close()` for a second
+  only.** The 30 seconds count from the first `close()`: another one waits for what is left of them,
+  but for one second at least. In `1.1.0` each `close()` waits 30 seconds, so a container that stops
+  the relay and then destroys the bean takes 60. The `WARN` still begins with `OutboxPoller poll
+  thread did not stop within 30000ms`; the rest of the line is worded differently.
+- **An outbox relay that is closed from inside a publish or a store call and started again begins to
+  work once that call has returned and the batch is stored**, where `1.1.0` runs both threads side by
+  side. If the call hangs, the restarted relay delivers nothing, and a `WARN` says so after 30
+  seconds.
+- **A `close()` of an outbox relay waits for a publish or a store call that has closed the relay
+  itself**, for 30 seconds at most, where `1.1.0` returns at once. A `start()` on the relay's own
+  thread throws an `IllegalStateException` while another thread closes the relay.
+- **A retention sweeper whose `close()` gave up waiting stays started.** `close()` waits up to 30
+  seconds for a sweep in flight. When the sweep outlasts that, or the closing thread is interrupted,
+  `isStarted()` and the health entry say that the sweeper is started, and `start()` throws an
+  `IllegalStateException` until the sweep has ended and `close()` was called again. Between the end
+  of that sweep and that `close()` the health entry reads `DOWN`. The 30 seconds count from the first
+  `close()`: another one waits for what is left of them, but for one second at least. `1.1.0` reads
+  as stopped and lets a second sweep start beside the first.
+- **`isStarted()` of a retention sweeper stays `true` until a `close()` from another thread has seen
+  the sweep end**, where `1.1.0` answers `false` as soon as `close()` is called. After a `close()`
+  from inside the sweep it answers `false` at once, as in `1.1.0`.
+- **A second `close()` of a retention sweeper waits for the sweep in flight as the first one does**,
+  where `1.1.0` returns at once.
+- **A retention sweeper that is closed from inside its own sweep and started again begins to sweep
+  once that sweep has ended**, where `1.1.0` runs both side by side.
+- **A `close()` of a retention sweeper waits for a sweep that has closed the sweeper itself.** When
+  the sweep goes on after its own `close()`, a `close()` from another thread returns once it has
+  ended, or gives up with a `WARN`, where `1.1.0` returns at once. The 30 seconds count from the
+  sweep's own `close()`, so a `close()` that comes later than that gives up after one second. A
+  `start()` that meets such a waiting `close()` waits for it.
+
 ## [1.1.0] — 2026-12-31
 
 On PostgreSQL projections usually follow an append within milliseconds, and they can read and write

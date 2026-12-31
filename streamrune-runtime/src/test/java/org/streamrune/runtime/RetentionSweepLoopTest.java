@@ -70,6 +70,7 @@ class RetentionSweepLoopTest {
         .hasMessage("TestSweeper already started — call start() exactly once");
     loop.close();
     assertThat(loop.start(false)).as("restartable after close").isFalse();
+    assertThatThrownBy(() -> loop.start(true)).isInstanceOf(IllegalStateException.class);
     loop.close();
     assertThat(sweeps).hasValue(0);
   }
@@ -195,7 +196,7 @@ class RetentionSweepLoopTest {
   }
 
   @Test
-  void aSecondCloseWhileTheFirstWaitsReturnsAtOnce() throws Exception {
+  void aSecondCloseWhileTheFirstWaitsWaitsForTheSweepToo() throws Exception {
     var entered = new CountDownLatch(1);
     var release = new CountDownLatch(1);
     var loop =
@@ -234,12 +235,22 @@ class RetentionSweepLoopTest {
               first.getState() == Thread.State.TIMED_WAITING
                   || first.getState() == Thread.State.WAITING);
 
-      loop.close();
+      var aliveAfterTheSecond = new AtomicReference<Boolean>();
+      Thread second =
+          Thread.ofVirtual()
+              .start(
+                  () -> {
+                    loop.close();
+                    aliveAfterTheSecond.set(loop.isAlive());
+                  });
+      awaitTrue("the second close waits too", () -> second.getState() == Thread.State.WAITING);
 
       assertThat(firstReturned).as("the first close still waits for the sweep").isFalse();
       release.countDown();
       first.join(WAIT.toMillis());
+      second.join(WAIT.toMillis());
       assertThat(firstReturned).isTrue();
+      assertThat(aliveAfterTheSecond).hasValue(false);
     } finally {
       // The sweep ignores interrupts until released: release it so the close after this test ends.
       release.countDown();
@@ -355,7 +366,7 @@ class RetentionSweepLoopTest {
   }
 
   @Test
-  void aSweepLeftBehindByAClose_readsStopped_afterARestartStartsAnotherThread() throws Exception {
+  void aSweepLeftBehindByAClose_readsStopped_andKeepsTheLoopStarted() throws Exception {
     var firstEntered = new CountDownLatch(1);
     var secondEntered = new CountDownLatch(1);
     var releaseFirst = new CountDownLatch(1);
@@ -379,16 +390,18 @@ class RetentionSweepLoopTest {
       assertThat(firstEntered.await(WAIT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
       loop.closeJoinTimeoutMs(50);
       loop.close(); // gives up waiting: the first sweep is left behind
-      loop.start(true);
-      assertThat(secondEntered.await(WAIT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
+      assertThat(loop.isStarted()).isTrue();
+      assertThatThrownBy(() -> loop.start(true)).isInstanceOf(IllegalStateException.class);
     } finally {
       releaseFirst.countDown();
     }
 
     assertThat(firstDone.await(WAIT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
-    assertThat(firstSawStop.get())
-        .as("the old sweep stops although the field now holds the new thread")
-        .isTrue();
+    assertThat(firstSawStop.get()).as("the sweep left behind stops").isTrue();
+    loop.closeJoinTimeoutMs(WAIT.toMillis());
+    loop.close();
+    loop.start(true);
+    assertThat(secondEntered.await(WAIT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
   }
 
   @Test

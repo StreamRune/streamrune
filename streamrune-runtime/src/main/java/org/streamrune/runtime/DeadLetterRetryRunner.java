@@ -26,7 +26,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
@@ -175,10 +174,13 @@ import org.streamrune.runtime.jdbc.StoreObjectMappers;
  * that transaction commits, so without an inbox two replicas' staggered polls would both re-execute
  * the same entry and emit duplicate domain events. The leadership gate makes exactly one replica
  * poll. The default is {@link SubscriptionLeadership#NOOP} (always leader), so single-instance
- * behavior is byte-identical to a runner with no leadership at all. On {@link #close()} the runner
- * {@linkplain SubscriptionLeadership#resign resigns} its name so a standby replica can take over
- * immediately (NOOP resign is a no-op). The on-demand {@link #retry(CommandId)} admin path is NOT
- * gated — an operator "Retry" click is an explicit override and must work on any replica.
+ * behavior is byte-identical to a runner with no leadership at all. When its poll thread ends,
+ * whether by {@link #close()} or on its own, the runner {@linkplain SubscriptionLeadership#resign
+ * resigns} its name so a standby replica can take over immediately (NOOP resign is a no-op). Until
+ * then it keeps the lease, also when a {@link #close()} has given up on a command that does not
+ * return: no other replica replays an entry beside that command. The on-demand {@link
+ * #retry(CommandId)} admin path is NOT gated — an operator "Retry" click is an explicit override
+ * and must work on any replica.
  *
  * <p><b>GDPR: forgotten-subject entries.</b> When the configured {@link ObjectMapper} carries
  * {@link CryptoShreddingModule} (see {@link #createObjectMapper(CryptoEngine)}), deserializing an
@@ -207,15 +209,10 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
   private static final Duration MAX_FAILURE_BACKOFF = Duration.ofSeconds(60);
 
   /**
-   * Upper bound {@link #close()} waits to join the poll thread before proceeding. The interrupted
-   * thread exits promptly in practice; this only caps a pathologically stuck poll.
+   * How long {@link #close()} waits for the poll thread to end, unless a test lowers it. The
+   * interrupted thread exits promptly in practice; this only caps a pathologically stuck poll.
    */
-  private static final long CLOSE_JOIN_TIMEOUT_MS = 30_000L;
-
-  /**
-   * The join bound {@link #close()} uses; {@link #CLOSE_JOIN_TIMEOUT_MS} unless a test shrinks it.
-   */
-  private volatile long closeJoinTimeoutMs = CLOSE_JOIN_TIMEOUT_MS;
+  private volatile Duration stopTimeout = Duration.ofSeconds(30);
 
   /**
    * How many times {@code batchSize} the poll over-fetches retry-eligible rows so a page of
@@ -364,7 +361,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
   /** Whether the window was given, by the runner's builder or the bus; "never pruned" is one. */
   private final boolean inboxWindowKnown;
 
-  private final ResilientPollLoop pollLoop;
+  private final BackgroundLoop loop;
 
   /**
    * How many poll intervals one poll cycle may keep draining full batches before it yields to the
@@ -388,17 +385,8 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
   /** Consecutive cycles that ended on the drain budget; reset by one that ended otherwise. */
   private final AtomicInteger budgetYieldStreak = new AtomicInteger();
 
-  private final AtomicBoolean started = new AtomicBoolean(false);
   private final AtomicBoolean keyedReplayUnsupportedWarned = new AtomicBoolean(false);
   private final AtomicBoolean nothingAutomaticWarned = new AtomicBoolean(false);
-  private volatile boolean running;
-  private volatile PollThread poll;
-
-  /** The poll thread and what holds a stop's interrupt back while the thread writes. */
-  private record PollThread(Thread thread, InterruptDeferral interrupts) {}
-
-  /** Serializes {@link #close()}. */
-  private final ReentrantLock closeLock = new ReentrantLock();
 
   // Set false the first time countPending() throws UnsupportedOperationException (a store that does
   // not support counting), so the depth gauge degrades gracefully without retrying every cycle.
@@ -451,10 +439,58 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
             : inboxRetentionMaxAge;
     Duration maxBackoff =
         pollInterval.compareTo(MAX_FAILURE_BACKOFF) > 0 ? pollInterval : MAX_FAILURE_BACKOFF;
-    this.pollLoop =
-        new ResilientPollLoop(
-            "dead-letter-retry", () -> running, () -> pollInterval, pollInterval, maxBackoff);
+    this.loop =
+        new BackgroundLoop(
+            "DeadLetterRetryRunner",
+            "streamrune-dlq-retry",
+            "DeadLetterRetryRunner poll thread did not stop",
+            () -> stopTimeout,
+            goesOn ->
+                new ResilientPollLoop(
+                    "dead-letter-retry", goesOn, () -> pollInterval, pollInterval, maxBackoff),
+            new Retrying());
     warnWhenTheBusAnswersByOtherRules();
+  }
+
+  /** What the poll thread does: the start-up check, then poll cycles under the lease. */
+  private final class Retrying implements BackgroundLoop.Work {
+
+    // Here and not in start(): start() does no storage I/O on the caller's thread.
+    @Override
+    public void begins() {
+      reportUnansweredStoredNames();
+    }
+
+    @Override
+    public void round(BackgroundLoop.Run run) {
+      pollCycle();
+    }
+
+    // The leadership renews a held lease for as long as it lives: kept by a dead thread, no other
+    // replica would replay dead letters while this one replays none.
+    @Override
+    public void ended() {
+      try {
+        leadership.resign(CONSUMER_NAME);
+      } catch (RuntimeException resignFailure) {
+        LOG.warn(
+            "DeadLetterRetryRunner could not resign leadership when its poll thread ended; the lease"
+                + " expires at its TTL and another instance replays dead letters from then on",
+            resignFailure);
+      }
+    }
+
+    @Override
+    public void closedUnstarted() {
+      try {
+        leadership.resign(CONSUMER_NAME);
+      } catch (RuntimeException resignFailure) {
+        LOG.warn(
+            "DeadLetterRetryRunner could not resign leadership on close; the lease will expire"
+                + " naturally at its TTL",
+            resignFailure);
+      }
+    }
   }
 
   /**
@@ -496,18 +532,19 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
   }
 
   /**
-   * Starts the polling loop on a virtual thread. Not idempotent — call exactly once. A second call
-   * would spawn a concurrent loop re-executing the same DLQ commands. Logs one {@code WARN} when
-   * the bus has a command inbox and the runner does not know its retention window ({@link
-   * Builder#inboxRetentionMaxAge(Duration)}).
+   * Starts the polling loop on a virtual thread. Not idempotent — call exactly once per {@link
+   * #close()}. Logs one {@code WARN} when the bus has a command inbox and the runner does not know
+   * its retention window ({@link Builder#inboxRetentionMaxAge(Duration)}).
    *
-   * @throws IllegalStateException if already started
+   * <p>After a close() from inside a replayed command, the new thread begins its first cycle once
+   * the old one has ended and has given the lease back. A start() that meets a close() from another
+   * thread which waits for that command waits for that close() first.
+   *
+   * @throws IllegalStateException if already started, also while a close() waits for the poll
+   *     thread, or if called on the poll thread while another thread closes the runner
    */
   public void start() {
-    if (!started.compareAndSet(false, true)) {
-      throw new IllegalStateException(
-          "DeadLetterRetryRunner already started — call start() exactly once");
-    }
+    loop.refuseIfStarted();
     if (!inboxWindowKnown && commandBus.supportsIdempotentExecution()) {
       LOG.warn(
           "DeadLetterRetryRunner does not know the retention window of its bus's command inbox: a"
@@ -516,13 +553,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
               + " DeadLetterRetryRunner.Builder.inboxRetentionMaxAge(...) to the retentionMaxAge of"
               + " the InboxRetentionSweeper, or to Duration.ZERO when nothing prunes the inbox.");
     }
-    running = true;
-    // The start-up check of the stored names is the poll thread's first step: start() does no
-    // storage I/O on the caller's thread, and nothing the check meets can leave the runner started
-    // without its poll thread.
-    Thread thread = Thread.ofVirtual().name("streamrune-dlq-retry").unstarted(this::runPollThread);
-    poll = new PollThread(thread, new InterruptDeferral());
-    thread.start();
+    loop.start();
   }
 
   /**
@@ -530,13 +561,17 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
    * DeadLetterQueue#storedCommandTypes()}) and names, at {@code ERROR}, those no command class this
    * runner's registry knows answers to: their entries cannot be replayed until a release registers
    * the name again, as the class's name or an alias. A queue that does not support the read is
-   * skipped with an {@code INFO} line, and any other failure of the check with a {@code WARN}: the
-   * check is advisory and never stops the runner. It runs as the first step of the poll thread.
+   * skipped with an {@code INFO} line, and any other failure of the check with a {@code WARN},
+   * unless a stop or another interrupt of the thread cut it short: the check is advisory and never
+   * stops the runner. It runs as the first step of the poll thread.
    */
   void reportUnansweredStoredNames() {
     try {
       reportUnansweredStoredNamesUnguarded();
     } catch (RuntimeException checkFailure) {
+      if (stopRequested()) {
+        return;
+      }
       LOG.warn(
           "The start-up check of the command types stored in the dead letter queue failed: {}",
           LogSanitizer.sanitizeFreeText(String.valueOf(checkFailure.getMessage())));
@@ -554,6 +589,9 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
           deadLetterQueue.getClass().getName());
       return;
     } catch (RuntimeException readFailure) {
+      if (stopRequested()) {
+        return;
+      }
       LOG.warn(
           "Could not read the command types stored in the dead letter queue for the start-up"
               + " check: {}",
@@ -585,98 +623,58 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     }
   }
 
+  /**
+   * Stops the poll thread and waits for it to end; start() may be called again afterwards. The
+   * interrupt reaches a replayed command and a read of the queue, while a write that records a
+   * replay's outcome is finished first. A command that swallows the interrupt does not hide the
+   * stop: no further entry is replayed.
+   *
+   * <p>The wait ends after 30 s, or by an interrupt of the closing thread. Both log a WARN: the
+   * replayed command may still be running, and the runner stays started, alive and not restartable
+   * until a later close() finds the thread ended. The 30 s count from the first close(); a later
+   * one interrupts the thread again and waits for what is left of them, but for one second at
+   * least.
+   *
+   * <p>The poll thread gives the lease back as its last step. After a close() that gave up it
+   * therefore keeps the lease until the command has returned, or until the {@link
+   * SubscriptionLeadership} itself is closed.
+   *
+   * <p>Called from inside a replayed command, it asks for the stop and returns at once. The runner
+   * then reads as stopped, and a close() from another thread waits for that command to return. A
+   * replay on demand ({@link #retry(CommandId)}) is neither interrupted nor waited for.
+   */
   @Override
   public void close() {
-    closeLock.lock();
-    try {
-      closeSerially();
-    } finally {
-      closeLock.unlock();
-    }
+    loop.close();
   }
 
-  /**
-   * The body of {@link #close()}, run by one caller at a time: a close() that starts while another
-   * waits on a stuck poll thread waits for that verdict, so it cannot find no thread and reset the
-   * started guard underneath it.
-   */
-  private void closeSerially() {
-    running = false;
-    PollThread current = poll;
-    Thread t = current != null ? current.thread() : null;
-    boolean stuck = false;
-    if (t != null) {
-      current.interrupts().interrupt(t);
-      // Join the poll thread before resetting `started`, so its
-      // finally { running = false } cannot run AFTER a subsequent start() set running = true —
-      // which would silently kill the restarted runner. Self-join guard: a thread cannot join
-      // itself (close() invoked from within the poll thread, e.g. a shutdown triggered inside the
-      // poll callback).
-      if (t != Thread.currentThread()) {
-        try {
-          t.join(closeJoinTimeoutMs);
-        } catch (InterruptedException _) {
-          Thread.currentThread().interrupt();
-        }
-        // The join timed out and the poll thread is still alive. Do NOT reset `started`
-        // — a restart would run a SECOND poll thread whose stale finally { running = false } then
-        // silently kills the restarted runner. Stay not-restartable and log loudly instead.
-        stuck = t.isAlive();
-      }
-    }
-    // Resign leadership so a healthy standby replica can take over immediately instead of waiting
-    // for process exit / context shutdown to release the advisory lock — mirrors the projection
-    // runner's resign-on-exit. NOOP.resign is a no-op, so single-instance behavior is unchanged.
-    // The SubscriptionLeadership contract requires resign to be no-throw for transient
-    // failures, but close() must complete its lifecycle bookkeeping (the stuck warning and the
-    // restartability reset below) even against a contract-breaking implementation — a resign throw
-    // escaping close() into the shutting-down lifecycle adapter would leave the runner
-    // permanently not-restartable.
-    // On the poll thread the interrupt above is the closing thread's own, and on a virtual thread
-    // it would fail the resign.
-    try (var _ = HeldInterrupt.hold()) {
-      leadership.resign(CONSUMER_NAME);
-    } catch (RuntimeException resignFailure) {
-      LOG.warn(
-          "DeadLetterRetryRunner could not resign leadership on close; the lease will expire"
-              + " naturally at its TTL",
-          resignFailure);
-    }
-    if (stuck) {
-      // The stuck thread stays the poll thread: isAlive() keeps reporting it, and a later close()
-      // interrupts and joins it again instead of finding no thread and resetting the guard while
-      // it still runs.
-      LOG.warn(
-          "DeadLetterRetryRunner poll thread did not stop within {}ms; leaving the runner"
-              + " not-restartable so a restart cannot duplicate or silently kill it. Investigate the"
-              + " stuck poll.",
-          closeJoinTimeoutMs);
-    } else {
-      // Reset the started guard so start() can be called again on the same instance after
-      // close() — matches the restartable lifecycle contract (actuator restart, context refresh).
-      poll = null;
-      started.set(false);
-    }
-  }
-
-  /** Shrinks the join bound of {@link #close()}; for the tests of this package. */
+  /** Lowers the bound on the wait of {@link #close()}; for the tests of this package. */
   void closeJoinTimeoutMs(long millis) {
-    this.closeJoinTimeoutMs = millis;
-  }
-
-  /** Returns whether the polling thread is currently active. */
-  public boolean isRunning() {
-    return running;
+    this.stopTimeout = Duration.ofMillis(millis);
   }
 
   /**
-   * Returns whether {@link #start()} has been called and {@link #close()} has not (the runner is
-   * expected to be running). Combined with {@link #isRunning()} this distinguishes a runner that
+   * Returns whether the polling thread is alive, also after a {@link #close()} that gave up waiting
+   * for it.
+   */
+  public boolean isRunning() {
+    return loop.isAlive();
+  }
+
+  /**
+   * Returns whether {@link #start()} has been called and no {@link #close()} has seen the polling
+   * thread end since (the runner is expected to be running). A close() from inside a replayed
+   * command ends this at once. Combined with {@link #isRunning()} this distinguishes a runner that
    * was never started (or was cleanly closed) from one whose poll thread <em>died</em> — {@code
    * isStarted() && !isRunning()} is the dead-relay signal the health check reports DOWN.
    */
   public boolean isStarted() {
-    return started.get();
+    return loop.isStarted();
+  }
+
+  /** What the health check reads of the loop, at one moment. */
+  BackgroundLoop.State loopState() {
+    return loop.state();
   }
 
   /** The retry policy this runner was built with. */
@@ -716,43 +714,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
    * value means the runner is degraded — still running, retrying with backoff.
    */
   public int consecutiveFailures() {
-    return pollLoop.consecutiveFailures();
-  }
-
-  /**
-   * The body of the poll thread. When it ends without a {@link #close()} — an {@link Error} of a
-   * replayed command, an interrupt of another owner — it gives the lease back: the leadership
-   * renews a held lease for as long as it lives, so no other replica would replay dead letters
-   * while this one replays none.
-   */
-  private void runPollThread() {
-    try {
-      reportUnansweredStoredNames();
-      // ResilientPollLoop logs cycle failures and retries with capped exponential backoff; it
-      // exits only on close()/interrupt — a transient DLQ error never silently kills the runner.
-      pollLoop.run(this::pollCycle);
-    } finally {
-      try {
-        if (running) {
-          resignAfterPollThreadEnded();
-        }
-      } finally {
-        // Keep isRunning() truthful even if the thread exits for any reason other than close().
-        // Set last, so that a start() cannot take a lease which this thread then resigns.
-        running = false;
-      }
-    }
-  }
-
-  private void resignAfterPollThreadEnded() {
-    try (var _ = HeldInterrupt.hold()) {
-      leadership.resign(CONSUMER_NAME);
-    } catch (RuntimeException resignFailure) {
-      LOG.warn(
-          "DeadLetterRetryRunner could not resign leadership when its poll thread ended; the lease"
-              + " expires at its TTL and another instance replays dead letters from then on",
-          resignFailure);
-    }
+    return loop.pollLoop().consecutiveFailures();
   }
 
   /**
@@ -761,17 +723,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
    * in the queue.
    */
   private void recording(Runnable write) {
-    PollThread current = poll;
-    InterruptDeferral interrupts =
-        current != null && current.thread() == Thread.currentThread()
-            ? current.interrupts()
-            : new InterruptDeferral();
-    interrupts.defer();
-    try {
-      write.run();
-    } finally {
-      interrupts.resume();
-    }
+    loop.runOfTheCaller().held(write);
   }
 
   private void updateAttempts(DeadLetterQueue.DeadLetterEntry entry, int attempts) {
@@ -1249,11 +1201,11 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
   }
 
   /**
-   * Whether a {@link #close()} has asked the runner to stop, or the calling thread is interrupted.
-   * A runner that was never started is not stopping: a cycle a test drives runs to its end.
+   * Whether a {@link #close()} has asked the poll thread to stop, when that is the calling thread,
+   * or the calling thread is interrupted.
    */
   private boolean stopRequested() {
-    return (started.get() && !running) || Thread.currentThread().isInterrupted();
+    return loop.runOfTheCaller().stopRequested();
   }
 
   /**

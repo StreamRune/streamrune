@@ -142,10 +142,11 @@ class RetentionSweeperCloseTest {
     final CountDownLatch releaseSecondBatch = new CountDownLatch(1);
     final AtomicInteger batches = new AtomicInteger();
     final AtomicBoolean returned = new AtomicBoolean();
+    volatile StopSignal stop;
 
     Answer<Integer> answer() {
       return invocation -> {
-        StopSignal stop = invocation.getArgument(1);
+        stop = invocation.getArgument(1);
         int deleted = 0;
         while (!stop.stopRequested() && batches.get() < RUNAWAY) {
           if (batches.incrementAndGet() == 2) {
@@ -176,8 +177,8 @@ class RetentionSweeperCloseTest {
 
   /**
    * Closes {@code sweeper} while its purge is in its second batch and releases that batch only once
-   * {@code close()} has released the sweep thread, so the purge's next stop check runs after the
-   * close: it must start no third batch, and {@code close()} must return once the second batch
+   * {@code close()} has asked the sweep thread to stop, so the purge's next stop check runs after
+   * the close: it must start no third batch, and {@code close()} must return once the second batch
    * does.
    */
   private static void assertCloseStopsThePurgeAfterTheBatchInFlight(
@@ -189,8 +190,8 @@ class RetentionSweeperCloseTest {
         Thread.ofVirtual()
             .start(
                 () -> {
-                  // isStarted() turns false the moment close() clears the sweep thread.
-                  while (sweeper.isStarted()) {
+                  // The signal turns true the moment close() asks the sweep thread to stop.
+                  while (!purge.stop.stopRequested()) {
                     try {
                       Thread.sleep(1);
                     } catch (InterruptedException _) {
@@ -282,13 +283,6 @@ class RetentionSweeperCloseTest {
 
     assertThat(delete.finished).as("close() gave up waiting").isFalse();
     delete.release.countDown();
-  }
-
-  @Test
-  void stopOfNoThreadOrOfItselfDoesNotWait() {
-    assertThat(RetentionSweeperThreads.stop(null, "sweeper", 10)).isTrue();
-    assertThat(RetentionSweeperThreads.stop(Thread.currentThread(), "sweeper", 10)).isFalse();
-    assertThat(Thread.interrupted()).as("the self-stop interrupted this thread").isTrue();
   }
 
   @Test

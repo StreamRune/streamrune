@@ -489,7 +489,7 @@ record the outcome on the entry is rethrown to the caller. Retrying an entry tha
 its retries and failing again logs a WARN; `streamrune.dlq.exhausted` and the terminal ERROR fire
 only once, when the entry first runs out of retries. The background loop is controlled with
 `start()` / `close()` (`close()` is restartable; `isRunning()` reports whether the poll thread is
-active):
+alive):
 
 ```java
 DeadLetterRetryRunner runner = DeadLetterRetryRunner.builder()
@@ -573,7 +573,15 @@ itself is down, a poll fails as a whole: it changes no entry, is retried with ba
 relay health reports it.
 
 A replay that `close()` cuts short changes nothing on its entry. The next run replays it under the
-same key.
+same key. A command that ignores the interrupt holds `close()` for up to 30 seconds, counted from the
+first `close()`. Then `close()` logs a `WARN` and returns, and the runner cannot be started again
+until a later `close()` finds the command ended. The runner keeps its lease until then, so no other
+instance replays the entry beside it; closing the `SubscriptionLeadership` gives every lease back at
+once.
+
+An interrupt that does not come from `close()`, such as one a replayed command leaves on the thread,
+ends the runner as well. A `WARN` says so, another instance takes over, and the health entry reads
+`DOWN` until the runner is closed and started again.
 
 #### Unknown command names
 

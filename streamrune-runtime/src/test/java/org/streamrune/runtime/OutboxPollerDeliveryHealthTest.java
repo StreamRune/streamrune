@@ -187,6 +187,22 @@ class OutboxPollerDeliveryHealthTest {
   }
 
   @Test
+  void aRestartedRelayDoesNotReportTheDeliveriesOfItsLastRun() {
+    var publisher = new SwitchedPublisher(OutboxPublisher.FailureKind.TRANSPORT);
+    try (var relay = startedRelay(publisher)) {
+      store.save(entry("e-1"));
+      relay.pollCycle();
+      assertThat(relay.deliveriesFailing()).isTrue();
+      relay.close();
+      store.delete(OutboxEntryId.of("e-1"));
+
+      relay.start();
+
+      await().untilAsserted(() -> assertThat(health(relay).status()).isEqualTo(Status.UP));
+    }
+  }
+
+  @Test
   void aPublishLongerThanTheLeaseReadsDegraded_untilItReturns() throws Exception {
     var entered = new CountDownLatch(1);
     var release = new CountDownLatch(1);

@@ -1,6 +1,7 @@
 package org.streamrune.runtime;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -37,16 +38,17 @@ import org.streamrune.runtime.health.RelayComponentNames;
  *       the crypto forget channel, its listening side ended on an {@link Error}; or, for a crypto
  *       plaintext cache, the engine stopped using it because it could not evict.
  *   <li><b>DEGRADED</b> — running but with one or more consecutive poll-cycle failures (in
- *       backoff-retry: store/broker unreachable); or, for the outbox relay, its cycles complete and
- *       it delivers nothing, or the transport keeps refusing an entry while others are delivered;
- *       or, for a saga timeout runner, running while a saga's deadline is not enforced because a
- *       step of that saga has not returned; or, for a saga timeout runner or compensation-retry
- *       sweeper that follows its runner's lease, running past the anchor grace in a process where
- *       no subscription ever anchored that lease; or, for the crypto forget channel, subscribed
- *       while this replica does not hear peers' forgets; or, for the watch over the stored saga
- *       types ({@code saga-types}), while sagas that are not over wait under a saga type nothing
- *       drives; or, for the push listener ({@code event-notify-listen}), while it is without its
- *       {@code LISTEN} connection past its reconnect grace or has stopped.
+ *       backoff-retry: store/broker unreachable); or, for a component that its own work closed and
+ *       started again, waiting for that work past the stop timeout; or, for the outbox relay, its
+ *       cycles complete and it delivers nothing, or the transport keeps refusing an entry while
+ *       others are delivered; or, for a saga timeout runner, running while a saga's deadline is not
+ *       enforced because a step of that saga has not returned; or, for a saga timeout runner or
+ *       compensation-retry sweeper that follows its runner's lease, running past the anchor grace
+ *       in a process where no subscription ever anchored that lease; or, for the crypto forget
+ *       channel, subscribed while this replica does not hear peers' forgets; or, for the watch over
+ *       the stored saga types ({@code saga-types}), while sagas that are not over wait under a saga
+ *       type nothing drives; or, for the push listener ({@code event-notify-listen}), while it is
+ *       without its {@code LISTEN} connection past its reconnect grace or has stopped.
  *   <li><b>UP</b> — running with no consecutive failures, or not started (nothing to be unhealthy
  *       about).
  * </ul>
@@ -66,6 +68,12 @@ public class BackgroundRelayHealthContributor {
    * counts the sagas this release cannot read; absent while there are none.
    */
   static final String UNREADABLE_SAGAS = "unreadableSagas";
+
+  /**
+   * The detail of a component that was closed and started again from inside its own work, when that
+   * work has gone on for longer than the stop timeout.
+   */
+  static final String WAITING = "waiting";
 
   /** The detail of a component that threw when it was asked: the class of the exception. */
   static final String FAILURE = "failure";
@@ -124,6 +132,11 @@ public class BackgroundRelayHealthContributor {
 
     boolean alive();
 
+    /** Both readings of one moment, and whether the thread waits for the one before it. */
+    default BackgroundLoop.State state() {
+      return new BackgroundLoop.State(started(), alive(), false);
+    }
+
     int consecutiveFailures();
 
     /** Brings the readings up to date before they are read; most sources read fields only. */
@@ -153,6 +166,23 @@ public class BackgroundRelayHealthContributor {
     }
   }
 
+  /** A component whose thread is run by a {@link BackgroundLoop}. */
+  private interface LoopStatusSource extends RelayStatusSource {
+
+    @Override
+    BackgroundLoop.State state();
+
+    @Override
+    default boolean started() {
+      return state().started();
+    }
+
+    @Override
+    default boolean alive() {
+      return state().alive();
+    }
+  }
+
   private final List<RelayStatusSource> sources = new CopyOnWriteArrayList<>();
 
   /** The forget channels registered so far, in order; guarded by itself. */
@@ -176,20 +206,15 @@ public class BackgroundRelayHealthContributor {
       return;
     }
     register(
-        new RelayStatusSource() {
+        new LoopStatusSource() {
           @Override
           public String name() {
             return RelayComponentNames.OUTBOX_RELAY;
           }
 
           @Override
-          public boolean started() {
-            return outboxPoller.isStarted();
-          }
-
-          @Override
-          public boolean alive() {
-            return outboxPoller.isAlive();
+          public BackgroundLoop.State state() {
+            return outboxPoller.loopState();
           }
 
           @Override
@@ -234,20 +259,15 @@ public class BackgroundRelayHealthContributor {
       return;
     }
     register(
-        new RelayStatusSource() {
+        new LoopStatusSource() {
           @Override
           public String name() {
             return RelayComponentNames.DEAD_LETTER_RETRY;
           }
 
           @Override
-          public boolean started() {
-            return dlqRetryRunner.isStarted();
-          }
-
-          @Override
-          public boolean alive() {
-            return dlqRetryRunner.isRunning();
+          public BackgroundLoop.State state() {
+            return dlqRetryRunner.loopState();
           }
 
           @Override
@@ -453,6 +473,17 @@ public class BackgroundRelayHealthContributor {
           @Override
           public boolean alive() {
             return sweeper.isAlive();
+          }
+
+          @Override
+          public BackgroundLoop.State state() {
+            return switch (sweeper) {
+              case InboxRetentionSweeper inbox -> inbox.loopState();
+              case OutboxRetentionSweeper outbox -> outbox.loopState();
+              case DeadLetterRetentionSweeper deadLetters -> deadLetters.loopState();
+              case SagaDeadLetterRetentionSweeper sagas -> sagas.loopState();
+              default -> new BackgroundLoop.State(started(), alive(), false);
+            };
           }
 
           @Override
@@ -744,11 +775,20 @@ public class BackgroundRelayHealthContributor {
 
   private static ComponentHealth healthOf(RelayStatusSource s) {
     s.refresh();
-    boolean started = s.started();
-    boolean alive = s.alive();
+    BackgroundLoop.State state = s.state();
+    boolean started = state.started();
+    boolean alive = state.alive();
     int failures = s.consecutiveFailures();
     Status status = s.status(started, alive, failures);
-    return new ComponentHealth(s.name(), status, started, alive, failures, s.details());
+    Map<String, String> details = s.details();
+    if (state.waiting()) {
+      status = status == Status.UP ? Status.DEGRADED : status;
+      details = new HashMap<>(details);
+      details.put(
+          WAITING,
+          "for the work that closed and restarted it; it does nothing until that has ended");
+    }
+    return new ComponentHealth(s.name(), status, started, alive, failures, details);
   }
 
   /**
