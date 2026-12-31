@@ -121,6 +121,11 @@ public final class DeadLetterRetentionSweeper implements RetentionSweeper {
     return loop.isStarted();
   }
 
+  /** What the health check reads of the loop, at one moment. */
+  BackgroundLoop.State loopState() {
+    return loop.state();
+  }
+
   /** {@inheritDoc} */
   @Override
   public boolean isAlive() {

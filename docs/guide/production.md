@@ -462,7 +462,10 @@ The details are:
 - `relay.<component>` — `status` (`UP` / `DEGRADED` / `DOWN`), `started`, `alive`,
   `consecutiveFailures`, one per background relay. A relay is `DOWN` when it was started but its
   thread is not alive, `DEGRADED` while it is running with consecutive failed poll cycles; the
-  table says what else a component reports.
+  table says what else a component reports. The outbox relay, the dead-letter retry runner and the
+  retention sweepers read `DEGRADED` too when they were closed and started again from inside their own
+  work and that work goes on for longer than the stop timeout: the restarted component waits for it
+  and does nothing. The detail `waiting` says so, and is gone once that work has ended.
   (Quarkus flattens each detail into keys such as `relay.<component>.status`.)
 
 | Relay component | Present when |

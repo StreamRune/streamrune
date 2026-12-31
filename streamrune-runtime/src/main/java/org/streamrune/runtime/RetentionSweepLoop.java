@@ -88,6 +88,11 @@ final class RetentionSweepLoop {
     return loop.isStarted();
   }
 
+  /** What the health check reads of the loop, at one moment. */
+  BackgroundLoop.State state() {
+    return loop.state();
+  }
+
   /** Whether the sweep thread is alive. */
   boolean isAlive() {
     return loop.isAlive();

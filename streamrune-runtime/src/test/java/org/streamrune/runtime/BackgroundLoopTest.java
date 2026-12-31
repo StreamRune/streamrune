@@ -53,6 +53,10 @@ class BackgroundLoopTest {
   private final List<Hold> holds = new ArrayList<>();
 
   private volatile Duration stopTimeout = LONG;
+
+  /** What a thread does that is about to wait for another one, and has asked how long. */
+  private volatile Runnable beforeAWait = () -> {};
+
   private volatile Round round = (_, _) -> {};
   private volatile Runnable atTheBeginning = () -> {};
   private volatile Runnable atTheEnd = () -> {};
@@ -85,7 +89,10 @@ class BackgroundLoopTest {
             "TestLoop",
             "test-loop",
             "The test loop did not stop",
-            () -> stopTimeout,
+            () -> {
+              beforeAWait.run();
+              return stopTimeout;
+            },
             goesOn ->
                 new ResilientPollLoop(
                     "test-loop", goesOn, () -> interval, interval, LoopHarness.HOUR),
@@ -750,6 +757,46 @@ class BackgroundLoopTest {
     awaitRound(2);
     assertThat(events).containsExactly("round 1", "ended", "round 2");
     assertThat(complaints()).isEmpty();
+  }
+
+  // --- what others read of it ---
+
+  @Test
+  void aLoopWhoseThreadIsBeingStartedReadsAlive() {
+    Hold hold = hold();
+    loop()
+        .threadStarter(
+            thread -> {
+              hold.stay();
+              thread.start();
+            });
+    Thread starting = onAnotherThread(loop::start);
+    hold.awaitEntered();
+
+    assertThat(loop.isStarted()).isTrue();
+    assertThat(loop.isAlive()).as("a start in progress is no dead thread").isTrue();
+
+    hold.release();
+    LoopHarness.awaitEnd(starting);
+    awaitRound(1);
+    assertThat(loop.isAlive()).isTrue();
+  }
+
+  /** The thread has ended, and the close that asked for it has not come round to saying so. */
+  @Test
+  void aThreadThatEndsForACloseDoesNotReadAsDead() {
+    loop().start();
+    Thread thread = awaitRound(1);
+    var readAsDead = new AtomicReference<Boolean>();
+    beforeAWait =
+        () -> {
+          LoopHarness.awaitEnd(thread);
+          readAsDead.set(loop.isStarted() && !loop.isAlive());
+        };
+
+    assertThat(loop.close()).isTrue();
+
+    assertThat(readAsDead).hasValue(false);
   }
 
   /** The first start holds the lock a moment longer than its thread needs for a round. */

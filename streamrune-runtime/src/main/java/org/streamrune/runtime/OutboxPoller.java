@@ -1477,6 +1477,11 @@ public final class OutboxPoller implements AutoCloseable {
     return loop.isStarted();
   }
 
+  /** What the health check reads of the loop, at one moment. */
+  BackgroundLoop.State loopState() {
+    return loop.state();
+  }
+
   /**
    * Returns whether the relay's poll thread is currently alive. A started relay whose thread is not
    * alive died unexpectedly (e.g. an {@link Error} escaped the poll loop) — see {@link

@@ -2,6 +2,7 @@ package org.streamrune.runtime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.entry;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
@@ -87,6 +88,55 @@ class LoopRestartTest {
       assertThat(harness.stepsOn(first)).isEqualTo(1);
       assertThat(harness.isStarted()).isTrue();
       assertThat(harness.complaints()).isEmpty();
+    }
+  }
+
+  /**
+   * The restarted loop is alive and works on nothing while the work that closed it goes on. Once
+   * the stop timeout has passed, its health says so, for as long as it waits.
+   */
+  @ParameterizedTest
+  @EnumSource(
+      value = Loop.class,
+      mode = EnumSource.Mode.EXCLUDE,
+      names = {"SAGA_TIMEOUT", "COMPENSATION_RETRY"})
+  void aRestartedLoopThatWaitsForItsPredecessorReadsDegraded(Loop loop) {
+    try (var harness = new LoopHarness(loop).joinBound(Duration.ofMillis(50))) {
+      var hold = harness.hold();
+      harness.onStep(
+          number -> {
+            if (number == 1) {
+              harness.closeLoop();
+              harness.start();
+              hold.stay();
+            }
+          });
+      harness.start();
+      hold.awaitEntered();
+
+      LoopHarness.awaitThat(
+          "the health says that the loop waits",
+          () -> harness.health().status() == Status.DEGRADED);
+      var waiting = harness.health();
+      assertThat(waiting.started()).isTrue();
+      assertThat(waiting.alive()).isTrue();
+      assertThat(waiting.consecutiveFailures()).isZero();
+      assertThat(waiting.details())
+          .containsOnly(
+              entry(
+                  "waiting",
+                  "for the work that closed and restarted it; it does nothing until that has"
+                      + " ended"));
+      assertThat(harness.steps()).as("the second run does no work").isEqualTo(1);
+      if (loop.hasItsOwnLease()) {
+        assertThat(harness.leadership.resignations()).as("the lease is kept").isZero();
+        assertThat(harness.holdsTheLease()).isTrue();
+      }
+
+      hold.release();
+      harness.awaitStep(2);
+      assertThat(harness.health().status()).isEqualTo(Status.UP);
+      assertThat(harness.health().details()).isEmpty();
     }
   }
 

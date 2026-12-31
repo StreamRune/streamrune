@@ -68,8 +68,16 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   read.** The check reads the stored command types, and `1.1.0` reports the read that the stop cuts
   short.
 
+- **A health check during the start of a dead-letter retry runner, an outbox relay or a retention
+  sweeper does not read `DOWN`.** `1.1.0` can take a thread that is being started, or one that has
+  ended for a `close()`, for one that has died. A thread that ends by itself still reads `DOWN`.
+
 ### Changed
 
+- **The health entry says when a restarted loop waits for the work that restarted it.** A dead-letter
+  retry runner, an outbox relay or a retention sweeper that is closed and started again from inside
+  its own work begins once that work has ended. When that takes longer than the 30 seconds of a
+  `close()`, the entry reads `DEGRADED` with the detail `waiting`, until the work has ended.
 - **A dead-letter retry runner whose `close()` gave up waiting reads alive while its thread runs.**
   `isRunning()` answers `true` and the health entry `UP` until the replayed command has returned, as
   for the outbox relay; `1.1.0` reads `DOWN` at once. Between the end of the thread and the next

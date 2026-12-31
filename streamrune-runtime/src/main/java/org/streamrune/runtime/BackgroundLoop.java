@@ -251,15 +251,51 @@ final class BackgroundLoop {
     return left.compareTo(least) < 0 ? least : left;
   }
 
-  /** Whether the loop was started and not stopped since; also true once its thread has died. */
-  boolean isStarted() {
-    return current.get() != null;
+  /**
+   * What others may know of the loop at one moment.
+   *
+   * @param started whether the loop was started and not stopped since; also {@code true} once its
+   *     thread has died
+   * @param alive whether the thread of the current run is alive, or is being started
+   * @param waiting whether that thread has waited longer than the stop timeout for a run before it,
+   *     and does no work until that one has ended
+   */
+  record State(boolean started, boolean alive, boolean waiting) {
+
+    private static final State STOPPED = new State(false, false, false);
   }
 
-  /** Whether the thread of the current run is alive. */
+  /**
+   * The state of one run, read at once. Two calls, of {@link #isStarted()} and {@link #isAlive()},
+   * can see a start or a close between them, and take it for a thread that has died.
+   */
+  State state() {
+    while (true) {
+      Run run = current.get();
+      if (run == null) {
+        return State.STOPPED;
+      }
+      if (run.thread.getState() != Thread.State.TERMINATED) {
+        return new State(true, true, run.waitsForLong);
+      }
+      if (closing) {
+        // The close is about to say so itself, unless the thread had died before.
+        return State.STOPPED;
+      }
+      if (current.get() == run) {
+        return new State(true, false, false);
+      }
+    }
+  }
+
+  /** Whether the loop was started and not stopped since; also true once its thread has died. */
+  boolean isStarted() {
+    return state().started();
+  }
+
+  /** Whether the thread of the current run is alive, or is being started. */
   boolean isAlive() {
-    Run run = current.get();
-    return run != null && run.thread.isAlive();
+    return state().alive();
   }
 
   /**
@@ -353,6 +389,7 @@ final class BackgroundLoop {
                   + " it, which was closed from inside its own work, has not ended",
               threadName,
               patience.toMillis());
+          run.waitsForLong = true;
           before.thread.join();
         }
       }
@@ -361,6 +398,8 @@ final class BackgroundLoop {
     } catch (InterruptedException _) {
       Thread.currentThread().interrupt();
       return false;
+    } finally {
+      run.waitsForLong = false;
     }
   }
 
@@ -414,6 +453,9 @@ final class BackgroundLoop {
 
     /** The {@link System#nanoTime()} of the first request to stop; written before the flag. */
     private volatile long stopRequestedAt;
+
+    /** Whether the thread has waited longer than the stop timeout for the run before it. */
+    private volatile boolean waitsForLong;
 
     /** The run before this one while its thread may be alive; its own run before it follows. */
     private volatile Run previous;

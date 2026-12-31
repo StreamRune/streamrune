@@ -672,6 +672,11 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     return loop.isStarted();
   }
 
+  /** What the health check reads of the loop, at one moment. */
+  BackgroundLoop.State loopState() {
+    return loop.state();
+  }
+
   /** The retry policy this runner was built with. */
   public DeadLetterRetryPolicy policy() {
     return policy;
