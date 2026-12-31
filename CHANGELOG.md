@@ -14,7 +14,7 @@ migration; a migration that no release has shipped yet can still change between 
 database created by an earlier snapshot can fail Flyway's checksum validation: recreate it (with
 Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
-## [1.1.0] — 2026-12-28
+## [1.1.0] — 2026-12-31
 
 On PostgreSQL projections usually follow an append within milliseconds, and they can read and write
 the rows of a batch in one call each. A projection, a saga or a subscription can begin at the head
