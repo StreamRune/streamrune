@@ -54,7 +54,7 @@ With Gradle, the next section shows a complete `build.gradle.kts`. With Maven, a
 </repositories>
 ```
 
-The coordinates of this guide name `1.1.0`, the latest release (the
+The coordinates of this guide name `1.1.1`, the latest release (the
 [CHANGELOG](https://github.com/StreamRune/streamrune/blob/main/CHANGELOG.md) says what it contains). The unsigned
 preview of the next release, its version and the Maven Central snapshot repository it needs are in
 [Preview builds](https://github.com/StreamRune/streamrune/blob/main/README.md#preview-builds).
@@ -86,11 +86,11 @@ repositories {
 }
 
 dependencies {
-    implementation("org.streamrune:streamrune-core:1.1.0")
-    implementation("org.streamrune:streamrune-runtime:1.1.0")
-    implementation("org.streamrune:streamrune-postgres:1.1.0")
+    implementation("org.streamrune:streamrune-core:1.1.1")
+    implementation("org.streamrune:streamrune-runtime:1.1.1")
+    implementation("org.streamrune:streamrune-postgres:1.1.1")
     // InMemoryEventStore (section 5) and the test fixtures of the testing guide.
-    testImplementation("org.streamrune:streamrune-test:1.1.0")
+    testImplementation("org.streamrune:streamrune-test:1.1.1")
     testImplementation(platform("org.junit:junit-bom:6.1.3"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
@@ -445,11 +445,11 @@ repositories {
 
 dependencies {
     implementation(platform(SpringBootPlugin.BOM_COORDINATES))   // Spring Boot's managed versions
-    implementation("org.streamrune:streamrune-spring:1.1.0")
+    implementation("org.streamrune:streamrune-spring:1.1.1")
     implementation("org.springframework.boot:spring-boot-starter-web")
     implementation("org.springframework.boot:spring-boot-starter-jdbc")       // the DataSource bean
     implementation("org.springframework.boot:spring-boot-starter-actuator")   // /actuator/health
-    testImplementation("org.streamrune:streamrune-test:1.1.0")
+    testImplementation("org.streamrune:streamrune-test:1.1.1")
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }

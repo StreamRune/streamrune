@@ -265,12 +265,12 @@ Every encryption, its check and every decryption attempt take a cipher of their 
 
 ```groovy
 // build.gradle
-implementation("org.streamrune:streamrune-postgres-crypto:1.1.0")
+implementation("org.streamrune:streamrune-postgres-crypto:1.1.1")
 ```
 
 ```kotlin
 // build.gradle.kts
-implementation("org.streamrune:streamrune-postgres-crypto:1.1.0")
+implementation("org.streamrune:streamrune-postgres-crypto:1.1.1")
 ```
 
 > A release resolves from `https://maven.streamrune.com`: see

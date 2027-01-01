@@ -7,7 +7,7 @@ the health check. The domain code of the quick start (`OrderEvent`, `OrderComman
 `OrderDecider`) is used unchanged; every class below is in the package `com.example`, one public
 type per file.
 
-The build files name the release, `1.1.0`, and the repository it is in,
+The build files name the release, `1.1.1`, and the repository it is in,
 `https://maven.streamrune.com` (see [Add StreamRune](getting-started.md#add-streamrune)). To
 build against the preview of the next release, add the snapshot repository and use the version that
 [Preview builds](https://github.com/StreamRune/streamrune/blob/main/README.md#preview-builds) names. Each build file goes with a
@@ -101,13 +101,13 @@ repositories {
 
 dependencies {
     implementation(enforcedPlatform("io.quarkus.platform:quarkus-bom:3.40.2.1"))
-    implementation("org.streamrune:streamrune-quarkus:1.1.0")
+    implementation("org.streamrune:streamrune-quarkus:1.1.1")
     implementation("io.quarkus:quarkus-rest")             // JAX-RS resources
     implementation("io.quarkus:quarkus-rest-jackson")     // JSON bodies
     implementation("io.quarkus:quarkus-agroal")           // the DataSource
     implementation("io.quarkus:quarkus-jdbc-postgresql")  // its PostgreSQL driver
     implementation("io.quarkus:quarkus-smallrye-health")  // /q/health
-    testImplementation("org.streamrune:streamrune-test:1.1.0")
+    testImplementation("org.streamrune:streamrune-test:1.1.1")
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
@@ -375,14 +375,14 @@ dependencies {
     // Writes what Micronaut's validator needs to check constraints on type arguments of commands
     // (List<@NotBlank String>); see Command validation below.
     annotationProcessor("io.micronaut.validation:micronaut-validation-processor")
-    implementation("org.streamrune:streamrune-micronaut:1.1.0")
+    implementation("org.streamrune:streamrune-micronaut:1.1.1")
     implementation("io.micronaut:micronaut-http-server-netty")
     implementation("io.micronaut.serde:micronaut-serde-jackson")   // JSON bodies
     implementation("io.micronaut.sql:micronaut-jdbc-hikari")       // the DataSource
     implementation("io.micronaut:micronaut-management")            // /health
     runtimeOnly("org.postgresql:postgresql")
     runtimeOnly("ch.qos.logback:logback-classic")
-    testImplementation("org.streamrune:streamrune-test:1.1.0")
+    testImplementation("org.streamrune:streamrune-test:1.1.1")
 }
 
 application {

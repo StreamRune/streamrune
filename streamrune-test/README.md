@@ -10,12 +10,12 @@ Provides `InMemoryEventStore` for unit tests, fixtures that simplify testing dec
 
 ```groovy
 // build.gradle
-testImplementation("org.streamrune:streamrune-test:1.1.0")
+testImplementation("org.streamrune:streamrune-test:1.1.1")
 ```
 
 ```kotlin
 // build.gradle.kts
-testImplementation("org.streamrune:streamrune-test:1.1.0")
+testImplementation("org.streamrune:streamrune-test:1.1.1")
 ```
 
 > A release resolves from `https://maven.streamrune.com`: see

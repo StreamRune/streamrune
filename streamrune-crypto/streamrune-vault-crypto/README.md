@@ -126,12 +126,12 @@ Transit key names are `subject-<SHA-256 hex of the subjectId's UTF-8 bytes>`. Th
 
 ```groovy
 // build.gradle
-implementation("org.streamrune:streamrune-vault-crypto:1.1.0")
+implementation("org.streamrune:streamrune-vault-crypto:1.1.1")
 ```
 
 ```kotlin
 // build.gradle.kts
-implementation("org.streamrune:streamrune-vault-crypto:1.1.0")
+implementation("org.streamrune:streamrune-vault-crypto:1.1.1")
 ```
 
 > A release resolves from `https://maven.streamrune.com`: see
