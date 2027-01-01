@@ -11,7 +11,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.OptionalLong;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
@@ -170,7 +169,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
 
   /** Starts the runner — spawns a virtual thread per registered projection. */
   public void start() {
-    lifecycle.start(this::launchAll, this::stop);
+    lifecycle.start(this::launchAll, this::end);
   }
 
   private void launchAll(ProjectionRunnerLifecycle.Start start) {
@@ -183,34 +182,51 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
       // stopped or errored surfaces as DOWN instead of the endpoint reporting a silent UP. No-op
       // when no contributor is present.
       registerHealth(run);
-      // The one INFO line per registration — build() already accepted the pairing, so this
-      // re-evaluation of the pure policy only names the verdict — and the delivery-mode gauge.
-      ConsumerCheckpoint checkpoint = checkpointOf(reg.name());
-      var verdict =
-          ProjectionDeliveryPolicy.require(
-              reg.projection(),
-              reg.deliveryMode(),
-              checkpoint.processor(),
-              RUNNER_NAME,
-              reg.name().value(),
-              checkpoint.targetName());
-      logger.info(
-          "Projection '{}' delivery mode {} on {} — {}",
-          LogSanitizer.sanitizeForLog(reg.name().value()),
-          reg.deliveryMode(),
-          checkpoint.label(),
-          verdict.describe());
-      runnerMetrics.recordDeliveryMode(reg.name(), reg.deliveryMode());
-      boolean launched =
-          start.launch(
-              () -> {
-                runs.put(reg.name(), run);
-                run.begin();
-              });
+      boolean launched = false;
+      try {
+        launched = launch(reg, run, start);
+      } finally {
+        if (!launched) {
+          // It has no thread, and the ones that have can take longer to end than a stop waits.
+          healthContributor.unregister(consumerName(reg.name()));
+        }
+      }
       if (!launched) {
         return;
       }
     }
+  }
+
+  /** Begins the run of {@code reg}; {@code false} when a stop has been requested. */
+  private boolean launch(
+      ScheduledProjectionRegistration reg,
+      ScheduledRun run,
+      ProjectionRunnerLifecycle.Start start) {
+    // The one INFO line per registration — build() already accepted the pairing, so this
+    // re-evaluation of the pure policy only names the verdict — and the delivery-mode gauge.
+    ConsumerCheckpoint checkpoint = checkpointOf(reg.name());
+    var verdict =
+        ProjectionDeliveryPolicy.require(
+            reg.projection(),
+            reg.deliveryMode(),
+            checkpoint.processor(),
+            RUNNER_NAME,
+            reg.name().value(),
+            checkpoint.targetName());
+    logger.info(
+        "Projection '{}' delivery mode {} on {} — {}",
+        LogSanitizer.sanitizeForLog(reg.name().value()),
+        reg.deliveryMode(),
+        checkpoint.label(),
+        verdict.describe());
+    runnerMetrics.recordDeliveryMode(reg.name(), reg.deliveryMode());
+    Thread thread = run.unstarted();
+    return start.launch(
+        () -> {
+          run.thread = thread; // before it starts: it finds itself here (heldFromClose)
+          runs.put(reg.name(), run);
+          thread.start();
+        });
   }
 
   /**
@@ -311,11 +327,9 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
               logger);
     }
 
-    void begin() {
-      Thread unstarted =
-          Thread.ofVirtual().name("scheduled-projection-" + name.value()).unstarted(this::drive);
-      thread = unstarted; // before it starts: the thread finds itself here (heldFromClose)
-      unstarted.start();
+    /** The thread of the run. Making it can run an {@code InheritableThreadLocal} of others. */
+    Thread unstarted() {
+      return Thread.ofVirtual().name("scheduled-projection-" + name.value()).unstarted(this::drive);
     }
 
     private void drive() {
@@ -392,8 +406,9 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
 
   /**
    * Signals all projection threads to stop and waits for them to finish. A stop that meets a {@link
-   * #start()} in progress waits for that first, for the same time at most; the start begins no
-   * further projection then, and stops the others itself when it ends.
+   * #start()} in progress ends the projections it has begun and waits for the start too, for the
+   * same time at most. The start begins no further projection then. When the wait for it ends
+   * first, or the stop comes from inside the start, the start releases the runner when it ends.
    *
    * <p>The threads are interrupted to cut a cron or backoff sleep short, but never a store write: a
    * chunk commit, a dead-letter write, a checkpoint advance, the epoch stamp and the resign run
@@ -409,19 +424,25 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
    * {@code !stopping.get()} as true again and resume its own loop.
    */
   public void stop() {
+    lifecycle.stop(this::end);
+  }
+
+  private void end(ProjectionRunnerLifecycle.Start start) {
     var begun = new ArrayList<ScheduledRun>();
-    OptionalLong stopped =
-        lifecycle.beginStop(
-            stopTimeoutMs,
+    boolean requested =
+        start.requestStop(
             () -> {
               stopping.set(true);
               runs.values().stream().filter(run -> run.thread != null).forEach(begun::add);
             });
-    if (stopped.isEmpty()) {
+    if (!requested) {
       return;
     }
     for (var run : begun) {
       run.interrupts.interrupt(run.thread);
+    }
+    if (start.isInProgressHere()) {
+      return; // the start waits for the threads when it ends, and releases the runner
     }
     boolean anyStuck = false;
     for (var run : begun) {
@@ -442,13 +463,12 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
             stopTimeoutMs);
       }
     }
-    if (anyStuck) {
+    if (anyStuck || !start.awaitOver(stopTimeoutMs)) {
       // Do NOT reset `stopping` or release the runner while any joined thread is still alive —
       // see the class-level contract in the javadoc above.
       return;
     }
-    lifecycle.release(
-        stopped.getAsLong(),
+    start.release(
         () -> {
           // Drop each projection from the health view — a stopped runner should not linger as a
           // registered subscription.

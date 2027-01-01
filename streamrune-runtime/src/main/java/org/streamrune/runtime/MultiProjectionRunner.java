@@ -9,7 +9,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.OptionalLong;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
@@ -144,7 +143,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
    * @throws IllegalStateException if already started
    */
   public void start() {
-    lifecycle.start(this::launchAll, this::stop);
+    lifecycle.start(this::launchAll, this::end);
   }
 
   private void launchAll(ProjectionRunnerLifecycle.Start start) {
@@ -269,8 +268,10 @@ public final class MultiProjectionRunner implements AutoCloseable {
    * is not cut short: the interrupt is held until its commit finishes, as in {@link
    * ContinuousProjectionRunner#close()}.
    *
-   * <p>A stop that meets a {@link #start()} in progress waits for that first, for the same time at
-   * most; the start begins no further projection then, and stops the others itself when it ends.
+   * <p>A stop that meets a {@link #start()} in progress ends the projections it has begun and waits
+   * for the start too, for the same time at most. The start begins no further projection then. When
+   * the wait for it ends first, or the stop comes from inside the start, the start releases the
+   * runner when it ends.
    *
    * <p>If a thread does not exit within the timeout (e.g. stuck inside a projection), this runner
    * stays in the started state and {@link #start()} keeps throwing {@link IllegalStateException} —
@@ -278,26 +279,27 @@ public final class MultiProjectionRunner implements AutoCloseable {
    * offset rows while the old thread is still alive.
    */
   public void stop() {
+    lifecycle.stop(this::end);
+  }
+
+  private void end(ProjectionRunnerLifecycle.Start start) {
     var running = new HashMap<ProjectionName, ContinuousProjectionRunner>();
     var begun = new HashMap<ProjectionName, Thread>();
-    OptionalLong stopped =
-        lifecycle.beginStop(
-            stopTimeoutMs,
+    boolean requested =
+        start.requestStop(
             () -> {
               running.putAll(runners);
               begun.putAll(threads);
             });
-    if (stopped.isEmpty()) {
+    if (!requested) {
       return;
     }
-    // requestStop() only flips each runner's flag (non-blocking), so all runners are signalled
-    // before any join; runner.close() would interrupt and join serially per runner instead.
+    // All runners are signalled before any join: runner.close() would interrupt and join one after
+    // the other instead. requestStop() only flips the runner's flag (non-blocking).
     for (var runner : running.values()) {
       runner.requestStop();
     }
-    boolean allStopped = true;
     for (var entry : begun.entrySet()) {
-      Thread thread = entry.getValue();
       // The interrupt wakes backoff/live-mode sleeps (up to 60s — longer than the stop timeout)
       // so the flag is observed before the join times out. It goes through the runner, which
       // holds it back while the run is in a store write (a batch commit, a resign) and delivers it
@@ -305,8 +307,15 @@ public final class MultiProjectionRunner implements AutoCloseable {
       // (the stop requested above is held for that run()).
       ContinuousProjectionRunner runner = running.get(entry.getKey());
       if (runner == null || !runner.interruptRun()) {
-        thread.interrupt();
+        entry.getValue().interrupt();
       }
+    }
+    if (start.isInProgressHere()) {
+      return; // the start waits for the threads when it ends, and releases the runner
+    }
+    boolean allStopped = true;
+    for (var entry : begun.entrySet()) {
+      Thread thread = entry.getValue();
       try {
         thread.join(stopTimeoutMs);
       } catch (InterruptedException _) {
@@ -323,8 +332,8 @@ public final class MultiProjectionRunner implements AutoCloseable {
             stopTimeoutMs);
       }
     }
-    if (allStopped) {
-      lifecycle.release(stopped.getAsLong(), () -> {});
+    if (allStopped && start.awaitOver(stopTimeoutMs)) {
+      start.release(() -> {});
     }
   }
 

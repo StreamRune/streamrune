@@ -15,16 +15,23 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventEnvelope;
@@ -33,6 +40,7 @@ import org.streamrune.core.IdGenerator;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.Projection;
+import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CorrelationId;
@@ -59,17 +67,20 @@ class ProjectionRunnerStartStopTest {
   private final InMemoryOffsetStore offsets = new InMemoryOffsetStore();
   private final SubscriptionHealthContributor health =
       new SubscriptionHealthContributor(events, offsets);
-  private final AtomicInteger handled = new AtomicInteger();
+  // Of each projection: the last version it has handled.
+  private final Map<ProjectionName, Integer> handled = new ConcurrentHashMap<>();
+  private int version;
   private final Gate starting = new Gate();
   private final Gate stopping = new Gate();
   private final Gate processing = new Gate();
 
-  // What the clock of the application does in a start, which reads it once for each projection
-  // before it launches that one.
+  // What the application does in a start, before the projection is launched.
+  private volatile Hook hook = Hook.CLOCK;
   private volatile Runnable beforeTheFirst = () -> {};
   private volatile Runnable beforeTheSecond = () -> {};
-  private final AtomicInteger readings = new AtomicInteger();
   private volatile Thread starter;
+  private final AtomicInteger readings = new AtomicInteger(); // one for each projection
+  private final AtomicInteger steps = new AtomicInteger();
   private volatile Runnable whenHandled = processing::pass;
   private final UnsynchronizedAppenderBase<ILoggingEvent> log =
       new UnsynchronizedAppenderBase<>() {
@@ -111,16 +122,43 @@ class ProjectionRunnerStartStopTest {
     }
   }
 
-  private record Runner(Runnable start, Runnable stop, Runnable reset) {}
+  private record Runner(
+      Runnable start,
+      Runnable stop,
+      Consumer<ProjectionName> reset,
+      Function<ProjectionName, Enum<?>> state) {}
 
   enum Kind {
     SCHEDULED,
     MULTI
   }
 
+  /** Where code of the application runs inside a start. */
+  enum Hook {
+    CLOCK,
+    /** An {@code InheritableThreadLocal}, which the thread of the projection copies. */
+    THREAD
+  }
+
+  static Stream<Arguments> kindsAndHooks() {
+    return Stream.of(Kind.values())
+        .flatMap(kind -> Stream.of(Hook.values()).map(hook -> Arguments.of(kind, hook)));
+  }
+
+  private final InheritableThreadLocal<String> inherited =
+      new InheritableThreadLocal<>() {
+        @Override
+        protected String childValue(String parent) {
+          if (hook == Hook.THREAD && Thread.currentThread() == starter) {
+            step();
+          }
+          return parent;
+        }
+      };
+
   @BeforeEach
   void listen() {
-    append(1);
+    append();
     log.start();
     loggers().forEach(logger -> logger.addAppender(log));
   }
@@ -143,45 +181,69 @@ class ProjectionRunnerStartStopTest {
   @EnumSource
   void aStopDuringAStart_leavesNoProjectionRunning(Kind kind) throws Exception {
     runner = runner(kind, Duration.ofSeconds(30));
-    starting.armed.set(true);
-    beforeTheSecond = starting::pass;
-    FutureTask<?> start = onItsOwn(this::start);
-    assertThat(starting.reached.await(10, SECONDS)).isTrue();
-    await().atMost(PATIENCE).until(() -> handled.get() > 0);
+    FutureTask<?> start = startHeldBeforeTheSecond();
 
     var stop = new FutureTask<>(runner.stop(), null);
     Thread stopper = Thread.ofPlatform().start(stop);
+    await().atMost(PATIENCE).until(() -> runner.state().apply(FIRST).name().equals("STOPPED"));
     await().atMost(PATIENCE).until(() -> stopper.getState() == Thread.State.TIMED_WAITING);
     starting.open.countDown();
     start.get(10, SECONDS);
     stop.get(10, SECONDS);
 
+    theSecondHasNotBegun();
     nothingRuns();
+    aNextStartRunsBoth();
   }
 
-  /** A clock of the application stops the runner from inside its start. */
+  /** The start is held for longer than the stop waits for it. */
   @ParameterizedTest
-  @EnumSource
-  void aStopFromInsideAStart_leavesNoProjectionRunning(Kind kind) throws Exception {
-    runner = runner(kind, Duration.ofSeconds(30));
-    beforeTheFirst = runner.stop();
+  @CsvSource({"SCHEDULED,true", "SCHEDULED,false", "MULTI,true", "MULTI,false"})
+  void aStopThatGivesUpOnTheStart_hasEndedWhatRuns(Kind kind, boolean interrupted)
+      throws Exception {
+    runner = runner(kind, interrupted ? Duration.ofSeconds(30) : Duration.ofMillis(300));
+    FutureTask<?> start = startHeldBeforeTheSecond();
 
-    onItsOwn(this::start).get(10, SECONDS);
+    var stop = new FutureTask<>(runner.stop(), null);
+    Thread stopper = Thread.ofPlatform().start(stop);
+    if (interrupted) {
+      await().atMost(PATIENCE).until(() -> runner.state().apply(FIRST).name().equals("STOPPED"));
+      stopper.interrupt();
+    }
+    stop.get(10, SECONDS);
 
+    nothingIsHandled();
+    assertThatThrownBy(this::start).isInstanceOf(IllegalStateException.class);
+    starting.open.countDown();
+    start.get(10, SECONDS);
+    theSecondHasNotBegun();
     nothingRuns();
-    assertThat(handled).hasValue(0);
-    beforeTheFirst = () -> {};
+    aNextStartRunsBoth();
+  }
+
+  /** Code of the application stops the runner from inside its start. */
+  @ParameterizedTest
+  @MethodSource("kindsAndHooks")
+  void aStopFromInsideAStart_leavesNoProjectionRunning(Kind kind, Hook from) throws Exception {
+    hook = from;
+    runner = runner(kind, Duration.ofSeconds(30));
+    beforeTheSecond = runner.stop();
+
     onItsOwn(this::start).get(10, SECONDS);
-    await().atMost(PATIENCE).until(() -> handled.get() > 0);
+
+    theSecondHasNotBegun();
+    nothingRuns();
+    aNextStartRunsBoth();
   }
 
   /**
    * The first projection stops the runner while it holds a lock that the start needs for the second
-   * one. The stop gives its wait up, and the start ends the first projection.
+   * one. The stop gives its wait up, and the start releases the runner.
    */
   @ParameterizedTest
-  @EnumSource
-  void aStopThatHoldsWhatTheStartWaitsFor_endsBoth(Kind kind) throws Exception {
+  @MethodSource("kindsAndHooks")
+  void aStopThatHoldsWhatTheStartWaitsFor_endsBoth(Kind kind, Hook from) throws Exception {
+    hook = from;
     runner = runner(kind, Duration.ofMillis(300));
     var shared = new ReentrantLock();
     var held = new CountDownLatch(1);
@@ -207,29 +269,56 @@ class ProjectionRunnerStartStopTest {
     onItsOwn(this::start).get(10, SECONDS);
 
     assertThat(stopped.await(10, SECONDS)).isTrue();
-    runner.stop().run(); // in case the one of the start gave its wait up too
+    theSecondHasNotBegun();
     nothingRuns();
+    whenHandled = () -> {};
+    aNextStartRunsBoth();
   }
 
   /** The second projection cannot be prepared: the first one does not go on without it. */
   @ParameterizedTest
-  @EnumSource
-  void aStartThatFails_endsWhatItHasBegun(Kind kind) throws Exception {
+  @MethodSource("kindsAndHooks")
+  void aStartThatFails_endsWhatItHasBegun(Kind kind, Hook from) throws Exception {
+    hook = from;
     runner = runner(kind, Duration.ofSeconds(30));
-    var failure = new IllegalStateException("clock");
+    var failure = new IllegalStateException("application");
     beforeTheSecond =
         () -> {
-          await().atMost(PATIENCE).until(() -> handled.get() > 0);
+          awaitHandled(FIRST);
           throw failure;
         };
 
     FutureTask<?> start = onItsOwn(this::start);
 
     assertThatThrownBy(() -> start.get(10, SECONDS)).hasCause(failure);
+    theSecondHasNotBegun();
     nothingRuns();
-    beforeTheSecond = () -> {};
+    aNextStartRunsBoth();
+  }
+
+  /** The first projection outlasts the stop, which keeps the runner claimed. */
+  @ParameterizedTest
+  @EnumSource
+  void aProjectionThatWasNotBegun_isNotInTheHealthView(Kind kind) throws Exception {
+    runner = runner(kind, Duration.ofMillis(300));
+    processing.armed.set(true);
+    beforeTheSecond =
+        () -> {
+          waitThroughInterrupts(processing.reached);
+          runner.stop().run();
+        };
+
     onItsOwn(this::start).get(10, SECONDS);
-    await().atMost(PATIENCE).until(() -> handled.get() > 0);
+
+    theSecondHasNotBegun();
+    assertThat(health.health())
+        .singleElement()
+        .satisfies(entry -> assertThat(entry.name().value()).contains(FIRST.value()));
+    assertThatThrownBy(this::start).isInstanceOf(IllegalStateException.class);
+    processing.open.countDown();
+    runner.stop().run();
+    nothingRuns();
+    aNextStartRunsBoth();
   }
 
   /** Two stops wait for the same threads; the runner is started again before the second is done. */
@@ -256,19 +345,43 @@ class ProjectionRunnerStartStopTest {
     late.get(10, SECONDS);
 
     assertThatThrownBy(this::start).isInstanceOf(IllegalStateException.class);
-    await().atMost(PATIENCE).until(() -> health.health().size() == 2);
-    int before = handled.get();
-    append(2);
-    await().atMost(PATIENCE).until(() -> handled.get() >= before + 2);
+    bothRun();
+  }
+
+  private FutureTask<?> startHeldBeforeTheSecond() throws InterruptedException {
+    starting.armed.set(true);
+    beforeTheSecond = starting::pass;
+    FutureTask<?> start = onItsOwn(this::start);
+    assertThat(starting.reached.await(10, SECONDS)).isTrue();
+    awaitHandled(FIRST);
+    return start;
   }
 
   private void start() {
-    readings.set(0);
+    Thread before = starter;
+    int read = readings.getAndSet(0);
+    int stepped = steps.getAndSet(0);
     starter = Thread.currentThread();
+    inherited.set("value");
     try {
       runner.start().run();
     } finally {
-      starter = null;
+      inherited.remove();
+      starter = before;
+      readings.set(read);
+      steps.set(stepped);
+    }
+  }
+
+  /** Runs the step of the projection that the start prepares, once. */
+  private void step() {
+    if (steps.get() == readings.get()) {
+      return; // a thread of the JDK, made when the one of the projection was started
+    }
+    switch (steps.incrementAndGet()) {
+      case 1 -> beforeTheFirst.run();
+      case 2 -> beforeTheSecond.run();
+      default -> throw new AssertionError("a start reads the clock once for each projection");
     }
   }
 
@@ -278,22 +391,53 @@ class ProjectionRunnerStartStopTest {
     return task;
   }
 
+  private void theSecondHasNotBegun() {
+    assertThat(runner.state().apply(SECOND).name()).isEqualTo("PENDING");
+    assertThat(handled).doesNotContainKey(SECOND);
+  }
+
   /** The runner is released, and neither projection handles an event any more. */
   private void nothingRuns() {
-    runner.reset().run(); // refused on a runner that is started
-    int before = handled.get();
+    assertThat(health.health()).isEmpty();
+    runner.reset().accept(FIRST); // refused on a runner that is started
+    runner.reset().accept(SECOND);
+    nothingIsHandled();
+  }
+
+  private void nothingIsHandled() {
+    Map<ProjectionName, Integer> before = Map.copyOf(handled);
+    append();
     await()
         .during(Duration.ofMillis(1500)) // the cron fires each second
         .atMost(PATIENCE)
-        .until(() -> handled.get() == before);
+        .until(() -> handled.equals(before));
+  }
+
+  private void aNextStartRunsBoth() {
+    beforeTheSecond = () -> {};
+    start();
+    bothRun();
+  }
+
+  private void bothRun() {
+    await().atMost(PATIENCE).until(() -> health.health().size() == 2);
+    append();
+    awaitHandled(FIRST);
+    awaitHandled(SECOND);
+  }
+
+  private void awaitHandled(ProjectionName name) {
+    await().atMost(PATIENCE).until(() -> handled.getOrDefault(name, 0) == version);
+  }
+
+  private Projection projection(ProjectionName name) {
+    return batch -> {
+      whenHandled.run();
+      handled.put(name, (int) batch.getLast().version().value());
+    };
   }
 
   private Runner runner(Kind kind, Duration stopTimeout) {
-    Projection projection =
-        batch -> {
-          whenHandled.run();
-          handled.addAndGet(batch.size());
-        };
     var clock = new ApplicationClock();
     return switch (kind) {
       case SCHEDULED -> {
@@ -305,10 +449,14 @@ class ProjectionRunnerStartStopTest {
                 .healthContributor(health)
                 .clock(clock)
                 .stopTimeoutMs(stopTimeout.toMillis())
-                .register(FIRST, projection, "* * * * * *", AT_LEAST_ONCE_IDEMPOTENT)
-                .register(SECOND, projection, "* * * * * *", AT_LEAST_ONCE_IDEMPOTENT)
+                .register(FIRST, projection(FIRST), "* * * * * *", AT_LEAST_ONCE_IDEMPOTENT)
+                .register(SECOND, projection(SECOND), "* * * * * *", AT_LEAST_ONCE_IDEMPOTENT)
                 .build();
-        yield new Runner(scheduled::start, scheduled::stop, () -> scheduled.reset(FIRST));
+        yield new Runner(
+            scheduled::start,
+            scheduled::stop,
+            scheduled::reset,
+            name -> scheduled.status().get(name).state());
       }
       case MULTI -> {
         var multi =
@@ -319,23 +467,25 @@ class ProjectionRunnerStartStopTest {
                 .healthContributor(health)
                 .clock(clock)
                 .stopTimeout(stopTimeout)
-                .register(FIRST, projection, AT_LEAST_ONCE_IDEMPOTENT)
-                .register(SECOND, projection, AT_LEAST_ONCE_IDEMPOTENT)
+                .subscriptionConfig( // a poll comes well within the wait of nothingIsHandled()
+                    new SubscriptionConfig(false, Duration.ofMillis(50), Duration.ofMillis(10)))
+                .register(FIRST, projection(FIRST), AT_LEAST_ONCE_IDEMPOTENT)
+                .register(SECOND, projection(SECOND), AT_LEAST_ONCE_IDEMPOTENT)
                 .build();
-        yield new Runner(multi::start, multi::stop, () -> multi.reset(FIRST));
+        yield new Runner(
+            multi::start, multi::stop, multi::reset, name -> multi.status().get(name).state());
       }
     };
   }
 
-  /** The system's time; a start that reads it runs the step of the test. */
+  /** The system's time. A start that reads it runs the step of the test. */
   private final class ApplicationClock extends Clock {
     @Override
     public Instant instant() {
       if (Thread.currentThread() == starter) {
-        switch (readings.incrementAndGet()) {
-          case 1 -> beforeTheFirst.run();
-          case 2 -> beforeTheSecond.run();
-          default -> throw new AssertionError("a start reads the clock once for each projection");
+        readings.incrementAndGet();
+        if (hook == Hook.CLOCK) {
+          step();
         }
       }
       return Instant.now();
@@ -354,7 +504,8 @@ class ProjectionRunnerStartStopTest {
 
   private record Happened(int version) implements DomainEvent {}
 
-  private void append(int version) {
+  private void append() {
+    version++;
     var metadata =
         new EventMetadata(
             IdGenerator.generateEventId(),

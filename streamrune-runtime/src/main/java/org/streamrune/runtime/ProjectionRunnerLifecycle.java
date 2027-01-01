@@ -1,6 +1,5 @@
 package org.streamrune.runtime;
 
-import java.util.OptionalLong;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -9,7 +8,7 @@ import org.slf4j.Logger;
 /**
  * {@code start()}, {@code stop()} and {@code reset()} of a runner that gives each projection a
  * thread, called from any thread in any order. A stop ends every thread of the start it meets, and
- * releases no later one.
+ * neither ends nor releases a later one.
  *
  * <p>Nothing of the application runs under the lock that a stop takes. A start asks its clock, its
  * processors and its metrics while it prepares the threads, and each of them can wait for a thread
@@ -25,26 +24,26 @@ final class ProjectionRunnerLifecycle {
 
   // Guards what follows. start() takes it inside resetLock; nothing takes them the other way round.
   private final Object lock = new Object();
-  private volatile boolean started;
-  // Counts the starts. A stop releases only the one whose threads it ended: another stop can have
-  // ended them too, and the runner can run again by then.
-  private long starts;
-  private Start starting; // null: none in progress
+  private volatile Start claimedBy; // null: released
 
   ProjectionRunnerLifecycle(String runner, Logger logger) {
     this.runner = runner;
     this.logger = logger;
   }
 
-  /** A {@code start()} in progress. */
+  /**
+   * One {@code start()} and the projections it has begun, from its claim of the runner until a stop
+   * has ended all of them. Every stop is bound to one: by the time it ends, another stop can have
+   * ended the same threads, and the runner can run again.
+   */
   final class Start {
     private final Thread by = Thread.currentThread();
     private final CountDownLatch over = new CountDownLatch(1);
     private boolean stopRequested;
 
     /**
-     * Runs {@code begin}, which makes the thread of a projection known and starts it, unless a stop
-     * has been requested.
+     * Runs {@code begin}, which makes the prepared thread of a projection known and starts it,
+     * unless a stop has been requested.
      *
      * @return {@code false} when it has: the start begins nothing more
      */
@@ -57,11 +56,79 @@ final class ProjectionRunnerLifecycle {
         return true;
       }
     }
+
+    /**
+     * Requests a stop, after which the start launches nothing more, and takes what it has launched.
+     *
+     * @param take takes the threads, all there will be; runs under the lock
+     * @return {@code false} when the runner is released from this start: there is nothing to end
+     */
+    boolean requestStop(Runnable take) {
+      synchronized (lock) {
+        if (claimedBy != this) {
+          return false;
+        }
+        stopRequested = true;
+        take.run();
+        return true;
+      }
+    }
+
+    /**
+     * Whether the calling thread is inside the start, in a clock of the application for example.
+     */
+    boolean isInProgressHere() {
+      return by == Thread.currentThread() && over.getCount() > 0;
+    }
+
+    /**
+     * Waits until the start has returned or failed.
+     *
+     * @return {@code false} when it goes on after {@code timeoutMs}, or the wait was interrupted:
+     *     it releases the runner itself then
+     */
+    boolean awaitOver(long timeoutMs) {
+      if (over.getCount() == 0) {
+        return true; // also on an interrupted thread, where the wait would fail
+      }
+      try {
+        if (over.await(timeoutMs, TimeUnit.MILLISECONDS)) {
+          return true;
+        }
+        logger.warn(
+            "{} was stopped while it starts, and the start has not ended within {} ms; it begins no"
+                + " further projection and releases the runner when it ends",
+            runner,
+            timeoutMs);
+      } catch (InterruptedException _) {
+        Thread.currentThread().interrupt();
+        logger.warn(
+            "Interrupted while waiting for the start of {} to end; it begins no further projection"
+                + " and releases the runner when it ends",
+            runner);
+      }
+      return false;
+    }
+
+    /**
+     * Releases the runner for the next start, unless another stop has. To be called once the start
+     * is over and its threads have ended.
+     *
+     * @param cleanUp runs before, under the lock
+     */
+    void release(Runnable cleanUp) {
+      synchronized (lock) {
+        if (claimedBy == this) {
+          cleanUp.run();
+          claimedBy = null;
+        }
+      }
+    }
   }
 
   /** Whether the runner is claimed: from its start until a stop has ended all of its threads. */
   boolean isStarted() {
-    return started;
+    return claimedBy != null;
   }
 
   /**
@@ -70,17 +137,15 @@ final class ProjectionRunnerLifecycle {
    *
    * @throws IllegalStateException if the runner is started
    */
-  void start(Consumer<Start> launching, Runnable stop) {
+  void start(Consumer<Start> launching, Consumer<Start> stop) {
     Start start;
     synchronized (resetLock) {
       synchronized (lock) {
-        if (started) {
+        if (claimedBy != null) {
           throw new IllegalStateException(runner + " already started");
         }
-        started = true;
-        starts++;
         start = new Start();
-        starting = start;
+        claimedBy = start;
       }
     }
     boolean complete = false;
@@ -90,83 +155,20 @@ final class ProjectionRunnerLifecycle {
     } finally {
       boolean ends;
       synchronized (lock) {
-        starting = null;
         ends = start.stopRequested || !complete;
+        start.over.countDown(); // a stop requested from here on does not need this one
       }
-      start.over.countDown();
       if (ends) {
-        stop.run();
+        stop.accept(start);
       }
     }
   }
 
-  /**
-   * Begins a stop. One that meets a start in progress waits for it, at most {@code timeoutMs}; the
-   * start launches nothing more and stops the runner itself when it ends. A stop from inside the
-   * start, such as from a clock of the application, leaves it to that.
-   *
-   * @param take takes the threads of the start, all of them; runs under the lock
-   * @return the start to {@link #release}; empty when there is nothing for this stop to end
-   */
-  OptionalLong beginStop(long timeoutMs, Runnable take) {
-    Start inProgress;
-    long toStop;
-    synchronized (lock) {
-      if (!started) {
-        return OptionalLong.empty();
-      }
-      toStop = starts;
-      inProgress = starting;
-      if (inProgress == null) {
-        take.run();
-        return OptionalLong.of(toStop);
-      }
-      inProgress.stopRequested = true;
-    }
-    if (inProgress.by == Thread.currentThread() || !isOver(inProgress, timeoutMs)) {
-      return OptionalLong.empty();
-    }
-    synchronized (lock) {
-      if (!started || starts != toStop) {
-        return OptionalLong.empty(); // the start has stopped the runner
-      }
-      take.run();
-      return OptionalLong.of(toStop);
-    }
-  }
-
-  private boolean isOver(Start inProgress, long timeoutMs) {
-    try {
-      if (inProgress.over.await(timeoutMs, TimeUnit.MILLISECONDS)) {
-        return true;
-      }
-      logger.warn(
-          "{} was stopped while it starts, and the start has not ended within {} ms; it begins no"
-              + " further projection and stops the others when it ends",
-          runner,
-          timeoutMs);
-    } catch (InterruptedException _) {
-      Thread.currentThread().interrupt();
-      logger.warn(
-          "Interrupted while waiting for the start of {} to end; it begins no further projection"
-              + " and stops the others when it ends",
-          runner);
-    }
-    return false;
-  }
-
-  /**
-   * Releases the runner for the next start, unless it has been started again since.
-   *
-   * @param stopped what {@link #beginStop} returned
-   * @param cleanUp runs before, under the lock
-   */
-  void release(long stopped, Runnable cleanUp) {
-    synchronized (lock) {
-      if (started && starts == stopped) {
-        cleanUp.run();
-        started = false;
-      }
+  /** Runs {@code stop} on the start that the runner is claimed by, if any. */
+  void stop(Consumer<Start> stop) {
+    Start start = claimedBy;
+    if (start != null) {
+      stop.accept(start);
     }
   }
 
@@ -177,7 +179,7 @@ final class ProjectionRunnerLifecycle {
    */
   void whileStopped(Runnable reset, String refusal) {
     synchronized (resetLock) {
-      if (started) {
+      if (isStarted()) {
         throw new IllegalStateException(refusal);
       }
       reset.run();
