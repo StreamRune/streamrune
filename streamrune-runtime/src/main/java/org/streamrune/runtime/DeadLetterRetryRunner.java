@@ -209,10 +209,10 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
   private static final Duration MAX_FAILURE_BACKOFF = Duration.ofSeconds(60);
 
   /**
-   * How long {@link #close()} waits for the poll thread to end, unless a test lowers it. The
-   * interrupted thread exits promptly in practice; this only caps a pathologically stuck poll.
+   * How long {@link #close()} waits for the poll thread to end. The interrupted thread exits
+   * promptly in practice; this only caps a pathologically stuck poll.
    */
-  private volatile Duration stopTimeout = Duration.ofSeconds(30);
+  private volatile Duration stopTimeout;
 
   /**
    * How many times {@code batchSize} the poll over-fetches retry-eligible rows so a page of
@@ -412,7 +412,9 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
       SubscriptionLeadership leadership,
       StreamRuneMetrics metrics,
       Duration inboxRetentionMaxAge,
+      Duration stopTimeout,
       LongSupplier drainTicker) {
+    this.stopTimeout = stopTimeout;
     this.deadLetterQueue = deadLetterQueue;
     this.drainTicker = drainTicker;
     this.drainBudgetNanos = drainBudgetNanos(pollInterval);
@@ -444,7 +446,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
             "DeadLetterRetryRunner",
             "streamrune-dlq-retry",
             "DeadLetterRetryRunner poll thread did not stop",
-            () -> stopTimeout,
+            this::stopTimeout,
             goesOn ->
                 new ResilientPollLoop(
                     "dead-letter-retry", goesOn, () -> pollInterval, pollInterval, maxBackoff),
@@ -629,11 +631,11 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
    * replay's outcome is finished first. A command that swallows the interrupt does not hide the
    * stop: no further entry is replayed.
    *
-   * <p>The wait ends after 30 s, or by an interrupt of the closing thread. Both log a WARN: the
-   * replayed command may still be running, and the runner stays started, alive and not restartable
-   * until a later close() finds the thread ended. The 30 s count from the first close(); a later
-   * one interrupts the thread again and waits for what is left of them, but for one second at
-   * least.
+   * <p>The wait ends after the {@linkplain Builder#stopTimeout(Duration) stop timeout} (30 seconds
+   * by default), or by an interrupt of the closing thread. Both log a WARN: the replayed command
+   * may still be running, and the runner stays started, alive and not restartable until a later
+   * close() finds the thread ended. The timeout counts from the first close(); a later one
+   * interrupts the thread again and waits for what is left of it, but for one second at least.
    *
    * <p>The poll thread gives the lease back as its last step. After a close() that gave up it
    * therefore keeps the lease until the command has returned, or until the {@link
@@ -646,6 +648,16 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
   @Override
   public void close() {
     loop.close();
+  }
+
+  /** Asks for the stop that {@link #close()} asks for, and returns at once; a close() follows. */
+  void askToStop() {
+    loop.askToStop();
+  }
+
+  /** How long a close waits for the work in flight. */
+  Duration stopTimeout() {
+    return stopTimeout;
   }
 
   /** Lowers the bound on the wait of {@link #close()}; for the tests of this package. */
@@ -2717,6 +2729,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     private SubscriptionLeadership leadership = SubscriptionLeadership.NOOP;
     private StreamRuneMetrics metrics = StreamRuneMetrics.NOOP;
     private Duration inboxRetentionMaxAge;
+    private Duration stopTimeout = StopTimeouts.DEFAULT;
     private LongSupplier drainTicker = System::nanoTime;
 
     public Builder deadLetterQueue(DeadLetterQueue deadLetterQueue) {
@@ -2835,6 +2848,20 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     }
 
     /**
+     * How long {@link DeadLetterRetryRunner#close()} waits for the replay in flight before it gives
+     * up with a WARN. It counts from the first close(); a later one waits for what is left of it,
+     * but for one second at least, or for a shorter timeout as a whole. Defaults to 30 seconds.
+     * {@link #build()} refuses {@code null} and less than one millisecond.
+     *
+     * @param timeout the longest wait of a close
+     * @return this builder
+     */
+    public Builder stopTimeout(Duration timeout) {
+      this.stopTimeout = timeout;
+      return this;
+    }
+
+    /**
      * The registry the runner reads stored command types with: the bus's when it can read one (a
      * given registry is then only compared with it), otherwise the one given.
      */
@@ -2941,6 +2968,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
         throw new IllegalArgumentException(
             "batchSize must be at least 1 (0 would retry nothing, forever), was " + batchSize);
       }
+      StopTimeouts.require(stopTimeout);
       CommandTypeRegistry commandTypes = resolveCommandTypes();
       return new DeadLetterRetryRunner(
           deadLetterQueue,
@@ -2954,6 +2982,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
           leadership,
           metrics,
           inboxRetentionMaxAge != null ? inboxRetentionMaxAge : windowOfTheBus(),
+          stopTimeout,
           drainTicker);
     }
 

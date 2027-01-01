@@ -21,6 +21,7 @@ import org.springframework.boot.context.properties.source.MapConfigurationProper
 import org.streamrune.integration.AuthorizationExceptionMapping;
 import org.streamrune.integration.KeyStoreRequirement;
 import org.streamrune.integration.ListenNotifySetting;
+import org.streamrune.integration.StartupSettings;
 import org.streamrune.integration.tck.ConfigurationDocs;
 import org.streamrune.integration.tck.ConfigurationOracle;
 import org.streamrune.integration.tck.ConfigurationOracle.ReadElsewhere;
@@ -69,6 +70,7 @@ class ConfigurationDocLintTest {
           new ReadElsewhere(ListenNotifySetting.PROPERTY, "true", "lookup"),
           new ReadElsewhere(AuthorizationExceptionMapping.PROPERTY, "true", "lookup"),
           new ReadElsewhere(ListenNotifySetting.MIN_INTERVAL_PROPERTY, "250ms", "lookup"),
+          new ReadElsewhere(StartupSettings.BACKGROUND_STOP_TIMEOUT, "30s", "lookup"),
           new ReadElsewhere(KeyStoreRequirement.PROPERTY, "false", "lookup"));
 
   private static Map<String, String> oracle;

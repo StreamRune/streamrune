@@ -1,6 +1,7 @@
 package org.streamrune.spring;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import org.slf4j.Logger;
@@ -12,6 +13,7 @@ import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.integration.SagaRetentionValidator;
+import org.streamrune.integration.StartupSettings;
 import org.streamrune.runtime.BackgroundRelayHealthContributor;
 import org.streamrune.runtime.SagaCompensationRetrySweeper;
 import org.streamrune.runtime.SagaRunner;
@@ -50,6 +52,7 @@ public final class SagaCompensationRetryLifecycle implements SmartLifecycle {
   private final ObjectProvider<BackgroundRelayHealthContributor> relayHealth;
   private final StreamRuneProperties properties;
   private final List<SagaCompensationRetrySweeper<?>> sweepers = new ArrayList<>();
+  private Duration stopTimeout = StartupSettings.BACKGROUND_STOP_TIMEOUT_DEFAULT;
   private volatile boolean running;
 
   public SagaCompensationRetryLifecycle(
@@ -65,6 +68,11 @@ public final class SagaCompensationRetryLifecycle implements SmartLifecycle {
     this.metrics = metrics;
     this.relayHealth = relayHealth;
     this.properties = properties;
+  }
+
+  /** How long the close of each sweeper waits for a re-drive in progress; before the start. */
+  void stopTimeout(Duration stopTimeout) {
+    this.stopTimeout = stopTimeout;
   }
 
   @Override
@@ -176,7 +184,8 @@ public final class SagaCompensationRetryLifecycle implements SmartLifecycle {
             .inboxRetentionMaxAge(properties.inbox().retentionMaxAge())
             .clock(Clock.systemUTC())
             .metrics(resolvedMetrics)
-            .leadership(LeadershipBeans.resolve(leadership));
+            .leadership(LeadershipBeans.resolve(leadership))
+            .stopTimeout(stopTimeout);
     return builder.build();
   }
 

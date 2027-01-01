@@ -178,6 +178,9 @@ public class StreamRuneConfigValidator {
         () ->
             org.streamrune.core.AggregateLocker.requireValidTimeout(
                 lockTimeout, "streamrune.lock-timeout"));
+    // Read here too: an application may have none of the background loops that take it.
+    org.streamrune.integration.StartupSettings.requireBackgroundStopTimeout(
+        properties.background().stopTimeout());
     // The contributor that reads the threshold is built only when something injects it.
     org.streamrune.integration.StartupSettings.requireLagThreshold(
         properties.subscription().health().lagThreshold());

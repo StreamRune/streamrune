@@ -23,15 +23,11 @@ import org.streamrune.test.ScriptedSubscriptionLeadership;
  */
 class LoopThreadEndTest {
 
-  /**
-   * Whether the lease is free once the thread of the loop has ended on its own. The compensation
-   * retry sweeper keeps it, so no other process retries in its place; this is not intended.
-   */
+  /** The lease is free once the thread of the loop has ended on its own. */
   private static void assertTheLeaseAfterTheEnd(LoopHarness harness) {
     if (harness.loop.hasItsOwnLease()) {
-      boolean kept = harness.loop == Loop.COMPENSATION_RETRY;
-      assertThat(harness.holdsTheLease()).isEqualTo(kept);
-      assertThat(harness.leadership.resignations()).isEqualTo(kept ? 0 : 1);
+      assertThat(harness.holdsTheLease()).isFalse();
+      assertThat(harness.leadership.resignations()).isEqualTo(1);
     }
   }
 
@@ -75,7 +71,7 @@ class LoopThreadEndTest {
     }
   }
 
-  /** The loop says that it has ended, and why; of the two saga loops only the health tells. */
+  /** The loop says that it has ended, and why. */
   @ParameterizedTest
   @EnumSource(Loop.class)
   void anInterruptThatIsNoStopEndsTheThread(Loop loop) {
@@ -90,14 +86,10 @@ class LoopThreadEndTest {
       LoopHarness.awaitEnd(harness.awaitStep(1));
 
       assertThat(harness.steps()).isEqualTo(1);
-      if (loop.isABackgroundLoop()) {
-        assertThat(harness.complaints())
-            .singleElement()
-            .asString()
-            .contains("something interrupted it, and that was not a close()");
-      } else {
-        assertThat(harness.complaints()).isEmpty();
-      }
+      assertThat(harness.complaints())
+          .singleElement()
+          .asString()
+          .contains("something interrupted it, and that was not a close()");
       assertThat(harness.messages(Level.INFO)).noneMatch(line -> line.contains("ended"));
       assertTheLeaseAfterTheEnd(harness);
       assertDeadUntilClosed(harness);

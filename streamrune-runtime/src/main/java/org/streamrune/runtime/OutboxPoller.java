@@ -210,12 +210,6 @@ public final class OutboxPoller implements AutoCloseable {
   private static final Duration MIN_PUBLISH_BUDGET = Duration.ofSeconds(1);
 
   /**
-   * How long {@link #close()} waits for the poll thread to end. The interrupted thread exits
-   * promptly in practice; this only caps a pathologically stuck poll.
-   */
-  private static final long CLOSE_JOIN_TIMEOUT_MS = 30_000L;
-
-  /**
    * How many poll intervals one poll cycle may keep draining batches before it yields to the
    * schedule (see {@link #pollCycle}). After a cycle the relay waits one {@code pollInterval}, so
    * under a sustained backlog it spends at least 10 of every 11 intervals delivering, whatever the
@@ -394,6 +388,9 @@ public final class OutboxPoller implements AutoCloseable {
    */
   private final OutboxEntrySpans entrySpans;
 
+  /** How long {@link #close()} waits for the poll thread to end. */
+  private final Duration stopTimeout;
+
   private OutboxPoller(Builder builder) {
     this.store = builder.store;
     this.publisher = builder.publisher;
@@ -415,7 +412,7 @@ public final class OutboxPoller implements AutoCloseable {
     this.claimedBy = builder.store.claimedBy();
     Duration maxBackoff =
         pollInterval.compareTo(MAX_FAILURE_BACKOFF) > 0 ? pollInterval : MAX_FAILURE_BACKOFF;
-    Duration stopTimeout = Duration.ofMillis(builder.closeJoinTimeoutMs);
+    this.stopTimeout = builder.stopTimeout;
     // The degradation gauge hears every change of the failure count at once: a failure after a
     // stored batch shows on it before the next cycle samples it.
     this.loop =
@@ -423,7 +420,7 @@ public final class OutboxPoller implements AutoCloseable {
             "OutboxPoller",
             "outbox-poller",
             "OutboxPoller poll thread did not stop",
-            () -> stopTimeout,
+            this::stopTimeout,
             goesOn ->
                 new ResilientPollLoop(
                     "outbox-poller",
@@ -1878,10 +1875,11 @@ public final class OutboxPoller implements AutoCloseable {
    * off, and the thread stops right after. A publisher or a store that swallows the interrupt does
    * not hide the stop: no further batch is claimed and no failed cycle is retried.
    *
-   * <p>Waits for the thread to end, up to 30s from the first close(). A thread still running after
-   * that stays the relay's poll thread and the relay stays started and not restartable (logged). A
-   * later close() interrupts it again and waits for what is left of the 30s, but for one second at
-   * least, resetting the guard once the thread has stopped.
+   * <p>Waits for the thread to end, up to the {@linkplain Builder#stopTimeout(Duration) stop
+   * timeout} (30 seconds by default) from the first close(). A thread still running after that
+   * stays the relay's poll thread and the relay stays started and not restartable (logged). A later
+   * close() interrupts it again and waits for what is left of it, but for one second at least,
+   * resetting the guard once the thread has stopped.
    *
    * <p>Called from inside a publish or a store call of the relay, it asks for the stop and returns
    * at once. The relay then reads as stopped, and a close() from another thread waits for the
@@ -1890,6 +1888,16 @@ public final class OutboxPoller implements AutoCloseable {
   @Override
   public void close() {
     loop.close();
+  }
+
+  /** Asks for the stop that {@link #close()} asks for, and returns at once; a close() follows. */
+  void askToStop() {
+    loop.askToStop();
+  }
+
+  /** How long a close waits for the work in flight. */
+  Duration stopTimeout() {
+    return stopTimeout;
   }
 
   public static Builder builder() {
@@ -1904,7 +1912,7 @@ public final class OutboxPoller implements AutoCloseable {
     private int batchSize = 100;
     private Duration pollInterval = Duration.ofSeconds(1);
     private StreamRuneMetrics metrics = StreamRuneMetrics.NOOP;
-    private long closeJoinTimeoutMs = CLOSE_JOIN_TIMEOUT_MS;
+    private Duration stopTimeout = StopTimeouts.DEFAULT;
     private Clock clock;
     private LongSupplier drainTicker = System::nanoTime;
     // Read from the store in build(): the poller logs and reasons about the mode, so a store that
@@ -2011,12 +2019,16 @@ public final class OutboxPoller implements AutoCloseable {
     }
 
     /**
-     * Overrides the {@link #close()} join timeout. Package-private test seam: production uses the
-     * 30s default; the stuck-poll test shrinks it so the join provably times out without a 30s
-     * wait.
+     * How long {@link OutboxPoller#close()} waits for the batch in flight before it gives up with a
+     * WARN. It counts from the first close(); a later one waits for what is left of it, but for one
+     * second at least, or for a shorter timeout as a whole. Defaults to 30 seconds. {@link
+     * #build()} refuses {@code null} and less than one millisecond.
+     *
+     * @param timeout the longest wait of a close
+     * @return this builder
      */
-    Builder closeJoinTimeoutMs(long closeJoinTimeoutMs) {
-      this.closeJoinTimeoutMs = closeJoinTimeoutMs;
+    public Builder stopTimeout(Duration timeout) {
+      this.stopTimeout = timeout;
       return this;
     }
 
@@ -2037,6 +2049,7 @@ public final class OutboxPoller implements AutoCloseable {
         throw new IllegalStateException(
             "pollInterval must be non-null and positive (Duration.ZERO causes a tight spin loop)");
       }
+      StopTimeouts.require(stopTimeout);
       orderingMode = store.orderingMode();
       if (orderingMode == null) {
         // Every mode-dependent branch tests for STRICT_PER_AGGREGATE, so a null mode would run the

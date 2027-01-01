@@ -28,6 +28,7 @@ class RecordingLeadership implements SubscriptionLeadership {
   private final Map<String, AtomicInteger> resigns = new ConcurrentHashMap<>();
   private final Map<String, AtomicInteger> currents = new ConcurrentHashMap<>();
   private final AtomicReference<Block> block = new AtomicReference<>();
+  private final AtomicReference<Block> resignBlock = new AtomicReference<>();
   private final AtomicInteger resignsOnAnInterruptedThread = new AtomicInteger();
 
   /** The next {@link #tryAcquire} of {@code name} succeeds, and so does every later one. */
@@ -49,6 +50,14 @@ class RecordingLeadership implements SubscriptionLeadership {
     block.set(new Block(entered, release));
   }
 
+  /**
+   * The next {@link #resign}, of any name, counts {@code entered} down and waits for {@code
+   * release} before it goes on. An interrupt ends the wait, as it breaks a statement.
+   */
+  void blockInsideResign(CountDownLatch entered, CountDownLatch release) {
+    resignBlock.set(new Block(entered, release));
+  }
+
   int tryAcquires(String name) {
     return count(tryAcquires, name);
   }
@@ -62,8 +71,8 @@ class RecordingLeadership implements SubscriptionLeadership {
   }
 
   /**
-   * Resigns made by a thread whose interrupt flag was set: on a virtual thread such a resign's
-   * statement fails, and the lease is left to expire at its time to live.
+   * Resigns made by a thread that was interrupted before or during the resign: on a virtual thread
+   * such a resign's statement fails, and the lease is left to expire at its time to live.
    */
   int resignsOnAnInterruptedThread() {
     return resignsOnAnInterruptedThread.get();
@@ -103,6 +112,17 @@ class RecordingLeadership implements SubscriptionLeadership {
   public void resign(SubscriptionName consumer) {
     String consumerName = consumer.value();
     increment(resigns, consumerName);
+    Block blocked = resignBlock.getAndSet(null);
+    if (blocked != null) {
+      blocked.entered().countDown();
+      try {
+        if (!blocked.release().await(20, TimeUnit.SECONDS)) {
+          throw new AssertionError("the test never released the blocked resign");
+        }
+      } catch (InterruptedException _) {
+        Thread.currentThread().interrupt();
+      }
+    }
     if (Thread.currentThread().isInterrupted()) {
       resignsOnAnInterruptedThread.incrementAndGet();
     }

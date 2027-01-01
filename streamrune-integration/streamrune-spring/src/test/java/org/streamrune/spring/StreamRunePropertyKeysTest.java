@@ -26,6 +26,7 @@ import org.springframework.core.type.classreading.SimpleMetadataReaderFactory;
 import org.streamrune.integration.ConfigurationSpelling;
 import org.streamrune.integration.KeyStoreRequirement;
 import org.streamrune.integration.ListenNotifySetting;
+import org.streamrune.integration.StartupSettings;
 
 /**
  * The constants of {@link StreamRunePropertyKeys} are the keys the properties types bind and the
@@ -39,9 +40,10 @@ class StreamRunePropertyKeysTest {
       List.of(StreamRuneProperties.class, StreamRuneCryptoProperties.class);
 
   @Test
-  void theDurationsAreTheDurationComponentsOfThePropertiesTypesAndTheOneReadByName() {
+  void theDurationsAreTheDurationComponentsOfThePropertiesTypesAndTheTwoReadByName() {
     Set<String> durations = new TreeSet<>(keysOfType(Duration.class));
     durations.add(ListenNotifySetting.MIN_INTERVAL_PROPERTY);
+    durations.add(StartupSettings.BACKGROUND_STOP_TIMEOUT);
     assertEquals(durations, new TreeSet<>(StreamRunePropertyKeys.DURATIONS));
   }
 

@@ -11,12 +11,16 @@ import ch.qos.logback.core.read.ListAppender;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -48,6 +52,7 @@ class BackgroundLoopTest {
   private final List<String> events = new CopyOnWriteArrayList<>();
 
   private final List<Thread> roundThreads = new CopyOnWriteArrayList<>();
+  private final List<BackgroundLoop.Run> runs = new CopyOnWriteArrayList<>();
   private final AtomicInteger rounds = new AtomicInteger();
   private final AtomicInteger ends = new AtomicInteger();
   private final List<Hold> holds = new ArrayList<>();
@@ -61,6 +66,7 @@ class BackgroundLoopTest {
   private volatile Runnable atTheBeginning = () -> {};
   private volatile Runnable atTheEnd = () -> {};
   private volatile Runnable atAnUnstartedClose = () -> {};
+  private volatile Supplier<Map<Thread, InterruptDeferral>> helpers = Map::of;
   private Duration interval = LoopHarness.HOUR;
   private BackgroundLoop loop;
 
@@ -106,8 +112,14 @@ class BackgroundLoopTest {
               public void round(BackgroundLoop.Run run) {
                 int number = rounds.incrementAndGet();
                 events.add("round " + number);
+                runs.add(run);
                 roundThreads.add(Thread.currentThread());
                 round.run(number, run);
+              }
+
+              @Override
+              public Map<Thread, InterruptDeferral> helpers() {
+                return helpers.get();
               }
 
               @Override
@@ -550,6 +562,10 @@ class BackgroundLoopTest {
 
     assertThat(Duration.ofNanos(System.nanoTime() - before)).isLessThan(stopTimeout);
     assertThat(complaints()).hasSize(2);
+    assertThat(complaints().getFirst()).contains("did not stop within 3000ms of close()");
+    assertThat(complaints().getLast())
+        .as("the time that close has waited")
+        .contains("did not stop within 1000ms of close()");
     assertThat(loop.isStarted()).isTrue();
   }
 
@@ -576,6 +592,131 @@ class BackgroundLoopTest {
 
     assertThat(loop.isStarted()).isFalse();
     assertThat(complaints()).hasSize(1);
+  }
+
+  // --- a request to stop ahead of the close ---
+
+  @Test
+  void aRequestToStopReturnsWhileTheWorkHangs_andItsCloseKeepsTheLoopStarted() {
+    stopTimeout = Duration.ofSeconds(1);
+    Hold hold = hold();
+    round = (_, _) -> hold.stay();
+    loop().start();
+    hold.awaitEntered();
+
+    long asked = System.nanoTime();
+    loop.askToStop();
+    assertThat(Duration.ofNanos(System.nanoTime() - asked)).isLessThan(stopTimeout);
+    hold.awaitInterrupted();
+    assertThat(loop.isStarted()).as("its thread is at work").isTrue();
+    assertThatThrownBy(loop::start).isInstanceOf(IllegalStateException.class);
+
+    LoopHarness.awaitThat(
+        "the stop timeout is over",
+        () -> System.nanoTime() - asked > stopTimeout.toNanos() + 1_000_000);
+    assertThat(loop.close()).isFalse();
+    assertThat(complaints())
+        .singleElement()
+        .asString()
+        .startsWith("The test loop did not stop within ")
+        .contains("ms of the request to stop; ");
+
+    long again = System.nanoTime();
+    assertThat(loop.close()).isFalse();
+    assertThat(Duration.ofNanos(System.nanoTime() - again))
+        .as("a later close gives the thread its second")
+        .isGreaterThanOrEqualTo(Duration.ofSeconds(1));
+  }
+
+  /** The fastest of five: each would take the second of a later close, a stall slows one or two. */
+  @Test
+  void aCloseWithNothingLeftOfTheBoundAddsNoSecondOfItsOwn() {
+    stopTimeout = Duration.ofSeconds(1);
+    Duration fastest = LONG;
+    for (int attempt = 0; attempt < 5; attempt++) {
+      Hold hold = hold();
+      round = (_, _) -> hold.stay();
+      loop().start();
+      hold.awaitEntered();
+      loop.askToStop();
+      long asked = System.nanoTime();
+      LoopHarness.awaitThat(
+          "the stop timeout is over", () -> System.nanoTime() - asked > stopTimeout.toNanos());
+
+      long closing = System.nanoTime();
+      assertThat(loop.close()).isFalse();
+      Duration close = Duration.ofNanos(System.nanoTime() - closing);
+      fastest = close.compareTo(fastest) < 0 ? close : fastest;
+    }
+
+    assertThat(fastest).isLessThan(Duration.ofMillis(900));
+  }
+
+  @Test
+  void aCloseAfterARequestToStopStillWaitsForTheWork() {
+    Hold hold = hold();
+    round =
+        (number, _) -> {
+          if (number == 1) {
+            hold.stay();
+          }
+        };
+    loop().start();
+    hold.awaitEntered();
+    loop.askToStop();
+    Thread closer = onAnotherThread(loop::close);
+    awaitWaiting("the closer waits", closer);
+    assertThat(ends).hasValue(0);
+
+    hold.release();
+    LoopHarness.awaitEnd(closer);
+
+    assertThat(ends).hasValue(1);
+    assertThat(complaints()).isEmpty();
+    loop.start();
+    awaitRound(2);
+  }
+
+  @Test
+  void aLoopThatEndedAfterTheRequestReadsAsStopped_andItsCloseAllowsARestart() {
+    loop().start();
+    Thread asked = awaitRound(1);
+
+    loop.askToStop();
+    LoopHarness.awaitEnd(asked);
+
+    assertThat(loop.isStarted()).isFalse();
+    assertThat(loop.close()).isTrue();
+    loop.start();
+    awaitRound(2);
+    assertThat(loop.isStarted()).isTrue();
+    assertThat(complaints()).isEmpty();
+  }
+
+  @Test
+  void aRequestToStopChangesNothingOnALoopThatIsNotStarted() {
+    loop().askToStop();
+
+    assertThat(events).isEmpty();
+    loop.start();
+    awaitRound(1);
+    assertThat(loop.isStarted()).isTrue();
+  }
+
+  @Test
+  void aRequestToStopAfterACloseThatGaveUpLeavesTheLoopStarted() {
+    stopTimeout = SHORT;
+    Hold hold = hold();
+    round = (_, _) -> hold.stay();
+    loop().start();
+    hold.awaitEntered();
+    assertThat(loop.close()).isFalse();
+
+    loop.askToStop();
+    hold.release();
+    LoopHarness.awaitEnd(awaitRound(1));
+
+    assertThat(loop.isStarted()).as("as after any close that gave up").isTrue();
   }
 
   // --- a close from the loop's own thread ---
@@ -799,6 +940,79 @@ class BackgroundLoopTest {
     assertThat(readAsDead).hasValue(false);
   }
 
+  /** The request is out, and the thread ends before the one that asked goes on. */
+  @Test
+  void aThreadThatEndsWhileItIsAskedToStopDoesNotReadAsDead() {
+    Hold asked = hold();
+    round = (_, run) -> LoopHarness.awaitThat("the request", run::stopRequested);
+    loop().start();
+    Thread thread = awaitRound(1);
+    Thread asking = askToStopAndStayIn(asked);
+
+    LoopHarness.awaitEnd(thread);
+    assertThat(loop.state()).isEqualTo(new BackgroundLoop.State(false, false, false));
+
+    asked.release();
+    LoopHarness.awaitEnd(asking);
+    assertThat(loop.state()).isEqualTo(new BackgroundLoop.State(false, false, false));
+    assertThat(loop.close()).isTrue();
+  }
+
+  /** A close that gave up meanwhile has had its say: the end of the thread reads as after it. */
+  @Test
+  void aRequestToStopThatACloseOvertakesDoesNotCountAsOneAheadOfIt() {
+    Hold asked = hold();
+    Hold work = hold();
+    stopTimeout = Duration.ofMillis(50);
+    round = (_, _) -> work.stay();
+    loop().start();
+    Thread thread = awaitRound(1);
+    Thread asking = askToStopAndStayIn(asked);
+    assertThat(loop.close()).isFalse();
+    asked.release();
+    LoopHarness.awaitEnd(asking);
+
+    work.release();
+    LoopHarness.awaitEnd(thread);
+
+    assertThat(loop.state()).isEqualTo(new BackgroundLoop.State(true, false, false));
+    assertThat(loop.close()).isTrue();
+    assertThat(loop.isStarted()).isFalse();
+  }
+
+  @Test
+  void aRequestToStopDoesNotHideThatTheThreadHasDied() {
+    round =
+        (_, _) -> {
+          throw new AssertionError("the end of the thread");
+        };
+    loop().start();
+    LoopHarness.awaitEnd(awaitRound(1));
+
+    loop.askToStop();
+
+    assertThat(loop.state()).isEqualTo(new BackgroundLoop.State(true, false, false));
+    assertThat(loop.close()).isTrue();
+    assertThat(loop.isStarted()).isFalse();
+  }
+
+  /** Asks on a thread that stays in {@code hold} once the run can see the request. */
+  private Thread askToStopAndStayIn(Hold hold) {
+    var asking = new AtomicReference<Thread>();
+    helpers =
+        () -> {
+          if (Thread.currentThread() == asking.get() && runs.getFirst().stopRequested()) {
+            hold.stay();
+          }
+          return Map.of();
+        };
+    Thread thread = Thread.ofVirtual().unstarted(loop::askToStop);
+    asking.set(thread);
+    thread.start();
+    hold.awaitEntered();
+    return thread;
+  }
+
   /** The first start holds the lock a moment longer than its thread needs for a round. */
   @Test
   void aRestartFromInsideWaitsForTheFirstStartToReturn() {
@@ -1017,6 +1231,195 @@ class BackgroundLoopTest {
     assertThat(loop.isStarted()).isFalse();
   }
 
+  // --- helpers ---
+
+  /**
+   * Runs {@code work} on another thread that is a helper of the first round, which waits for it.
+   */
+  private void startWithAHelper(Consumer<BackgroundLoop.Run> work) {
+    Map<Thread, InterruptDeferral> atWork = new ConcurrentHashMap<>();
+    helpers = () -> atWork;
+    round =
+        (number, run) -> {
+          if (number == 1) {
+            Thread helper =
+                onAnotherThread(
+                    () -> {
+                      atWork.put(Thread.currentThread(), run.interruptsOfTheCaller());
+                      work.accept(run);
+                      atWork.remove(Thread.currentThread());
+                    });
+            boolean interrupted = false;
+            while (helper.isAlive()) {
+              try {
+                helper.join();
+              } catch (InterruptedException _) {
+                interrupted = true;
+              }
+            }
+            if (interrupted) {
+              Thread.currentThread().interrupt();
+            }
+          }
+        };
+    loop();
+  }
+
+  @Test
+  void aStopInterruptsTheHelpersOfTheRound_afterItHasSetTheFlag() {
+    var hold = hold();
+    var toldBeforeTheInterrupt = new AtomicBoolean();
+    startWithAHelper(_ -> hold.stay());
+    Supplier<Map<Thread, InterruptDeferral>> atWork = helpers;
+    loop.start();
+    hold.awaitEntered();
+    helpers =
+        () -> {
+          // Asked by the stop right before it interrupts them.
+          if (runs.getFirst().stopRequested()) {
+            toldBeforeTheInterrupt.set(true);
+          }
+          return atWork.get();
+        };
+
+    Thread closer = onAnotherThread(loop::close);
+    hold.awaitInterrupted();
+
+    assertThat(toldBeforeTheInterrupt).isTrue();
+    hold.release();
+    LoopHarness.awaitEnd(closer);
+    assertThat(loop.isStarted()).isFalse();
+    assertThat(complaints()).isEmpty();
+  }
+
+  @Test
+  void aHelperHoldsTheInterruptOfAStopBackUntilItsWorkIsDone() {
+    var hold = hold();
+    var interruptedWhileHeld = new AtomicBoolean(true);
+    var interruptedAfterwards = new AtomicBoolean();
+    startWithAHelper(
+        _ -> {
+          InterruptDeferral interrupts = helpers.get().get(Thread.currentThread());
+          interrupts.defer();
+          hold.stay();
+          interruptedWhileHeld.set(Thread.currentThread().isInterrupted());
+          interrupts.resume();
+          interruptedAfterwards.set(Thread.currentThread().isInterrupted());
+        });
+    loop.start();
+    hold.awaitEntered();
+    Thread closer = onAnotherThread(loop::close);
+    LoopHarness.awaitThat("the stop is asked for", () -> runs.getFirst().stopRequested());
+    awaitWaiting("the close waits", closer); // and has interrupted the helpers
+
+    hold.release();
+    LoopHarness.awaitEnd(closer);
+
+    assertThat(interruptedWhileHeld).isFalse();
+    assertThat(interruptedAfterwards).isTrue();
+    assertThat(loop.isStarted()).isFalse();
+    assertThat(complaints()).isEmpty();
+  }
+
+  /** On a helper, a close does not wait for the round, and a start waits for its end elsewhere. */
+  @Test
+  void aHelperClosesTheLoopAndStartsItAgain() {
+    var startedAfterTheClose = new AtomicBoolean(true);
+    var hold = hold();
+    startWithAHelper(
+        _ -> {
+          loop.close();
+          startedAfterTheClose.set(loop.isStarted());
+          loop.start();
+          hold.stay();
+        });
+    loop.start();
+    hold.awaitEntered();
+
+    assertThat(startedAfterTheClose).isFalse();
+    assertThat(loop.isStarted()).isTrue();
+    assertThat(rounds).as("the second run waits for the first").hasValue(1);
+
+    hold.release();
+    assertThat(awaitRound(2)).isNotEqualTo(awaitRound(1));
+    assertThat(events).containsExactly("round 1", "ended", "round 2");
+    assertThat(complaints()).isEmpty();
+  }
+
+  @Test
+  void aHelperThatClosesWhileAnotherCloseWaitsHoldsNobodyUp() {
+    var hold = hold();
+    var refusal = new AtomicReference<Throwable>();
+    startWithAHelper(
+        _ -> {
+          hold.stay();
+          loop.close();
+          try {
+            loop.start();
+          } catch (IllegalStateException refused) {
+            refusal.set(refused);
+          }
+        });
+    loop.start();
+    hold.awaitEntered();
+    Thread closer = onAnotherThread(loop::close);
+    hold.awaitInterrupted();
+
+    hold.release();
+    LoopHarness.awaitEnd(closer); // long before the bound
+
+    assertThat(refusal.get()).hasMessageContaining("being closed by another thread");
+    assertThat(loop.isStarted()).isFalse();
+    assertThat(complaints()).isEmpty();
+  }
+
+  /** The stop of a run that waits for its turn is none of the business of the round before it. */
+  @Test
+  void theHelpersOfTheRunBeforeAreNotInterruptedForTheRunThatWaits() {
+    var interruptedAgain = new AtomicBoolean(true);
+    startWithAHelper(
+        _ -> {
+          loop.close();
+          loop.start();
+          Thread.interrupted();
+          loop.close(); // the run that waits
+          interruptedAgain.set(Thread.currentThread().isInterrupted());
+        });
+    loop.start();
+    LoopHarness.awaitEnd(awaitRound(1));
+
+    assertThat(interruptedAgain).isFalse();
+    assertThat(loop.close()).isTrue();
+    assertThat(rounds).hasValue(1);
+  }
+
+  /** The interrupt of the loop's own thread stays held back, also when it helps itself. */
+  @Test
+  void theThreadOfTheLoopAmongItsHelpersKeepsItsInterruptHeldBack() {
+    var hold = hold();
+    var interrupted = new AtomicBoolean(true);
+    round =
+        (_, run) -> {
+          helpers = () -> Map.of(roundThreads.getFirst(), run.interruptsOfTheCaller());
+          run.held(
+              () -> {
+                hold.stay();
+                interrupted.set(Thread.currentThread().isInterrupted());
+              });
+        };
+    loop().start();
+    hold.awaitEntered();
+    Thread closer = onAnotherThread(loop::close);
+    LoopHarness.awaitThat("the stop is asked for", () -> runs.getFirst().stopRequested());
+    awaitWaiting("the close waits", closer);
+
+    hold.release();
+    LoopHarness.awaitEnd(closer);
+
+    assertThat(interrupted).isFalse();
+    assertThat(loop.isStarted()).isFalse();
+  }
+
   // --- the beginning and the end of the thread ---
 
   @Test
@@ -1044,6 +1447,23 @@ class BackgroundLoopTest {
     assertThat(complaints())
         .containsExactly("The first step of the thread test-loop failed; it goes on to its work");
     assertThat(loop.isAlive()).isTrue();
+  }
+
+  @Test
+  void anErrorOutOfTheFirstStepEndsTheThread_andTheLastStepRuns() {
+    atTheBeginning =
+        () -> {
+          throw new AssertionError("a bug that is no exception");
+        };
+    loop().start();
+    LoopHarness.awaitThat("the thread ends", () -> !loop.isAlive());
+
+    assertThat(events).containsExactly("ended");
+    assertThat(complaints())
+        .containsExactly(
+            "The first step of the thread test-loop failed on an unrecoverable error, which ends"
+                + " the thread");
+    assertThat(loop.isStarted()).isTrue();
   }
 
   @Test
@@ -1083,6 +1503,26 @@ class BackgroundLoopTest {
 
     assertThat(complaints())
         .containsExactly("The thread test-loop has ended, and its last step failed");
+    assertThat(loop.isStarted()).isFalse();
+    loop.start();
+    awaitRound(2);
+  }
+
+  @Test
+  void anErrorOutOfTheLastStepIsLoggedAndTheLoopCanBeStartedAgain() {
+    atTheEnd =
+        () -> {
+          throw new AssertionError("a bug that is no exception");
+        };
+    loop().start();
+    awaitRound(1);
+
+    assertThatCode(loop::close).doesNotThrowAnyException();
+
+    assertThat(complaints())
+        .containsExactly(
+            "The last step of the thread test-loop failed on an unrecoverable error, which ends"
+                + " the thread");
     assertThat(loop.isStarted()).isFalse();
     loop.start();
     awaitRound(2);

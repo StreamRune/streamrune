@@ -72,6 +72,7 @@ import org.streamrune.integration.tck.ContractBeans;
 import org.streamrune.integration.tck.ContractHttp;
 import org.streamrune.integration.tck.HttpResponse;
 import org.streamrune.integration.tck.IntegrationWiringContract;
+import org.streamrune.runtime.SagaCompensationRetrySweeper;
 import org.streamrune.test.InMemoryEventStoreFactory;
 import org.streamrune.test.InMemoryOffsetStore;
 import org.streamrune.testsupport.PostgresTestImage;
@@ -360,6 +361,12 @@ class SpringIntegrationWiringContractTest extends IntegrationWiringContract {
   @Override
   protected String healthCheckName() {
     return "streamRune";
+  }
+
+  @Override
+  protected List<SagaCompensationRetrySweeper<?>> compensationRetrySweepers(
+      Application application) {
+    return application.bean(SagaCompensationRetryLifecycle.class).sweepers();
   }
 
   @Override

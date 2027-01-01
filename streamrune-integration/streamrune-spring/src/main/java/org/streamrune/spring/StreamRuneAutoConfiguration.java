@@ -116,6 +116,24 @@ public class StreamRuneAutoConfiguration {
 
   private static final Logger LOG = LoggerFactory.getLogger(StreamRuneAutoConfiguration.class);
 
+  private org.springframework.core.env.Environment environment;
+
+  /**
+   * The environment, for the keys read by name. Set here because the signatures of the bean methods
+   * that need one of them are public API.
+   */
+  @org.springframework.beans.factory.annotation.Autowired
+  void environment(org.springframework.core.env.Environment environment) {
+    this.environment = environment;
+  }
+
+  /** How long a stop waits for the work in flight of a background loop. */
+  private java.time.Duration backgroundStopTimeout() {
+    return environment == null
+        ? org.streamrune.integration.StartupSettings.BACKGROUND_STOP_TIMEOUT_DEFAULT
+        : BackgroundProperties.stopTimeout(environment);
+  }
+
   // Interceptor chain order: the interceptor beans below carry
   // @Order(CommandInterceptorOrdering.*),
   // the single source of truth shared with the Quarkus and Micronaut integrations (which sort their
@@ -1729,7 +1747,8 @@ public class StreamRuneAutoConfiguration {
             // The window the inbox retention sweeper prunes with: a keyed entry older than it is
             // refused (STALE_REPLAY_BLOCKED) instead of replayed past its dedup row.
             .inboxRetentionMaxAge(properties.inbox().retentionMaxAge())
-            .pollInterval(properties.deadLetter().retryInterval());
+            .pollInterval(properties.deadLetter().retryInterval())
+            .stopTimeout(backgroundStopTimeout());
 
     org.streamrune.core.CommandTypeRegistry commandTypes =
         replayRegistry(commandBus, commandBuses, commandTypeRegistries);
@@ -1830,7 +1849,7 @@ public class StreamRuneAutoConfiguration {
   @Bean
   @ConditionalOnBean(name = "streamRuneDeadLetterRetryRunner")
   public RunnerLifecycle streamRuneDeadLetterRetryRunnerLifecycle(DeadLetterRetryRunner runner) {
-    return new RunnerLifecycle("DeadLetterRetryRunner", runner::start, runner::close);
+    return new RunnerLifecycle("DeadLetterRetryRunner", runner::start, runner::close, runner);
   }
 
   /**
@@ -1866,7 +1885,8 @@ public class StreamRuneAutoConfiguration {
             properties.deadLetter().retentionMaxAge(),
             java.time.Duration.ofHours(1),
             java.time.Clock.systemUTC(),
-            metricsProvider.getIfAvailable(() -> org.streamrune.core.StreamRuneMetrics.NOOP));
+            metricsProvider.getIfAvailable(() -> org.streamrune.core.StreamRuneMetrics.NOOP),
+            backgroundStopTimeout());
     // Register for relay liveness health so /health reports DOWN if the sweep thread
     // dies, exactly like the outbox poller and the DLQ retry runner.
     relayHealthProvider.ifAvailable(c -> c.registerRetentionSweeper(sweeper));
@@ -1881,7 +1901,8 @@ public class StreamRuneAutoConfiguration {
   @ConditionalOnBean(name = "streamRuneDeadLetterRetentionSweeper")
   public RunnerLifecycle streamRuneDeadLetterRetentionSweeperLifecycle(
       DeadLetterRetentionSweeper sweeper) {
-    return new RunnerLifecycle("DeadLetterRetentionSweeper", sweeper::start, sweeper::close);
+    return new RunnerLifecycle(
+        "DeadLetterRetentionSweeper", sweeper::start, sweeper::close, sweeper);
   }
 
   /**
@@ -1912,6 +1933,7 @@ public class StreamRuneAutoConfiguration {
             .publisher(publisher)
             .batchSize(properties.outbox().batchSize())
             .pollInterval(properties.outbox().flushInterval())
+            .stopTimeout(backgroundStopTimeout())
             // Expose the retry ladder so an operator can widen it; transport failures are
             // non-counting regardless (see OutboxPoller.recordFailure).
             .retryPolicy(
@@ -1938,7 +1960,7 @@ public class StreamRuneAutoConfiguration {
   @Bean
   @ConditionalOnBean(name = "streamRuneOutboxPoller")
   public RunnerLifecycle streamRuneOutboxPollerLifecycle(OutboxPoller poller) {
-    return new RunnerLifecycle("OutboxPoller", poller::start, poller::close);
+    return new RunnerLifecycle("OutboxPoller", poller::start, poller::close, poller);
   }
 
   /**
@@ -1971,7 +1993,8 @@ public class StreamRuneAutoConfiguration {
             properties.outbox().skippedRetentionMaxAge(),
             java.time.Duration.ofHours(1),
             java.time.Clock.systemUTC(),
-            metricsProvider.getIfAvailable(() -> org.streamrune.core.StreamRuneMetrics.NOOP));
+            metricsProvider.getIfAvailable(() -> org.streamrune.core.StreamRuneMetrics.NOOP),
+            backgroundStopTimeout());
     // Register for relay liveness health so /health reports DOWN if the sweep thread
     // dies, exactly like the outbox poller and the DLQ retry runner.
     relayHealthProvider.ifAvailable(c -> c.registerRetentionSweeper(sweeper));
@@ -1985,7 +2008,7 @@ public class StreamRuneAutoConfiguration {
   @Bean
   @ConditionalOnBean(name = "streamRuneOutboxRetentionSweeper")
   public RunnerLifecycle streamRuneOutboxRetentionSweeperLifecycle(OutboxRetentionSweeper sweeper) {
-    return new RunnerLifecycle("OutboxRetentionSweeper", sweeper::start, sweeper::close);
+    return new RunnerLifecycle("OutboxRetentionSweeper", sweeper::start, sweeper::close, sweeper);
   }
 
   /**
@@ -2188,7 +2211,8 @@ public class StreamRuneAutoConfiguration {
             properties.inbox().retentionMaxAge(),
             java.time.Duration.ofHours(1),
             java.time.Clock.systemUTC(),
-            metricsProvider.getIfAvailable(() -> org.streamrune.core.StreamRuneMetrics.NOOP));
+            metricsProvider.getIfAvailable(() -> org.streamrune.core.StreamRuneMetrics.NOOP),
+            backgroundStopTimeout());
     // Register for relay liveness health so /health reports DOWN if the sweep thread
     // dies, exactly like the outbox poller and the DLQ retry runner.
     relayHealthProvider.ifAvailable(c -> c.registerRetentionSweeper(sweeper));
@@ -2238,7 +2262,7 @@ public class StreamRuneAutoConfiguration {
   @Bean
   @ConditionalOnBean(name = "streamRuneInboxRetentionSweeper")
   public RunnerLifecycle streamRuneInboxRetentionSweeperLifecycle(InboxRetentionSweeper sweeper) {
-    return new RunnerLifecycle("InboxRetentionSweeper", sweeper::start, sweeper::close);
+    return new RunnerLifecycle("InboxRetentionSweeper", sweeper::start, sweeper::close, sweeper);
   }
 
   /**
@@ -2283,7 +2307,8 @@ public class StreamRuneAutoConfiguration {
             properties.saga().deadLetterRetentionMaxAge(),
             java.time.Duration.ofHours(1),
             java.time.Clock.systemUTC(),
-            metricsProvider.getIfAvailable(() -> org.streamrune.core.StreamRuneMetrics.NOOP));
+            metricsProvider.getIfAvailable(() -> org.streamrune.core.StreamRuneMetrics.NOOP),
+            backgroundStopTimeout());
     // Register for relay liveness health so /health reports DOWN if the sweep thread
     // dies, exactly like the outbox poller and the DLQ retry runner.
     relayHealthProvider.ifAvailable(c -> c.registerRetentionSweeper(sweeper));
@@ -2299,7 +2324,8 @@ public class StreamRuneAutoConfiguration {
   @ConditionalOnBean(name = "streamRuneSagaDeadLetterRetentionSweeper")
   public RunnerLifecycle streamRuneSagaDeadLetterRetentionSweeperLifecycle(
       org.streamrune.runtime.SagaDeadLetterRetentionSweeper sweeper) {
-    return new RunnerLifecycle("SagaDeadLetterRetentionSweeper", sweeper::start, sweeper::close);
+    return new RunnerLifecycle(
+        "SagaDeadLetterRetentionSweeper", sweeper::start, sweeper::close, sweeper);
   }
 
   /**
@@ -2342,13 +2368,16 @@ public class StreamRuneAutoConfiguration {
       ObjectProvider<org.streamrune.core.StreamRuneMetrics> metricsProvider,
       ObjectProvider<org.streamrune.runtime.BackgroundRelayHealthContributor> relayHealthProvider,
       StreamRuneProperties properties) {
-    return new SagaCompensationRetryLifecycle(
-        sagaRunners,
-        sagaStore,
-        leadershipProvider,
-        metricsProvider,
-        relayHealthProvider,
-        properties);
+    var lifecycle =
+        new SagaCompensationRetryLifecycle(
+            sagaRunners,
+            sagaStore,
+            leadershipProvider,
+            metricsProvider,
+            relayHealthProvider,
+            properties);
+    lifecycle.stopTimeout(backgroundStopTimeout());
+    return lifecycle;
   }
 
   /**
@@ -2652,6 +2681,25 @@ public class StreamRuneAutoConfiguration {
   public StreamRuneStartupLogger streamRuneStartupLogger(
       org.springframework.context.ApplicationContext applicationContext) {
     return new StreamRuneStartupLogger(applicationContext);
+  }
+
+  /**
+   * Applies {@code streamrune.background.stop-timeout} to the application's {@code
+   * SagaTimeoutRunner} beans.
+   */
+  @Bean
+  SagaTimeoutStopConfigurer streamRuneSagaTimeoutStopConfigurer(
+      ObjectProvider<org.streamrune.runtime.SagaTimeoutRunner<?>> timeoutRunners,
+      org.springframework.core.env.Environment environment) {
+    return new SagaTimeoutStopConfigurer(timeoutRunners, environment);
+  }
+
+  /** Asks the framework's background loops to stop before the first of them is waited for. */
+  @Bean
+  BackgroundStopLifecycle streamRuneBackgroundStopLifecycle(
+      ObjectProvider<RunnerLifecycle> runners,
+      ObjectProvider<SagaCompensationRetryLifecycle> compensationRetries) {
+    return new BackgroundStopLifecycle(runners, compensationRetries);
   }
 
   /** Validates StreamRune configuration at startup and fails fast on misconfiguration. */

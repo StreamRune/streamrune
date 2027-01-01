@@ -133,6 +133,9 @@ streamrune.subscription.single-active-consumer.lease-ttl=PT15S
 streamrune.subscription.listen-notify.enabled=true
 # the shortest time a woken loop leaves between a read and the next read a NOTIFY brings forward
 streamrune.subscription.listen-notify.min-interval=250ms
+# how long a stop waits for the work in flight of each background loop: outbox relay, dead-letter
+# retry, saga timeouts, compensation retry, retention sweepers; at least 1ms
+streamrune.background.stop-timeout=PT30S
 streamrune.event-audit-enabled=false
 # build-time flag: decides whether the CachingQueryBus bean exists
 streamrune.query-cache.enabled=false

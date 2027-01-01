@@ -1782,6 +1782,7 @@ public class StreamRuneProducers {
     }
     var builder =
         DeadLetterRetryRunner.builder()
+            .stopTimeout(backgroundStopTimeout(properties))
             .deadLetterQueue(dlq.get())
             .commandBus(replayBus)
             .objectMapper(resolvedMapper)
@@ -1885,6 +1886,7 @@ public class StreamRuneProducers {
     // metrics bean exists (behavior unchanged), mirroring Spring/Micronaut.
     OutboxPoller poller =
         OutboxPoller.builder()
+            .stopTimeout(backgroundStopTimeout(properties))
             .outboxStore(store.get())
             .publisher(publisher.get())
             .batchSize(properties.outbox().batchSize())
@@ -1938,7 +1940,8 @@ public class StreamRuneProducers {
             properties.outbox().skippedRetentionMaxAge(),
             java.time.Duration.ofHours(1),
             java.time.Clock.systemUTC(),
-            resolveMetricsOrDefault(metrics)));
+            resolveMetricsOrDefault(metrics),
+            backgroundStopTimeout(properties)));
   }
 
   /**
@@ -2156,7 +2159,8 @@ public class StreamRuneProducers {
             properties.inbox().retentionMaxAge(),
             java.time.Duration.ofHours(1),
             java.time.Clock.systemUTC(),
-            resolveMetricsOrDefault(metrics)));
+            resolveMetricsOrDefault(metrics),
+            backgroundStopTimeout(properties)));
   }
 
   /**
@@ -2209,7 +2213,8 @@ public class StreamRuneProducers {
             properties.saga().deadLetterRetentionMaxAge(),
             java.time.Duration.ofHours(1),
             java.time.Clock.systemUTC(),
-            resolveMetricsOrDefault(metrics)));
+            resolveMetricsOrDefault(metrics),
+            backgroundStopTimeout(properties)));
   }
 
   /**
@@ -2255,7 +2260,8 @@ public class StreamRuneProducers {
             properties.deadLetter().retentionMaxAge(),
             java.time.Duration.ofHours(1),
             java.time.Clock.systemUTC(),
-            resolveMetricsOrDefault(metrics)));
+            resolveMetricsOrDefault(metrics),
+            backgroundStopTimeout(properties)));
   }
 
   /**
@@ -2273,6 +2279,12 @@ public class StreamRuneProducers {
       relayHealthInstance.get().registerRetentionSweeper(sweeper);
     }
     return sweeper;
+  }
+
+  /** How long a stop waits for the work in flight of a background loop. */
+  private static java.time.Duration backgroundStopTimeout(StreamRuneQuarkusProperties properties) {
+    return org.streamrune.integration.StartupSettings.requireBackgroundStopTimeout(
+        properties.background().stopTimeout());
   }
 
   /**

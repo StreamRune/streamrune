@@ -139,9 +139,10 @@ are the points that matter in production:
 - **Shutdown waits for the batch in flight of each retention sweeper** that is mid-sweep: a
   sweeper's `close()` waits for its sweep so nothing writes after the guard is released. The
   store's retention delete consults the sweeper's `StopSignal` before every batch, so the wait
-  covers the batch in flight, not the rest of a long purge, and is bounded at 30 seconds. A
-  sweeper that is closed again after that, as by a container that destroys the bean it has stopped,
-  waits for one second more.
+  covers the batch in flight, not the rest of a long purge, and is bounded by
+  `streamrune.background.stop-timeout` (30 seconds by default). A sweeper that is closed again after that,
+  as by a container that destroys the bean it has stopped, waits for one second more, or for the
+  stop timeout again when that is shorter.
 - **Back up with `VACUUM INTO` or SQLite's online backup API**, never by copying the database file
   without its `-wal` file; see [Backup and restore](sqlite.md#backup-and-restore). Use `VACUUM
   INTO` for backups that must not carry what erasures deleted: the online backup API copies pages
@@ -462,10 +463,10 @@ The details are:
 - `relay.<component>` — `status` (`UP` / `DEGRADED` / `DOWN`), `started`, `alive`,
   `consecutiveFailures`, one per background relay. A relay is `DOWN` when it was started but its
   thread is not alive, `DEGRADED` while it is running with consecutive failed poll cycles; the
-  table says what else a component reports. The outbox relay, the dead-letter retry runner and the
-  retention sweepers read `DEGRADED` too when they were closed and started again from inside their own
-  work and that work goes on for longer than the stop timeout: the restarted component waits for it
-  and does nothing. The detail `waiting` says so, and is gone once that work has ended.
+  table says what else a component reports. The outbox relay, the dead-letter retry
+  runner, the saga timeout runner, the compensation retry sweeper and the retention sweepers read
+  `DEGRADED` too when they were closed and started again from inside their own work and that work goes
+  on for longer than the stop timeout: the restarted component waits for it and does nothing. The detail `waiting` says so, and is gone once that work has ended.
   (Quarkus flattens each detail into keys such as `relay.<component>.status`.)
 
 | Relay component | Present when |
@@ -1211,6 +1212,7 @@ Defaults are written as the [configuration reference](configuration.md#how-defau
 | `streamrune.sse.polling-interval` | `1s` | Rejected — the feed of the SSE endpoint needs an interval of at least `1ms`, so an application with `streamrune.sse.enabled=true` fails to start with a message naming the property. A **positive value below `1ms`** is rejected the same way — the polling thread sleeps whole milliseconds, so a shorter interval would be no pause at all between two reads of the global stream | Rejected, same path |
 | `streamrune.polling-interval` | `5s` | Rejected — a projection subscription sleeps whole milliseconds between two polls, so it needs an interval of at least `1ms`: an application with a continuous projection fails to start with a message naming the property (`SubscriptionConfig`). A **positive value below `1ms`** is rejected the same way, since it would be no pause at all between two reads of the event store | Rejected, same path |
 | `streamrune.subscription.listen-notify.min-interval` | `250ms` | Leaves 10 ms between two reads of a woken loop | Same as `0s` |
+| `streamrune.background.stop-timeout` | `30s` | **Rejected at boot** on all three integrations (`IllegalStateException` naming the property), and by the builders and the constructors of the background loops (`IllegalArgumentException`) if wired programmatically. A **positive value below `1ms`** is rejected the same way | Rejected, same path |
 | `streamrune.polling-jitter` | `1s` | Disables the jitter: every replica polls on the interval itself | Rejected, same path as `streamrune.polling-interval`; a **positive value below `1ms`** is rejected the same way, since it would be slept as no jitter |
 | `streamrune.inbox.retention-max-age` | `7d` | Disables inbox pruning — keys are never swept, so they can never go stale; this also normalizes every consumer of the knob (compensation sweeper, `SagaTimeoutRunner`, `SagaDeadLetterReplayer`, the boot validator) to guard-inert | Same as `0s` |
 | `streamrune.dead-letter.retention-max-age` | `7d` | Disables command-DLQ pruning — unbounded retention, which **fails startup** whenever a `CommandInbox` and a `DeadLetterQueue` are configured and inbox pruning is on (see [Retention and GDPR](#retention-and-gdpr)) | Same as `0s` |
@@ -2487,7 +2489,7 @@ Quarkus, Micronaut — same property name and prefix as the other command-bus se
 - **A STANDBY replica is still visible to `/health`.** Every projection runner registers with `SubscriptionHealthContributor` for its whole life, not only while it leads, so a replica that has never won the lease still appears in the health view. Because lag is computed against the projection's **shared** checkpoint — its store's `readmodel_checkpoint`, or `subscription_checkpoint` — the entry answers "is this subscription making progress *anywhere*?": while a healthy leader advances the checkpoint every standby reports `UP`, and if **no** replica can lead (a lease table revoked at runtime, or a leader that stood down terminally) the shared lag crosses the lag threshold and every replica reports the subscription `DEGRADED` with the growing lag in its detail. It is not `DOWN`: from the lag alone such a freeze cannot be told apart from a leader still replaying a large backlog, which must not take the replicas out of readiness (see [Health checks](#health-checks)). Alert on the `streamrune.subscriptions.lag` gauge to catch it. A runner that registered only while `LIVE` would leave an all-replicas-standby freeze reporting `UP` forever, with no entry for the projection at all.
 - **The lease TTL bounds when a standby becomes the leader.** `streamrune.subscription.single-active-consumer.lease-ttl` (default **15s**) is how long a granted lease stays live before another replica may take it over: a standby wins the name **at most `lease-ttl` after** a dead leader stops renewing, whether it shut down, crashed or lost its network. **It does not bound when the new leader starts to process.** A leader that went silent in the middle of a batch has left a transaction open on the server, and that transaction holds the projection's checkpoint row until the server ends the session: see [When a projection waits for its checkpoint row](#when-a-projection-waits-for-its-checkpoint-row). A process that crashed on a host that is still up is no such case, because its connections close with it. The renew heartbeat runs at `lease-ttl / 3` (a live leader renews with ample margin before its own lease could expire).
 - **No dedicated connection, no advisory locks in the leadership path.** Every lease operation (`tryAcquire`, renew, `resign`) borrows a connection from the normal pool for the duration of one statement and returns it immediately — leadership holds no connection out of `maximumPoolSize` for the process lifetime, so the pool needs no headroom per replica for it. `pg_advisory_lock`/`pg_try_advisory_lock` do not appear anywhere in this path.
-- **Bound a lease statement on a dead connection.** A resign runs when a leased subscription pauses or closes, before its `close()` returns (up to 30 seconds) — and a pool bounds only how long it waits for a connection, not a statement sent on a connection whose server vanished without closing it. Set the PostgreSQL driver's `socketTimeout` (seconds; above your longest statement and above `streamrune.event-store.statement-timeout` plus one second, e.g. `?socketTimeout=60` on the JDBC URL) on the `DataSource` the leadership uses, so such a statement fails instead of waiting on a read that may never end (the driver's `tcpKeepAlive` is off by default); the lease then expires at its TTL. A `close()` that waited its 30 seconds says so in its `WARN` line, which names the lease resign as a possible cause.
+- **Bound a lease statement on a dead connection.** A resign runs when a leased subscription pauses or closes, before its `close()` returns (up to 30 seconds) — and a pool bounds only how long it waits for a connection, not a statement sent on a connection whose server vanished without closing it. Set the PostgreSQL driver's `socketTimeout` (seconds; above your longest statement and above `streamrune.event-store.statement-timeout` plus one second, e.g. `?socketTimeout=60` on the JDBC URL) on the `DataSource` the leadership uses, so such a statement fails instead of waiting on a read that may never end (the driver's `tcpKeepAlive` is off by default); the lease then expires at its TTL. The same setting bounds an acquire that a stop has interrupted: the stop does not wait for it (a resign that succeeded waits for its end for up to one second), but it goes on in the background, keeps its connection until the database answers, and gives back the lease it is granted. If its connection ends first, that lease expires at its TTL. A `close()` that waited its 30 seconds says so in its `WARN` line, which names the lease resign as a possible cause.
 - **Epoch fencing at the write — split-brain is impossible, not just detected.** Each successful acquisition (across all replicas) is stamped with a strictly increasing `epoch`, a fencing token. The leader threads its held epoch into every `AtomicBatchProcessor.executeAtomically` call; under the same `FOR UPDATE`-locked checkpoint-row transaction that already guards the offset advance (`readmodel_checkpoint` for `JdbcProjectionRepository`, `subscription_checkpoint` for `PostgresSubscriptionCheckpointProcessor`), the processor also rejects (rolls back) any commit whose epoch is below the epoch already stamped on that row — the signature of a superseded leader resuming after a pause. The rejection happens **before** the updater writes a single read-model row, so a stale leader's write is refused by the database itself, not merely raced and cleaned up after the fact. This is proven by two acceptance ITs: `TwoRunnerLeadershipFailoverIT` (kill the leader; the standby takes over at `epoch + 1`; the old leader's in-flight commit is rejected) and `LeaseLeadershipPgBouncerTxModeIT` (the same proof, driven through a real PgBouncer container in transaction mode with `pool_size=1` — the exact configuration that split-brained the retired advisory-lock design). See the [PgBouncer warning](#postgresql-setup) above.
 - **The fence cannot be left unarmed — an unfenceable multi-replica projection does not boot.** "Split-brain is impossible" is a property of the *pairing*, not of leadership alone: the epoch is only a guarantee when the `AtomicBatchProcessor` receiving it actually rejects a superseded epoch. `ContinuousProjectionRunner`, `MultiProjectionRunner` and `ScheduledProjectionRunner` therefore refuse at `build()` — every replica, at startup, before any traffic — when leadership is anything other than `SubscriptionLeadership.NOOP` and a registration's processor does not fence its checkpoint (`fencesCheckpoint()` is `false`), with a message naming both the leadership and the processor class. The check is per registration: each one commits through the pair it is routed to. In the three integrations a `TRANSACTIONAL_LOCAL`/`EXTERNAL_EFFECT` registration goes to its read-model store (the default `postgres` store's `JdbcProjectionRepository` over `readmodel_checkpoint`, which fences), and an `AT_LEAST_ONCE_IDEMPOTENT` one that writes elsewhere to the event store's subscription checkpoint (`PostgresOffsetStore` with `PostgresSubscriptionCheckpointProcessor` over `subscription_checkpoint`, which fences too); a store that cannot fence under real leadership fails startup, naming the store. The guard therefore bites a hand-built runner given `AtomicBatchProcessor.nonAtomicAtLeastOnce()` or another non-fencing processor beside real leadership. If exactly one instance runs each projection, set `streamrune.subscription.single-active-consumer.enabled=false` — `NOOP` is epoch `0`, explicitly unfenced, and builds fine. `nonAtomicAtLeastOnce()` additionally **refuses** any commit carrying a non-zero epoch, and the default `stampFencingEpoch` throws instead of silently no-opping, so no third-party processor can disarm the fence by omission.
 - **The mode is declared, checked at startup, and executed as declared.** Every registration carries a `ProjectionDeliveryMode`; `TRANSACTIONAL_LOCAL`/`EXTERNAL_EFFECT` need a fencing-capable processor, a projection that writes through the handed repository and — when the projection exposes its write target — a processor that *is* that store; `AT_LEAST_ONCE_IDEMPOTENT` is handed no transaction-scoped repository at all. The integrations route each registration to the pair its mode and its write target select (see [Delivery modes](concepts.md#delivery-modes--what-a-projection-promises)) — a `DataSource` selects nothing. A refusal is an `IllegalArgumentException` at `build()`/`run()` — a startup failure in the integrations; through the `StreamRune` facade, whose `startProjections()` runs each `ContinuousProjectionRunner` on a thread of its own, it is logged at ERROR when that thread starts and the projection does not run. It is never a warning the projection runs past; see [Delivery modes](concepts.md#delivery-modes--what-a-projection-promises) for the checks and the recipes. For a transactional registration this distinguishes two failure windows that are easy to conflate: a crash BEFORE the transaction commits rolls back BOTH the read-model write and the checkpoint together (the atomic-commit mechanism above), so the batch is simply redelivered and reprocessed from the last committed checkpoint — never assume the write survived just because the projection ran. An ACK/notification LOST AFTER a successful commit is a different, and safe, case: the checkpoint IS advanced, so a redelivery-driven reprocessing attempt re-reads from that already-advanced checkpoint and, where relevant, is additionally rejected by the epoch fence above — it is the checkpoint commit itself, not a downstream acknowledgement, that this framework treats as the durable fact. A crash while the `COMMIT` itself is in flight is decided by PostgreSQL atomically — both the read-model rows and the checkpoint are durable, or neither is; the rerun either starts after the checkpoint or re-reads the range. Nothing in the framework can observe or test the in-flight state. For an `AT_LEAST_ONCE_IDEMPOTENT` registration the read-model write is not part of that transaction: a crash after `process` returned and before the checkpoint committed, or a checkpoint transaction that dies after the projection wrote (a lost connection, a failed `COMMIT`), redelivers a batch the projection already applied — the case its idempotency promise exists for. The epoch fence and the overlap guard run before `process`, so a superseded leader's at-least-once projection writes nothing.
@@ -2734,6 +2736,57 @@ An outbox entry reaches `FAILED` when the transport rejected it for its own sake
 6. **Never** `DELETE` a `FAILED` row by hand. `OutboxStore.delete` refuses one, but a direct SQL `DELETE` releases the aggregate with no record and the framework cannot stop it. Retention will not remove a `FAILED` row for you.
 7. **Mode switch checklist.** Before restarting a channel from `AVAILABILITY_FIRST` to `STRICT_PER_AGGREGATE`: `findByStatus(FAILED, …)` must be empty, or every listed entry must be replayed or skipped first; make sure the mapper sets `streamId` on every entry (the strict store will otherwise fail appends with `OutboxOrderingViolationException`). A strict relay that still finds `FAILED` rows with no `aggregate_id` (and no `aggregate_type`) WARNs once at its first poll and keeps running — resolve them with `replay`/`skip` like any other. Before the reverse switch: understand that unresolved `FAILED` heads stop blocking and their successors go out immediately.
 8. **Retention.** `SKIPPED` rows are kept for `streamrune.outbox.skipped-retention-max-age` (default 30 d; keep it at least as long as your audit requires). `DELIVERED` rows are kept for `streamrune.outbox.retention-max-age` (7 d). `FAILED` is never pruned.
+
+## Stopping an application
+
+A stop ends idle waits at once and lets the work in flight finish: the page a projection or a saga
+subscription delivers, the outbox entries whose outcome is being stored, the saga compensation that
+runs, the current batch of a retention sweep. No new work begins meanwhile. Work that hangs does not
+hold the stop for ever: each background loop is given up after
+`streamrune.background.stop-timeout` (30 seconds by default) with a `WARN` that names it, and each
+projection thread after `MultiProjectionRunner.Builder.stopTimeout`.
+
+**Loops that hang are waited for together.** The Spring Boot, Micronaut and Quarkus integrations
+ask all their background loops to stop before they wait for the first, and the stop timeout of each
+counts from that request: the outbox relay, the dead-letter retry, the four retention sweepers and
+the compensation retry of each saga type. However many of them hang, they take one stop timeout
+together. The rest comes on top of it, one after another:
+
+| What hangs | What it adds, at most |
+|---|---|
+| A loop that is a bean, on Spring Boot and Micronaut | One second, or the stop timeout when that is shorter: the container closes the loop again when it destroys the bean. The compensation retry is no bean |
+| A compensation retry, on Quarkus | One stop timeout for all of them together, when another loop hangs too: they stop before the application's own observers of the shutdown event, the other loops after them |
+| A `SagaTimeoutRunner` bean | Its own stop timeout: the application declares the runner and decides when it stops |
+| A projection thread | The `stopTimeout` of its runner, once for each thread |
+| A database that is slow while a loop takes a lease | One second for each lease that is given back |
+| A command that is still executing | The drain of the command bus, 30 seconds |
+
+With the default of 30 seconds, five loops that hang, four of them beans, take about 34 seconds on
+Spring Boot and Micronaut. On Quarkus loops that hang take about 30 seconds, or about 60 when a
+compensation retry hangs together with another loop. Usually one loop hangs at most, or none, and a
+stop takes milliseconds.
+
+**What the loops use closes after them.** The subscription leadership, the command bus and the
+connections of the backend stay open until every loop has ended or its stop timeout is over. An
+outbox entry that the last work of a loop writes is stored, but may miss this process's relay, which
+is asked to stop at the same time: it is then sent after the next start or by another replica.
+
+**The frameworks do not cut these waits.** Their shutdown limits cover other work:
+
+| Framework | Limit | What it bounds |
+|---|---|---|
+| Spring Boot | `spring.lifecycle.timeout-per-shutdown-phase` (`30s`) | Components that finish their stop in the background, such as the web server's graceful shutdown. The loops stop on the closing thread, and the limit counts from their end |
+| Micronaut | `micronaut.lifecycle.graceful-shutdown.grace-period` (`15s`, off unless `micronaut.lifecycle.graceful-shutdown.enabled=true`) | Beans that implement `GracefulShutdownCapable`, such as the HTTP server. The loops do not |
+| Quarkus | `quarkus.shutdown.timeout` (none) | The HTTP requests in flight |
+
+**The platform does.** Kubernetes kills a pod after `terminationGracePeriodSeconds` (30 by default),
+and `docker stop` a container after 10 seconds. Give it more than the stop timeout, plus what the
+table above adds in your application; or lower the stop timeout, which should stay above the longest
+saga compensation. A process killed before its stop has ended loses no stored event, but
+leaves work for the next one: a saga stays `COMPENSATING` until its compensation is picked up again,
+where the command inbox answers the commands that already ran; claimed outbox entries wait for their
+claim lease and may be sent a second time; a lease blocks the other replicas until its TTL expires;
+and a page whose checkpoint was not saved is delivered again.
 
 ## Supported JVMs
 

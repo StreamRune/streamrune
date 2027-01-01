@@ -21,7 +21,9 @@ import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.integration.SagaRetentionValidator;
+import org.streamrune.integration.StartupSettings;
 import org.streamrune.runtime.BackgroundRelayHealthContributor;
+import org.streamrune.runtime.BackgroundStop;
 import org.streamrune.runtime.SagaCompensationRetrySweeper;
 import org.streamrune.runtime.SagaRunner;
 
@@ -209,7 +211,10 @@ public class SagaCompensationRetryLifecycle {
             .inboxRetentionMaxAge(properties.inbox().retentionMaxAge())
             .clock(Clock.systemUTC())
             .metrics(metrics)
-            .leadership(leadership);
+            .leadership(leadership)
+            .stopTimeout(
+                StartupSettings.requireBackgroundStopTimeout(
+                    properties.background().stopTimeout()));
     return builder.build();
   }
 
@@ -252,6 +257,7 @@ public class SagaCompensationRetryLifecycle {
 
   /** Package-private for tests: stop every managed sweeper. */
   void stopSweepers() {
+    BackgroundStop.askToStop(sweepers); // side by side, as StreamRuneLifecycle's loops
     for (SagaCompensationRetrySweeper<?> sweeper : sweepers) {
       try {
         sweeper.close();

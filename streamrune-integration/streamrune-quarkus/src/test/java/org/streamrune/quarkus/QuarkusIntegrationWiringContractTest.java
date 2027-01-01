@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.quarkus.arc.BeanCreator;
+import io.quarkus.arc.ClientProxy;
 import io.quarkus.arc.SyntheticCreationalContext;
 import io.quarkus.resteasy.reactive.common.runtime.ArcThreadSetupAction;
 import io.quarkus.runtime.ShutdownEvent;
@@ -19,6 +20,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.Dependent;
 import jakarta.enterprise.context.RequestScoped;
 import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.inject.Any;
 import jakarta.enterprise.inject.Disposes;
 import jakarta.enterprise.inject.Produces;
 import jakarta.enterprise.inject.spi.InjectionPoint;
@@ -79,7 +81,9 @@ import org.streamrune.integration.tck.ContractHttp;
 import org.streamrune.integration.tck.HttpResponse;
 import org.streamrune.integration.tck.IntegrationWiringContract;
 import org.streamrune.runtime.MultiProjectionRunner;
+import org.streamrune.runtime.SagaCompensationRetrySweeper;
 import org.streamrune.runtime.SagaRunner;
+import org.streamrune.runtime.SagaTimeoutRunner;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 import org.streamrune.testsupport.PostgresTestImage;
@@ -641,6 +645,13 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
   }
 
   @Override
+  protected List<SagaCompensationRetrySweeper<?>> compensationRetrySweepers(
+      Application application) {
+    // The client proxy of the lifecycle does not pass its package-private method on.
+    return ClientProxy.unwrap(application.bean(SagaCompensationRetryLifecycle.class)).sweepers();
+  }
+
+  @Override
   protected Map<String, String> configurationDefaults(Application application) {
     var oracle =
         ConfigurationDocLintTest.oracleOf(
@@ -952,6 +963,12 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
         return type.cast(
             arc.container()
                 .instance(new TypeLiteral<SagaRunner<ContractBeans.ContractSagaState>>() {})
+                .get());
+      }
+      if (type == SagaTimeoutRunner.class) {
+        return type.cast(
+            arc.container()
+                .select(new TypeLiteral<SagaTimeoutRunner<?>>() {}, Any.Literal.INSTANCE)
                 .get());
       }
       if (type == MultiProjectionRunner.class) {

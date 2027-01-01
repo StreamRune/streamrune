@@ -200,11 +200,12 @@ public final class PostgresNotificationSubscription implements EventSubscription
 
   private volatile Thread listenerThread;
 
-  // close() interrupts the listen thread through these: never while a page is being delivered
-  // (see deliver), but when that delivery ends. Both booleans guarded by interruptLock, so close()
-  // cannot interrupt between the listen thread clearing its flag and starting the delivery.
+  // close() interrupts the listen thread through these: never while it delivers a page or resigns
+  // its lease (see withInterruptHeldBack), but when that ends. Both booleans guarded by
+  // interruptLock, so close() cannot interrupt between the listen thread clearing its flag and
+  // starting that work.
   private final ReentrantLock interruptLock = new ReentrantLock();
-  private boolean delivering;
+  private boolean holdingInterruptBack;
   private boolean stopRequested;
   private final AtomicBoolean notified = new AtomicBoolean(false);
   private final AtomicBoolean connected = new AtomicBoolean(false);
@@ -635,18 +636,11 @@ public final class PostgresNotificationSubscription implements EventSubscription
     try {
       listenUntilStopped();
     } finally {
-      // After the page in flight: pollAndDeliver runs on this thread only. close() interrupted
-      // this thread, and on a virtual thread an interrupt fails the resign's statement: hold it
-      // back for the resign, then restore it.
+      // After the page in flight: pollAndDeliver runs on this thread only. On a virtual thread the
+      // interrupt of a close() fails the resign's statement, also one that arrives during the
+      // resign of a thread that ended by itself.
       if (opened != null) {
-        boolean interrupted = Thread.interrupted();
-        try {
-          opened.close();
-        } finally {
-          if (interrupted) {
-            Thread.currentThread().interrupt();
-          }
-        }
+        withInterruptHeldBack(opened::close);
       }
     }
   }
@@ -932,21 +926,31 @@ public final class PostgresNotificationSubscription implements EventSubscription
    * done; close() waits for it. Reads stay interruptible.
    */
   private void deliver(ProjectionName name, List<EventEnvelope> events) {
+    withInterruptHeldBack(
+        () -> {
+          listener.onEvents(events);
+          offsetStore.saveOffset(name, events.getLast().globalOffset());
+        });
+  }
+
+  /**
+   * Runs {@code writes} on the listen thread; an interrupt before or during it follows after it.
+   */
+  private void withInterruptHeldBack(Runnable writes) {
     boolean interrupted;
     interruptLock.lock();
     try {
-      delivering = true;
+      holdingInterruptBack = true;
       interrupted = Thread.interrupted();
     } finally {
       interruptLock.unlock();
     }
     try {
-      listener.onEvents(events);
-      offsetStore.saveOffset(name, events.getLast().globalOffset());
+      writes.run();
     } finally {
       interruptLock.lock();
       try {
-        delivering = false;
+        holdingInterruptBack = false;
         if (interrupted || stopRequested) {
           Thread.currentThread().interrupt();
         }
@@ -956,12 +960,12 @@ public final class PostgresNotificationSubscription implements EventSubscription
     }
   }
 
-  /** Interrupts the listen thread now, or, while it is delivering a page, when that ends. */
+  /** Interrupts the listen thread now, or, while it delivers a page or resigns, when that ends. */
   private void interruptListenThread(Thread t) {
     interruptLock.lock();
     try {
       stopRequested = true;
-      if (!delivering) {
+      if (!holdingInterruptBack) {
         t.interrupt();
       }
     } finally {

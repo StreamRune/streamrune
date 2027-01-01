@@ -13,6 +13,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.saga.SagaStatus;
@@ -65,6 +67,50 @@ class SagaCompensationRetrySweeperFollowerTest {
       assertThat(leadership.resigns(LEASE)).isZero();
       assertThat(leadership.tryAcquires(OWN_LEASE)).isZero();
       assertThat(leadership.resigns(OWN_LEASE)).isZero();
+    }
+  }
+
+  /** How the thread of a sweeper ends while it retries a compensation. */
+  private enum End {
+    A_CLOSE_FROM_INSIDE,
+    AN_ERROR,
+    AN_INTERRUPT_THAT_IS_NO_STOP
+  }
+
+  /** The lease belongs to the subscription, whatever ends the sweeper that follows it. */
+  @ParameterizedTest
+  @EnumSource(End.class)
+  void theFollowedLeaseIsLeftAlone_howeverTheSweepThreadEnds(End end) {
+    leadership.grant(LEASE);
+    try (var p = new SagaStepLockFixture(leadership, Duration.ZERO)) {
+      SubscriptionLease.Anchor anchor = p.runner.lease().anchor();
+      assertThat(anchor.lead(Duration.ZERO)).isTrue();
+      compensatingRowDue(p);
+      p.bus.runOnceBefore(
+          SagaStepLockFixture.Release.class,
+          () -> {
+            switch (end) {
+              case A_CLOSE_FROM_INSIDE -> p.sweeper.close();
+              case AN_ERROR -> throw new SagaStepLockFixture.ProcessDeath();
+              case AN_INTERRUPT_THAT_IS_NO_STOP -> Thread.currentThread().interrupt();
+            }
+          });
+
+      p.sweeper.start();
+      LoopHarness.awaitThat("the sweep thread ends", () -> !p.sweeper.isAlive());
+      p.sweeper.close();
+
+      assertThat(p.runner.lease().isLeadingHere()).isTrue();
+      assertThat(leadership.resigns(LEASE)).isZero();
+      assertThat(leadership.resigns(OWN_LEASE)).isZero();
+
+      p.sweeper.start();
+      LoopHarness.awaitThat(
+          "a restarted sweeper retries the compensation",
+          () -> p.row("1").status() == SagaStatus.COMPENSATED);
+      p.sweeper.close();
+      assertThat(leadership.resigns(LEASE)).isZero();
+      anchor.close();
     }
   }
 
@@ -153,6 +199,19 @@ class SagaCompensationRetrySweeperFollowerTest {
   }
 
   @Test
+  void aRestartedFollowerWarnsAgain() {
+    try (var p = new SagaStepLockFixture(leadership, Duration.ZERO)) {
+      for (int starts = 1; starts <= 2; starts++) {
+        int expected = starts;
+        p.sweeper.start();
+        SagaStepLockFixture.awaitUntil(
+            "start " + starts + " writes its WARN", () -> lines(Level.WARN).size() == expected);
+        p.sweeper.close();
+      }
+    }
+  }
+
+  @Test
   void pastTheGraceWithNoAnchorEver_itWarnsOnce_andItsHealthIsDegraded() {
     try (var p = new SagaStepLockFixture(leadership, Duration.ZERO)) {
       var relay = new BackgroundRelayHealthContributor();
@@ -190,6 +249,34 @@ class SagaCompensationRetrySweeperFollowerTest {
   }
 
   @Test
+  void twoClosesAtOnceOfALeadingSweeper_logOneLine() {
+    leadership.grant(LEASE);
+    try (var p = new SagaStepLockFixture(leadership, Duration.ZERO)) {
+      SubscriptionLease.Anchor anchor = p.runner.lease().anchor();
+      assertThat(anchor.lead(Duration.ZERO)).isTrue();
+      compensatingRowDue(p);
+      var hold = new LoopHarness.Hold();
+      p.bus.runOnceBefore(SagaStepLockFixture.Release.class, hold::stay);
+      p.sweeper.start();
+      hold.awaitEntered();
+
+      Thread one = Thread.ofPlatform().start(p.sweeper::close);
+      LoopHarness.awaitThat("one waits", () -> one.getState() == Thread.State.TIMED_WAITING);
+      Thread two = Thread.ofPlatform().start(p.sweeper::close);
+      LoopHarness.awaitThat("both wait", () -> two.getState() == Thread.State.WAITING);
+      hold.release();
+      LoopHarness.awaitEnd(one);
+      LoopHarness.awaitEnd(two);
+
+      assertThat(closeLines(Level.INFO)).hasSize(1);
+      p.sweeper.start();
+      p.sweeper.close();
+      assertThat(closeLines(Level.INFO)).as("a new start may say it again").hasSize(2);
+      anchor.close();
+    }
+  }
+
+  @Test
   void closingALeadingSweeper_logsInfoNotWarn() {
     leadership.grant(LEASE);
     try (var p = new SagaStepLockFixture(leadership, Duration.ZERO)) {
@@ -208,6 +295,23 @@ class SagaCompensationRetrySweeperFollowerTest {
                       .contains("closes while this process leads that saga type")
                       .contains("no replica retries its compensations"));
       assertThat(closeLines(Level.WARN)).isEmpty();
+      anchor.close();
+    }
+  }
+
+  @Test
+  void aLeadingSweeperAskedToStopAheadOfItsClose_logsTheInfoOnce() {
+    leadership.grant(LEASE);
+    try (var p = new SagaStepLockFixture(leadership, Duration.ZERO)) {
+      SubscriptionLease.Anchor anchor = p.runner.lease().anchor();
+      assertThat(anchor.lead(Duration.ZERO)).isTrue();
+      p.sweeper.start();
+
+      p.sweeper.askToStop();
+      assertThat(closeLines(Level.INFO)).hasSize(1);
+      p.sweeper.close();
+
+      assertThat(closeLines(Level.INFO)).hasSize(1);
       anchor.close();
     }
   }

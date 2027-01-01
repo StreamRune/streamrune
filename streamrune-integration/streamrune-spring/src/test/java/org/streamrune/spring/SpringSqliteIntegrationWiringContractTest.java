@@ -1,6 +1,7 @@
 package org.streamrune.spring;
 
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import javax.sql.DataSource;
@@ -9,6 +10,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.streamrune.integration.tck.Application;
 import org.streamrune.integration.tck.IntegrationWiringContract;
 import org.streamrune.integration.tck.SqliteTestDatabases;
+import org.streamrune.runtime.SagaCompensationRetrySweeper;
 
 /**
  * The integration wiring contract on Spring Boot with the SQLite backend: each application is
@@ -69,6 +71,12 @@ class SpringSqliteIntegrationWiringContractTest extends IntegrationWiringContrac
   @Override
   protected String healthCheckName() {
     return contract.healthCheckName();
+  }
+
+  @Override
+  protected List<SagaCompensationRetrySweeper<?>> compensationRetrySweepers(
+      Application application) {
+    return contract.compensationRetrySweepers(application);
   }
 
   @Override

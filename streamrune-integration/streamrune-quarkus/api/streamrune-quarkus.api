@@ -268,6 +268,7 @@ public interface org.streamrune.quarkus.StreamRuneQuarkusProperties
   public abstract java.time.Duration pollingJitter()
   public abstract java.time.Duration retryInitialDelay()
   public abstract java.util.Map<java.lang.String, java.util.Optional<java.lang.String>> projections()
+  public abstract org.streamrune.quarkus.StreamRuneQuarkusProperties$BackgroundConfig background()
   public abstract org.streamrune.quarkus.StreamRuneQuarkusProperties$DeadLetterConfig deadLetter()
   public abstract org.streamrune.quarkus.StreamRuneQuarkusProperties$EventStoreConfig eventStore()
   public abstract org.streamrune.quarkus.StreamRuneQuarkusProperties$GdprConfig gdpr()
@@ -284,6 +285,9 @@ public interface org.streamrune.quarkus.StreamRuneQuarkusProperties
   public abstract org.streamrune.quarkus.StreamRuneQuarkusProperties$SubscriptionConfig subscription()
   public abstract org.streamrune.quarkus.StreamRuneQuarkusProperties$TracingConfig tracing()
   public abstract org.streamrune.quarkus.StreamRuneQuarkusProperties$WebConfig web()
+
+public static interface org.streamrune.quarkus.StreamRuneQuarkusProperties$BackgroundConfig
+  public abstract java.time.Duration stopTimeout()
 
 public static interface org.streamrune.quarkus.StreamRuneQuarkusProperties$DeadLetterConfig
   public abstract boolean enabled()

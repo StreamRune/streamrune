@@ -77,6 +77,8 @@ public class StreamRuneConfigValidator implements SmartInitializingSingleton {
               ProjectionAutoConfig.declaredNames(
                   ctx.getBeansOfType(org.streamrune.core.projection.Projection.class).values()));
     }
+    // Read here too: an application may have none of the background loops that take it.
+    BackgroundProperties.stopTimeout(env);
     // streamrune.subscription.listen-notify.*, read here as on Quarkus and Micronaut: the append
     // signal that reads both keys is a lazy bean, built only when something waits on it.
     ListenNotifyProperties.minInterval(env);

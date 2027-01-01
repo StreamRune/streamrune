@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -60,6 +61,7 @@ import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.projection.ProjectionOptions;
 import org.streamrune.core.projection.ReadModelStore;
+import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionConfig;
@@ -92,6 +94,7 @@ import org.streamrune.integration.SagaParallelismSetting;
 import org.streamrune.integration.SingleActiveConsumerSetting;
 import org.streamrune.integration.SnapshotPurgeSetting;
 import org.streamrune.integration.SseAuthorizer;
+import org.streamrune.integration.StartupSettings;
 import org.streamrune.integration.SubscriptionLeadershipResolution;
 import org.streamrune.integration.tck.ContractBeans.ApplicationAuthorizationHandler;
 import org.streamrune.integration.tck.ContractBeans.ApplicationDomainExceptionHandler;
@@ -106,20 +109,26 @@ import org.streamrune.integration.tck.ContractBeans.DispatchingRoute;
 import org.streamrune.integration.tck.ContractBeans.EffectRecordingProjection;
 import org.streamrune.integration.tck.ContractBeans.EvictingInlineProjection;
 import org.streamrune.integration.tck.ContractBeans.RecordingAuditStore;
+import org.streamrune.runtime.BackgroundStopTimeout;
 import org.streamrune.runtime.CacheAwareProjection;
 import org.streamrune.runtime.CacheInvalidator;
 import org.streamrune.runtime.CachingQueryBus;
 import org.streamrune.runtime.CommandConstraints;
+import org.streamrune.runtime.DeadLetterRetentionSweeper;
 import org.streamrune.runtime.DeadLetterRetryRunner;
 import org.streamrune.runtime.DeciderRegistration;
 import org.streamrune.runtime.DerivedCommandTypes;
 import org.streamrune.runtime.GraalJitGuard;
+import org.streamrune.runtime.InboxRetentionSweeper;
 import org.streamrune.runtime.InlineProjectionInterceptor;
 import org.streamrune.runtime.LocalStripedLocker;
 import org.streamrune.runtime.MultiProjectionRunner;
 import org.streamrune.runtime.OpenTelemetryTracing;
 import org.streamrune.runtime.OutboxPoller;
+import org.streamrune.runtime.OutboxRetentionSweeper;
 import org.streamrune.runtime.SagaAppendSignal;
+import org.streamrune.runtime.SagaCompensationRetrySweeper;
+import org.streamrune.runtime.SagaDeadLetterRetentionSweeper;
 import org.streamrune.runtime.SagaLeaseWiring;
 import org.streamrune.runtime.SagaParallelismDefault;
 import org.streamrune.runtime.SagaParallelismSettings;
@@ -135,8 +144,12 @@ import org.streamrune.runtime.TracingProjectionDecorator;
 import org.streamrune.runtime.TracingSettings;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.test.FaultInjectingEventStore;
+import org.streamrune.test.InMemoryCommandInbox;
+import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
+import org.streamrune.test.InMemorySagaDeadLetterStore;
+import org.streamrune.test.InMemorySagaStore;
 
 /**
  * An application that keeps every rule of {@link IntegrationWiringContract} with a few lines each,
@@ -189,6 +202,8 @@ final class ReferenceApplication implements Application {
     MISSPELLED_NAMES,
     ZERO_WITH_ITS_UNIT,
     LOCK_TIMEOUT,
+    STOP_TIMEOUT_REACHES_THE_LOOPS,
+    STOP_TIMEOUT_FLOOR,
     BARE_NUMBERS,
     SWITCHES,
     GLOBAL_SAGA_PARALLELISM,
@@ -267,7 +282,8 @@ final class ReferenceApplication implements Application {
           "streamrune.retry-initial-delay",
           "streamrune.outbox.retry-initial-delay",
           "streamrune.sse.polling-interval",
-          ListenNotifySetting.MIN_INTERVAL_PROPERTY);
+          ListenNotifySetting.MIN_INTERVAL_PROPERTY,
+          StartupSettings.BACKGROUND_STOP_TIMEOUT);
 
   /** The whole numbers among the keys the contract sets. */
   private static final Set<String> INTEGER_KEYS =
@@ -298,6 +314,7 @@ final class ReferenceApplication implements Application {
   private ScheduledProjectionRunner scheduledRunner;
   private SseEventFeed sseEventFeed;
   private OutboxPoller outboxPoller;
+  private final List<SagaCompensationRetrySweeper<?>> compensationRetrySweepers = new ArrayList<>();
 
   /** What each database holds, for the next application started on it. */
   private static final Map<DataSource, Map<String, Object>> DATABASES =
@@ -368,6 +385,7 @@ final class ReferenceApplication implements Application {
       validateCommandNames();
       validateCommandConstraints();
       createBusDependentBeans(extraBeans);
+      buildBackgroundLoops();
       startTracedRunners();
       startRunner();
       startServer();
@@ -686,6 +704,12 @@ final class ReferenceApplication implements Application {
       } catch (IllegalArgumentException e) {
         throw new IllegalStateException(e.getMessage(), e);
       }
+    }
+    if (keeps(Rule.STOP_TIMEOUT_FLOOR)) {
+      StartupSettings.requireBackgroundStopTimeout(
+          durationOf(
+              StartupSettings.BACKGROUND_STOP_TIMEOUT,
+              StartupSettings.BACKGROUND_STOP_TIMEOUT_DEFAULT));
     }
     if (keeps(Rule.OUTBOX_RELAY)
         && Boolean.parseBoolean(properties.get("streamrune.outbox.enabled"))
@@ -1303,6 +1327,7 @@ final class ReferenceApplication implements Application {
               .appendSignal(
                   stores != null && keeps(Rule.APPENDS_WAKE_THE_RELAY) ? signal : AppendSignal.NOOP)
               .tracing(tracing)
+              .stopTimeout(stopTimeout())
               .build();
       outboxPoller.start();
     }
@@ -1358,6 +1383,80 @@ final class ReferenceApplication implements Application {
     }
     if (scheduledRunner != null) {
       scheduledRunner.start();
+    }
+  }
+
+  /** One compensation-retry sweeper per declared saga runner, not started. */
+  List<SagaCompensationRetrySweeper<?>> compensationRetrySweepers() {
+    return compensationRetrySweepers;
+  }
+
+  private <S extends SagaState> SagaCompensationRetrySweeper<S> sweeperOf(SagaRunner<S> runner) {
+    return SagaCompensationRetrySweeper.<S>builder()
+        .sagaRunner(runner)
+        .sagaStore(new InMemorySagaStore())
+        .stopTimeout(stopTimeout())
+        .build();
+  }
+
+  /** The stop timeout of the background loops; the default when the rule is broken. */
+  private Duration stopTimeout() {
+    Duration configured =
+        durationOf(
+            StartupSettings.BACKGROUND_STOP_TIMEOUT,
+            StartupSettings.BACKGROUND_STOP_TIMEOUT_DEFAULT);
+    return keeps(Rule.STOP_TIMEOUT_REACHES_THE_LOOPS) && configured.isPositive()
+        ? configured
+        : StartupSettings.BACKGROUND_STOP_TIMEOUT_DEFAULT;
+  }
+
+  /**
+   * On a database, with a saga timeout runner declared: the dead-letter retry and the retention
+   * sweepers over in-memory stores, none of them started, and the configured stop timeout for the
+   * declared timeout runner.
+   */
+  private void buildBackgroundLoops() {
+    @SuppressWarnings("unchecked")
+    List<SagaTimeoutRunner<?>> timeoutRunners =
+        (List<SagaTimeoutRunner<?>>) (List<?>) beansOf(SagaTimeoutRunner.class);
+    if (stores == null || timeoutRunners.isEmpty()) {
+      return;
+    }
+    Duration stop = stopTimeout();
+    BackgroundStopTimeout.applyDefault(timeoutRunners, stop);
+    for (SagaRunner<?> runner : beansOf(SagaRunner.class)) {
+      compensationRetrySweepers.add(sweeperOf(runner));
+    }
+    Duration age = Duration.ofDays(7);
+    Duration interval = Duration.ofHours(1);
+    Clock clock = Clock.systemUTC();
+    var metrics = org.streamrune.core.StreamRuneMetrics.NOOP;
+    if (commandBus != null) {
+      beans.add(
+          DeadLetterRetryRunner.builder()
+              .deadLetterQueue(new InMemoryDeadLetterQueue())
+              .commandBus(commandBus)
+              .objectMapper(DeadLetterRetryRunner.createObjectMapper(null))
+              .stopTimeout(stop)
+              .build());
+    }
+    beans.add(
+        new InboxRetentionSweeper(new InMemoryCommandInbox(), age, interval, clock, metrics, stop));
+    beans.add(
+        new DeadLetterRetentionSweeper(
+            new InMemoryDeadLetterQueue(), age, interval, clock, metrics, stop));
+    beans.add(
+        new SagaDeadLetterRetentionSweeper(
+            new InMemorySagaDeadLetterStore(new InMemorySagaStore()),
+            age,
+            interval,
+            clock,
+            metrics,
+            stop));
+    if (!beansOf(OutboxStore.class).isEmpty()) {
+      beans.add(
+          new OutboxRetentionSweeper(
+              beansOf(OutboxStore.class).getFirst(), age, age, interval, clock, metrics, stop));
     }
   }
 

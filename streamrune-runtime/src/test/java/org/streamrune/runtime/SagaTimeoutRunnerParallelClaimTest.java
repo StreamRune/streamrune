@@ -17,6 +17,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -691,12 +692,12 @@ class SagaTimeoutRunnerParallelClaimTest {
 
   /**
    * {@code close()} while three claim workers are in flight: two inside a compensation command, one
-   * waiting for the step lock of a saga whose step does not return. Each is interrupted, the close
-   * returns long before the claim wait, nothing is left holding a slot, and the runner starts
-   * again.
+   * waiting for the step lock of a saga whose step does not return. The two finish, the wait is
+   * interrupted, the close returns long before the claim wait, nothing is left holding a slot, and
+   * the runner starts again.
    */
   @Test
-  void aCloseWithClaimWorkersInFlight_interruptsEachOfThem_andTheRunnerStartsAgain() {
+  void aCloseWithClaimWorkersInFlight_interruptsTheOneThatWaits_andTheRunnerStartsAgain() {
     Duration claimWait = Duration.ofSeconds(20);
     try (var p = new SagaStepLockFixture(new SagaStepLock(), claimWait)) {
       parallelism(p, 4);
@@ -719,30 +720,33 @@ class SagaTimeoutRunnerParallelClaimTest {
       ending.returnAtLast(); // the steps of sagas 1 and 2 end; saga 3's does not
       var inCompensation = new CountDownLatch(2);
       var interrupted = new ConcurrentHashMap<String, Boolean>();
+      var stopped = new AtomicBoolean(); // set once saga 3 waits, right before the close
       p.bus.beforeEveryCommand =
           command -> {
             if (command instanceof Release release) {
               inCompensation.countDown();
-              long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
-              while (!Thread.currentThread().isInterrupted() && System.nanoTime() < deadline) {
-                Thread.onSpinWait();
-              }
+              // The stop has reached the workers once the one that waits has left its wait.
+              awaitUntil(
+                  "the claim of saga 3 is interrupted",
+                  () ->
+                      p.lock.waitingFor(SagaStepLockFixture.TYPE, SagaStepLockFixture.sagaOf("3"))
+                              == 0
+                          && stopped.get());
               interrupted.put(release.orderId(), Thread.currentThread().isInterrupted());
-              // A command that does not stop on an interrupt: it completes, and so does the saga.
-              Thread.interrupted();
             }
           };
 
       timeouts.start();
       await(inCompensation);
       p.awaitWaitingFor("3", 1);
+      stopped.set(true);
       long start = System.nanoTime();
       timeouts.close();
       Duration took = Duration.ofNanos(System.nanoTime() - start);
 
       assertThat(took).as("no worker waited out its claim wait").isLessThan(Duration.ofSeconds(10));
-      awaitUntil("both compensations saw their interrupt", () -> interrupted.size() == 2);
-      assertThat(interrupted).containsEntry("1", true).containsEntry("2", true);
+      assertThat(interrupted).containsEntry("1", false).containsEntry("2", false);
+      assertThat(compensated(p, "1", "2")).isTrue();
       assertThat(p.lock.waitingFor(SagaStepLockFixture.TYPE, SagaStepLockFixture.sagaOf("3")))
           .as("the claim waiting for the step lock was interrupted")
           .isZero();
@@ -754,11 +758,9 @@ class SagaTimeoutRunnerParallelClaimTest {
       hung.returnAtLast();
       assertThat(p.runner.slots().inUse()).isZero();
       p.bus.beforeEveryCommand = null;
-      p.clock.advance(TIMEOUT.plusSeconds(1)); // the claimed episodes are re-picked
       timeouts.start();
       try {
-        awaitUntil(
-            "the restarted runner compensates all three", () -> compensated(p, "1", "2", "3"));
+        awaitUntil("the restarted runner compensates the third", () -> compensated(p, "3"));
       } finally {
         timeouts.close();
       }

@@ -6,12 +6,14 @@ import io.micronaut.context.event.ApplicationEventListener;
 import io.micronaut.context.event.ShutdownEvent;
 import io.micronaut.core.order.Ordered;
 import jakarta.inject.Singleton;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Predicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.backend.BackendStores;
 import org.streamrune.core.subscription.SubscriptionLeadership;
+import org.streamrune.runtime.BackgroundStop;
 import org.streamrune.runtime.DeadLetterRetentionSweeper;
 import org.streamrune.runtime.DeadLetterRetryRunner;
 import org.streamrune.runtime.InboxRetentionSweeper;
@@ -42,18 +44,19 @@ final class StreamRuneShutdown implements ApplicationEventListener<ShutdownEvent
 
   private static final Logger logger = LoggerFactory.getLogger(StreamRuneShutdown.class);
 
-  /**
-   * What {@link StreamRuneLifecycle} closes, in its order. Without that bean the application starts
-   * these, and the integration still releases the ones it made.
-   */
-  private static final List<Class<? extends AutoCloseable>> RUNNERS =
+  /** The background loops {@link StreamRuneLifecycle} closes, in its order. */
+  private static final List<Class<? extends AutoCloseable>> BACKGROUND_LOOPS =
       List.of(
           DeadLetterRetryRunner.class,
           DeadLetterRetentionSweeper.class,
           SagaDeadLetterRetentionSweeper.class,
           InboxRetentionSweeper.class,
           OutboxRetentionSweeper.class,
-          OutboxPoller.class,
+          OutboxPoller.class);
+
+  /** What {@link StreamRuneLifecycle} closes after {@link #BACKGROUND_LOOPS}, in its order. */
+  private static final List<Class<? extends AutoCloseable>> AFTER_THE_BACKGROUND_LOOPS =
+      List.of(
           ScheduledProjectionRunner.class,
           MultiProjectionRunner.class,
           SubscriptionLeadership.class);
@@ -77,10 +80,13 @@ final class StreamRuneShutdown implements ApplicationEventListener<ShutdownEvent
 
   @Override
   public void onApplicationEvent(ShutdownEvent event) {
+    askTheBackgroundLoopsToStop();
     close(SagaCompensationRetryLifecycle.class, any -> true);
     close(SseEventFeedLifecycle.class, any -> true);
     if (context.getActiveBeanRegistrations(StreamRuneLifecycle.class).isEmpty()) {
-      RUNNERS.forEach(runner -> close(runner, StreamRuneShutdown::madeByTheIntegration));
+      BACKGROUND_LOOPS.forEach(loop -> close(loop, StreamRuneShutdown::madeByTheIntegration));
+      AFTER_THE_BACKGROUND_LOOPS.forEach(
+          runner -> close(runner, StreamRuneShutdown::madeByTheIntegration));
     } else {
       close(StreamRuneLifecycle.class, any -> true);
     }
@@ -88,6 +94,19 @@ final class StreamRuneShutdown implements ApplicationEventListener<ShutdownEvent
     close(AppendSignalLifecycle.class, any -> true);
     // The SQLite backend holds a connection of the pool until its bundle closes.
     forEach(BackendStores.class, any -> true, BackendStores::releaseConnections);
+  }
+
+  /**
+   * Before the first of them is waited for: each loop's stop timeout counts from here, so loops
+   * that hang take one stop timeout together.
+   */
+  private void askTheBackgroundLoopsToStop() {
+    List<AutoCloseable> loops = new ArrayList<>();
+    forEach(
+        SagaCompensationRetryLifecycle.class, any -> true, retry -> loops.addAll(retry.sweepers()));
+    BACKGROUND_LOOPS.forEach(
+        loop -> forEach(loop, StreamRuneShutdown::madeByTheIntegration, loops::add));
+    BackgroundStop.askToStop(loops);
   }
 
   private <T extends AutoCloseable> void close(

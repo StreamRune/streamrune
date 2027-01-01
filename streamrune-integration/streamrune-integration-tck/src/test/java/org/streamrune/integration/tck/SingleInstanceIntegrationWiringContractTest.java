@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import javax.sql.DataSource;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.opentest4j.AssertionFailedError;
 import org.streamrune.integration.BackendSelection;
 import org.streamrune.integration.tck.IntegrationWiringContractTest.StubDataSource;
+import org.streamrune.runtime.SagaCompensationRetrySweeper;
 
 /**
  * The contract as a subclass on the SQLite backend runs it — {@code streamrune.backend=sqlite} on
@@ -43,6 +45,12 @@ class SingleInstanceIntegrationWiringContractTest extends IntegrationWiringContr
   @Override
   protected String healthCheckName() {
     return "streamrune";
+  }
+
+  @Override
+  protected List<SagaCompensationRetrySweeper<?>> compensationRetrySweepers(
+      Application application) {
+    return ((ReferenceApplication) application).compensationRetrySweepers();
   }
 
   @Override

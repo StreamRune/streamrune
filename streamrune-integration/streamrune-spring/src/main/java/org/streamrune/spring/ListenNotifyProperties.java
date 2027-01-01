@@ -2,10 +2,7 @@ package org.streamrune.spring;
 
 import java.time.Duration;
 import java.util.Optional;
-import org.springframework.boot.context.properties.bind.BindException;
-import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.core.env.Environment;
-import org.streamrune.integration.ConfigurationSpelling;
 import org.streamrune.integration.ListenNotifySetting;
 
 /**
@@ -25,20 +22,6 @@ final class ListenNotifyProperties {
    *     property and the value
    */
   static Optional<Duration> minInterval(Environment environment) {
-    String key = ListenNotifySetting.MIN_INTERVAL_PROPERTY;
-    String raw = environment.getProperty(key);
-    if (raw == null || raw.isBlank()) {
-      return Optional.empty();
-    }
-    if (ConfigurationSpelling.isBareNumber(raw)) {
-      throw new IllegalStateException(ConfigurationSpelling.bareNumber(key, raw));
-    }
-    try {
-      return Optional.of(Binder.get(environment).bind(key, Duration.class).get());
-    } catch (BindException unreadable) {
-      throw new IllegalStateException(
-          key + "=" + raw + ": cannot be read as Duration; " + ConfigurationSpelling.DURATION_HINT,
-          unreadable);
-    }
+    return DurationProperty.read(environment, ListenNotifySetting.MIN_INTERVAL_PROPERTY);
   }
 }

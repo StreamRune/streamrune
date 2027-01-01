@@ -71,6 +71,7 @@ import org.streamrune.integration.tck.ParityBeans;
 import org.streamrune.integration.tck.SingleInstanceMultiReadModelStoreScenario.AtLeastOnceStoreProjection;
 import org.streamrune.integration.tck.SingleInstanceMultiReadModelStoreScenario.LookupProjection;
 import org.streamrune.runtime.DeciderRegistration;
+import org.streamrune.runtime.SagaCompensationRetrySweeper;
 import org.streamrune.runtime.SagaRunner;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.test.InMemoryEventStore;
@@ -772,6 +773,12 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
   @Override
   protected String healthCheckName() {
     return "streamrune";
+  }
+
+  @Override
+  protected List<SagaCompensationRetrySweeper<?>> compensationRetrySweepers(
+      Application application) {
+    return application.bean(SagaCompensationRetryLifecycle.class).sweepers();
   }
 
   @Override

@@ -44,6 +44,7 @@ public final class RunnerLifecycle implements SmartLifecycle {
   private final Runnable startAction;
   private final Runnable stopAction;
   private final int phase;
+  private final AutoCloseable backgroundLoop;
   private volatile boolean running;
 
   /**
@@ -54,11 +55,29 @@ public final class RunnerLifecycle implements SmartLifecycle {
    * @param stopAction invoked once on context close, before bean destruction (required)
    */
   public RunnerLifecycle(String runnerName, Runnable startAction, Runnable stopAction) {
-    this(runnerName, startAction, stopAction, PHASE);
+    this(runnerName, startAction, stopAction, PHASE, null);
+  }
+
+  /**
+   * As the public constructor, for a background loop that {@link BackgroundStopLifecycle} asks to
+   * stop before the first of them is waited for; {@code stopAction} closes it.
+   */
+  RunnerLifecycle(
+      String runnerName, Runnable startAction, Runnable stopAction, AutoCloseable backgroundLoop) {
+    this(runnerName, startAction, stopAction, PHASE, backgroundLoop);
   }
 
   /** As the public constructor, in {@code phase} instead of {@link #PHASE}. */
   RunnerLifecycle(String runnerName, Runnable startAction, Runnable stopAction, int phase) {
+    this(runnerName, startAction, stopAction, phase, null);
+  }
+
+  private RunnerLifecycle(
+      String runnerName,
+      Runnable startAction,
+      Runnable stopAction,
+      int phase,
+      AutoCloseable backgroundLoop) {
     if (runnerName == null || runnerName.isBlank()) {
       throw new IllegalArgumentException("runnerName is required");
     }
@@ -72,6 +91,7 @@ public final class RunnerLifecycle implements SmartLifecycle {
     this.startAction = startAction;
     this.stopAction = stopAction;
     this.phase = phase;
+    this.backgroundLoop = backgroundLoop;
   }
 
   @Override
@@ -97,6 +117,11 @@ public final class RunnerLifecycle implements SmartLifecycle {
   @Override
   public boolean isRunning() {
     return running;
+  }
+
+  /** The background loop to ask ahead of its stop, or {@code null}. */
+  AutoCloseable backgroundLoop() {
+    return backgroundLoop;
   }
 
   @Override

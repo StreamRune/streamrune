@@ -15,6 +15,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.streamrune.integration.tck.ParityReferenceApplication.Rule;
+import org.streamrune.runtime.SagaCompensationRetrySweeper;
 
 /**
  * The contract run against {@link ParityReferenceApplication}, which keeps every rule: each
@@ -89,6 +90,12 @@ class IntegrationParityContractTest extends IntegrationParityContract {
     @Override
     protected String healthCheckName() {
       return "streamrune";
+    }
+
+    @Override
+    protected List<SagaCompensationRetrySweeper<?>> compensationRetrySweepers(
+        Application application) {
+      return List.of();
     }
 
     @Override

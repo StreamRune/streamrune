@@ -29,11 +29,8 @@ final class RetentionSweepLoop {
   /** The cap on the failure backoff, unless the interval is longer. */
   static final Duration MAX_FAILURE_BACKOFF = Duration.ofSeconds(60);
 
-  /** How long a close waits for a sweep in flight, as for the other runtime loops. */
-  static final long CLOSE_JOIN_TIMEOUT_MS = 30_000L;
-
   private final BackgroundLoop loop;
-  private volatile Duration stopTimeout = Duration.ofMillis(CLOSE_JOIN_TIMEOUT_MS);
+  private volatile Duration stopTimeout;
 
   /** Whether a start with retention disabled holds the started guard. */
   private final AtomicBoolean startedDisabled = new AtomicBoolean(false);
@@ -45,9 +42,14 @@ final class RetentionSweepLoop {
    * @param name the component name: the thread's name and the poll loop's name in its log lines
    * @param interval the sleep between sweeps and the first failure backoff; validated positive by
    *     the sweeper
+   * @param stopTimeout how long a close waits for a sweep in flight
    * @param sweep one sweep cycle, run on the loop's thread
+   * @throws IllegalArgumentException if {@code stopTimeout} is {@code null} or less than one
+   *     millisecond
    */
-  RetentionSweepLoop(String ownerClassName, String name, Duration interval, Sweep sweep) {
+  RetentionSweepLoop(
+      String ownerClassName, String name, Duration interval, Duration stopTimeout, Sweep sweep) {
+    this.stopTimeout = StopTimeouts.require(stopTimeout);
     Duration maxBackoff =
         interval.compareTo(MAX_FAILURE_BACKOFF) > 0 ? interval : MAX_FAILURE_BACKOFF;
     this.loop =
@@ -55,7 +57,7 @@ final class RetentionSweepLoop {
             ownerClassName,
             name,
             "The " + name + " did not end its sweep",
-            () -> stopTimeout,
+            this::stopTimeout,
             goesOn -> new ResilientPollLoop(name, goesOn, () -> interval, interval, maxBackoff),
             run -> sweep.run(run::stopRequested));
   }
@@ -107,6 +109,16 @@ final class RetentionSweepLoop {
   void close() {
     startedDisabled.set(false);
     loop.close();
+  }
+
+  /** Asks the sweep thread to stop, and returns at once; a close() follows. */
+  void askToStop() {
+    loop.askToStop();
+  }
+
+  /** How long a close waits for the work in flight. */
+  Duration stopTimeout() {
+    return stopTimeout;
   }
 
   /** Lowers the bound on the wait for a sweep in flight; for tests. */

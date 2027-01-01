@@ -224,25 +224,21 @@ class SagaTimeoutRunnerDrainTest {
     try (var p = new SagaStepLockFixture()) {
       dueSagas(p, 3);
       var timeouts = builder(p, 1).pollInterval(Duration.ofHours(1)).build();
-      var atTheFirstCompensation = new CountDownLatch(1);
-      var interrupted = new AtomicBoolean();
+      var hold = new LoopHarness.Hold();
+      var interrupted = new AtomicBoolean(true);
       p.bus.beforeEveryCommand =
           command -> {
             if (command instanceof Release release && release.orderId().equals("1")) {
-              atTheFirstCompensation.countDown();
-              long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
-              while (!Thread.currentThread().isInterrupted() && System.nanoTime() < deadline) {
-                Thread.onSpinWait();
-              }
+              hold.stay();
               interrupted.set(Thread.currentThread().isInterrupted());
             }
           };
 
       timeouts.start();
-      await(atTheFirstCompensation);
-      timeouts.close();
+      hold.awaitEntered();
+      LoopHarness.closeDuring(timeouts::close, hold);
 
-      assertThat(interrupted).as("close() interrupts the thread acting on the saga").isTrue();
+      assertThat(interrupted).as("the claim in progress is not interrupted").isFalse();
       assertThat(timeouts.isAlive()).isFalse();
       assertThat(timeouts.isStarted()).isFalse();
       assertThat(p.sagaStore.timeoutQueryLimits).containsExactly(1);

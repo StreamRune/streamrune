@@ -669,16 +669,18 @@ class MultiProjectionRunnerTest {
     // truncated to stopTimeoutMs == 0 — and Thread.join(0) waits FOREVER, so the tightest
     // configurable stop bound became an unbounded shutdown hang on a stuck projection thread.
     // Same sentinel-inversion class as the lock-timeout band fixed earlier.
-    assertThrows(
-        IllegalArgumentException.class,
-        () ->
-            MultiProjectionRunner.builder()
-                .atomicProcessor(AtomicBatchProcessor.nonAtomicAtLeastOnce())
-                .eventStore(eventStore)
-                .offsetStore(offsetStore)
-                .stopTimeout(Duration.ofNanos(500_000)) // 0.5ms -> toMillis() == 0
-                .register(ProjectionName.of("T"), events -> {}, AT_LEAST_ONCE_IDEMPOTENT)
-                .build());
+    var refused =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                MultiProjectionRunner.builder()
+                    .atomicProcessor(AtomicBatchProcessor.nonAtomicAtLeastOnce())
+                    .eventStore(eventStore)
+                    .offsetStore(offsetStore)
+                    .stopTimeout(Duration.ofNanos(500_000)) // 0.5ms -> toMillis() == 0
+                    .register(ProjectionName.of("T"), events -> {}, AT_LEAST_ONCE_IDEMPOTENT)
+                    .build());
+    assertTrue(refused.getMessage().contains("Thread.join(0), which waits forever"));
   }
 
   private static void awaitSize(CopyOnWriteArrayList<EventEnvelope> list, int size)

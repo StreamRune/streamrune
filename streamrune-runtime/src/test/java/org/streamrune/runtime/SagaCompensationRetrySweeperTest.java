@@ -1238,11 +1238,13 @@ class SagaCompensationRetrySweeperTest {
     var interruptedInResign = new AtomicReference<Boolean>();
     var interruptedAfterClose = new AtomicReference<Boolean>();
     var closed = new CountDownLatch(1);
+    var sweepThread = new AtomicReference<Thread>();
     var closing = new AtomicReference<Runnable>();
     var leadership =
         new SubscriptionLeadership() {
           @Override
           public Optional<Lease> tryAcquire(SubscriptionName consumerName) {
+            sweepThread.set(Thread.currentThread());
             closing.get().run();
             interruptedAfterClose.set(Thread.currentThread().isInterrupted());
             closed.countDown();
@@ -1268,6 +1270,7 @@ class SagaCompensationRetrySweeperTest {
     sweeper.start();
 
     assertThat(closed.await(5, TimeUnit.SECONDS)).isTrue();
+    LoopHarness.awaitEnd(sweepThread.get()); // the resign is its last step
     assertThat(interruptedInResign.get()).as("interrupted in the resign").isFalse();
     assertThat(interruptedAfterClose.get()).as("interrupted after close()").isTrue();
   }

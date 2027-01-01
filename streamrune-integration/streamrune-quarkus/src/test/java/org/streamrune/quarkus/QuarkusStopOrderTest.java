@@ -12,19 +12,29 @@ import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.event.Reception;
 import jakarta.enterprise.inject.Produces;
 import jakarta.inject.Inject;
+import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 import jakarta.interceptor.Interceptor;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.locks.LockSupport;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.streamrune.core.outbox.OutboxEntry;
+import org.streamrune.core.outbox.OutboxEntryId;
 import org.streamrune.core.subscription.SubscriptionLeadership;
+import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
+import org.streamrune.runtime.OutboxPoller;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.runtime.health.RelayComponentNames;
+import org.streamrune.test.InMemoryOutboxStore;
 import org.streamrune.test.ScriptedSubscriptionLeadership;
 
 /**
@@ -128,6 +138,60 @@ class QuarkusStopOrderTest {
     }
   }
 
+  /**
+   * The framework's outbox relay, and an application that writes one last entry in each of its stop
+   * observers and waits until the relay has sent it.
+   */
+  @ApplicationScoped
+  public static class LastOutboxEntry {
+    static final List<String> SENT_IN_TIME = new CopyOnWriteArrayList<>();
+
+    private final InMemoryOutboxStore store = new InMemoryOutboxStore();
+    private final Set<String> sent = ConcurrentHashMap.newKeySet();
+    private boolean stopped;
+
+    @Produces
+    @Singleton
+    @Named(StreamRuneProducers.FRAMEWORK_OUTBOX_POLLER)
+    public OutboxPoller relay() {
+      return OutboxPoller.builder()
+          .outboxStore(store)
+          .publisher(entry -> sent.add(entry.id().value()))
+          .pollInterval(Duration.ofMillis(20))
+          .build();
+    }
+
+    public void stop(
+        @Observes @Priority(StreamRuneLifecycle.STOP_AFTER_APPLICATION_PRIORITY - 1)
+            ShutdownEvent event) {
+      writeAndAwait("shutdown");
+    }
+
+    public void stopBeforeDestroy(
+        @Observes(notifyObserver = Reception.IF_EXISTS)
+            @Priority(StreamRuneLifecycle.STOP_AFTER_APPLICATION_PRIORITY - 1)
+            @BeforeDestroyed(ApplicationScoped.class)
+            Object event) {
+      writeAndAwait("before-destroyed");
+    }
+
+    private void writeAndAwait(String id) {
+      if (stopped) {
+        return; // the container's shutdown follows the shutdown event
+      }
+      stopped = true;
+      store.save(
+          OutboxEntry.pending(OutboxEntryId.of(id), "{}", "LastEntry", StreamId.parse("order:1")));
+      long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+      while (!sent.contains(id) && System.nanoTime() < deadline) {
+        LockSupport.parkNanos(5_000_000);
+      }
+      if (sent.contains(id)) {
+        SENT_IN_TIME.add(id);
+      }
+    }
+  }
+
   /** An application observer of the shutdown event that throws, which ends the notification. */
   public static class ThrowingShutdownObserver {
     public void onShutdown(@Observes ShutdownEvent event) {
@@ -147,6 +211,7 @@ class QuarkusStopOrderTest {
   @BeforeEach
   void reset() {
     APPLICATION_STOPS.clear();
+    LastOutboxEntry.SENT_IN_TIME.clear();
     sweeperAndFeedThreads = Map.of();
     QuarkusRefusedStartTest.ApplicationResource.aliveWhenDestroyed = null;
   }
@@ -195,6 +260,30 @@ class QuarkusStopOrderTest {
             "before-destroyed, early: " + EXPECTED_STATE,
             "before-destroyed: " + EXPECTED_STATE,
             "before-destroyed, late: " + EXPECTED_STATE);
+  }
+
+  @Test
+  void theRelaySendsWhatTheApplicationWritesInItsShutdownObserver() throws Exception {
+    QuarkusRefusedStartTest.applicationConfig = QuarkusRefusedStartTest.config(Map.of());
+    try (var arc = RealArcTestContainer.boot(beans(LastOutboxEntry.class))) {
+      var events = arc.container().beanManager().getEvent();
+      events.select(StartupEvent.class).fire(new StartupEvent());
+
+      events.select(ShutdownEvent.class).fire(new ShutdownEvent());
+
+      assertThat(LastOutboxEntry.SENT_IN_TIME).containsExactly("shutdown");
+    }
+  }
+
+  @Test
+  void theRelaySendsWhatTheApplicationWritesWhenTheContainerStopsWithoutAShutdownEvent()
+      throws Exception {
+    QuarkusRefusedStartTest.applicationConfig = QuarkusRefusedStartTest.config(Map.of());
+    try (var arc = RealArcTestContainer.boot(beans(LastOutboxEntry.class))) {
+      arc.container().beanManager().getEvent().select(StartupEvent.class).fire(new StartupEvent());
+    }
+
+    assertThat(LastOutboxEntry.SENT_IN_TIME).containsExactly("before-destroyed");
   }
 
   @Test

@@ -205,6 +205,7 @@ public final class org.streamrune.runtime.CronExpression
 
 public final class org.streamrune.runtime.DeadLetterRetentionSweeper implements org.streamrune.runtime.RetentionSweeper
   public <init>(org.streamrune.core.DeadLetterQueue, java.time.Duration, java.time.Duration, java.time.Clock, org.streamrune.core.StreamRuneMetrics)
+  public <init>(org.streamrune.core.DeadLetterQueue, java.time.Duration, java.time.Duration, java.time.Clock, org.streamrune.core.StreamRuneMetrics, java.time.Duration)
   public boolean isAlive()
   public boolean isStarted()
   public int consecutiveFailures()
@@ -241,6 +242,7 @@ public static final class org.streamrune.runtime.DeadLetterRetryRunner$Builder
   public org.streamrune.runtime.DeadLetterRetryRunner$Builder objectMapper(com.fasterxml.jackson.databind.ObjectMapper)
   public org.streamrune.runtime.DeadLetterRetryRunner$Builder policy(org.streamrune.core.DeadLetterRetryPolicy)
   public org.streamrune.runtime.DeadLetterRetryRunner$Builder pollInterval(java.time.Duration)
+  public org.streamrune.runtime.DeadLetterRetryRunner$Builder stopTimeout(java.time.Duration)
 
 public static enum org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome
   constants REPLAYED, FAILED, ADMISSION_REFUSED, READER_BEHIND, UNKNOWN_COMMAND_TYPE, NOT_ROUTED, STALE_REPLAY_BLOCKED, NOT_DEDUPLICATED, NOT_FOUND, NOT_COUNTED
@@ -289,6 +291,7 @@ public final class org.streamrune.runtime.HttpOutboxPublisher implements org.str
 
 public final class org.streamrune.runtime.InboxRetentionSweeper implements org.streamrune.runtime.RetentionSweeper
   public <init>(org.streamrune.core.CommandInbox, java.time.Duration, java.time.Duration, java.time.Clock, org.streamrune.core.StreamRuneMetrics)
+  public <init>(org.streamrune.core.CommandInbox, java.time.Duration, java.time.Duration, java.time.Clock, org.streamrune.core.StreamRuneMetrics, java.time.Duration)
   public boolean isAlive()
   public boolean isStarted()
   public int consecutiveFailures()
@@ -406,10 +409,12 @@ public static final class org.streamrune.runtime.OutboxPoller$Builder
   public org.streamrune.runtime.OutboxPoller$Builder pollInterval(java.time.Duration)
   public org.streamrune.runtime.OutboxPoller$Builder publisher(org.streamrune.core.outbox.OutboxPublisher)
   public org.streamrune.runtime.OutboxPoller$Builder retryPolicy(org.streamrune.core.RetryPolicy)
+  public org.streamrune.runtime.OutboxPoller$Builder stopTimeout(java.time.Duration)
   public org.streamrune.runtime.OutboxPoller$Builder tracing(org.streamrune.core.tracing.StreamRuneTracing)
 
 public final class org.streamrune.runtime.OutboxRetentionSweeper implements org.streamrune.runtime.RetentionSweeper
   public <init>(org.streamrune.core.outbox.OutboxStore, java.time.Duration, java.time.Duration, java.time.Duration, java.time.Clock, org.streamrune.core.StreamRuneMetrics)
+  public <init>(org.streamrune.core.outbox.OutboxStore, java.time.Duration, java.time.Duration, java.time.Duration, java.time.Clock, org.streamrune.core.StreamRuneMetrics, java.time.Duration)
   public boolean isAlive()
   public boolean isStarted()
   public int consecutiveFailures()
@@ -571,6 +576,7 @@ public static final class org.streamrune.runtime.SagaCompensationRetrySweeper$Bu
   public org.streamrune.runtime.SagaCompensationRetrySweeper$Builder<S> retryInterval(java.time.Duration)
   public org.streamrune.runtime.SagaCompensationRetrySweeper$Builder<S> sagaRunner(org.streamrune.runtime.SagaRunner<S>)
   public org.streamrune.runtime.SagaCompensationRetrySweeper$Builder<S> sagaStore(org.streamrune.core.saga.SagaStore)
+  public org.streamrune.runtime.SagaCompensationRetrySweeper$Builder<S> stopTimeout(java.time.Duration)
   public org.streamrune.runtime.SagaCompensationRetrySweeper<S> build()
 
 public final class org.streamrune.runtime.SagaDeadLetterReplayer
@@ -638,6 +644,7 @@ public static enum org.streamrune.runtime.SagaDeadLetterReplayer$ResumeOutcome
 
 public final class org.streamrune.runtime.SagaDeadLetterRetentionSweeper implements org.streamrune.runtime.RetentionSweeper
   public <init>(org.streamrune.core.saga.SagaDeadLetterStore, java.time.Duration, java.time.Duration, java.time.Clock, org.streamrune.core.StreamRuneMetrics)
+  public <init>(org.streamrune.core.saga.SagaDeadLetterStore, java.time.Duration, java.time.Duration, java.time.Clock, org.streamrune.core.StreamRuneMetrics, java.time.Duration)
   public boolean isAlive()
   public boolean isStarted()
   public int consecutiveFailures()
@@ -715,6 +722,7 @@ public static final class org.streamrune.runtime.SagaTimeoutRunner$Builder<S ext
   public org.streamrune.runtime.SagaTimeoutRunner$Builder<S> sagaRunner(org.streamrune.runtime.SagaRunner<?>)
   public org.streamrune.runtime.SagaTimeoutRunner$Builder<S> sagaStore(org.streamrune.core.saga.SagaStore)
   public org.streamrune.runtime.SagaTimeoutRunner$Builder<S> stepLock(org.streamrune.runtime.SagaStepLock)
+  public org.streamrune.runtime.SagaTimeoutRunner$Builder<S> stopTimeout(java.time.Duration)
   public org.streamrune.runtime.SagaTimeoutRunner$Builder<S> tracing(org.streamrune.core.tracing.StreamRuneTracing)
   public org.streamrune.runtime.SagaTimeoutRunner<S> build()
 

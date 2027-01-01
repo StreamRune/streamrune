@@ -150,7 +150,7 @@ Stop it from the integration's lifecycle, which says when the framework stops wh
 | Quarkus | an observer of `ShutdownEvent`, and for a refused start an observer of `@BeforeDestroyed(ApplicationScoped.class)`, both at a priority between the two steps in which the framework stops | [Quarkus README, "Lifecycle"](../../../streamrune-integration/streamrune-quarkus/README.md#lifecycle), under "Stop order" |
 | Micronaut | an `ApplicationEventListener<ShutdownEvent>` | [Micronaut README, "Lifecycle"](../../../streamrune-integration/streamrune-micronaut/README.md#lifecycle) |
 
-A saga's `SagaTimeoutRunner` follows the lease of the saga's subscription: close it first, then the subscription. A timeout runner that is closed while the subscription still leads logs a `WARN` naming the saga type; during a shutdown that line is expected.
+A saga's `SagaTimeoutRunner` follows the lease of the saga's subscription: close it first, then the subscription. A timeout runner that is closed while the subscription still leads logs an `INFO` line naming the saga type; during a shutdown that line is expected.
 
 The framework's own runners are still running while your application closes its subscriptions there, so do not close in the same place what they use, such as the `OutboxPublisher`'s client, a `DataSource` or the client of a crypto engine. Under Spring and Micronaut the framework's compensation-retry sweepers also stop after your subscription; the two READMEs say what that means.
 
@@ -159,7 +159,7 @@ The framework's own runners are still running while your application closes its 
 An application you wire by hand has to stop everything itself. A JVM shutdown hook is the place for it when nothing else owns the application's lifecycle. Register **one** hook that closes the components one after another; two hooks run at the same time. Close what your application has of this list, from the top:
 
 1. Whatever gives the application new work: the HTTP server, message consumers, your own schedulers.
-2. The background drivers of your sagas, every `SagaCompensationRetrySweeper` and `SagaTimeoutRunner`. They follow the lease of the saga's subscription, so they stop while the subscription still holds it. (The `WARN` a timeout runner logs then is expected, as above.)
+2. The background drivers of your sagas, every `SagaCompensationRetrySweeper` and `SagaTimeoutRunner`. They follow the lease of the saga's subscription, so they stop while the subscription still holds it. (The line a timeout runner logs then is expected, as above.)
 3. Your subscriptions, then an `SseEventFeed` and its `SseEventPublisher`.
 4. The other background runners: `DeadLetterRetryRunner` (it dispatches commands), the retention sweepers, `OutboxPoller` and the projection runners. With the `StreamRune` facade, `streamRune.stopProjections()` stops the facade's projections here.
 5. `SubscriptionLeadership`. Closing it resigns the held leases, so it comes after everything that works under one.
@@ -197,7 +197,7 @@ private static void close(String name, AutoCloseable component) {
 }
 ```
 
-A `close()` can block. The subscriptions, the runners, the sweepers and the command bus each wait up to 30 seconds for the work in flight (a `MultiProjectionRunner` does so for each of its projection threads), and the command bus throws `IllegalStateException` if commands are still running after that. The hook closes one component after another, so in the worst case those waits add up: give the process a termination grace period that covers them. No hook runs when the process is killed (`kill -9`, a crash, `Runtime.halt`): a lease then stays until its TTL expires, and a page whose checkpoint was not saved is delivered again. A plain Java application on SQLite finds its wiring in [SQLite: Plain Java](../sqlite.md#plain-java).
+A `close()` can block. The subscriptions, the runners, the sweepers and the command bus each wait up to 30 seconds for the work in flight (a `MultiProjectionRunner` does so for each of its projection threads; `stopTimeout(Duration)` on the builders of the runners, the relay and the compensation retry sweeper, and the last constructor parameter of the retention sweepers, set another bound), and the command bus throws `IllegalStateException` if commands are still running after that. The hook closes one component after another, so in the worst case those waits add up: give the process a termination grace period that covers them. No hook runs when the process is killed (`kill -9`, a crash, `Runtime.halt`): a lease then stays until its TTL expires, and a page whose checkpoint was not saved is delivered again. A plain Java application on SQLite finds its wiring in [SQLite: Plain Java](../sqlite.md#plain-java).
 
 ## Configuration
 

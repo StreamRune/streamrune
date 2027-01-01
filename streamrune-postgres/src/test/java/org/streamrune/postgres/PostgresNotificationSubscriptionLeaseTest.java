@@ -235,6 +235,34 @@ class PostgresNotificationSubscriptionLeaseTest {
     assertThat(leadership.resignsOnAnInterruptedThread()).isZero();
   }
 
+  /** The subscription stops itself on an error; its lease is not free yet when the close comes. */
+  @Test
+  void aCloseDuringTheResignDoesNotInterruptIt() {
+    leadership.grant(NAME);
+    append(1);
+    CountDownLatch resigning = new CountDownLatch(1);
+    leadership.blockInsideResign(resigning, release);
+    var sub =
+        leased(
+            FAST,
+            10,
+            _ -> {
+              throw new AssertionError("the listener fails for good");
+            });
+    sub.start();
+    awaitQuietly(resigning);
+
+    Thread closer = Thread.ofVirtual().start(sub::close);
+    await()
+        .atMost(10, TimeUnit.SECONDS)
+        .until(() -> closer.getState() == Thread.State.TIMED_WAITING || !closer.isAlive());
+    release.countDown();
+
+    await().atMost(10, TimeUnit.SECONDS).until(() -> !closer.isAlive());
+    assertThat(leadership.resigns(NAME)).isEqualTo(1);
+    assertThat(leadership.resignsOnAnInterruptedThread()).isZero();
+  }
+
   @Test
   void aCloseFromInsideTheListener_resignsWhenTheListenThreadExits() {
     leadership.grant(NAME);

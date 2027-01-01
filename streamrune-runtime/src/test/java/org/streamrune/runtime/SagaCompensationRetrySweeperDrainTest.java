@@ -2,7 +2,6 @@ package org.streamrune.runtime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.streamrune.runtime.SagaStepLockFixture.TYPE;
-import static org.streamrune.runtime.SagaStepLockFixture.await;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
@@ -12,7 +11,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -225,25 +223,21 @@ class SagaCompensationRetrySweeperDrainTest {
       p.refund.failure = null;
       var store = new CountingStore(p.sagaStore);
       var sweeper = sweeper(p, store, 1).retryInterval(RETRY_INTERVAL).build();
-      var atTheFirstRefund = new CountDownLatch(1);
-      var interrupted = new AtomicBoolean();
+      var hold = new LoopHarness.Hold();
+      var interrupted = new AtomicBoolean(true);
       p.bus.beforeEveryCommand =
           command -> {
             if (command instanceof Refund refund && refund.orderId().equals("1")) {
-              atTheFirstRefund.countDown();
-              long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
-              while (!Thread.currentThread().isInterrupted() && System.nanoTime() < deadline) {
-                Thread.onSpinWait();
-              }
+              hold.stay();
               interrupted.set(Thread.currentThread().isInterrupted());
             }
           };
 
       sweeper.start();
-      await(atTheFirstRefund);
-      sweeper.close();
+      hold.awaitEntered();
+      LoopHarness.closeDuring(sweeper::close, hold);
 
-      assertThat(interrupted).isTrue();
+      assertThat(interrupted).isFalse();
       assertThat(sweeper.isAlive()).isFalse();
       assertThat(store.queries).containsExactly(1);
       assertThat(p.row("2").status()).isEqualTo(SagaStatus.COMPENSATING);
@@ -252,31 +246,26 @@ class SagaCompensationRetrySweeperDrainTest {
   }
 
   @Test
-  void aCloseDuringABatch_reDrivesNoFurtherSagaOfIt_evenWhenTheInterruptIsSwallowed() {
+  void aCloseDuringABatch_reDrivesNoFurtherSagaOfIt() {
     try (var p = new SagaStepLockFixture()) {
       stuckEpisodes(p, 3);
       p.refund.failure = null;
       var sweeper = sweeper(p, p.sagaStore, 3).build();
-      var atTheFirstRefund = new CountDownLatch(1);
-      var swallowed = new AtomicBoolean();
+      var hold = new LoopHarness.Hold();
+      var interrupted = new AtomicBoolean(true);
       p.bus.beforeEveryCommand =
           command -> {
             if (command instanceof Refund refund && refund.orderId().equals("1")) {
-              atTheFirstRefund.countDown();
-              long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
-              while (!Thread.currentThread().isInterrupted() && System.nanoTime() < deadline) {
-                Thread.onSpinWait();
-              }
-              // A pool that catches the interruption and carries on clears the status.
-              swallowed.set(Thread.interrupted());
+              hold.stay();
+              interrupted.set(Thread.currentThread().isInterrupted());
             }
           };
 
       sweeper.start();
-      await(atTheFirstRefund);
-      sweeper.close();
+      hold.awaitEntered();
+      LoopHarness.closeDuring(sweeper::close, hold);
 
-      assertThat(swallowed).isTrue();
+      assertThat(interrupted).isFalse();
       assertThat(sweeper.isAlive()).isFalse();
       assertThat(p.row("2").status()).isEqualTo(SagaStatus.COMPENSATING);
       assertThat(p.row("3").status()).isEqualTo(SagaStatus.COMPENSATING);
