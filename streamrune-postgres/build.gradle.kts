@@ -136,6 +136,12 @@ val sagaStateWriteSourceManifest =
         }
     }
 
+// The tests wait for a database most of the time. Each test JVM starts a container of its own, so
+// -PpostgresTestForks=2 runs the suite in two of them side by side.
+tasks.named<Test>("test") {
+    maxParallelForks = providers.gradleProperty("postgresTestForks").map { it.toInt() }.getOrElse(1)
+}
+
 val sagaStateWriteRatchetClass = "org.streamrune.postgres.SagaStateWriteRatchetTest"
 val ratchetTestSourceSet = the<SourceSetContainer>()["test"]
 

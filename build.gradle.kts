@@ -2385,9 +2385,58 @@ tasks.named<JacocoReport>("jacocoAggregateReport") {
     }
 }
 
-// Run the aggregate coverage report as part of every 'check'.
-tasks.named("check") {
-    dependsOn(tasks.named("jacocoAggregateReport"))
+// Run the aggregate coverage report as part of every 'check'. It needs the tests of every module, so
+// a part of the build (below) leaves it out; each module's own coverage gate runs in its part.
+val buildPart = providers.gradleProperty("buildPart").orNull
+if (buildPart == null) {
+    tasks.named("check") {
+        dependsOn(tasks.named("jacocoAggregateReport"))
+    }
+}
+
+// ── The build in parts ──────────────────────────────────────────────────────────────────────
+//
+// build.yml runs the build in parts, side by side, each on a machine of its own:
+//
+//     ./gradlew buildPart -PbuildPart=postgres
+//
+// A part is the whole `check` of its modules. `rest` is every module no other part names, the checks
+// of the root project and the jars of all modules, so a new module is built without a word here. The
+// parts together are `./gradlew build` without the aggregate coverage report.
+val buildParts =
+    mapOf(
+        "postgres" to listOf(":streamrune-postgres"),
+        "frameworks" to
+            subprojects
+                .filter { it.childProjects.isEmpty() && it.path.startsWith(":streamrune-integration:") }
+                .map { it.path })
+
+tasks.register("buildPart") {
+    description =
+        "Runs one part of the build: -PbuildPart=${(buildParts.keys + "rest").joinToString("|")}."
+    group = "verification"
+    val part = buildPart
+    val names = buildParts.keys + "rest"
+    if (part == null || part !in names) {
+        doFirst { throw GradleException("Pass -PbuildPart=<name>, one of $names") }
+    } else if (part == "rest") {
+        // A part the workflow does not start would be checked by nobody.
+        val started = "part: [${names.joinToString(", ")}]"
+        val workflow = file(".github/workflows/build.yml")
+        inputs.file(workflow)
+        doFirst {
+            if (started !in workflow.readText()) {
+                throw GradleException("$workflow does not start every part of the build: expected `$started`")
+            }
+        }
+        val elsewhere = buildParts.values.flatten()
+        dependsOn("check")
+        dependsOn(subprojects.map { "${it.path}:assemble" })
+        dependsOn(subprojects.filter { it.path !in elsewhere }.map { "${it.path}:check" })
+    } else {
+        dependsOn(buildParts.getValue(part).map { "$it:check" })
+    }
+    finalizedBy("testSummary")
 }
 
 // ── The PostgreSQL version matrix ───────────────────────────────────────────────────────────

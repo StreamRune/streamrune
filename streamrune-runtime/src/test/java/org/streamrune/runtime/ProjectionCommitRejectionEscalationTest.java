@@ -177,7 +177,8 @@ class ProjectionCommitRejectionEscalationTest {
           .until(() -> store.getLastOffset(name).equals(GlobalOffset.of(2)));
       assertThat(rejections).as("the retried batch was rejected once").hasValue(1);
       assertThat(runner.state()).isNotEqualTo(ProjectionState.ERROR);
-      assertThat(runner.lastError()).isNull();
+      // The loop clears the error right after the commit that moves the checkpoint.
+      Awaitility.await().atMost(Duration.ofSeconds(15)).until(() -> runner.lastError() == null);
       assertThat(store.findById(name, "row", Applied.class)).contains(new Applied(2));
     } finally {
       run.join(10_000);
@@ -250,7 +251,8 @@ class ProjectionCommitRejectionEscalationTest {
                   yCheckpoints.getLastOffset(name).equals(GlobalOffset.of(2))
                       || runner.state() == ProjectionState.ERROR);
       assertThat(runner.state()).isNotEqualTo(ProjectionState.ERROR);
-      assertThat(runner.lastError()).isNull();
+      // The loop clears the error right after the commit that moves the checkpoint.
+      Awaitility.await().atMost(Duration.ofSeconds(15)).until(() -> runner.lastError() == null);
       assertThat(yCheckpoints.getLastOffset(name)).isEqualTo(GlobalOffset.of(2));
     } finally {
       second.join(10_000);

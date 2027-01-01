@@ -647,8 +647,9 @@ class ProjectionLoopTest {
       harness.awaitThat(
           "applied, or halted", () -> harness.checkpoint() == 1 || harness.state().equals("ERROR"));
 
-      assertThat(harness.lastError()).isNull();
       assertThat(harness.checkpoint()).isEqualTo(1);
+      // The loop clears the error right after the commit that moves the checkpoint.
+      harness.awaitThat("no error", () -> harness.lastError() == null);
     }
   }
 
