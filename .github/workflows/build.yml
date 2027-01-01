@@ -5,13 +5,13 @@ name: Build
 # enforces the per-module JaCoCo 0.80 instruction + branch coverage gates.
 #
 # StreamRune declares PostgreSQL 17 or newer, and says so only because both ends of that range
-# are tested. The `build` job below runs everything against the newest supported server (18, the
+# are tested. The parts of `build` below run everything against the newest supported server (18, the
 # default of the shared PostgresTestImage); the `postgres-17` job re-runs exactly the
 # PostgreSQL-backed suites (`postgresTest`: streamrune-postgres, streamrune-postgres-crypto,
 # streamrune-spring, streamrune-quarkus, streamrune-quarkus-it, streamrune-micronaut,
-# streamrune-e2e) against postgres:17-alpine. It is a separate job, not a matrix leg of `build`,
-# so `build` keeps the exact job name verifyReleaseChecks looks up and the 17 leg skips the
-# compile/coverage/Javadoc work that does not depend on the server version.
+# streamrune-e2e) against postgres:17-alpine. It is a separate
+# job with the exact name verifyReleaseChecks looks up, and skips the coverage and Javadoc work that
+# does not depend on the server version.
 #
 # Release gate: verifyReleaseChecks in the root build.gradle.kts (dependsOn'd by the Central upload
 # task) asks the GitHub Actions API for this workflow's runs (.github/workflows/build.yml) on the
@@ -44,9 +44,16 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build:
+  # The build in parts, side by side (`buildPart` in the root build.gradle.kts). `rest` takes every
+  # module that no other part names, and fails when this list misses a part.
+  parts:
+    name: build (${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [postgres, frameworks, rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -62,15 +69,32 @@ jobs:
         run: docker info
 
       - name: Build (compile + test + JaCoCo 0.80 gates)
-        run: ./gradlew build --no-daemon --console=plain
+        run: >-
+          ./gradlew buildPart -PbuildPart=${{ matrix.part }} -PpostgresTestForks=2
+          --continue --no-daemon --console=plain
 
       - name: Upload test reports on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: test-reports
+          name: test-reports-${{ matrix.part }}
           path: '**/build/reports/tests/'
           if-no-files-found: ignore
+
+  # The one check that the ruleset of main and verifyReleaseChecks know. It runs when a part failed or
+  # was cancelled too: GitHub takes a skipped job for a passed one.
+  build:
+    needs: parts
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every part of the build succeeded
+        env:
+          RESULT: ${{ needs.parts.result }}
+        run: |
+          echo "parts: $RESULT"
+          [ "$RESULT" = success ]
 
   # The PostgreSQL-backed suites against the OLDEST supported server. The default leg above is
   # PostgreSQL 18; this one proves the declared minimum. -PpostgresImage reaches every Testcontainers
@@ -94,7 +118,7 @@ jobs:
         run: docker info
 
       - name: PostgreSQL-backed suites on postgres:17-alpine
-        run: ./gradlew postgresTest -PpostgresImage=postgres:17-alpine --no-daemon --console=plain
+        run: ./gradlew postgresTest -PpostgresImage=postgres:17-alpine -PpostgresTestForks=2 --no-daemon --console=plain
 
       - name: Upload test reports on failure
         if: failure()

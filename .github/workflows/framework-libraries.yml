@@ -48,7 +48,7 @@ jobs:
 
       - name: Core, runtime and store suites on the libraries of the ${{ matrix.bom }} BOM
         run: >-
-          ./gradlew frameworkLibrariesTest -PlibrariesOf=${{ matrix.bom }}
+          ./gradlew frameworkLibrariesTest -PlibrariesOf=${{ matrix.bom }} -PpostgresTestForks=2
           --continue --no-daemon --console=plain
 
       - name: Upload test reports on failure
