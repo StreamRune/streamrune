@@ -447,8 +447,8 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
             sagaStore,
             commandBus,
             metrics,
-            null,
-            Clock.systemUTC(),
+            inboxRetentionMaxAge,
+            clock,
             this.tracing);
     Duration maxBackoff =
         pollInterval.compareTo(MAX_FAILURE_BACKOFF) > 0 ? pollInterval : MAX_FAILURE_BACKOFF;
