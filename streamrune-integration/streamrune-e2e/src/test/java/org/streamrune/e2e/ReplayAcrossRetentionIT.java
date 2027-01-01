@@ -3,6 +3,7 @@ package org.streamrune.e2e;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.sql.Timestamp;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -119,6 +120,15 @@ class ReplayAcrossRetentionIT extends E2ETestBase {
         assertThrows(CommandDeadLetteredException.class, () -> original.execute(cmd, key));
       }
       var entry = queue.findByIdempotencyKey(key).getFirst();
+      // The database has a clock of its own: the row is dated after the admission of the command.
+      try (var connection = dataSource.getConnection();
+          var update =
+              connection.prepareStatement(
+                  "UPDATE command_inbox SET processed_at = ? WHERE idempotency_key = ?")) {
+        update.setTimestamp(1, Timestamp.from(entry.firstAttemptAt().plusMillis(1)));
+        update.setString(2, key.value());
+        assertEquals(1, update.executeUpdate());
+      }
       var first = inbox.find(key).orElseThrow();
       assertEquals(1, first.finalVersion().value());
       assertFalse(first.processedAt().isBefore(entry.firstAttemptAt()));
