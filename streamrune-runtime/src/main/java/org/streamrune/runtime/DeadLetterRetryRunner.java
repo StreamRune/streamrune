@@ -316,9 +316,10 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     /**
      * The entry's command ran under an idempotency key and was first received longer ago than the
      * command-inbox retention window, so the inbox might not hold the row that deduplicates the
-     * replay against the caller's own retry. Nothing was executed and the entry is unchanged.
-     * Reconcile: discard the entry when the command's effect is present, otherwise retry it with
-     * {@code force}.
+     * replay against the caller's own retry. An entry can reach that age while its replay waits,
+     * for an interceptor or the stream's lock: the bus looks at the age again when the inbox has no
+     * row under the key. Nothing was executed and the entry is unchanged. Reconcile: discard the
+     * entry when the command's effect is present, otherwise retry it with {@code force}.
      */
     STALE_REPLAY_BLOCKED,
     /**
@@ -1407,15 +1408,6 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
   }
 
   /**
-   * Replays one entry and reports what happened.
-   *
-   * @param force whether to lift the two on-demand refusals (operator path only; the schedule never
-   *     forces)
-   * @param onDemand whether an operator's {@link #retry} triggered the replay, for the log lines
-   * @param readerBehind where a scheduled replay that answers {@link RetryOutcome#READER_BEHIND}
-   *     records what the replica lacks, for the poll's summary line; {@code null} on demand
-   */
-  /**
    * The key of a replay whose command ran without one: {@code dlq-replay:<commandId>}. A command id
    * is bounded in code points and a key in UTF-16 units, so an id of more than 250 supplementary
    * characters does not fit. Its key is {@code dlq-replay:<SHA-256 of the id>:<start of the id>}.
@@ -1445,6 +1437,15 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     }
   }
 
+  /**
+   * Replays one entry and reports what happened.
+   *
+   * @param force whether to lift the two on-demand refusals (operator path only; the schedule never
+   *     forces)
+   * @param onDemand whether an operator's {@link #retry} triggered the replay, for the log lines
+   * @param readerBehind where a scheduled replay that answers {@link RetryOutcome#READER_BEHIND}
+   *     records what the replica lacks, for the poll's summary line; {@code null} on demand
+   */
   private RetryOutcome processEntry(
       DeadLetterQueue.DeadLetterEntry entry,
       boolean force,
@@ -1485,8 +1486,13 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     }
     CommandBus.CommandResult result;
     try {
-      result = replay(entry, command);
+      result = replay(entry, command, force);
     } catch (Exception e) {
+      if (ReplayOutlivedItsKeyException.isCauseOf(e)) {
+        // The entry went stale while its replay waited. The bus executed nothing, so this is the
+        // refusal from above, a little later: no attempt is counted and the entry stays as it was.
+        return staleReplayRefusal(entry, false, null);
+      }
       if (notRoutedHere(e, command.getClass())) {
         return notRoutedOutcome(entry, onDemand, readerBehind);
       }
@@ -1681,7 +1687,8 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
   }
 
   /** Replays {@code command} on the bus under the entry's key and request context. */
-  private CommandBus.CommandResult replay(DeadLetterQueue.DeadLetterEntry entry, Command command) {
+  private CommandBus.CommandResult replay(
+      DeadLetterQueue.DeadLetterEntry entry, Command command, boolean force) {
     // Holds the replay's CommandResult so processEntry can inspect the outcome (VETOED vs
     // NONE/IDEMPOTENT_REPLAY) after the scoped-value carrier.run() returns.
     CommandBus.CommandResult[] replayResult = new CommandBus.CommandResult[1];
@@ -1717,7 +1724,14 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     carrier =
         carrier.where(
             VirtualThreadCommandBus.DLQ_REPLAY_ENTRY,
-            new VirtualThreadCommandBus.ReplayedEntry(command, entry.streamId(), key));
+            new VirtualThreadCommandBus.ReplayedEntry(
+                command,
+                entry.streamId(),
+                key,
+                false,
+                // Asked by the bus when the inbox has no row under the key. The check before the
+                // dispatch is over by then, and the inbox may have pruned the row since.
+                () -> !force && isStaleKeyedReplay(entry, clock.instant())));
     // Rebind the original request context persisted on the entry. Without it the replay runs
     // anonymous: events lose correlation and fail-closed authorization rejects @RequireRole
     // commands that originally passed. A context is bound only when the entry carries a

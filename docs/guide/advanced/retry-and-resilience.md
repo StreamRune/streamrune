@@ -302,6 +302,11 @@ anyway — `force` acknowledges that the inbox cannot deduplicate it, and the fo
 logged at WARN. The age is measured from `firstAttemptAt` because no row the dead-lettered attempt
 or a later retry by its caller wrote can be older.
 
+The age is checked twice: before the replay goes to the bus, and again under the stream's lock when
+the inbox has no row under the key. A replay can wait in between, for an interceptor or for the lock,
+and the sweeper can prune the row meanwhile. Such a replay executes nothing and is refused in the
+same way, on the schedule too. A replay with `force` is not checked.
+
 Two limits of the measurement. **Clocks:** `firstAttemptAt` comes from the clock of the replica
 that dispatched the command, `processed_at` from the database's, and the sweeper and the runner use
 their own replicas' clocks; there is no allowance for skew between them, so keep them synchronized

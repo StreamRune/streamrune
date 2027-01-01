@@ -19,6 +19,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -166,11 +167,17 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    * @param key the key the replay runs under: the entry's own, or {@code dlq-replay:<commandId>}
    * @param claimed whether a dispatch has claimed the entry: the replayed command is running, and a
    *     dispatch that finds the entry claimed is a command dispatched while it runs
+   * @param outlivedItsKey whether, at the time it is asked, the inbox may have pruned the row that
+   *     answers this replay; the bus asks after a lookup that found none
    * @hidden
    */
   @Internal
   public record ReplayedEntry(
-      Command command, StreamId streamId, IdempotencyKey key, boolean claimed) {
+      Command command,
+      StreamId streamId,
+      IdempotencyKey key,
+      boolean claimed,
+      BooleanSupplier outlivedItsKey) {
     /**
      * Checks the arguments.
      *
@@ -179,10 +186,23 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     public ReplayedEntry {
       Objects.requireNonNull(command, "command is required");
       Objects.requireNonNull(key, "key is required");
+      Objects.requireNonNull(outlivedItsKey, "outlivedItsKey is required");
     }
 
     /**
-     * The entry as the runner binds it: not yet claimed by a dispatch.
+     * An entry whose key the inbox keeps.
+     *
+     * @param command the replayed command instance
+     * @param streamId the entry's stream, or {@code null} when the entry has none
+     * @param key the key the replay runs under
+     * @param claimed whether a dispatch has claimed the entry
+     */
+    public ReplayedEntry(Command command, StreamId streamId, IdempotencyKey key, boolean claimed) {
+      this(command, streamId, key, claimed, () -> false);
+    }
+
+    /**
+     * An entry not yet claimed by a dispatch, whose key the inbox keeps.
      *
      * @param command the replayed command instance
      * @param streamId the entry's stream, or {@code null} when the entry has none
@@ -194,7 +214,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
 
     /** This entry, claimed by the dispatch of {@code replayedCommand}. */
     ReplayedEntry claimedBy(Command replayedCommand) {
-      return new ReplayedEntry(replayedCommand, streamId, key, true);
+      return new ReplayedEntry(replayedCommand, streamId, key, true, outlivedItsKey);
     }
 
     /**
@@ -889,6 +909,24 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
             + ": the stored name resolves to a class whose registration targets another stream,"
             + " so the replay is refused before anything is executed. Check which command class"
             + " the name is given to, by CommandNames or the command type registry");
+  }
+
+  /**
+   * Refuses a dead-letter replay whose key the inbox may have pruned while the replay waited, for
+   * an interceptor, the lock or another attempt: without its row a command that was applied looks
+   * like one that never ran. Asked after the lookup under the lock. A row is pruned only once the
+   * window is over, so a lookup that found none before that says that nothing was recorded.
+   */
+  private static void refuseAReplayThatOutlivedItsKey(Command command) {
+    if (!Boolean.TRUE.equals(ScopedValueReads.valueOrNull(DLQ_REPLAY))) {
+      return;
+    }
+    ReplayedEntry replayed = ScopedValueReads.valueOrNull(DLQ_REPLAY_ENTRY);
+    if (replayed != null
+        && replayed.command() == command
+        && replayed.outlivedItsKey().getAsBoolean()) {
+      throw new ReplayOutlivedItsKeyException();
+    }
   }
 
   /**
@@ -1893,6 +1931,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
             postCommitAfterPhase.accept(committedResult);
             return committedResult;
           }
+          refuseAReplayThatOutlivedItsKey(command);
         }
         // Under SnapshotPolicy.never() there is no version to match, and — critically —
         // no stored snapshot may be consulted at all (EventStore.IGNORE_SNAPSHOT), never a
