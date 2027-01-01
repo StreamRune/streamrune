@@ -10,6 +10,9 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.RecordComponent;
 import java.lang.reflect.Type;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.sql.SQLException;
 import java.sql.SQLTransientException;
 import java.time.Clock;
@@ -17,6 +20,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.EnumMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -87,22 +91,23 @@ import org.streamrune.runtime.jdbc.StoreObjectMappers;
  * therefore executed under an {@link org.streamrune.core.types.IdempotencyKey}: the ORIGINAL
  * caller-supplied key persisted on the entry when the command ran via {@code execute(command,
  * key)}, or — for commands that ran unkeyed — a deterministic key derived from the entry's command
- * id ({@code "dlq-replay:" + commandId}). Preferring the original key is essential: it is the
- * single dedup identity that reconciles a cross-instance duplicate replay AND the client's own
- * at-least-once redelivery of the same command against the same {@link
- * org.streamrune.core.CommandInbox} row, so a keyed command that failed on transient infra and was
- * dead-lettered still produces its events exactly once (replaying under a synthetic key instead
- * would let the client's redelivery miss the inbox and re-execute the handler). In both cases a
- * duplicate replay short-circuits at the {@link org.streamrune.core.CommandInbox} instead of
- * re-running the handler — but only when the bus actually supports it. The runner checks {@link
- * CommandBus#supportsIdempotentExecution()} up front: {@code true} means an inbox is configured and
- * the replay runs keyed; {@code false} means it runs the unkeyed {@link
- * CommandBus#execute(Command)}, logging a one-time WARN — replays still work, just without
- * cross-instance de-duplication. The capability is checked before the call rather than inferred
- * from a caught exception: exception-type detection is fragile (implementations that lack an inbox
- * may throw different exception types) and, worse, could mistake an unrelated failure from inside a
- * keyed execution — e.g. a decider that itself throws {@link UnsupportedOperationException} — for
- * "keyed execution is unsupported," triggering a spurious unkeyed double-execute of the command.
+ * id ({@code "dlq-replay:" + commandId}, shortened only when it would be longer than a key may be).
+ * Preferring the original key is essential: it is the single dedup identity that reconciles a
+ * cross-instance duplicate replay AND the client's own at-least-once redelivery of the same command
+ * against the same {@link org.streamrune.core.CommandInbox} row, so a keyed command that failed on
+ * transient infra and was dead-lettered still produces its events exactly once (replaying under a
+ * synthetic key instead would let the client's redelivery miss the inbox and re-execute the
+ * handler). In both cases a duplicate replay short-circuits at the {@link
+ * org.streamrune.core.CommandInbox} instead of re-running the handler — but only when the bus
+ * actually supports it. The runner checks {@link CommandBus#supportsIdempotentExecution()} up
+ * front: {@code true} means an inbox is configured and the replay runs keyed; {@code false} means
+ * it runs the unkeyed {@link CommandBus#execute(Command)}, logging a one-time WARN — replays still
+ * work, just without cross-instance de-duplication. The capability is checked before the call
+ * rather than inferred from a caught exception: exception-type detection is fragile
+ * (implementations that lack an inbox may throw different exception types) and, worse, could
+ * mistake an unrelated failure from inside a keyed execution — e.g. a decider that itself throws
+ * {@link UnsupportedOperationException} — for "keyed execution is unsupported," triggering a
+ * spurious unkeyed double-execute of the command.
  *
  * <p><b>Unkeyed entries are left to an operator by default.</b> The deterministic {@code
  * dlq-replay:} key only collapses duplicate replays of the same entry into one; it means nothing to
@@ -199,6 +204,11 @@ import org.streamrune.runtime.jdbc.StoreObjectMappers;
  * <p>Use the {@link #builder()} to configure and create instances.
  */
 public final class DeadLetterRetryRunner implements AutoCloseable {
+
+  private static final String REPLAY_KEY_PREFIX = "dlq-replay:";
+
+  /** The longest {@link IdempotencyKey}, in UTF-16 units. */
+  private static final int LONGEST_KEY = 512;
 
   private static final String METRICS_REQUIRED = "metrics is required";
 
@@ -1405,6 +1415,36 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
    * @param readerBehind where a scheduled replay that answers {@link RetryOutcome#READER_BEHIND}
    *     records what the replica lacks, for the poll's summary line; {@code null} on demand
    */
+  /**
+   * The key of a replay whose command ran without one: {@code dlq-replay:<commandId>}. A command id
+   * is bounded in code points and a key in UTF-16 units, so an id of more than 250 supplementary
+   * characters does not fit. Its key is {@code dlq-replay:<SHA-256 of the id>:<start of the id>}.
+   * That is no other id's plain key: it has at least 293 characters, where a plain one has at most
+   * 266.
+   */
+  static IdempotencyKey replayKey(CommandId commandId) {
+    String id = commandId.value();
+    if (REPLAY_KEY_PREFIX.length() + id.length() <= LONGEST_KEY) {
+      return new IdempotencyKey(REPLAY_KEY_PREFIX + id);
+    }
+    String start = REPLAY_KEY_PREFIX + sha256(id) + ":";
+    int end = LONGEST_KEY - start.length();
+    if (Character.isHighSurrogate(id.charAt(end - 1))) {
+      end--;
+    }
+    return new IdempotencyKey(start + id.substring(0, end));
+  }
+
+  private static String sha256(String text) {
+    try {
+      return HexFormat.of()
+          .formatHex(
+              MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("every Java platform has SHA-256", e);
+    }
+  }
+
   private RetryOutcome processEntry(
       DeadLetterQueue.DeadLetterEntry entry,
       boolean force,
@@ -1663,7 +1703,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
             ? entry.idempotencyKey()
             // Derived from the STORED command id, so built through the decode door (the
             // canonical constructor), not the ingress factory that refuses control characters.
-            : new IdempotencyKey("dlq-replay:" + entry.commandId());
+            : replayKey(entry.commandId());
     // DLQ_REPLAY tells the bus this execution IS a DLQ retry — a failure must not be
     // re-published as a fresh DLQ entry (retry storm); attempts are tracked on this entry.
     ScopedValue.Carrier carrier =

@@ -123,12 +123,12 @@ To legitimately re-register a forgotten subject, lift its tombstone explicitly w
 
 ```groovy
 // build.gradle
-implementation("org.streamrune:streamrune-crypto-api:1.1.0")
+implementation("org.streamrune:streamrune-crypto-api:1.1.1")
 ```
 
 ```kotlin
 // build.gradle.kts
-implementation("org.streamrune:streamrune-crypto-api:1.1.0")
+implementation("org.streamrune:streamrune-crypto-api:1.1.1")
 ```
 
 > A release resolves from `https://maven.streamrune.com`: see

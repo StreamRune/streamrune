@@ -21,6 +21,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.streamrune.core.AggregateHistory;
 import org.streamrune.core.AggregateState;
@@ -3343,6 +3345,44 @@ class DeadLetterRetryRunnerTest {
           "the metrics failure itself must surface as a WARN of the guard, not vanish silently");
     } finally {
       detachRunnerLogAppender(appender);
+    }
+  }
+
+  /** A command id is bounded in code points, a key in UTF-16 units. */
+  @ParameterizedTest
+  @ValueSource(ints = {250, 251, CommandId.MAX_LENGTH})
+  void anUnkeyedEntryIsReplayedWhateverTheCharactersOfItsId(int length) {
+    var id = CommandId.of(Character.toString(0x1F680).repeat(length));
+    publishTestEntry(id.value());
+    when(commandBus.supportsIdempotentExecution()).thenReturn(true);
+
+    assertEquals(DeadLetterRetryRunner.RetryOutcome.REPLAYED, runner().retry(id, true));
+
+    verify(commandBus).execute(any(TestCmd.class), eq(DeadLetterRetryRunner.replayKey(id)));
+    assertTrue(dlq.find(id).isEmpty());
+  }
+
+  @Test
+  void theKeyOfAReplayNamesOneCommand() {
+    String rocket = Character.toString(0x1F680);
+    var fits = CommandId.of(rocket.repeat(250));
+    assertEquals("dlq-replay:" + fits, DeadLetterRetryRunner.replayKey(fits).value());
+
+    var ids =
+        List.of(
+            rocket.repeat(255),
+            rocket.repeat(254),
+            rocket.repeat(254) + "a",
+            "a" + rocket.repeat(254));
+    var keys = new java.util.HashSet<String>();
+    for (String id : ids) {
+      String key = DeadLetterRetryRunner.replayKey(CommandId.of(id)).value();
+      assertTrue(keys.add(key), "a key of its own");
+      assertEquals(key, DeadLetterRetryRunner.replayKey(CommandId.of(id)).value());
+      assertTrue(key.startsWith("dlq-replay:"));
+      assertTrue(
+          key.codePointCount(0, key.length()) > "dlq-replay:".length() + CommandId.MAX_LENGTH,
+          "longer than the plain key of any id");
     }
   }
 }

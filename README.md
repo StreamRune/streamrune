@@ -4,7 +4,7 @@ Event sourcing framework for Java.
 
 ## Status
 
-`1.1.0` is the latest release of StreamRune; the coordinates under [Installation](#installation)
+`1.1.1` is the latest release of StreamRune; the coordinates under [Installation](#installation)
 name it. Releases are signed, with every module under the `org.streamrune` group at the release's
 version: `1.1.0` and later are published to StreamRune's own Maven repository,
 `https://maven.streamrune.com`, and `1.0.0` is on Maven Central. The
@@ -29,9 +29,9 @@ repositories {
 }
 
 dependencies {
-    implementation("org.streamrune:streamrune-core:1.1.0")
-    implementation("org.streamrune:streamrune-runtime:1.1.0")
-    implementation("org.streamrune:streamrune-postgres:1.1.0")
+    implementation("org.streamrune:streamrune-core:1.1.1")
+    implementation("org.streamrune:streamrune-runtime:1.1.1")
+    implementation("org.streamrune:streamrune-postgres:1.1.1")
 }
 ```
 
@@ -56,7 +56,7 @@ Maven:
   <dependency>
     <groupId>org.streamrune</groupId>
     <artifactId>streamrune-core</artifactId>
-    <version>1.1.0</version>
+    <version>1.1.1</version>
   </dependency>
 </dependencies>
 ```

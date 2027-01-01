@@ -14,6 +14,50 @@ migration; a migration that no release has shipped yet can still change between 
 database created by an earlier snapshot can fail Flyway's checksum validation: recreate it (with
 Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
+## [1.1.1] — 2027-01-01
+
+Fixes for instances that share their work under a lease, and for the replay of dead letters. An
+upgrade from `1.1.0` needs no change to the code, the configuration or the database. **Look at this
+if you run a continuous projection with a leadership:** under `SKIP` or `DLQ`, `1.1.0` can move the
+checkpoint past events the projection has not applied. It takes a read, or a custom subscription,
+that outlasts the close after a lost lease, and the same instance leading again. Where the log has
+`SKIP:` or `DLQ:` lines right after a lost leadership, compare the read model with the events, and
+rebuild the projection if it misses any.
+
+### Fixed
+
+- **A lease that PostgreSQL grants or renews late is not taken for a live one.** When the answer to an
+  acquire or a renew is under way for longer than the lease lives, another instance can have the lease
+  by then. `1.1.0` reports the old lease as held, or puts it in place of a newer one of the same
+  instance, until the next renew. The time of a lease counts from the request, and a lease that is
+  answered too late, or after a resign of its name, is given back. Checks in the database keep
+  a second instance from applying the same work twice, in `1.1.0` too: the epoch of a projection's
+  checkpoint, the compare-and-swap of a saga and the command inbox.
+- **A late answer to one renew does not end the lease that another renew has extended.** The
+  heartbeat and a runner renew the same lease, side by side. When the answer to one of them takes
+  longer than the lease lives, the lease is given back only if this instance neither holds it nor has
+  another renew of it under way. Otherwise another instance could take over while this one reads as
+  the leader. A renew that has waited for the row in PostgreSQL does not shorten the lease either.
+- **A continuous projection does not apply a page it read under an earlier lease.** When a read or a
+  custom subscription outlasts the close that follows a lost lease, its page can arrive once the same
+  runner leads again. In `1.1.0` the runner takes it for a batch of the new lease: if it fails, `SKIP`
+  and `DLQ` move the checkpoint past events that the new lease has not tried, and `HALT` stops the
+  projection. The page is abandoned, and its events are read again from the checkpoint.
+- **A dead-lettered command without an idempotency key is replayed whatever the characters of its
+  id.** A command id may have 255 characters, and the key of its replay is the id with a prefix. With
+  more than 250 characters outside the Basic Multilingual Plane (emoji, for example) the key is too
+  long in `1.1.0`, and each replay fails before the command runs, an operator's too. Such a key is
+  shortened and carries the SHA-256 of the id; every key that fits stays as it is.
+- **A page that a subscription has read when it is closed is not delivered.** A read can
+  outlast the `close()` of a `PollingEventSubscription` or a `PostgresNotificationSubscription`. In
+  `1.1.0` its page still goes to the listener, and the offset is saved, while another reader may have
+  gone on from the same checkpoint. A paused `PollingEventSubscription` delivers it after the resume.
+- **Closing a leased subscription does not end the lease of the one that replaces it in the same
+  process.** In `1.1.0` the old one can give the lease back after the new one has taken it: another
+  instance then takes over at once, while this one still reads as the leader until the next renew.
+  The new one takes the lease once the old one has given it back. This concerns `SubscriptionLease`,
+  and with it the saga timeouts and the compensation retry that follow the subscription's lease.
+
 ## [1.1.0] — 2026-12-31
 
 On PostgreSQL projections usually follow an append within milliseconds, and they can read and write

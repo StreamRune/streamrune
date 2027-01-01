@@ -342,7 +342,8 @@ DLQ entries:
   the command's **original** `IdempotencyKey` when it ran keyed (persisted on the entry, column
   `dead_letter_queue.idempotency_key`), and under the deterministic synthetic key
   `new IdempotencyKey("dlq-replay:" + commandId)` only when it originally ran unkeyed (an operator's
-  retry, or `unkeyedReplay = AUTOMATIC`) — the
+  retry, or `unkeyedReplay = AUTOMATIC`; a command id that would make the key longer than 512
+  characters is shortened in it, with its SHA-256) — the
   constructor, not `of`, because the command id is read back from storage and so goes through the
   decode door (see [Idempotency › The IdempotencyKey](idempotency.md#the-idempotencykey)). Preferring the
   original key is what lets a cross-instance duplicate replay **and** the client's own at-least-once
