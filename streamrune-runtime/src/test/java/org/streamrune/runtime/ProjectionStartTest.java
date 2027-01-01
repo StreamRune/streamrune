@@ -872,8 +872,10 @@ class ProjectionStartTest {
   }
 
   /** The list of an event store of the application's own fails once, wherever it is asked. */
-  @Test
-  void aPageWhoseListThrowsOnce_isReadAgain() {
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aPageWhoseListThrowsOnce_isReadAgain(boolean checked) {
+    Exception failure = checked ? new IOException("list") : new IllegalStateException("list");
     append(3);
     var failed = new AtomicBoolean();
     var flaky =
@@ -891,12 +893,12 @@ class ProjectionStartTest {
 
                   @Override
                   public EventEnvelope get(int index) {
-                    throw new IllegalStateException("list");
+                    throw ProjectionStartTest.<RuntimeException>unchecked(failure);
                   }
 
                   @Override
                   public List<EventEnvelope> subList(int from, int to) {
-                    throw new IllegalStateException("list");
+                    throw ProjectionStartTest.<RuntimeException>unchecked(failure);
                   }
                 };
           }
@@ -916,6 +918,12 @@ class ProjectionStartTest {
     await().atMost(PATIENCE).until(() -> processed.size() == 3);
     assertThat(failed).isTrue();
     assertThat(runner.lastError()).isNull();
+  }
+
+  /** As Kotlin and Scala code throws a checked exception: undeclared. */
+  @SuppressWarnings("unchecked")
+  private static <E extends Exception> E unchecked(Exception failure) throws E {
+    throw (E) failure;
   }
 
   @Test

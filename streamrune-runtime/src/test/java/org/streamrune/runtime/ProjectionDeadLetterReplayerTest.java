@@ -124,6 +124,22 @@ class ProjectionDeadLetterReplayerTest {
     assertTrue(dlqStore.all().isEmpty());
   }
 
+  /** A processor shortening the list would hand the projection less than the entry stands for. */
+  @Test
+  void theBatchOfAReplayCannotBeChanged() {
+    var eventStore = new FixedOffsetEventStore();
+    eventStore.addEvents(envelope(1), envelope(2));
+    var dlqStore = new InMemoryProjectionDeadLetterStore();
+    dlqStore.save(entry(1, 2, 2, Instant.now()));
+
+    var result =
+        replayer(eventStore, dlqStore)
+            .replay(PROJ, batch -> batch.removeFirst(), AT_LEAST_ONCE_IDEMPOTENT, 10);
+
+    assertEquals(new ProjectionDeadLetterReplayer.ReplayResult(0, 1, 0), result);
+    assertEquals(1, dlqStore.all().size(), "failed entry must be kept");
+  }
+
   @Test
   void replaysOldestRangeFirst() {
     var eventStore = new FixedOffsetEventStore();

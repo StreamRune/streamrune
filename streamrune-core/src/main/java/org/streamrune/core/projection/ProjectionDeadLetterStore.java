@@ -78,7 +78,7 @@ public interface ProjectionDeadLetterStore {
    * projection at that moment, in this process or in another one: with the default, stop the runner
    * before a replay. A decorator forwards this method to its delegate, or it gets the default
    * instead of the delegate's conditional delete. The default also reads the backlog up to the
-   * entry, for each entry replayed.
+   * entry, for each entry replayed, and looks no further than its ten million oldest entries.
    *
    * @param replayed the entry as it was read before the replay; must not be null
    * @return {@code false} when nothing was removed: the entry covers a longer range by now, is gone

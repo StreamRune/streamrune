@@ -220,8 +220,8 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   `DLQ` then move past. The runner copies the list before the batch begins, and a batch whose list
   throws is read again after a backoff. A page of a catch-up or of a scheduled projection whose list
   throws counts as a failed read. `PollingProjectionRunner.run()` throws the exception, as in `1.1.1`.
-- **A projection or an `AtomicBatchProcessor` cannot change the list of a batch.** The range of a
-  dead letter is read from it after a failure. A list of your own `EventStore` or subscription can be
+- **A projection or an `AtomicBatchProcessor` cannot change the list of a batch**, neither of a live
+  one nor of a replayed one. The range of a dead letter is read from it after a failure. A list of your own `EventStore` or subscription can be
   changed in `1.1.1`, and a dead letter then lacks the events that were removed.
 - **`attempts` of a dead letter stops at the largest `int`**, in all three stores.
 - **An instance that has lost its lease does not halt on a page it cannot read.** A catch-up and a

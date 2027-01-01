@@ -983,7 +983,7 @@ final class ProjectionConsumer {
           return Optional.of(page);
         } catch (SubscriptionStartRefusedException refused) {
           throw logged(refused);
-        } catch (RuntimeException e) {
+        } catch (Exception e) { // a store or a list in another language throws checked ones too
           if (!run.isRunning()) {
             // Cut short by the interrupt of a stop, from which a read is not held back: no failure
             // worth an ERROR, and no input to the bound of the unreadable pages.
@@ -1041,7 +1041,7 @@ final class ProjectionConsumer {
      * @return {@code false} when the run was told to stop first; nothing is logged then
      */
     private boolean haltOnUnreadable(
-        ProjectionReadPoisonException unreadable, String reason, RuntimeException read) {
+        ProjectionReadPoisonException unreadable, String reason, Exception read) {
       if (halt(unreadable, reason) == null) {
         return false;
       }

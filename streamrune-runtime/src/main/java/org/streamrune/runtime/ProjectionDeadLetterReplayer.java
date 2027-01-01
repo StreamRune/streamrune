@@ -1,6 +1,7 @@
 package org.streamrune.runtime;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.function.Function;
@@ -229,9 +230,9 @@ public final class ProjectionDeadLetterReplayer {
    * Replays up to {@code maxEntries} dead-letter entries for the given projection, oldest range
    * first, each under the processor's per-projection lock. For each entry the original {@code
    * [fromOffset, toOffset]} range is re-read from the global stream and processed through the
-   * projection; on success the entry is discarded, unless it grew to a longer range meanwhile. A
-   * failing entry is kept (and logged) and the remaining entries are still attempted, so one
-   * still-poisoned batch does not block recovery of the others.
+   * projection; on success the entry is discarded, with the exceptions that {@link
+   * ReplayResult#replayed()} names. A failing entry is kept (and logged) and the remaining entries
+   * are still attempted, so one still-poisoned batch does not block recovery of the others.
    *
    * <p>Safe while the projection's runner is live, if the dead-letter store implements {@link
    * ProjectionDeadLetterStore#discard(ProjectionDeadLetterEntry)} as one conditional delete, as the
@@ -372,7 +373,8 @@ public final class ProjectionDeadLetterReplayer {
     int fenced = 0;
     for (var entry : entries) {
       try {
-        List<EventEnvelope> batch = readRange(entry);
+        // As a live batch: neither the projection nor the processor can change what the other gets.
+        List<EventEnvelope> batch = Collections.unmodifiableList(readRange(entry));
         if (batch.isEmpty()) {
           logger.info(
               "Dead-letter batch [{}-{}] for projection '{}' is not in the event store (no event of"
@@ -473,9 +475,11 @@ public final class ProjectionDeadLetterReplayer {
    * no fenced entry does not mean that the store is empty. {@link ProjectionDeadLetterStore#read}
    * says whether the projection has entries left.
    *
-   * @param replayed entries successfully processed (or empty). Each is discarded, but one that grew
-   *     to a longer range during the replay stays in the store, and so does one that {@link
-   *     ProjectionDeadLetterStore#discard(ProjectionDeadLetterEntry)} did not find
+   * @param replayed entries whose range, as it was read, the projection is done with (or whose
+   *     events are not in the event store). Each is discarded, unless {@link
+   *     ProjectionDeadLetterStore#discard(ProjectionDeadLetterEntry)} answers {@code false}: the
+   *     entry grew to a longer range during the replay and stays, it is gone already, or the store
+   *     did not find it
    * @param failed entries that failed again and were kept in the store
    * @param fenced entries whose feed returned normally but applied NOTHING — the projection fenced
    *     the range out — and were kept in the store; replay them from a fresh process
