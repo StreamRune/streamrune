@@ -21,6 +21,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.stream.Stream;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.streamrune.core.projection.ProjectionCommitFencedException;
 import org.streamrune.core.projection.ProjectionCommitFencedException.Guard;
@@ -63,7 +64,10 @@ class ProjectionPathGiveUpTest {
 
   // ---- given up ---------------------------------------------------------------------------------
 
-  /** The lease, the dead letter, the checkpoint; then the next batch, of the same page. */
+  /**
+   * The lease, the dead letter, the checkpoint; then the next batch, of the same page. The lease is
+   * looked at before the batch is given up, and again right before each of the two writes.
+   */
   @ParameterizedTest
   @MethodSource("pathsAndStrategies")
   void theStepsOfAGiveUp(Path path, ProjectionErrorStrategy strategy) throws Exception {
@@ -80,8 +84,10 @@ class ProjectionPathGiveUpTest {
       var expected = new ArrayList<Op>();
       expected.add(Op.LEASE_CHECK);
       if (strategy == ProjectionErrorStrategy.DLQ) {
+        expected.add(Op.LEASE_CHECK);
         expected.add(Op.SAVE_DEAD_LETTER);
       }
+      expected.add(Op.LEASE_CHECK);
       expected.add(Op.ADVANCE);
       if (path == Path.LIVE) {
         expected.add(Op.SAVE_CHECKPOINT); // by the live subscription, to the same offset
@@ -485,5 +491,35 @@ class ProjectionPathGiveUpTest {
     assertThat(harness.allCalls(Op.SAVE_DEAD_LETTER, Op.ADVANCE)).isEmpty();
     assertThat(harness.checkpoint()).isZero();
     assertLines(harness, List.of()); // no line announces what is not done
+  }
+
+  /** The dead letter and the checkpoint belong together: a stop between the two waits for both. */
+  @ParameterizedTest
+  @EnumSource(
+      value = Path.class,
+      names = {"CATCH_UP", "SCHEDULED", "LIVE"})
+  void aStopAfterTheDeadLetter_letsTheCheckpointFollow(Path path) throws Exception {
+    try (var harness = new PathHarness(path).strategy(ProjectionErrorStrategy.DLQ)) {
+      harness.onBatch(
+          delivery -> {
+            if (delivery.number() == 1) {
+              throw new IllegalStateException("a bug");
+            }
+          });
+      Runnable stop =
+          () -> {
+            Thread stopper = Thread.ofPlatform().daemon().start(harness::stop);
+            while (stopper.getState() != Thread.State.TIMED_WAITING) {
+              Thread.onSpinWait();
+            }
+          };
+      try (var _ = OnLogLine.containing("written to dead letter store", stop)) {
+        harness.startWith(2);
+        harness.awaitThat("stopped", () -> harness.state().equals("STOPPED"));
+      }
+      assertThat(harness.deadLetterEntries()).hasSize(1);
+      assertThat(harness.calls(Op.ADVANCE)).hasSize(1);
+      assertThat(harness.messages(Level.INFO)).noneMatch(line -> line.contains("nor dead-letter"));
+    }
   }
 }
