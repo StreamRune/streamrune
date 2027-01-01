@@ -49,8 +49,8 @@ public final class MultiProjectionRunner implements AutoCloseable {
   private static final String RUNNER_NAME = "MultiProjectionRunner";
 
   private final List<ProjectionRegistration> registrations;
-  // Each registration's pair, resolved once at build(): its target's, or the runner's default.
-  private final Map<ProjectionName, RegistrationCheckpoints> checkpoints;
+  // Each registration's checkpoint, resolved once at build(): in its target, or the default pair.
+  private final Map<ProjectionName, ConsumerCheckpoint> checkpoints;
   private final EventStore eventStore;
   // The sizes of every registration that brings none of its own.
   private final ProjectionBatching batching;
@@ -81,7 +81,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
 
   MultiProjectionRunner(
       List<ProjectionRegistration> registrations,
-      Map<ProjectionName, RegistrationCheckpoints> checkpoints,
+      Map<ProjectionName, ConsumerCheckpoint> checkpoints,
       EventStore eventStore,
       ProjectionBatching batching,
       SubscriptionConfig subscriptionConfig,
@@ -158,22 +158,22 @@ public final class MultiProjectionRunner implements AutoCloseable {
     // One backlog for all of them: the gauge covers the whole store.
     var deadLetterBacklog = new DeadLetterBacklog(deadLetterStore);
     for (var reg : registrations) {
-      // The registration's own pair: the offset store it reads and the processor that commits it
-      // always come from the same target (or both from the runner's default).
-      RegistrationCheckpoints pair = checkpoints.get(reg.name());
+      // The registration's own checkpoint: the offset store it reads and the processor that commits
+      // it always come from the same target (or both from the runner's default).
+      ConsumerCheckpoint checkpoint = checkpoints.get(reg.name());
       ProjectionBatching sizes = reg.options().batching().orElse(batching);
       var builder =
           ContinuousProjectionRunner.builder()
               .eventStore(eventStore)
-              .offsetStore(pair.checkpoints())
+              .offsetStore(checkpoint.checkpoints())
               .fetchSize(sizes.fetchSize())
               .batchSize(sizes.batchSize())
               // build() has compared the sizes of every registration.
               .withoutBatchingWarning()
               .subscriptionConfig(subscriptionConfig)
               .appendSignal(appendSignal)
-              .atomicProcessor(pair.processor())
-              .checkpointTargetName(pair.targetName())
+              .atomicProcessor(checkpoint.processor())
+              .checkpointTargetName(checkpoint.targetName())
               .errorStrategy(reg.errorStrategy())
               .deadLetterStore(deadLetterStore)
               .deadLetterBacklog(deadLetterBacklog)
@@ -249,15 +249,15 @@ public final class MultiProjectionRunner implements AutoCloseable {
    * @throws IllegalArgumentException if no projection of that name is registered
    */
   public AwaitedStart awaitBegun(ProjectionName name, Duration timeout) {
-    RegistrationCheckpoints pair = checkpoints.get(name);
-    if (pair == null) {
+    ConsumerCheckpoint checkpoint = checkpoints.get(name);
+    if (checkpoint == null) {
       throw new IllegalArgumentException(
           "No projection registered as '" + LogSanitizer.sanitizeForLog(name.value()) + "'");
     }
     ContinuousProjectionRunner runner = started.get() ? runners.get(name) : null;
     return runner != null
         ? runner.awaitBegun(name, timeout)
-        : AwaitedStart.recorded(pair.checkpoints().startOffset(name));
+        : AwaitedStart.recorded(checkpoint.start());
   }
 
   /**
@@ -321,7 +321,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
       var runner = runners.get(reg.name());
       ProjectionState state = runner != null ? runner.state() : ProjectionState.PENDING;
       String lastError = runner != null ? runner.lastError() : null;
-      var lastOffset = checkpoints.get(reg.name()).checkpoints().getLastOffset(reg.name());
+      var lastOffset = checkpoints.get(reg.name()).position();
       result.put(reg.name(), new ProjectionStatus(reg.name(), state, lastOffset, lastError));
     }
     return result;
@@ -343,8 +343,8 @@ public final class MultiProjectionRunner implements AutoCloseable {
    *     rewinding the checkpoint
    */
   public void reset(ProjectionName name) {
-    RegistrationCheckpoints pair = checkpoints.get(name);
-    if (pair == null) {
+    ConsumerCheckpoint checkpoint = checkpoints.get(name);
+    if (checkpoint == null) {
       throw new IllegalArgumentException(
           "No projection registered as '" + LogSanitizer.sanitizeForLog(name.value()) + "'");
     }
@@ -356,7 +356,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
                 + LogSanitizer.sanitizeForLog(name.value())
                 + "'");
       }
-      pair.reset(name);
+      checkpoint.reset();
     }
   }
 
@@ -641,7 +641,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
       if (eventStore == null) {
         throw new IllegalArgumentException("eventStore is required");
       }
-      RegistrationCheckpoints.requireWholeDefaultPair(offsetStore, atomicProcessor);
+      ConsumerCheckpoint.requireWholeDefaultPair(offsetStore, atomicProcessor);
       if (stopTimeout == null || stopTimeout.compareTo(StopTimeouts.LEAST) < 0) {
         // The stop joins with a count of milliseconds, and Thread.join(0) has no bound.
         throw new IllegalArgumentException(
@@ -654,21 +654,21 @@ public final class MultiProjectionRunner implements AutoCloseable {
       }
 
       var names = new HashSet<ProjectionName>();
-      var pairs = new LinkedHashMap<ProjectionName, RegistrationCheckpoints>();
+      var resolved = new LinkedHashMap<ProjectionName, ConsumerCheckpoint>();
       for (var reg : registrations) {
-        // Each registration's pair — its target's, or the runner's default — resolved once; a
+        // Each registration's checkpoint, in its target or the default pair, resolved once; a
         // registration with neither fails here, by name.
-        RegistrationCheckpoints pair =
-            RegistrationCheckpoints.resolve(
-                reg.target(), offsetStore, atomicProcessor, RUNNER_NAME, reg.name());
+        ConsumerCheckpoint checkpoint =
+            ConsumerCheckpoint.resolve(
+                reg.name(), reg.target(), offsetStore, atomicProcessor, RUNNER_NAME);
         // A name the processor cannot store read models under fails here, at startup. With
         // the JDBC repository every valid name has a table of its own, so the exact-name duplicate
         // check below is also the check that no two registrations share a read-model table.
-        pair.processor().checkProjectionName(reg.name());
+        checkpoint.requireNameFits();
         if (!names.add(reg.name())) {
           throw new IllegalArgumentException("Duplicate projection name: " + reg.name().value());
         }
-        pairs.put(reg.name(), pair);
+        resolved.put(reg.name(), checkpoint);
       }
 
       boolean hasDlq =
@@ -684,16 +684,20 @@ public final class MultiProjectionRunner implements AutoCloseable {
       // ContinuousProjectionRunner would raise at build()/run(), surfaced at build() instead of
       // on a virtual thread.
       for (var reg : registrations) {
-        RegistrationCheckpoints pair = pairs.get(reg.name());
+        ConsumerCheckpoint checkpoint = resolved.get(reg.name());
         ProjectionFencingPolicy.requireFencingCapable(
-            leadership, pair.processor(), RUNNER_NAME, reg.name().value(), pair.targetName());
+            leadership,
+            checkpoint.processor(),
+            RUNNER_NAME,
+            reg.name().value(),
+            checkpoint.targetName());
         ProjectionDeliveryPolicy.require(
             reg.projection(),
             reg.deliveryMode(),
-            pair.processor(),
+            checkpoint.processor(),
             RUNNER_NAME,
             reg.name().value(),
-            pair.targetName());
+            checkpoint.targetName());
       }
 
       var sizes = new ProjectionBatching(batchSize, fetchSize);
@@ -705,7 +709,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
 
       return new MultiProjectionRunner(
           registrations,
-          pairs,
+          resolved,
           eventStore,
           sizes,
           subscriptionConfig,

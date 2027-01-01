@@ -38,11 +38,11 @@ final class ManualAppendSignal implements AppendSignal {
     try {
       long deadline = System.nanoTime() + timeout.toNanos();
       while (value == seen) {
-        long left = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+        long left = deadline - System.nanoTime();
         if (left <= 0) {
           return false;
         }
-        wait(left);
+        TimeUnit.NANOSECONDS.timedWait(this, left);
       }
       return true;
     } finally {

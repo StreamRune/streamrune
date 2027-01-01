@@ -19,20 +19,15 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventStore;
-import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.CheckpointTarget;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.Projection;
 import org.streamrune.core.projection.ProjectionBatching;
-import org.streamrune.core.projection.ProjectionCheckpointSaveException;
-import org.streamrune.core.projection.ProjectionCommitFencedException;
-import org.streamrune.core.projection.ProjectionDeadLetterEntry;
 import org.streamrune.core.projection.ProjectionDeadLetterStore;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ProjectionEpochRegressionException;
-import org.streamrune.core.projection.ProjectionErrorClass;
 import org.streamrune.core.projection.ProjectionErrorClassifier;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.projection.ProjectionOptions;
@@ -83,14 +78,17 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
   private final SubscriptionConfig subscriptionConfig;
   private final SubscriptionFactory subscriptionFactory;
   private final Consumer<Throwable> errorHandler;
-  // The pair the runner was built with (its offsetStore + atomicProcessor and the name of the
-  // checkpoint target they came from), or null when it was built without one: every run() then
-  // brings its own CheckpointTarget.
-  private final RegistrationCheckpoints ownPair;
-  // The pair the current — or, between runs, the last — run reads and commits through: a run's
-  // CheckpointTarget, otherwise ownPair. Set once per run, right after the run claims the runner,
-  // and read by everything that run does; reset() rewinds it.
-  private volatile RegistrationCheckpoints pair;
+  // The pair the runner was built with and the name of the checkpoint target it came from. The pair
+  // is null when the runner was built without one: every run() then brings its own
+  // CheckpointTarget.
+  private final OffsetStore offsetStore;
+  private final AtomicBatchProcessor atomicProcessor;
+  private final String checkpointTargetName;
+  // The checkpoint of the current or, between runs, the last run, for reset(name) alone: it rewinds
+  // in the same store. Null before the first run. A run hands its checkpoint down as a parameter
+  // instead of reading this field: a live batch may outlast close(), and the next run repoints the
+  // field to another projection while that batch still has to commit.
+  private volatile ConsumerCheckpoint runCheckpoint;
   private final ProjectionErrorStrategy errorStrategy;
   private final ProjectionDeadLetterStore deadLetterStore;
   private final ProjectionRunnerMetrics runnerMetrics;
@@ -124,26 +122,18 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
   private final AtomicReference<ProjectionState> state =
       new AtomicReference<>(ProjectionState.PENDING);
   private final AtomicReference<String> lastError = new AtomicReference<>();
-  // Tells a commit rejection the re-read resolves from one that repeats at an unchanged checkpoint.
-  private final CommitRejectionTracker commitRejections = new CommitRejectionTracker();
   // The page reads that failed in a row during the catch-up in progress (the read of the
   // checkpoint and of the page after it, transient and poison alike); 0 outside a catch-up, except
   // after a read-poison halt, whose DOWN entry keeps the count. The runner's own health view
   // reports it (ReadFailureAware), as the live view reports the live subscription's.
   private final AtomicInteger catchUpReadFailures = new AtomicInteger();
 
-  /**
-   * The waits in a row for a checkpoint row another transaction holds, as the health entry counts
-   * them. Kept apart from the recorded errors: those are holes in the read model and outlive the
-   * lease, a wait leaves none and ends with it.
-   */
-  private final AtomicInteger checkpointRowWaits = new AtomicInteger();
-
   // The live subscription of the run in progress, when it counts its failed reads but exposes no
   // lifecycle state: the runner's own view stays registered while it is live and reports them.
   private volatile ReadFailureAware liveReadsOfOwnView;
   // Where the projection of the current — or, between runs, the last — run starts, and the sizes it
-  // is read with; set like the pair. Null before the first run.
+  // is read with; set like the checkpoint, and read by the run's own thread and awaitBegun alone.
+  // Null before the first run.
   private volatile RunStart runStart;
   private volatile ProjectionBatching sizes;
 
@@ -244,11 +234,9 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     this.subscriptionConfig = subscriptionConfig;
     this.subscriptionFactory = subscriptionFactory;
     this.errorHandler = errorHandler;
-    this.ownPair =
-        offsetStore == null
-            ? null
-            : new RegistrationCheckpoints(offsetStore, atomicProcessor, checkpointTargetName);
-    this.pair = ownPair;
+    this.offsetStore = offsetStore;
+    this.atomicProcessor = atomicProcessor;
+    this.checkpointTargetName = checkpointTargetName;
     this.errorStrategy = errorStrategy != null ? errorStrategy : ProjectionErrorStrategy.HALT;
     this.deadLetterStore = deadLetterStore;
     this.runnerMetrics =
@@ -282,7 +270,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
         projectionName,
         projection,
         mode,
-        ownPairOrRefuse(projectionName),
+        ownCheckpointOrRefuse(projectionName),
         ProjectionOptions.DEFAULT);
   }
 
@@ -330,7 +318,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       ProjectionOptions options) {
     ProjectionOptions settings = options == null ? ProjectionOptions.DEFAULT : options;
     if (target == null) {
-      run(projectionName, projection, mode, ownPairOrRefuse(projectionName), settings);
+      run(projectionName, projection, mode, ownCheckpointOrRefuse(projectionName), settings);
     } else {
       runOnTarget(projectionName, projection, mode, target, settings);
     }
@@ -343,18 +331,22 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       CheckpointTarget target,
       ProjectionOptions options) {
     var routed =
-        RegistrationCheckpoints.ofTarget(
-            target, RUNNER_NAME, projectionName, "run(name, projection, mode)");
+        ConsumerCheckpoint.ofTarget(
+            projectionName, target, RUNNER_NAME, "run(name, projection, mode)");
     // The build-time fencing check covered only the runner's own processor.
     ProjectionFencingPolicy.requireFencingCapable(
         leadership, routed.processor(), RUNNER_NAME, projectionName.value(), routed.targetName());
     run(projectionName, projection, mode, routed, options);
   }
 
-  /** The runner's own pair, or the refusal naming both ways to give this run one. */
-  private RegistrationCheckpoints ownPairOrRefuse(ProjectionName projectionName) {
-    if (ownPair != null) {
-      return ownPair;
+  /**
+   * The projection's checkpoint in the runner's own pair, or the refusal naming both ways to give
+   * this run one.
+   */
+  private ConsumerCheckpoint ownCheckpointOrRefuse(ProjectionName projectionName) {
+    if (offsetStore != null) {
+      return ConsumerCheckpoint.of(
+          projectionName, offsetStore, atomicProcessor, checkpointTargetName);
     }
     throw new IllegalArgumentException(
         RUNNER_NAME
@@ -370,25 +362,26 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       ProjectionName projectionName,
       Projection projection,
       ProjectionDeliveryMode mode,
-      RegistrationCheckpoints runPair,
+      ConsumerCheckpoint checkpoint,
       ProjectionOptions options) {
     // Every batch of this run, catch-up and live, is processed inside the projection's span when
     // the tracing traces projections.
     projection = TracingProjectionDecorator.traced(projectionName, projection, tracing);
     // A name the processor cannot store read models under (the JDBC repository's table-name
     // rule) fails here, before a single event is read — not on the first batch.
-    runPair.processor().checkProjectionName(projectionName);
+    checkpoint.requireNameFits();
     // Refuse before claiming the runner — a rejected projection never half-starts, and a caller
     // that fixes the wiring can call run() again. The verdict is logged once the runner is claimed.
     ProjectionDeliveryPolicy.Verdict verdict =
         ProjectionDeliveryPolicy.require(
             projection,
             mode,
-            runPair.processor(),
+            checkpoint.processor(),
             RUNNER_NAME,
             projectionName.value(),
-            runPair.targetName());
+            checkpoint.targetName());
     CountDownLatch done = new CountDownLatch(1);
+    var thisRun = new CurrentRun();
     // A stop held from before this call (STOP_HELD) is consumed here — the run claims the
     // runner already STOPPING, so it takes exactly the path of a stop that lands just after the
     // claim: the processing loop below is never entered and the shared finally reports STOPPED.
@@ -398,9 +391,9 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     Phase claimed = claimRunner(projectionName, done).phase();
 
     try {
-      // Only now, with the runner claimed: a run refused as already running must not repoint the
-      // pair the running one reads and commits through.
-      pair = runPair;
+      // Only now, with the runner claimed: a run refused as already running must not repoint
+      // reset(name) away from the running one's store.
+      runCheckpoint = checkpoint;
       sizes = options.batching().orElseGet(() -> new ProjectionBatching(batchSize, fetchSize));
       options.batching().ifPresent(own -> ProjectionBatchingWarning.log(logger, RUNNER_NAME, own));
       runStart =
@@ -411,12 +404,11 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
                   options.startAt().orElse(null),
                   mode,
                   eventStore,
-                  runPair.checkpoints(),
+                  checkpoint.checkpoints(),
                   built));
-      // A rejection the previous run recorded was against its own pair's checkpoint; counting it
-      // here could take this run's first rejection for a repeat and halt it.
-      commitRejections.reset();
-      logDeliveryMode(projectionName, mode, verdict);
+      ProjectionConsumer consumer =
+          consumerOf(thisRun, projectionName, projection, mode, checkpoint);
+      logDeliveryMode(projectionName, checkpoint, mode, verdict);
       if (claimed == Phase.STOPPING) {
         // The held stop's run processes nothing, so it keeps the previous run's failure: state()
         // still reports that run's ERROR, and lastError() must still say why.
@@ -447,8 +439,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       // metrics.registerSubscriptionLagGauge throws a RuntimeException; this placement also covers
       // an Error from it or any future registration side effect.
       catchUpReadFailures.set(0);
-      checkpointRowWaits.set(0);
-      registerStandbyHealthView(projectionName);
+      registerStandbyHealthView(projectionName, consumer);
       // Outer leadership loop: only the single-active-consumer leader for this name reads,
       // processes, and advances the offset. A non-leader sits in STANDBY, retrying acquisition at
       // poll-interval cadence; on the leader's death it takes over. When leadership is lost during
@@ -479,7 +470,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
         // processing could proceed anyway. Idempotent + monotonic in the store (GREATEST-guarded),
         // so a crash between acquire and stamp just re-stamps on the next pass, and a re-acquire
         // of a lease we already hold re-stamps the same epoch as a no-op.
-        StampOutcome stamp = stampTakeoverEpoch(projectionName, lease.get().epoch());
+        StampOutcome stamp = stampTakeoverEpoch(projectionName, consumer, lease.get().epoch());
         if (stamp == StampOutcome.FATAL) {
           // The acquired epoch is below the stored one AND we still hold the lease
           // (the superseded case routes to RETRY/standby), so the lease table and the
@@ -501,7 +492,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
         // it eventually goes live.
         runnerMetrics.sampleDeadLetterBacklog();
         try {
-          catchUp(projectionName, projection, mode);
+          catchUp(projectionName, consumer);
         } finally {
           // A run of failed reads belongs to the catch-up that made it: whatever ends the catch-up
           // (a read that finds the head, a lost lease, a stop) ends the count. A read-poison halt
@@ -521,7 +512,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
           continue;
         }
         state.set(ProjectionState.LIVE);
-        subscribeToLiveEvents(projectionName, projection, mode);
+        subscribeToLiveEvents(projectionName, consumer);
         // Live mode returned. If it was leadership loss (not a stop), stand by before reacquiring.
         if (isRunning() && leadership.current(consumerName(projectionName)).isEmpty()) {
           standByBeforeRetry(projectionName);
@@ -538,7 +529,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       // an inner error site already recorded; a clean stop/close returns normally and never reaches
       // this branch, so this does not clobber a clean pause/close (mirrors the LIVE poll thread's
       // discipline).
-      lastError.compareAndSet(null, errorMessage(e));
+      lastError.compareAndSet(null, ProjectionConsumer.describe(e));
       state.set(ProjectionState.ERROR);
       throw e;
     } finally {
@@ -574,6 +565,9 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
             projectionName.value(),
             resignFailure);
       } finally {
+        // From here on a live batch that outlasts this run halts nothing: neither the outcome
+        // decided below nor the next run, which cannot claim the runner before the slot is free.
+        thisRun.end();
         if (state.get() != ProjectionState.ERROR) {
           state.set(ProjectionState.STOPPED);
           // A deliberate CLEAN stop drops out of the health view — a stopped projection is not a
@@ -602,7 +596,6 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
 
   private static final int DEFAULT_MAX_CONSECUTIVE_ERRORS = 50;
   private static final Duration DEFAULT_ERROR_BACKOFF_UNIT = Duration.ofSeconds(1);
-  private static final int MAX_ERROR_BACKOFF_UNITS = 60;
   private static final long LEASE_CHECK_MILLIS = 1_000;
   private static final Duration READ_RETRY_INITIAL_BACKOFF = Duration.ofSeconds(1);
   private static final Duration READ_RETRY_MAX_BACKOFF = Duration.ofSeconds(60);
@@ -612,10 +605,35 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
   private static final int DEFAULT_MAX_READ_POISON_RETRIES = 5;
   private static final long CLOSE_JOIN_TIMEOUT_SECONDS = 30;
   private static final Duration DEFAULT_STANDBY_POLL_INTERVAL = Duration.ofSeconds(5);
-  // The no-op updater for a fenced empty-batch checkpoint advance. An empty-batch
-  // executeAtomically takes the checkpoint row lock, runs the epoch fence + monotonic guard, and
-  // stamps the epoch WITHOUT touching the read model, so the updater writes nothing.
-  private static final AtomicBatchProcessor.ProjectionUpdater NO_OP_UPDATER = repository -> {};
+
+  /** The consumer of one run, handed to whatever works for that run. */
+  private ProjectionConsumer consumerOf(
+      ProjectionConsumer.Run run,
+      ProjectionName projectionName,
+      Projection projection,
+      ProjectionDeliveryMode mode,
+      ConsumerCheckpoint checkpoint) {
+    return new ProjectionConsumer(
+        projectionName,
+        consumerName(projectionName),
+        projection,
+        mode,
+        checkpoint,
+        leadership,
+        run,
+        FailureRule.of(errorStrategy),
+        maxConsecutiveErrors,
+        errorBackoffUnit,
+        readRetryInitialBackoff,
+        readRetryMaxBackoff,
+        classifier,
+        deadLetterStore,
+        runnerMetrics,
+        healthContributor,
+        errorHandler,
+        time,
+        logger);
+  }
 
   /**
    * Decides the start the run states and records it; asks a store that does not answer again after
@@ -768,12 +786,13 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    * divergence: the lease table can hand this name nothing higher, so no retry can ever help. See
    * {@link #stillLeader}: a leadership probe that cannot answer keeps the loud verdict.
    */
-  private StampOutcome stampTakeoverEpoch(ProjectionName projectionName, long epoch) {
+  private StampOutcome stampTakeoverEpoch(
+      ProjectionName projectionName, ProjectionConsumer consumer, long epoch) {
     if (epoch == 0L) {
       return StampOutcome.STAMPED;
     }
     try {
-      return stampOnceTheRowIsFree(projectionName, epoch)
+      return stampOnceTheRowIsFree(projectionName, consumer, epoch)
           ? StampOutcome.STAMPED
           : StampOutcome.RETRY;
     } catch (ProjectionEpochRegressionException regression) {
@@ -821,20 +840,21 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    *
    * @return {@code false} when the runner is stopping or has lost the lease
    */
-  private boolean stampOnceTheRowIsFree(ProjectionName projectionName, long epoch) {
+  private boolean stampOnceTheRowIsFree(
+      ProjectionName projectionName, ProjectionConsumer consumer, long epoch) {
     int waits = 0;
     while (true) {
       try {
         runHeldFromClose(
             () -> {
-              pair.processor().stampFencingEpoch(projectionName, epoch);
+              consumer.checkpoint().stamp(epoch);
               return null;
             });
-        checkpointRowWaits.set(0);
+        consumer.endRowWaits();
         return true;
       } catch (CheckpointRowHeldException held) {
         state.set(ProjectionState.CATCHING_UP); // it leads, and cannot begin yet
-        checkpointRowWaits.incrementAndGet();
+        consumer.recordRowWait();
         waits++;
         Duration backoff =
             ResilientPollLoop.backoffDelay(readRetryInitialBackoff, readRetryMaxBackoff, waits);
@@ -929,21 +949,12 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     sleepQuietly(standbyPollMillis());
   }
 
-  /** Outcome of {@link #handleBatchError} that tells the catch-up loop how to proceed. */
-  private enum ErrorAction {
-    /** The failed chunk was skipped (offset advanced); continue with the next chunk. */
-    CONTINUE_NEXT_BATCH,
-    /** Re-read from the last committed offset and re-process the failed chunk. */
-    RETRY_FROM_CHECKPOINT,
-    /** The catch-up thread was interrupted during backoff; stop catching up. */
-    STOP
-  }
-
   /**
-   * Signals that leadership for this projection was lost before a batch could be committed. Thrown
-   * from {@link #processBatch} at the pre-commit re-check; {@link #catchUp} catches it, abandons
-   * the batch without committing, and returns so the outer loop drops back to STANDBY. Whoever
-   * leads next re-reads from the last committed checkpoint (safe under at-least-once).
+   * Signals that leadership was lost before a live batch could be committed, or before the
+   * checkpoint could move past one that is given up. The subscription does not advance, and the
+   * live phase ends at its next look at the lease. Whoever leads next reads again from the last
+   * committed checkpoint (safe under at-least-once). Also thrown for a batch that outlasted the
+   * lease it began under.
    */
   private static final class LeadershipLostException extends RuntimeException
       implements ResilientPollLoop.BenignSignal {
@@ -956,7 +967,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    * Signals that a live commit was rejected by the processor's overlap or monotonic guard: the
    * checkpoint is ahead of the one the batch was read from, and leadership is not in question. The
    * subscription does not advance and reads again from the checkpoint. A second rejection at the
-   * same checkpoint halts the runner instead (see {@link #haltIfRejectionRepeats}).
+   * same checkpoint halts the runner instead.
    */
   private static final class CommitRejectedAtCheckpointException extends RuntimeException
       implements ResilientPollLoop.BenignSignal {
@@ -971,7 +982,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
   /** Signals that a live batch waits for its checkpoint row; the runner has logged the wait. */
   private static final class CheckpointRowWaitException extends RuntimeException
       implements ResilientPollLoop.BenignSignal {
-    CheckpointRowWaitException(CheckpointRowHeldException held) {
+    CheckpointRowWaitException(RuntimeException held) {
       super("the checkpoint row is held by another transaction", held);
     }
   }
@@ -985,60 +996,96 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
   }
 
   /**
-   * The benign signal for a rejected live commit: leadership lost when the epoch fence named a
-   * newer leader, a plain re-read otherwise.
+   * Hands a live batch to the run's consumer and returns only when the checkpoint is past it. A
+   * subscription saves its own offset after a listener that returned, so whatever else became of
+   * the batch is thrown: the subscription then waits and delivers from the checkpoint again. What
+   * is no failure of the projection is a {@link ResilientPollLoop.BenignSignal}, which the
+   * subscription logs in one line.
    */
-  private static RuntimeException rejectedLiveCommitSignal(
-      ProjectionName projectionName, ProjectionCommitFencedException fenced) {
-    return fenced.guard() == ProjectionCommitFencedException.Guard.EPOCH_FENCE
-        ? new LeadershipLostException(projectionName.value())
-        : new CommitRejectedAtCheckpointException(projectionName.value());
+  private static void processLiveBatch(
+      ProjectionName projectionName,
+      ProjectionConsumer consumer,
+      ProjectionConsumer.Term term,
+      List<EventEnvelope> events) {
+    switch (consumer.applyChunk(events, term)) {
+      case ChunkOutcome.Committed _, ChunkOutcome.GivenUp _ -> {
+        // The checkpoint is at the batch's end: the subscription's own save changes nothing.
+      }
+      case ChunkOutcome.Retry retry -> throw retry.cause();
+      case ChunkOutcome.RowHeld held -> throw new CheckpointRowWaitException(held.cause());
+      case ChunkOutcome.Rejected _ ->
+          throw new CommitRejectedAtCheckpointException(projectionName.value());
+      case ChunkOutcome.LeaseLost _ -> throw new LeadershipLostException(projectionName.value());
+      case ChunkOutcome.Stopping _ -> throw new StoppingException(projectionName.value());
+      case ChunkOutcome.Terminal terminal -> throw haltSignal(terminal);
+    }
   }
 
   /**
-   * Decides whether a commit rejection is one the re-read resolves, or one that repeats for as long
-   * as the process runs. A rejection by the epoch fence names a newer leader and is never counted.
-   * An overlap or monotonic rejection means the processor's checkpoint is ahead of the one this
-   * runner read: tolerated once (a commit whose acknowledgement was lost is rejected on its retry,
-   * and the re-read starts after the moved checkpoint), and on a second consecutive one with the
-   * runner's checkpoint unchanged the runner halts — state {@code ERROR}, {@code lastError} set,
-   * the run told to stop, so {@code run()}'s finally marks the projection terminally DOWN.
-   *
-   * @return the halt signal to throw, or {@code null} when the rejection is tolerated
+   * What a live subscription is told once the projection has halted: the batch's own failure, as at
+   * the tries before (a checked one as the cause of the halt), or the repeated rejection. It is
+   * told so at each delivery until the runner closes it.
    */
-  private ProjectionCheckpointDivergedException haltIfRejectionRepeats(
-      ProjectionName projectionName, ProjectionCommitFencedException fenced) {
-    if (fenced.guard() == ProjectionCommitFencedException.Guard.EPOCH_FENCE) {
-      commitRejections.reset();
-      return null;
-    }
-    long checkpoint;
-    try {
-      checkpoint = pair.checkpoints().getLastOffset(projectionName).value();
-    } catch (RuntimeException _) {
-      // Whether the checkpoint moved is unknown; the next rejection decides.
-      return null;
-    }
-    if (!commitRejections.repeatsAt(checkpoint)) {
-      return null;
-    }
-    var diverged =
-        new ProjectionCheckpointDivergedException(projectionName.value(), checkpoint, fenced);
-    logger.error(
-        "Projection '{}' halting on a configuration error: {}",
-        LogSanitizer.sanitizeForLog(projectionName.value()),
-        diverged.getMessage());
-    lastError.set(diverged.getMessage());
-    state.set(ProjectionState.ERROR);
-    stopCurrentRun();
-    return diverged;
+  private static RuntimeException haltSignal(ChunkOutcome.Terminal terminal) {
+    RuntimeException failure = terminal.failure();
+    return !(failure instanceof ProjectionCheckpointDivergedException)
+            && failure.getCause() instanceof RuntimeException ofTheBatch
+        ? ofTheBatch
+        : failure;
   }
 
-  private void catchUp(
-      ProjectionName projectionName, Projection projection, ProjectionDeliveryMode mode) {
+  /**
+   * One run, from its claim to its end, for whatever works for it. The state, the last error and
+   * the stop belong to the runner, and so to the run that holds it; the health entry belongs to the
+   * projection's name. {@link #halt} and {@link #unlessEnded} exclude {@link #end}, and a run ends
+   * before it frees the runner: what a late batch does therefore reaches its own run or nothing.
+   */
+  private final class CurrentRun implements ProjectionConsumer.Run {
+
+    // Written under the monitor of this object.
+    private volatile boolean ended;
+
+    @Override
+    public boolean isRunning() {
+      // The runner is asked first: when the answer is about the next run, this one had ended.
+      return ContinuousProjectionRunner.this.isRunning() && !ended;
+    }
+
+    @Override
+    public synchronized boolean halt(String reason, Runnable commitNothingMore) {
+      // The slot decides between this halt and an owner's stop: the first to move it wins. The run
+      // may see that it stops before the state is set, but run() calls end(), which waits for this
+      // monitor, before it decides between a clean stop and a projection that is DOWN.
+      if (ended || slot.getAndUpdate(RunSlot::afterRunStops).phase() != Phase.RUNNING) {
+        return false;
+      }
+      commitNothingMore.run();
+      lastError.set(reason);
+      state.set(ProjectionState.ERROR);
+      return true;
+    }
+
+    @Override
+    public synchronized void unlessEnded(Runnable record) {
+      if (!ended) {
+        record.run();
+      }
+    }
+
+    @Override
+    public <T> T heldFromClose(Supplier<T> write) {
+      return runHeldFromClose(write);
+    }
+
+    /** The run is over. A halt in progress completes first, and a later one does nothing. */
+    synchronized void end() {
+      ended = true;
+    }
+  }
+
+  private void catchUp(ProjectionName projectionName, ProjectionConsumer consumer) {
     int consecutiveReadPoisonFailures = 0;
-    BatchFailures failures = BatchFailures.NONE;
-    int consecutiveSaveFailures = 0;
+    consumer.beginTerm();
 
     while (isRunning()) {
       // Leadership can be lost between batches (leader connection blip / failover). Re-check before
@@ -1051,9 +1098,9 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       runnerMetrics.sampleDeadLetterBacklog();
       List<EventEnvelope> events;
       try {
-        GlobalOffset checkpoint = pair.checkpoints().getLastOffset(projectionName);
+        GlobalOffset position = consumer.checkpoint().position();
         GlobalOffset lastOffset =
-            runHeldFromClose(() -> runStart.start().decideUnderLeaseAt(checkpoint));
+            runHeldFromClose(() -> runStart.start().decideUnderLeaseAt(position));
         events = eventStore.readGlobalStream(lastOffset, sizes.fetchSize());
         catchUpReadFailures.set(0);
         consecutiveReadPoisonFailures = 0;
@@ -1086,12 +1133,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
                 projectionName.value(),
                 consecutiveReadPoisonFailures,
                 e);
-            // Set state=ERROR BEFORE clearing running so run()'s finally observes ERROR (not a
-            // stale state) and marks the projection terminally DOWN, exactly like a HALT
-            // exhaustion.
-            lastError.set(poison.getMessage());
-            state.set(ProjectionState.ERROR);
-            stopCurrentRun();
+            consumer.run().halt(poison.getMessage());
             throw poison;
           }
           // Under the bound: fall through and retry with backoff (tolerates a brief startup race).
@@ -1100,9 +1142,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
           // with capped backoff, so a DB outage never permanently kills the projection.
           consecutiveReadPoisonFailures = 0;
         }
-        var backoff =
-            ResilientPollLoop.backoffDelay(
-                readRetryInitialBackoff, readRetryMaxBackoff, consecutiveReadFailures);
+        Duration backoff = consumer.retryBackoff(consecutiveReadFailures);
         logger.error(
             "Projection '{}' failed to read the event store during catch-up ({} consecutive"
                 + " failure(s)); retrying in {} ms",
@@ -1123,414 +1163,32 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       // Process the fetched page chunk by chunk so the error strategy applies to exactly the
       // failed chunk — never to chunks that were not yet attempted.
       int batchSize = sizes.batchSize();
-      for (int i = 0; i < events.size() && isRunning(); i += batchSize) {
+      boolean readOn = true;
+      for (int i = 0; readOn && i < events.size() && isRunning(); i += batchSize) {
         List<EventEnvelope> chunk = events.subList(i, Math.min(i + batchSize, events.size()));
-        try {
-          // The batch and its checkpoint commit run with close()'s interrupt held back: an
-          // interrupt landing in them would fail the commit at the socket and hand an intact batch
-          // to the error strategy (SKIP or DLQ would then move past it). close() waits for it.
-          runHeldFromClose(
-              () -> {
-                processBatch(projectionName, projection, mode, chunk);
-                return null;
-              });
-          failures = BatchFailures.NONE;
-          consecutiveSaveFailures = 0;
-          recordHealthSuccess(projectionName);
-        } catch (LeadershipLostException _) {
-          // Leadership was lost at the pre-commit re-check: abandon this batch WITHOUT committing
-          // and return so the outer loop drops to STANDBY. Not a processing error — no DLQ/backoff.
-          logger.info(
-              "Projection '{}' lost leadership before commit; abandoning batch and standing by",
-              projectionName.value());
-          return;
-        } catch (ProjectionCommitFencedException fenced) {
-          // The atomic commit was rejected by executeAtomically — the epoch fence (a newer
-          // leader took over the lease), the first-offset overlap guard, or the monotonic guard.
-          // This is a LEADERSHIP/CAS signal, NOT a projection error: it must NEVER enter the error
-          // strategy, because SKIP/DLQ would convert the REJECTION into a forward checkpoint
-          // advance by the very stale leader the fence just rejected — silently, permanently
-          // skipping the un-applied events. Mirror LeadershipLostException: abandon the batch
-          // WITHOUT advancing and return, so the outer loop re-checks leadership and (if
-          // still/again leader) re-reads from the fresh committed checkpoint. A genuine
-          // monotonic/overlap rejection resolves the same way — reload the checkpoint, retry from
-          // fresh state — unless it repeats at an unchanged checkpoint: the processor then holds a
-          // checkpoint this runner never reads, and the runner halts instead of looping.
-          ProjectionCheckpointDivergedException diverged =
-              haltIfRejectionRepeats(projectionName, fenced);
-          if (diverged != null) {
-            throw diverged;
+        switch (consumer.applyChunk(chunk)) {
+          case ChunkOutcome.Committed _, ChunkOutcome.GivenUp _ -> {
+            // The next chunk of the page follows.
           }
-          logger.info(
-              "Projection '{}' atomic commit rejected ({} guard) — abandoning batch without"
-                  + " advancing, reading again from the checkpoint: {}",
-              LogSanitizer.sanitizeForLog(projectionName.value()),
-              fenced.guard(),
-              fenced.getMessage());
-          return;
-        } catch (CheckpointRowHeldException held) {
-          // Another transaction holds the checkpoint row: a batch whose instance froze or lost its
-          // connection (this one's own among them), or a dead-letter replay. The batch never
-          // started and its events are not at fault, so this never reaches the error strategy:
-          // SKIP and DLQ would give a healthy batch up and HALT would stop the projection, all
-          // because of a transaction that ends by itself or by an operator's hand.
-          consecutiveSaveFailures++;
-          checkpointRowWaits.incrementAndGet();
-          var backoff =
-              ResilientPollLoop.backoffDelay(
-                  readRetryInitialBackoff, readRetryMaxBackoff, consecutiveSaveFailures);
-          logger.warn(
-              "Projection '{}' waits for its checkpoint row; reading again from the checkpoint"
-                  + " after {}ms: {}",
-              LogSanitizer.sanitizeForLog(projectionName.value()),
-              backoff.toMillis(),
-              held.getMessage());
-          if (!sleepWhileLeading(projectionName, backoff.toMillis())) {
+          case ChunkOutcome.Retry retry -> {
+            if (!sleepWhileLeading(projectionName, retry.backoff().toMillis())) {
+              return;
+            }
+            readOn = false; // read the page again from the checkpoint
+          }
+          case ChunkOutcome.RowHeld held -> {
+            if (!sleepWhileLeading(projectionName, held.backoff().toMillis())) {
+              return;
+            }
+            readOn = false; // read the page again from the checkpoint
+          }
+          case ChunkOutcome.Rejected _, ChunkOutcome.LeaseLost _, ChunkOutcome.Stopping _ -> {
+            // The outer loop looks at the lease and the stop, and reads again from the checkpoint.
             return;
           }
-          break; // re-read the page from the checkpoint, which the holder may have moved
-        } catch (ProjectionCheckpointSaveException saveFailed) {
-          // The batch IS applied and the checkpoint did NOT move — the offset store is unavailable,
-          // the range is not poison. This never reaches the error strategy: SKIP would advance past
-          // an applied batch, DLQ would dead-letter a range that was applied, HALT would stop a
-          // healthy projection. recordFailed already ran in processBatch.
-          consecutiveSaveFailures++;
-          recordHealthError(projectionName);
-          var backoff =
-              ResilientPollLoop.backoffDelay(
-                  readRetryInitialBackoff, readRetryMaxBackoff, consecutiveSaveFailures);
-          logger.warn(
-              "Projection '{}' applied the batch up to {} but the checkpoint save failed; re-reading"
-                  + " from the checkpoint after {}ms: {}",
-              LogSanitizer.sanitizeForLog(projectionName.value()),
-              saveFailed.offset().value(),
-              backoff.toMillis(),
-              String.valueOf(saveFailed.getCause()));
-          if (!sleepWhileLeading(projectionName, backoff.toMillis())) {
-            return;
-          }
-          break; // re-read the page from the un-advanced checkpoint
-        } catch (Exception e) {
-          failures = failures.and(e);
-          if (errorHandler != null) {
-            errorHandler.accept(e);
-          }
-          // Catch-up must not be health-silent: a dead-lettered or skipped chunk would otherwise
-          // leave the standby health view at 0 errors (UP) while the checkpoint advances past it.
-          // Record the error BEFORE the strategy, exactly like ScheduledProjectionRunner.
-          recordHealthError(projectionName);
-          ErrorAction action = handleBatchError(projectionName, chunk, e, failures);
-          if (action == ErrorAction.STOP) {
-            return;
-          }
-          if (action == ErrorAction.RETRY_FROM_CHECKPOINT) {
-            break; // re-read the page from the last committed offset
-          }
-          failures = BatchFailures.NONE; // SKIP advanced past the failed chunk
+          case ChunkOutcome.Terminal terminal -> throw terminal.failure();
         }
       }
-    }
-  }
-
-  /**
-   * Applies the configured {@link ProjectionErrorStrategy} to a failed chunk during catch-up. SKIP
-   * and DLQ classify the error — a TRANSIENT infra blip under {@link #maxConsecutiveErrors} retries
-   * from the checkpoint with backoff (nothing is given up if it recovers). On a POISON error (or a
-   * TRANSIENT that exhausted the bound) SKIP advances the offset past the failed chunk only; DLQ
-   * writes the failed range to the dead letter store, advances past it, and CONTINUES (no halt) so
-   * a single bad batch never stops the whole projection — replay with {@link
-   * ProjectionDeadLetterReplayer}. If that dead-letter WRITE itself fails (DLQ store down) the
-   * offset is NOT advanced: the write failure is a TRANSIENT infra failure, retried from the
-   * checkpoint with backoff so the range is never silently lost. HALT backs off and retries from
-   * the checkpoint, halting after {@link #maxConsecutiveErrors} consecutive failures.
-   */
-  private ErrorAction handleBatchError(
-      ProjectionName projectionName,
-      List<EventEnvelope> chunk,
-      Exception e,
-      BatchFailures failures) {
-    int consecutiveErrors = failures.inARow();
-    switch (errorStrategy) {
-      case SKIP -> {
-        if (failures.isRetried(classify(projectionName, e), maxConsecutiveErrors)) {
-          return retryTransientError(projectionName, e, failures);
-        }
-        // A SKIP advances the checkpoint FORWARD past the poison chunk, so the monotonic offset
-        // guard cannot catch a stale leader here (a forward move is always accepted). Re-check
-        // leadership before saving: if the lease was lost while this batch was processing, abandon
-        // WITHOUT saving and STOP the catch-up loop so the outer loop drops to STANDBY. The next
-        // leader re-reads (and re-skips) from the last committed checkpoint. NOOP is always leader,
-        // so this path is byte-identical to before for single-instance deployments.
-        Optional<SubscriptionLeadership.Lease> skipLease =
-            leadership.current(consumerName(projectionName));
-        if (skipLease.isEmpty()) {
-          logger.info(
-              "Projection '{}' lost leadership before a SKIP checkpoint advance; abandoning batch"
-                  + " and standing by",
-              projectionName.value());
-          return ErrorAction.STOP;
-        }
-        if (!isRunning()) {
-          return stopBeforeErrorWrite(projectionName); // the failure may be the stop itself
-        }
-        logger.warn(
-            "SKIP: Projection '{}' skipping batch [{}-{}] of {} event(s) after {} failure(s) in a row"
-                + " due to error: {}",
-            projectionName.value(),
-            chunk.getFirst().globalOffset().value(),
-            chunk.getLast().globalOffset().value(),
-            chunk.size(),
-            consecutiveErrors,
-            e.getMessage(),
-            e);
-        ErrorAction action =
-            advanceCheckpointPastError(
-                projectionName, chunk, skipLease.get().epoch(), consecutiveErrors);
-        if (action == ErrorAction.CONTINUE_NEXT_BATCH) {
-          runnerMetrics.recordSkipped(projectionName);
-        }
-        return action;
-      }
-      case DLQ -> {
-        // Poison-vs-transient. A TRANSIENT infra blip under the retry bound is retried
-        // from the last committed checkpoint with the HALT-case capped-exponential backoff — no
-        // dead-letter if it recovers. A POISON error (or a TRANSIENT that exhausted the bound) is
-        // dead-lettered and the runner CONTINUES past the range (no halt after a dead-letter),
-        // matching ScheduledProjectionRunner and the enum javadoc ("persist ... and continue").
-        ProjectionErrorClass errorClass = classify(projectionName, e);
-        if (failures.isRetried(errorClass, maxConsecutiveErrors)) {
-          return retryTransientError(projectionName, e, failures);
-        }
-        // POISON, or TRANSIENT bound exhausted: dead-letter the range and advance past it.
-        if (errorClass == ProjectionErrorClass.TRANSIENT) {
-          logger.warn(
-              "DLQ: Projection '{}' TRANSIENT error exhausted the retry bound ({}); dead-lettering"
-                  + " and continuing",
-              projectionName.value(),
-              maxConsecutiveErrors);
-        } else {
-          logger.warn(
-              "DLQ: Projection '{}' POISON error — dead-lettering after first failure and"
-                  + " continuing: {}",
-              projectionName.value(),
-              e.getMessage(),
-              e);
-        }
-        // Re-check leadership before advancing past the dead-lettered range: advancing is a forward
-        // checkpoint move the monotonic guard cannot reject, so a stale leader must NOT advance.
-        Optional<SubscriptionLeadership.Lease> dlqLease =
-            leadership.current(consumerName(projectionName));
-        if (dlqLease.isEmpty()) {
-          logger.info(
-              "Projection '{}' lost leadership before a DLQ checkpoint advance; abandoning batch"
-                  + " and standing by",
-              projectionName.value());
-          return ErrorAction.STOP;
-        }
-        if (!isRunning()) {
-          return stopBeforeErrorWrite(projectionName); // the failure may be the stop itself
-        }
-        boolean deadLettered =
-            runHeldFromClose(() -> writeDeadLetter(projectionName, chunk, e, consecutiveErrors));
-        if (!deadLettered) {
-          // The dead-letter STORE WRITE itself failed (DLQ store down) — a TRANSIENT infra failure,
-          // not a reason to skip. Do NOT advance the offset; retry from the last committed
-          // checkpoint with the same capped-exponential backoff the transient path uses, so the
-          // poison range is re-read and re-attempted and is NEVER silently lost from the read
-          // model.
-          long backoffMs = errorBackoffMs(consecutiveErrors);
-          logger.warn(
-              "DLQ: Projection '{}' dead-letter WRITE failed (attempt {}/{}, backoff {}ms) —"
-                  + " transient infra failure; not advancing, retrying from checkpoint",
-              projectionName.value(),
-              consecutiveErrors,
-              maxConsecutiveErrors,
-              backoffMs);
-          if (!sleepWhileLeading(projectionName, backoffMs)) {
-            return ErrorAction.STOP;
-          }
-          return ErrorAction.RETRY_FROM_CHECKPOINT;
-        }
-        ErrorAction action =
-            advanceCheckpointPastError(
-                projectionName, chunk, dlqLease.get().epoch(), consecutiveErrors);
-        // Sampled only from the LIVE wait loop, the gauge would be blind through exactly the phase
-        // in which a mass dead-lettering happens.
-        runnerMetrics.sampleDeadLetterBacklogAfterWrite();
-        if (action == ErrorAction.CONTINUE_NEXT_BATCH) {
-          runnerMetrics.recordDeadLettered(projectionName);
-        }
-        return action;
-      }
-      case HALT -> {
-        long backoffMs = errorBackoffMs(consecutiveErrors);
-        logger.warn(
-            "Error processing batch for projection '{}' (attempt {}/{}, backoff {}ms). Events will be re-processed.",
-            projectionName.value(),
-            consecutiveErrors,
-            maxConsecutiveErrors,
-            backoffMs,
-            e);
-        if (consecutiveErrors >= maxConsecutiveErrors) {
-          logger.error(
-              "Projection '{}' halted after {} consecutive failures",
-              projectionName.value(),
-              consecutiveErrors);
-          // Set state=ERROR BEFORE clearing running: the run() thread wakes on running==false and
-          // its finally reads state to decide unregister (clean stop) vs mark-terminal-DOWN (halt).
-          // Ordering the volatile writes this way guarantees it observes ERROR, not a stale LIVE.
-          lastError.set(errorMessage(e));
-          state.set(ProjectionState.ERROR);
-          stopCurrentRun();
-          throw new RuntimeException(
-              "Projection '"
-                  + projectionName.value()
-                  + "' halted after "
-                  + consecutiveErrors
-                  + " consecutive failures",
-              e);
-        }
-        if (!sleepWhileLeading(projectionName, backoffMs)) {
-          return ErrorAction.STOP;
-        }
-        return ErrorAction.RETRY_FROM_CHECKPOINT;
-      }
-      default -> throw new IllegalStateException("Unknown error strategy: " + errorStrategy);
-    }
-  }
-
-  /**
-   * Advances the catch-up checkpoint past a SKIP'd or dead-lettered batch, through the EPOCH-FENCED
-   * empty-batch commit rather than a raw {@link OffsetStore#saveOffset}.
-   *
-   * <p>A raw {@code saveOffset} of the skip/DLQ endpoint is a <em>forward</em> checkpoint move,
-   * which the monotonic offset guard cannot reject — so a stale leader still inside its local
-   * {@code leadership.current()}-staleness window could advance the checkpoint past events a newer
-   * leader has not yet applied, silently and permanently skipping them from the read model (no
-   * dead-letter under SKIP). Routing the advance through the pair's {@code
-   * processor().executeAtomically} with an <b>empty batch</b> takes the checkpoint row lock, runs
-   * {@code rejectStaleEpoch} (the epoch fence) and the monotonic guard, and stamps the epoch with
-   * NO read-model write; a superseded leader's advance is rejected with an {@link
-   * OptimisticLockException}, exactly like the normal atomic-batch commit path. Under {@code
-   * nonAtomicAtLeastOnce()} (single-node, {@code fencingEpoch == 0}) this is the plain {@code
-   * saveOffset}.
-   *
-   * <p>A fence rejection ({@link OptimisticLockException}) is a LEADERSHIP/CAS signal, not a
-   * transient blip: abandon WITHOUT advancing and {@link ErrorAction#STOP} so the outer loop drops
-   * to STANDBY (the next leader re-reads from the fresh committed checkpoint). Do NOT retry it
-   * (that would re-enter the error strategy and re-attempt the advance).
-   *
-   * <p>Any OTHER {@link OffsetStore#saveOffset} / commit failure here is a TRANSIENT infrastructure
-   * blip (a DB failover), NOT a reason to kill the projection: a throw out of {@link
-   * #handleBatchError} → {@link #catchUp} → {@link #run} would set state=ERROR and mark the
-   * projection terminally DOWN. On such a failure the offset is NOT advanced; back off with the
-   * same capped exponential backoff and {@link ErrorAction#RETRY_FROM_CHECKPOINT} so the failed
-   * range is re-read and re-skipped / re-dead-lettered idempotently (the dead-letter store upserts
-   * on {@code (projection_name, from_offset)}, so a re-DLQ is a no-op) once the store recovers,
-   * instead of the projection dying on a seconds-long blip. Returns {@link
-   * ErrorAction#CONTINUE_NEXT_BATCH} once the advance commits, or {@link ErrorAction#STOP} if
-   * fenced out or interrupted during backoff.
-   */
-  private ErrorAction advanceCheckpointPastError(
-      ProjectionName projectionName,
-      List<EventEnvelope> batch,
-      long fencingEpoch,
-      int consecutiveErrors) {
-    GlobalOffset newOffset = batch.getLast().globalOffset();
-    try {
-      runHeldFromClose(
-          () -> {
-            RegistrationCheckpoints current = pair;
-            current
-                .processor()
-                .executeAtomically(
-                    projectionName,
-                    List.of(),
-                    newOffset,
-                    fencingEpoch,
-                    NO_OP_UPDATER,
-                    current.checkpoints());
-            return null;
-          });
-      commitRejections.reset();
-      return ErrorAction.CONTINUE_NEXT_BATCH;
-    } catch (ProjectionCommitFencedException fenced) {
-      // The fenced empty-batch advance was rejected — a newer leader took over the lease (epoch
-      // fence) or the monotonic guard rejected a non-advancing save. A LEADERSHIP/CAS signal, not a
-      // transient failure: abandon WITHOUT advancing and drop to STANDBY, exactly like the
-      // atomic-batch fenced-commit path. Never retry (that would re-enter the error strategy). A
-      // monotonic rejection that repeats at an unchanged checkpoint halts the runner instead.
-      ProjectionCheckpointDivergedException diverged =
-          haltIfRejectionRepeats(projectionName, fenced);
-      if (diverged != null) {
-        throw diverged;
-      }
-      logger.info(
-          "Projection '{}' SKIP/DLQ checkpoint advance to {} rejected ({} guard) — abandoning"
-              + " without advancing: {}",
-          LogSanitizer.sanitizeForLog(projectionName.value()),
-          newOffset.value(),
-          fenced.guard(),
-          fenced.getMessage());
-      return ErrorAction.STOP;
-    } catch (RuntimeException saveError) {
-      long backoffMs = errorBackoffMs(consecutiveErrors);
-      logger.warn(
-          "Projection '{}' failed to advance the checkpoint past the SKIP/DLQ'd batch"
-              + " [{}-{}] (backoff {}ms) — transient infra failure; the batch was not skipped,"
-              + " retrying from checkpoint",
-          projectionName.value(),
-          batch.getFirst().globalOffset().value(),
-          newOffset.value(),
-          backoffMs,
-          saveError);
-      if (!sleepWhileLeading(projectionName, backoffMs)) {
-        return ErrorAction.STOP;
-      }
-      return ErrorAction.RETRY_FROM_CHECKPOINT;
-    }
-  }
-
-  /**
-   * Writes the failed batch range to the dead letter store, returning {@code true} on a successful
-   * write and {@code false} if the store write itself threw. A failed dead-letter write is a
-   * TRANSIENT infrastructure failure (the DLQ store is down): the caller must NOT advance the
-   * offset past the range on {@code false} — advancing would silently, permanently lose the poison
-   * range from the read model (only a log line). Instead the caller retries with backoff so the
-   * range is re-attempted once the store recovers and is never silently skipped.
-   */
-  private boolean writeDeadLetter(
-      ProjectionName projectionName,
-      List<EventEnvelope> failedBatch,
-      Exception error,
-      int attempts) {
-    var entry =
-        new ProjectionDeadLetterEntry(
-            projectionName,
-            failedBatch.getFirst().globalOffset(),
-            failedBatch.getLast().globalOffset(),
-            failedBatch.size(),
-            error.getClass().getName(),
-            // Persisted free text, sanitized at the projection_dead_letters sink.
-            LogSanitizer.sanitizeFreeText(error.getMessage()),
-            attempts,
-            time.instant());
-    try {
-      deadLetterStore.save(entry);
-      logger.error(
-          "DLQ: Projection '{}' failed batch [{}-{}] written to dead letter store. Continuing past"
-              + " the range.",
-          projectionName.value(),
-          entry.fromOffset().value(),
-          entry.toOffset().value());
-      return true;
-    } catch (Exception dlqError) {
-      logger.error(
-          "DLQ: Projection '{}' failed AND dead letter store write failed — treating as a transient"
-              + " infra failure; NOT advancing past the range so it is not silently lost.",
-          projectionName.value(),
-          dlqError);
-      return false;
     }
   }
 
@@ -1552,75 +1210,6 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     } finally {
       current.interrupts().resume();
     }
-  }
-
-  /**
-   * A batch failed after the run was told to stop: the failure may be the stop's interrupt cutting
-   * the batch short, so the error strategy writes nothing. The range is read again on the next run.
-   */
-  private ErrorAction stopBeforeErrorWrite(ProjectionName projectionName) {
-    logger.info(
-        "Projection '{}' is stopping; the failed batch is neither skipped nor dead-lettered and is"
-            + " read again on the next start",
-        LogSanitizer.sanitizeForLog(projectionName.value()));
-    return ErrorAction.STOP;
-  }
-
-  /** The class of a failed batch; see {@link ProjectionErrorClassification#classify}. */
-  private ProjectionErrorClass classify(ProjectionName projectionName, Exception failure) {
-    return ProjectionErrorClassification.classify(classifier, projectionName, failure, logger);
-  }
-
-  /**
-   * Backs off before a catch-up batch is read again from the checkpoint; see {@link
-   * BatchFailures#isRetried}. Returns {@link ErrorAction#STOP} when a stop or a lost lease cuts the
-   * wait short: nothing was written, and the next run or leader reads the batch again.
-   */
-  private ErrorAction retryTransientError(
-      ProjectionName projectionName, Exception e, BatchFailures failures) {
-    long backoffMs = errorBackoffMs(failures.inARow());
-    logger.warn(
-        "{}: Projection '{}' TRANSIENT error ({}, backoff {}ms) — not advancing, retrying"
-            + " from checkpoint: {}",
-        errorStrategy,
-        projectionName.value(),
-        failures.describe(maxConsecutiveErrors),
-        backoffMs,
-        e.getMessage(),
-        e);
-    return sleepWhileLeading(projectionName, backoffMs)
-        ? ErrorAction.RETRY_FROM_CHECKPOINT
-        : ErrorAction.STOP;
-  }
-
-  /**
-   * Classifies a failed live batch for {@link ProjectionErrorStrategy#SKIP} and {@link
-   * ProjectionErrorStrategy#DLQ}. When the batch is to be retried ({@link BatchFailures#isRetried})
-   * the failure is rethrown, so the subscription does not advance and delivers from the checkpoint
-   * again after its own backoff; otherwise the class is returned and the strategy gives the batch
-   * up.
-   */
-  private ProjectionErrorClass classifyOrRethrowForRetry(
-      ProjectionName projectionName, RuntimeException e, BatchFailures failures) {
-    ProjectionErrorClass errorClass = classify(projectionName, e);
-    if (failures.isRetried(errorClass, maxConsecutiveErrors)) {
-      logger.warn(
-          "{}: Projection '{}' TRANSIENT error in live mode ({}) — not advancing, will"
-              + " retry the batch: {}",
-          errorStrategy,
-          projectionName.value(),
-          failures.describe(maxConsecutiveErrors),
-          e.getMessage(),
-          e);
-      throw e;
-    }
-    return errorClass;
-  }
-
-  /** The catch-up wait after a batch's {@code consecutiveErrors}-th failure in a row. */
-  private long errorBackoffMs(int consecutiveErrors) {
-    return errorBackoffUnit.toMillis()
-        * Math.min(1L << Math.min(consecutiveErrors, 16), MAX_ERROR_BACKOFF_UNITS);
   }
 
   /**
@@ -1657,86 +1246,31 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     }
   }
 
-  private void processBatch(
-      ProjectionName projectionName,
-      Projection projection,
-      ProjectionDeliveryMode mode,
-      List<EventEnvelope> batch) {
-    // Pre-commit leadership re-check: the atomic commit below advances the offset, so if leadership
-    // was lost since we started the batch we must NOT commit — a stale leader regressing (or
-    // racing) the checkpoint is exactly the split-brain this guards against. Abandon without
-    // committing; the outer loop drops to STANDBY and the next leader re-reads from the last
-    // committed checkpoint. NOOP is always leader (epoch 0, unfenced), so single-instance behavior
-    // is unchanged.
-    Optional<SubscriptionLeadership.Lease> lease = leadership.current(consumerName(projectionName));
-    if (lease.isEmpty()) {
-      throw new LeadershipLostException(projectionName.value());
-    }
-    GlobalOffset newOffset = batch.getLast().globalOffset();
-    long start = time.nanoTime();
-    try {
-      // Only a registration that writes through the handed repository has a read model in the
-      // processor's store to prepare; an at-least-once one keeps its read models wherever it
-      // writes them.
-      if (mode.writesInCheckpointTransaction()) {
-        pair.processor().prepareReadModel(projectionName);
-      }
-      // Thread the held lease's fencing epoch into the atomic commit: a transactional processor
-      // rejects a commit whose epoch is below the epoch already stamped for this projection,
-      // fencing out a superseded (partitioned old) leader. NOOP's epoch 0 is unfenced.
-      RegistrationCheckpoints current = pair;
-      current
-          .processor()
-          .executeAtomically(
-              projectionName,
-              batch,
-              newOffset,
-              lease.get().epoch(),
-              // Only a TRANSACTIONAL_LOCAL / EXTERNAL_EFFECT registration may write inside the
-              // processor's transaction; an AT_LEAST_ONCE_IDEMPOTENT one is handed null and writes
-              // wherever it writes, outside it — under every processor.
-              txRepository ->
-                  projection.process(
-                      batch, mode.writesInCheckpointTransaction() ? txRepository : null),
-              current.checkpoints());
-      commitRejections.reset();
-      runnerMetrics.recordProcessed(projectionName, batch.size());
-    } catch (ProjectionCommitFencedException fenced) {
-      throw fenced; // another leader, or a checkpoint that moved: no failure of the projection
-    } catch (RuntimeException e) {
-      runnerMetrics.recordFailed(projectionName);
-      throw e;
-    } finally {
-      runnerMetrics.recordDuration(projectionName, time.nanoTime() - start);
-    }
-  }
-
   /**
    * The one INFO line per registration — the declared mode, the processor it runs on and the
    * policy's verdict — plus the delivery-mode gauge; a metrics failure never disrupts the run.
    */
   private void logDeliveryMode(
       ProjectionName projectionName,
+      ConsumerCheckpoint checkpoint,
       ProjectionDeliveryMode mode,
       ProjectionDeliveryPolicy.Verdict verdict) {
     logger.info(
         "Projection '{}' delivery mode {} on {} — {}",
         LogSanitizer.sanitizeForLog(projectionName.value()),
         mode,
-        pair.processorLabel(),
+        checkpoint.label(),
         verdict.describe());
     runnerMetrics.recordDeliveryMode(projectionName, mode);
   }
 
-  private void subscribeToLiveEvents(
-      ProjectionName projectionName, Projection projection, ProjectionDeliveryMode mode) {
+  private void subscribeToLiveEvents(ProjectionName projectionName, ProjectionConsumer consumer) {
     EventSubscription subscription;
 
-    // Build the FULLY-WRAPPED live EventListener once: processLiveBatch applies the
-    // configured error strategy + the atomic checkpoint (via processBatch) + the leadership
-    // pre-commit gate, and feeds each batch outcome to the health contributor itself
-    // (recordHealthSuccess/recordHealthError). Both the default polling path AND the factory path
-    // use THIS listener, so a factory-built HybridEventSubscription gets the identical pipeline.
+    // Build the FULLY-WRAPPED live EventListener once: this run's consumer applies the configured
+    // error strategy + the atomic checkpoint + the leadership pre-commit gate, and feeds each batch
+    // outcome to the health contributor itself. Both the default polling path and the factory path
+    // use this listener, so a factory-built HybridEventSubscription gets the identical pipeline.
     // A factory handed the RAW projection would silently drop the error strategy, atomic
     // checkpoint, leadership gate and health tracking — a poison live batch would spin forever
     // (offset frozen, nothing dead-lettered, health stuck UP), a crash would double-apply, and a
@@ -1744,15 +1278,19 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     //
     // Health is deliberately NOT layered on as a HealthTrackingEventListener wrapper any
     // more. The wrapper recorded a SUCCESS on every normal return — and the SKIP and DLQ arms of
-    // processLiveBatch return normally by design (so the subscription advances past the failed
+    // the listener return normally by design (so the subscription advances past the failed
     // batch), so a dead-lettered or skipped batch was recorded as a success, resetting the error
     // count the arm had just earned. The projection stayed health-UP while its checkpoint moved
-    // past events that were never applied. processLiveBatch records the error BEFORE the
+    // past events that were never applied. The consumer records the error BEFORE the
     // strategy runs and a success only for a genuinely clean batch, exactly like
     // ScheduledProjectionRunner.
-    var liveFailures = new AtomicReference<>(BatchFailures.NONE);
-    EventListener liveListener =
-        events -> processLiveBatch(projectionName, projection, mode, events, liveFailures);
+    // The live phase counts its failures from none, and a batch of an earlier one stays apart.
+    // Called before the subscription exists, whose thread applies the batches and which waits by
+    // its own schedule.
+    // The listener belongs to this live phase: a subscription that delivers after its close, with
+    // a page it read before, must not do so under the lease of a later one.
+    ProjectionConsumer.Term term = consumer.beginTerm(ProjectionConsumer.Waits.OF_THE_CALLER);
+    EventListener liveListener = events -> processLiveBatch(projectionName, consumer, term, events);
 
     if (subscriptionFactory != null) {
       // Use factory if provided (for HybridEventSubscription). It receives the runner's wrapped
@@ -1767,7 +1305,10 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       // when that store is ahead.
       subscription =
           subscriptionFactory.create(
-              projectionName, liveListener, maxReadPoisonRetries, pair.checkpoints());
+              projectionName,
+              liveListener,
+              maxReadPoisonRetries,
+              consumer.checkpoint().checkpoints());
       warnIfFactorySubscriptionCannotSignalReadPoison(projectionName, subscription);
     } else {
       // Create default polling subscription with the same wrapped listener.
@@ -1775,7 +1316,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
           PollingEventSubscription.builder()
               .subscriptionName(consumerName(projectionName))
               .eventStore(eventStore)
-              .offsetStore(pair.checkpoints())
+              .offsetStore(consumer.checkpoint().checkpoints())
               .listener(liveListener)
               .config(subscriptionConfig)
               .fetchSize(sizes.batchSize())
@@ -1798,7 +1339,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     // run(); a factory subscription that is not a SubscriptionLifecycle simply leaves that standby
     // view in place, so the projection stays visible either way. Swapped back to the
     // standby view on a non-error return. No-op when no contributor is wired.
-    registerHealth(projectionName, subscription);
+    registerHealth(projectionName, consumer, subscription);
     liveReadsOfOwnView =
         !(subscription instanceof SubscriptionLifecycle)
                 && subscription instanceof ReadFailureAware reads
@@ -1844,9 +1385,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
                 projectionName.value(),
                 maxReadPoisonRetries,
                 poison);
-            lastError.set(poison.getMessage());
-            state.set(ProjectionState.ERROR);
-            stopCurrentRun();
+            consumer.run().halt(poison.getMessage());
             throw poison;
           }
           state.set(ProjectionState.ERROR);
@@ -1863,7 +1402,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       if (state.get() != ProjectionState.ERROR) {
         // Before the close: a closed subscription is STOPPED, and a health call that found its
         // view would report a DOWN while a lease passes on or the application stops.
-        restoreStandbyHealthViewPreservingHealth(projectionName);
+        restoreStandbyHealthViewPreservingHealth(projectionName, consumer);
       }
       // Held so the subscription's join is not cut short by close()'s interrupt (an interrupted
       // join returns at once and would let this run finish while a live batch is still being
@@ -1873,6 +1412,11 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
             subscription.close();
             return null;
           });
+      if (isRunning()) {
+        // The lease was lost: this phase ends before the next one is asked for; see the listener.
+        // A stopped run asks for none, and a batch of it may still complete.
+        consumer.beginTerm();
+      }
       liveReadsOfOwnView = null;
       if (state.get() != ProjectionState.ERROR) {
         // Again, for a subscription that unregisters its name when it closes.
@@ -1894,30 +1438,9 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
         // having run since, reported UP over exactly the same hole the departing leader just
         // observed. The standby reports DEGRADED until it next processes a clean batch —
         // truthful, since the hole is real and this replica has no evidence it closed.
-        restoreStandbyHealthViewPreservingHealth(projectionName);
+        restoreStandbyHealthViewPreservingHealth(projectionName, consumer);
       }
     }
-  }
-
-  /**
-   * Feeds a genuinely clean batch — catch-up chunk or live batch — to the health contributor
-   * (resets the error count). Mirrors {@code ScheduledProjectionRunner.recordHealthSuccess}.
-   */
-  private void recordHealthSuccess(ProjectionName projectionName) {
-    checkpointRowWaits.set(0);
-    healthContributor.recordSuccess(consumerName(projectionName));
-  }
-
-  /**
-   * Feeds a failed batch to the health contributor BEFORE the error strategy runs, so a
-   * dead-lettered or skipped batch reads DEGRADED instead of being masked as a success by the
-   * strategy's normal return. Mirrors {@code ScheduledProjectionRunner.recordHealthError}. During
-   * catch-up the registered entry is the runner's standby view, so the error is visible there too:
-   * catch-up is not health-silent.
-   */
-  private void recordHealthError(ProjectionName projectionName) {
-    checkpointRowWaits.set(0); // the batch had its row and failed on something else
-    healthContributor.recordError(consumerName(projectionName));
   }
 
   /**
@@ -1929,15 +1452,16 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    *
    * <p>Uses {@link SubscriptionHealthContributor#replaceLifecycle} rather than {@code register} —
    * the standby view being replaced may have just accrued a catch-up error count (see {@link
-   * #recordHealthError}), and a plain {@code register} silently reset it to 0 the instant the
-   * runner reported itself LIVE, even though no clean batch had run since.
+   * ProjectionConsumer#recordHealthError}), and a plain {@code register} silently reset it to 0 the
+   * instant the runner reported itself LIVE, even though no clean batch had run since.
    */
-  private void registerHealth(ProjectionName projectionName, EventSubscription subscription) {
+  private void registerHealth(
+      ProjectionName projectionName, ProjectionConsumer consumer, EventSubscription subscription) {
     if (!(subscription instanceof SubscriptionLifecycle lifecycle)) {
       return;
     }
     healthContributor.replaceLifecycle(
-        consumerName(projectionName), new LiveHealthView(projectionName, lifecycle));
+        consumerName(projectionName), new LiveHealthView(projectionName, consumer, lifecycle));
   }
 
   /**
@@ -1993,12 +1517,13 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    * it has no row. Every later swap ({@link #registerHealth}, {@link
    * #restoreStandbyHealthViewPreservingHealth}) keeps that source.
    */
-  private void registerStandbyHealthView(ProjectionName projectionName) {
+  private void registerStandbyHealthView(
+      ProjectionName projectionName, ProjectionConsumer consumer) {
     healthContributor.register(
         consumerName(projectionName),
-        new RunnerHealthView(projectionName),
-        pair.checkpoints(),
-        pair.targetName());
+        new RunnerHealthView(projectionName, consumer),
+        consumer.checkpoint().checkpoints(),
+        consumer.checkpoint().targetName());
   }
 
   /**
@@ -2014,9 +1539,10 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    * read-model hole the departing leader observed is still there and this replica has no evidence
    * it closed.
    */
-  private void restoreStandbyHealthViewPreservingHealth(ProjectionName projectionName) {
+  private void restoreStandbyHealthViewPreservingHealth(
+      ProjectionName projectionName, ProjectionConsumer consumer) {
     healthContributor.replaceLifecycle(
-        consumerName(projectionName), new RunnerHealthView(projectionName));
+        consumerName(projectionName), new RunnerHealthView(projectionName, consumer));
   }
 
   /**
@@ -2061,9 +1587,11 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       implements SubscriptionLifecycle, LeaseRoleAware, ReadFailureAware, StandbyKeepsErrors {
 
     private final ProjectionName projectionName;
+    private final ProjectionConsumer consumer;
 
-    RunnerHealthView(ProjectionName projectionName) {
+    RunnerHealthView(ProjectionName projectionName, ProjectionConsumer consumer) {
       this.projectionName = projectionName;
+      this.consumer = consumer;
     }
 
     @Override
@@ -2075,7 +1603,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     public int consecutiveReadFailures() {
       ReadFailureAware live = liveReadsOfOwnView;
       return catchUpReadFailures.get()
-          + checkpointRowWaits.get()
+          + consumer.rowWaits()
           + (live == null ? 0 : live.consecutiveReadFailures());
     }
 
@@ -2131,10 +1659,13 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
           StandbyKeepsErrors {
 
     private final ProjectionName projectionName;
+    private final ProjectionConsumer consumer;
     private final SubscriptionLifecycle live;
 
-    LiveHealthView(ProjectionName projectionName, SubscriptionLifecycle live) {
+    LiveHealthView(
+        ProjectionName projectionName, ProjectionConsumer consumer, SubscriptionLifecycle live) {
       this.projectionName = projectionName;
+      this.consumer = consumer;
       this.live = live;
     }
 
@@ -2155,7 +1686,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
 
     @Override
     public int consecutiveReadFailures() {
-      return checkpointRowWaits.get()
+      return consumer.rowWaits()
           + (live instanceof ReadFailureAware reads ? reads.consecutiveReadFailures() : 0);
     }
 
@@ -2191,286 +1722,6 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
   }
 
   /**
-   * Processes one live batch, applying the configured error strategy on failure. A clean batch
-   * records a health success; ANY failure records a health error before the strategy runs, so the
-   * strategy's normal return never masks a lost batch. SKIP and DLQ classify the error: a TRANSIENT
-   * infra blip under the bound is rethrown to retry the batch (nothing is given up if it recovers).
-   * On a POISON error (or a TRANSIENT that exhausted the bound) SKIP returns normally so the
-   * subscription advances its checkpoint past the failed batch; DLQ dead-letters the batch and
-   * returns normally so the subscription advances past and CONTINUES (no halt) — unless that
-   * dead-letter WRITE itself fails (DLQ store down), which is rethrown so the subscription does NOT
-   * advance and the batch is retried (a failed write is a transient infra failure, never a silent
-   * skip); HALT rethrows so the subscription retries the batch with backoff, halting the runner
-   * after {@link #maxConsecutiveErrors} consecutive failures.
-   */
-  private void processLiveBatch(
-      ProjectionName projectionName,
-      Projection projection,
-      ProjectionDeliveryMode mode,
-      List<EventEnvelope> events,
-      AtomicReference<BatchFailures> liveFailures) {
-    try {
-      processBatch(projectionName, projection, mode, events);
-      liveFailures.set(BatchFailures.NONE);
-      recordHealthSuccess(projectionName);
-    } catch (LeadershipLostException lost) {
-      // Leadership lost at the pre-commit re-check: rethrow so the subscription does NOT advance
-      // its checkpoint. The live-wait loop's lease re-check then returns and the outer loop stands
-      // by. Not a processing error — never dead-lettered or backed off.
-      throw lost;
-    } catch (ProjectionCommitFencedException fenced) {
-      // Live path: the atomic commit was rejected (epoch fence / overlap / monotonic
-      // guard) — a leadership/CAS signal, NOT a projection error. Do NOT route it to the error
-      // strategy: SKIP would return normally and let PollingEventSubscription advance the
-      // checkpoint past the un-applied events, and DLQ would dead-letter a benign fence rejection.
-      // Convert it to a BenignSignal so the subscription does NOT advance and re-reads from the
-      // fresh committed checkpoint: leadership lost for an epoch-fence rejection, a plain re-read
-      // for an overlap or monotonic one. A rejection that repeats at an unchanged checkpoint is
-      // not benign: the runner halts, and the halt signal keeps the subscription from advancing.
-      ProjectionCheckpointDivergedException diverged =
-          haltIfRejectionRepeats(projectionName, fenced);
-      if (diverged != null) {
-        throw diverged;
-      }
-      logger.info(
-          "Projection '{}' atomic commit rejected ({} guard) in live mode — not advancing the"
-              + " subscription, reading again from the checkpoint: {}",
-          LogSanitizer.sanitizeForLog(projectionName.value()),
-          fenced.guard(),
-          fenced.getMessage());
-      throw rejectedLiveCommitSignal(projectionName, fenced);
-    } catch (CheckpointRowHeldException held) {
-      // Live path: without the error strategy and without the HALT bound (see catchUp). The
-      // subscription backs off and delivers the batch again; the signal keeps its loop from
-      // logging an ERROR beside this WARN.
-      checkpointRowWaits.incrementAndGet();
-      logger.warn(
-          "Projection '{}' waits for its checkpoint row; not advancing the subscription, it"
-              + " re-delivers from the checkpoint: {}",
-          LogSanitizer.sanitizeForLog(projectionName.value()),
-          held.getMessage());
-      throw new CheckpointRowWaitException(held);
-    } catch (ProjectionCheckpointSaveException saveFailed) {
-      // Live path: rethrow WITHOUT touching the failure count — the subscription does not save its
-      // offset when the listener throws, and its resilient loop backs off and redelivers from the
-      // un-advanced checkpoint; the HALT bound is never consumed by a store outage. recordFailed
-      // already ran in processBatch.
-      recordHealthError(projectionName);
-      logger.warn(
-          "Projection '{}' applied the live batch up to {} but the checkpoint save failed; not"
-              + " advancing the subscription, it re-delivers from the checkpoint: {}",
-          LogSanitizer.sanitizeForLog(projectionName.value()),
-          saveFailed.offset().value(),
-          String.valueOf(saveFailed.getCause()));
-      throw saveFailed;
-    } catch (RuntimeException e) {
-      BatchFailures failures = liveFailures.updateAndGet(before -> before.and(e));
-      int errors = failures.inARow();
-      if (errorHandler != null) {
-        errorHandler.accept(e);
-      }
-      // Record the health error BEFORE the strategy runs. SKIP and DLQ return normally so
-      // the subscription advances past the batch; without this, nothing told the health contributor
-      // that a batch was lost, and the projection stayed UP over a read model with holes. A benign
-      // leadership/fence signal (the two arms above) is not a processing failure and records
-      // nothing, like ScheduledProjectionRunner.
-      recordHealthError(projectionName);
-      switch (errorStrategy) {
-        case SKIP -> {
-          classifyOrRethrowForRetry(projectionName, e, failures);
-          // Not transient, or the retry bound is exhausted. PollingEventSubscription would
-          // otherwise advance its checkpoint FORWARD past this batch via a RAW post-delivery
-          // saveOffset — a forward move the monotonic guard cannot reject, so a stale leader could
-          // silently skip events a newer leader has not applied. Re-check leadership first: if the
-          // lease was lost while this
-          // batch was processing, rethrow LeadershipLostException so the subscription does NOT
-          // advance. Otherwise advance the checkpoint ourselves through the EPOCH-FENCED
-          // empty-batch commit — a fence rejection (newer leader) throws LeadershipLostException
-          // (stand by, no advance); on success the checkpoint is at this batch's end, so the
-          // subscription's own saveOffset to the same offset is a monotonic no-op. NOOP is always
-          // leader at epoch 0 (unfenced), so single-instance behavior is unchanged.
-          Optional<SubscriptionLeadership.Lease> skipLease =
-              leadership.current(consumerName(projectionName));
-          if (skipLease.isEmpty()) {
-            logger.info(
-                "Projection '{}' lost leadership before a SKIP checkpoint advance in live mode;"
-                    + " not advancing the subscription and standing by",
-                projectionName.value());
-            throw new LeadershipLostException(projectionName.value());
-          }
-          if (!isRunning()) {
-            stopBeforeErrorWrite(projectionName); // the failure may be the stop itself
-            throw new StoppingException(projectionName.value());
-          }
-          logger.warn(
-              "SKIP: Projection '{}' skipping live batch [{}-{}] of {} event(s) after {} failure(s)"
-                  + " in a row due to error: {}",
-              projectionName.value(),
-              events.getFirst().globalOffset().value(),
-              events.getLast().globalOffset().value(),
-              events.size(),
-              errors,
-              e.getMessage(),
-              e);
-          advanceLiveCheckpointFenced(projectionName, events, skipLease.get().epoch());
-          runnerMetrics.recordSkipped(projectionName);
-          liveFailures.set(BatchFailures.NONE);
-        }
-        case DLQ -> {
-          // Poison-vs-transient, mirroring the catch-up path. A TRANSIENT infra blip under
-          // the retry bound is rethrown so PollingEventSubscription does NOT advance and retries
-          // the batch with backoff — no dead-letter if it recovers. A POISON error (or a TRANSIENT
-          // that exhausted the bound) is dead-lettered, and we return normally so the subscription
-          // advances past the range and CONTINUES (a live DLQ does not halt).
-          ProjectionErrorClass errorClass = classifyOrRethrowForRetry(projectionName, e, failures);
-          // POISON, or TRANSIENT bound exhausted: dead-letter and advance past the range.
-          // Re-check leadership first: advancing the checkpoint is a forward move the monotonic
-          // guard cannot reject, so a stale leader must NOT advance. Capture the held
-          // lease so the advance below can be epoch-fenced.
-          Optional<SubscriptionLeadership.Lease> dlqLease =
-              leadership.current(consumerName(projectionName));
-          if (dlqLease.isEmpty()) {
-            logger.info(
-                "Projection '{}' lost leadership before a DLQ checkpoint advance in live mode; not"
-                    + " advancing the subscription and standing by",
-                projectionName.value());
-            throw new LeadershipLostException(projectionName.value());
-          }
-          if (!isRunning()) {
-            stopBeforeErrorWrite(projectionName); // the failure may be the stop itself
-            throw new StoppingException(projectionName.value());
-          }
-          if (errorClass == ProjectionErrorClass.TRANSIENT) {
-            logger.warn(
-                "DLQ: Projection '{}' TRANSIENT error exhausted the retry bound ({}) in live mode;"
-                    + " dead-lettering and continuing",
-                projectionName.value(),
-                maxConsecutiveErrors);
-          } else {
-            logger.warn(
-                "DLQ: Projection '{}' POISON error in live mode — dead-lettering after first"
-                    + " failure and continuing: {}",
-                projectionName.value(),
-                e.getMessage(),
-                e);
-          }
-          if (!writeDeadLetter(projectionName, events, e, errors)) {
-            // The dead-letter STORE WRITE itself failed (DLQ store down) — a TRANSIENT infra
-            // failure. Rethrow so PollingEventSubscription does NOT advance its checkpoint (exactly
-            // like the leadership-lost path): the resilient poll loop re-reads and re-attempts the
-            // batch with backoff once the store recovers, so the poison range is never silently
-            // lost. The failure count is left incremented so a persistently-down store still walks
-            // toward the retry bound rather than looping forever at attempt 1.
-            logger.warn(
-                "DLQ: Projection '{}' dead-letter WRITE failed in live mode (attempt {}/{}) —"
-                    + " transient infra failure; not advancing, will retry the batch",
-                projectionName.value(),
-                errors,
-                maxConsecutiveErrors);
-            throw e;
-          }
-          // Advance the checkpoint past the dead-lettered batch through the EPOCH-FENCED
-          // empty-batch commit: a fence rejection stands by without advancing; on
-          // success the subscription's own saveOffset to the same offset is a monotonic no-op.
-          advanceLiveCheckpointFenced(projectionName, events, dlqLease.get().epoch());
-          runnerMetrics.recordDeadLettered(projectionName);
-          runnerMetrics.sampleDeadLetterBacklogAfterWrite();
-          liveFailures.set(BatchFailures.NONE);
-        }
-        case HALT -> {
-          if (errors >= maxConsecutiveErrors) {
-            logger.error(
-                "Projection '{}' halted after {} consecutive failures",
-                projectionName.value(),
-                errors);
-            // Set state=ERROR BEFORE clearing running so the run() thread — which exits its live
-            // wait on running==false — is guaranteed to observe ERROR (not a stale LIVE) in the
-            // finally that chooses unregister (clean stop) vs mark-terminal-DOWN (halt).
-            lastError.set(errorMessage(e));
-            state.set(ProjectionState.ERROR);
-            stopCurrentRun();
-          } else {
-            logger.warn(
-                "Error processing live batch for projection '{}' (attempt {}/{}). Events will be re-processed.",
-                projectionName.value(),
-                errors,
-                maxConsecutiveErrors,
-                e);
-          }
-          // Rethrow so the subscription does not advance the checkpoint and retries with backoff.
-          throw e;
-        }
-      }
-    }
-  }
-
-  /**
-   * Advances the LIVE subscription's checkpoint past a SKIP'd / dead-lettered batch through the
-   * EPOCH-FENCED empty-batch commit, instead of relying on {@link PollingEventSubscription}'s raw
-   * post-delivery {@code saveOffset} — a forward move the monotonic guard cannot reject, through
-   * which a stale leader (still inside its local {@code leadership.current()}-staleness window)
-   * could silently skip events a newer leader has not yet applied. On success the checkpoint is at
-   * {@code toOffset}, so the subscription's subsequent {@code saveOffset} to the same offset is a
-   * monotonic no-op. On a fence rejection ({@link ProjectionCommitFencedException} — a newer leader
-   * took over the lease, or the monotonic guard rejected a non-advancing save) throws a benign
-   * signal so the subscription does NOT advance and re-reads from the fresh committed checkpoint; a
-   * monotonic rejection that repeats at an unchanged checkpoint halts the runner. A transient
-   * (non-fence) commit failure propagates so the resilient poll loop backs off and re-reads the
-   * batch from the un-advanced checkpoint. NOOP's epoch 0 is unfenced, so single-node advances
-   * always commit.
-   */
-  private void advanceLiveCheckpointFenced(
-      ProjectionName projectionName, List<EventEnvelope> batch, long fencingEpoch) {
-    GlobalOffset toOffset = batch.getLast().globalOffset();
-    try {
-      RegistrationCheckpoints current = pair;
-      current
-          .processor()
-          .executeAtomically(
-              projectionName,
-              List.of(),
-              toOffset,
-              fencingEpoch,
-              NO_OP_UPDATER,
-              current.checkpoints());
-      commitRejections.reset();
-    } catch (ProjectionCommitFencedException fenced) {
-      ProjectionCheckpointDivergedException diverged =
-          haltIfRejectionRepeats(projectionName, fenced);
-      if (diverged != null) {
-        throw diverged;
-      }
-      logger.info(
-          "Projection '{}' SKIP/DLQ checkpoint advance to {} rejected ({} guard) in live mode —"
-              + " not advancing the subscription: {}",
-          LogSanitizer.sanitizeForLog(projectionName.value()),
-          toOffset.value(),
-          fenced.guard(),
-          fenced.getMessage());
-      throw rejectedLiveCommitSignal(projectionName, fenced);
-    } catch (CheckpointRowHeldException held) {
-      checkpointRowWaits.incrementAndGet();
-      logger.warn(
-          "Projection '{}' waits for its checkpoint row to move past the SKIP/DLQ'd live batch"
-              + " [{}-{}]; the batch was not skipped, it is read again: {}",
-          LogSanitizer.sanitizeForLog(projectionName.value()),
-          batch.getFirst().globalOffset().value(),
-          toOffset.value(),
-          held.getMessage());
-      throw new CheckpointRowWaitException(held);
-    } catch (RuntimeException saveError) {
-      // Without the throwable: the subscription's retry loop logs it with its stack trace.
-      logger.warn(
-          "Projection '{}' failed to advance the checkpoint past the SKIP/DLQ'd live batch [{}-{}]"
-              + " — transient infra failure; the batch was not skipped, it is read again",
-          projectionName.value(),
-          batch.getFirst().globalOffset().value(),
-          toOffset.value());
-      throw saveError;
-    }
-  }
-
-  /**
    * Rewinds the projection's checkpoint where the runner reads it: the checkpoints of the last
    * run's pair on this instance — its {@link CheckpointTarget} when it ran on one — or, before any
    * run, the runner's own offset store. It knows only what has run on this instance: a routed
@@ -2486,8 +1737,8 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    */
   @Override
   public void reset(ProjectionName projectionName) {
-    RegistrationCheckpoints current = pair;
-    if (current == null) {
+    ConsumerCheckpoint last = runCheckpoint;
+    if (last == null && offsetStore == null) {
       throw new IllegalStateException(
           RUNNER_NAME
               + " cannot reset projection '"
@@ -2496,7 +1747,13 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
               + " CheckpointTarget yet, so it does not know where the checkpoint lives. Call"
               + " reset(name, target).");
     }
-    current.reset(projectionName);
+    // The caller may name another projection than the last run's: it is rewound in the same store.
+    ConsumerCheckpoint rewound =
+        last == null
+            ? ownCheckpointOrRefuse(projectionName)
+            : ConsumerCheckpoint.of(
+                projectionName, last.checkpoints(), last.processor(), last.targetName());
+    rewound.reset();
   }
 
   /**
@@ -2511,8 +1768,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    */
   @Override
   public void reset(ProjectionName projectionName, CheckpointTarget target) {
-    RegistrationCheckpoints.ofTarget(target, RUNNER_NAME, projectionName, "reset(name)")
-        .reset(projectionName);
+    ConsumerCheckpoint.ofTarget(projectionName, target, RUNNER_NAME, "reset(name)").reset();
   }
 
   /**
@@ -2667,11 +1923,6 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    */
   public String lastError() {
     return lastError.get();
-  }
-
-  /** Never-null failure description for status reporting. */
-  private static String errorMessage(Throwable t) {
-    return t.getMessage() != null ? t.getMessage() : t.getClass().getName();
   }
 
   /**
@@ -2899,6 +2150,15 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       return this;
     }
 
+    /**
+     * Sets a handler that is told of every failed batch, before the error strategy is applied. It
+     * runs on the thread that processed the batch and is not called for a failed read, a failed
+     * save of the checkpoint or a held checkpoint row. It decides nothing: what it throws is logged
+     * at WARN and the strategy is applied all the same.
+     *
+     * @param handler the handler; {@code null}, the default, for none
+     * @return this builder
+     */
     public Builder errorHandler(Consumer<Throwable> handler) {
       this.errorHandler = handler;
       return this;

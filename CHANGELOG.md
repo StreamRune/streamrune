@@ -152,6 +152,11 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   answered too late, or after a resign of its name, is given back. Checks in the database keep
   a second instance from applying the same work twice, in `1.1.0` too: the epoch of a projection's
   checkpoint, the compare-and-swap of a saga and the command inbox.
+- **A continuous projection does not apply a page it read under an earlier lease.** When a read or a
+  custom subscription outlasts the close that follows a lost lease, its page can arrive once the same
+  runner leads again. In `1.1.0` the runner takes it for a batch of the new lease: if it fails, `SKIP`
+  and `DLQ` move the checkpoint past events that the new lease has not tried, and `HALT` stops the
+  projection. The page is abandoned, and its events are read again from the checkpoint.
 - **A late answer to one renew does not end the lease that another renew has extended.** The
   heartbeat and a runner renew the same lease, side by side. When the answer to one of them takes
   longer than the lease lives, the lease is given back only if this instance neither holds it nor has
@@ -171,6 +176,51 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   instance then takes over at once, while this one still reads as the leader until the next renew.
   The new one takes the lease once the old one has given it back. This concerns `SubscriptionLease`,
   and with it the saga timeouts and the compensation retry that follow the subscription's lease.
+- **A stop does not end a continuous projection in `ERROR`.** A batch that fails while the
+  projection is being stopped is left for the next start under `HALT` too, also when it is the last
+  try before the halt. An INFO line says so, and `run()` returns.
+- **A lost lease does not halt a continuous projection.** When the lease is gone by the time the
+  last try of a batch fails, the runner stands by, and whoever leads next tries the batch again. A
+  commit that is rejected again at the same checkpoint does not halt it then either.
+- **A checked exception of a live or a scheduled projection meets the error strategy.** Kotlin and
+  Scala code can throw one without declaring it. The batch is retried, skipped or dead-lettered as
+  after any other failure, where `1.1.0` ends the projection in `ERROR` at the first one.
+  `streamrune.projections.failed` counts it, while a projection catches up too.
+- **A continuous projection that has halted commits nothing more.** Its live subscription runs for
+  up to a second after the halt and delivers the batch again. The batch is not processed, so the
+  checkpoint stays where the halt left it, and the next start reads from there.
+- **An error handler that throws does not keep the error strategy from a failed batch.** What the
+  handler of `ContinuousProjectionRunner.Builder.errorHandler` throws is logged at `WARN`, and the
+  error strategy is applied to the failed batch as without a handler. The failure counts in the
+  health entry and towards the bound of the retries.
+- **A catch-up waits for a held checkpoint row when it skips or dead-letters a batch**, as it does
+  before any other batch and as a live projection does: it logs one `WARN` without a stack trace,
+  and the health entry counts the wait until it is over.
+- **A catch-up under `DLQ` says that it dead-letters a batch only when it does**, as a live
+  projection does. The `WARN` follows the look at the lease and at the stop, so a runner that lost
+  its lease or is being stopped does not log it.
+- **A batch that ends after its run leaves the health entry of the next run alone.** A live batch
+  can outlast the 30 seconds a stop waits for it. Its result is not counted for a run of the same
+  projection that has started since.
+- **A live batch that outlasts its lease or its run decides nothing for what follows.** When its
+  runner leads again under a newer lease, a late batch that fails is neither skipped nor
+  dead-lettered and does not halt the projection: the runner has read its events again. A late batch
+  of a run that has ended logs no `ERROR` about a halt.
+- **A stop does not end a scheduled projection in `ERROR`.** Under `HALT` too, a batch that fails
+  while `ScheduledProjectionRunner` is being stopped is left for the next start, and an INFO line
+  says so.
+- **A lost lease does not halt a scheduled projection.** When the lease is gone by the time the last
+  try of a batch fails, the runner waits for a fire at which it leads, and whoever leads next tries
+  the batch again. A commit that is rejected again at the same checkpoint does not halt it then
+  either.
+- **A scheduled projection under `DLQ` names the range it dead-letters.** An ERROR line gives the
+  first and the last offset once the entry is written, and the `WARN` before it follows the look at
+  the lease and at the stop. When the entry cannot be written, an ERROR line has the failure of the
+  dead-letter store, and the status's last error is the failure of the batch.
+- **A scheduled projection counts a wait for a held checkpoint row in its health entry also when it
+  skips or dead-letters a batch.**
+- **`streamrune.projections.duration` of a scheduled projection is the time of the batch and its
+  commit.** The time to skip or dead-letter a failed batch is not part of it.
 
 ### Changed
 
@@ -278,6 +328,23 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   ended, or gives up with a `WARN`, where `1.1.0` returns at once. The 30 seconds count from the
   sweep's own `close()`, so a `close()` that comes later than that gives up after one second. A
   `start()` that meets such a waiting `close()` waits for it.
+- **A continuous projection logs a failed batch in the same words while it catches up and while it
+  is live.** The lines of a live batch say `retrying from checkpoint`, `skipping batch` and `Error
+  processing batch` where `1.1.0` writes `in live mode … will retry the batch`, `skipping live
+  batch` and `Error processing live batch`. A live batch that halts the projection logs its last
+  failure with the stack trace before the `ERROR` line. Check log searches and alerts for the words
+  of `1.1.0`.
+- **Log lines of a scheduled projection.** `ScheduledProjectionRunner` logs a failed batch in the
+  words of a projection that catches up: "not advancing, retrying from checkpoint" instead of "not
+  advancing, retrying the tick", "Events will be re-processed" instead of "HALT error", "skipping
+  batch" instead of "SKIP of the batch", and "halted after 50 consecutive failures" without "of the
+  same chunk". After a checkpoint that could not be saved it says "re-reading from the checkpoint"
+  instead of "the next tick re-reads from the checkpoint"; the next try is still at the next fire.
+  The strategy stands before the name of the projection: "DLQ: Projection '…' dead-letter WRITE
+  failed (attempt 1/50)" instead of "Projection '…' DLQ dead-letter WRITE failed", and in the same
+  way "DLQ: Projection '…' POISON error" and "DLQ: Projection '…' TRANSIENT error". The last try
+  before a halt has a `WARN` with the stack trace too, and so has a checkpoint that could not be
+  moved past a skipped or dead-lettered batch. Adapt an alert on the old text.
 
 ## [1.1.0] — 2026-12-31
 

@@ -559,6 +559,36 @@ class ContinuousProjectionRunnerTest {
   }
 
   @Test
+  void resetOfAnotherProjection_afterARunOnATarget_rewindsItInThatTarget() throws Exception {
+    // The last run's store is where the runner looks, whichever projection the caller names.
+    var targetCheckpoints = new InMemoryOffsetStore();
+    var ran = ProjectionName.of("ran");
+    var other = ProjectionName.of("other");
+    targetCheckpoints.saveOffset(ran, GlobalOffset.of(4));
+    targetCheckpoints.saveOffset(other, GlobalOffset.of(5));
+    var runner = runnerWithoutAPair();
+    Thread thread =
+        Thread.ofVirtual()
+            .start(
+                () ->
+                    runner.run(
+                        ran,
+                        batch -> {},
+                        AT_LEAST_ONCE_IDEMPOTENT,
+                        targetCheckpoints.subscriptionCheckpoint()));
+    Awaitility.await()
+        .atMost(Duration.ofSeconds(5))
+        .until(() -> runner.state() == ProjectionState.LIVE);
+    runner.close();
+    thread.join(5_000);
+
+    runner.reset(other);
+
+    assertEquals(GlobalOffset.initial(), targetCheckpoints.getLastOffset(other));
+    assertEquals(GlobalOffset.of(4), targetCheckpoints.getLastOffset(ran));
+  }
+
+  @Test
   void resetBeforeAnyRun_onARunnerBuiltWithoutAPair_refuses() {
     var runner = runnerWithoutAPair();
 
@@ -1179,7 +1209,7 @@ class ContinuousProjectionRunnerTest {
       throws Exception {
     // When the catch-up SKIP branch's checkpoint advance (offsetStore.saveOffset)
     // throws a TRANSIENT infra error (a DB failover blip), the OLD code let it propagate out of
-    // handleBatchError → catchUp → run(), which set state=ERROR and terminally killed the
+    // the chunk step → catchUp → run(), which set state=ERROR and terminally killed the
     // projection. The fix backs off and retries from the checkpoint (offset NOT advanced), re-reads
     // and re-skips idempotently, so a seconds-long blip no longer kills the projection.
     StreamId s = StreamId.of(TYPE, AggregateId.of("skip-save-fail"));
@@ -2393,12 +2423,10 @@ class ContinuousProjectionRunnerTest {
   @Test
   void liveDlqStrategy_poison_deadLetterWriteFails_doesNotAdvanceAndRetriesUntilStoreRecovers()
       throws Exception {
-    // LIVE-mode analog of dlqStrategy_poison_doesNotAdvanceAndRetriesWhenDeadLetterWriteFails (line
-    // 600), which drives the CATCH-UP path. The live advance mechanism — PollingEventSubscription
-    // .pollOnce, which advances only when onEvents returns normally — is structurally different
-    // from catch-up's RETRY_FROM_CHECKPOINT, so the live dead-letter-WRITE-failure branch
-    // (ContinuousProjectionRunner.processLiveBatch: `if (!writeDeadLetter(...)) throw e;`) needs
-    // its own coverage. When the dead-letter STORE WRITE itself fails on a LIVE poison batch, the
+    // LIVE-mode analog of dlqStrategy_poison_doesNotAdvanceAndRetriesWhenDeadLetterWriteFails,
+    // which drives the CATCH-UP path. A live subscription advances only when onEvents returns
+    // normally, so processLiveBatch has to throw the cause of the retry; that needs its own
+    // coverage. When the dead-letter STORE WRITE itself fails on a LIVE poison batch, the
     // runner must NOT advance past the un-recorded range (which would silently, permanently drop it
     // from the read model), must stay LIVE (never ERROR), and must retry until the store recovers —
     // then dead-letter EXACTLY once and advance by EXACTLY one.

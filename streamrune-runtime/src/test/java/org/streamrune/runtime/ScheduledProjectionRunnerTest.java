@@ -708,7 +708,7 @@ class ScheduledProjectionRunnerTest {
   @Test
   void skip_staleLeaderCheckpointAdvance_isEpochFenced_neverSkipsEvents() throws Exception {
     // A genuine PROJECTION error (NOT a fence) under errorStrategy=SKIP triggers the SKIP
-    // checkpoint advance in handleError. Pre-fix that advance was a RAW offsetStore.saveOffset — a
+    // checkpoint advance. Pre-fix that advance was a RAW offsetStore.saveOffset — a
     // forward move the monotonic guard cannot reject — so a stale leader whose local
     // leadership.current() still reports "leader" (the ttl/3 staleness window) would advance the
     // checkpoint past events a newer leader has not applied, SILENTLY skipping them with NO
@@ -1279,13 +1279,11 @@ class ScheduledProjectionRunnerTest {
   }
 
   /**
-   * Rule S2139: a failed dead-letter WRITE is rethrown into drainWithRetry, which ERROR-logs it
-   * with its stack trace on every retry. The WARN at the write site keeps its context line but no
-   * longer attaches the same throwable, so each DLQ-store outage prints one stack trace per attempt
-   * instead of two.
+   * A dead letter that cannot be written: one ERROR line has the stack trace of the store, the WARN
+   * that names the attempt has none, and the drain logs the failure of the batch.
    */
   @Test
-  void projectionThrows_DLQ_deadLetterWriteFails_logsTheStackTraceOncePerAttempt() {
+  void projectionThrows_DLQ_deadLetterWriteFails_logsTheStoresStackTraceOncePerAttempt() {
     var store = listStore(List.of(evt(Instant.parse("2026-01-01T00:00:00Z"))));
     var dlqDown = new RuntimeException("DLQ store unavailable");
     ProjectionDeadLetterStore downDlq =
@@ -1350,7 +1348,7 @@ class ScheduledProjectionRunnerTest {
       var events = List.copyOf(appender.list);
       var writeWarns =
           events.stream()
-              .filter(e -> e.getFormattedMessage().contains("DLQ dead-letter WRITE failed"))
+              .filter(e -> e.getFormattedMessage().contains("dead-letter WRITE failed ("))
               .toList();
       assertThat(writeWarns).isNotEmpty();
       assertThat(writeWarns)
@@ -1358,7 +1356,7 @@ class ScheduledProjectionRunnerTest {
               e -> {
                 assertThat(e.getLevel()).isEqualTo(ch.qos.logback.classic.Level.WARN);
                 assertThat(e.getThrowableProxy())
-                    .as("the write-site WARN must not repeat the stack trace drainWithRetry logs")
+                    .as("the WARN must not repeat the stack trace of the ERROR line")
                     .isNull();
               });
       var drainErrors =
@@ -1369,8 +1367,15 @@ class ScheduledProjectionRunnerTest {
               e -> {
                 assertThat(e.getLevel()).isEqualTo(ch.qos.logback.classic.Level.ERROR);
                 assertThat(e.getThrowableProxy()).isNotNull();
-                assertThat(e.getThrowableProxy().getMessage()).isEqualTo("DLQ store unavailable");
+                assertThat(e.getThrowableProxy().getMessage()).isEqualTo("boom");
               });
+      assertThat(events)
+          .filteredOn(
+              e ->
+                  e.getThrowableProxy() != null
+                      && "DLQ store unavailable".equals(e.getThrowableProxy().getMessage()))
+          .hasSameSizeAs(writeWarns)
+          .allSatisfy(e -> assertThat(e.getLevel()).isEqualTo(ch.qos.logback.classic.Level.ERROR));
     } finally {
       logger.detachAppender(appender);
       appender.stop();

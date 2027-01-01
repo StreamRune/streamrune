@@ -2525,7 +2525,7 @@ reads anything. So while one transaction holds the row, no other instance proces
 That is what keeps two leaders from applying the same batch, and it is why a takeover can last longer
 than the lease TTL.
 
-A batch and a stamp wait for the row for at most **10 seconds**, or for the `lock_timeout`, the
+A batch, a stamp and the move past a skipped or dead-lettered batch wait for the row for at most **10 seconds**, or for the `lock_timeout`, the
 `statement_timeout` or the `transaction_timeout` (PostgreSQL 17 and later) of the session when that is shorter. Then they fail with nothing done, the runner logs a `WARN` that names
 the projection, the table and what may hold the row, and it tries again after a backoff. It goes on
 trying for as long as it leads. No error strategy sees the failure, so no batch is skipped,

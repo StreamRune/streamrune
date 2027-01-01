@@ -101,7 +101,7 @@ class ProjectionStartTest {
   private final List<Logger> logs =
       List.of(
           (Logger) LoggerFactory.getLogger(SubscriptionStart.class),
-          (Logger) LoggerFactory.getLogger(RegistrationCheckpoints.class),
+          (Logger) LoggerFactory.getLogger(ConsumerCheckpoint.class),
           (Logger) LoggerFactory.getLogger(ContinuousProjectionRunner.class),
           (Logger) LoggerFactory.getLogger(MultiProjectionRunner.class),
           (Logger) LoggerFactory.getLogger(ScheduledProjectionRunner.class),

@@ -125,11 +125,12 @@ class BatchFailuresTest {
   void anOutageNeverGivesTheBatchUp_evenPastTheBound() {
     BatchFailures failures = BatchFailures.NONE;
     for (int i = 0; i < BOUND; i++) {
-      failures = failures.and(new EventStoreException("conflict"));
+      failures = failures.andOne(BatchFailures.isOutage(new EventStoreException("conflict")));
     }
     assertThat(failures.isRetried(ProjectionErrorClass.TRANSIENT, BOUND)).isFalse();
 
-    failures = failures.and(wrapped(new SQLException("failed", "08006")));
+    failures =
+        failures.andOne(BatchFailures.isOutage(wrapped(new SQLException("failed", "08006"))));
 
     assertThat(failures.isRetried(ProjectionErrorClass.TRANSIENT, BOUND)).isTrue();
     assertThat(failures.isRetried(ProjectionErrorClass.POISON, BOUND)).isFalse();
