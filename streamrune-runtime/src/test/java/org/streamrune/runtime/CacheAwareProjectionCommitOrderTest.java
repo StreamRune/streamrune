@@ -48,12 +48,12 @@ import org.streamrune.test.InMemoryOffsetStore;
  * read-model transaction it belongs to?
  *
  * <p>Under a transactional {@link AtomicBatchProcessor} the projection runs INSIDE the transaction
- * ({@code ContinuousProjectionRunner.processBatch} hands {@code projection.process(batch,
- * txRepository)} to {@code executeAtomically}). {@code CacheAwareProjection} invalidated right
- * after its delegate returned, i.e. before the commit. A query landing between that invalidation
- * and the commit missed the cache, read the read model as last committed (the old one: the batch's
- * writes are not visible to other connections yet) and cached it. Nothing evicted it after the
- * commit, so the cache served the pre-batch answer until the entry's TTL ran out.
+ * ({@code ProjectionConsumer.commit} hands {@code projection.process(batch, txRepository)} to
+ * {@code executeAtomically}). {@code CacheAwareProjection} invalidated right after its delegate
+ * returned, i.e. before the commit. A query landing between that invalidation and the commit missed
+ * the cache, read the read model as last committed (the old one: the batch's writes are not visible
+ * to other connections yet) and cached it. Nothing evicted it after the commit, so the cache served
+ * the pre-batch answer until the entry's TTL ran out.
  *
  * <p>The fix: {@code CacheAwareProjection} registers the invalidation on the transaction-scoped
  * repository ({@code ProjectionRepository.afterCommit}), and the transaction runs it once it has

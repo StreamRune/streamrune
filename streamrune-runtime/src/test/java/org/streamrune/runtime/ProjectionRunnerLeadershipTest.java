@@ -203,7 +203,7 @@ class ProjectionRunnerLeadershipTest {
     Projection p = processed::addAll;
 
     // tryAcquire → present (enter processing); current → present once (top of catch-up), then empty
-    // at the pre-commit re-check inside processBatch, so the batch is abandoned without committing.
+    // at the pre-commit re-check of the commit, so the batch is abandoned without committing.
     StubLeadership leadership = new StubLeadership(true);
     leadership.leadThenLoseAfter(1);
 
@@ -245,7 +245,7 @@ class ProjectionRunnerLeadershipTest {
     // Leader when the batch starts (top-of-loop check + pre-commit re-check both see true), then
     // the
     // projection throws AND flips leadership away right as it fails — so the SKIP re-check inside
-    // handleBatchError must observe the lost lease and refuse to advance the checkpoint. Without
+    // the consumer must observe the lost lease and refuse to advance the checkpoint. Without
     // the
     // fix the SKIP path saves the skip offset unconditionally and the checkpoint jumps to 1.
     StubLeadership leadership = new StubLeadership(true);

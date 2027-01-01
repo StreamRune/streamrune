@@ -82,12 +82,13 @@ public final class PollingProjectionRunner implements ProjectionRunner {
   private final Instant built = Instant.now();
 
   // The runner's own pair: the offset store and processor it was built with.
-  private final RegistrationCheckpoints ownPair;
+  private final OffsetStore offsetStore;
+  private final AtomicBatchProcessor atomicProcessor;
   private final int fetchSize;
   private final int batchSize;
   private final StreamRuneMetrics metrics;
-  // The pair each projection last ran on, so reset() rewinds it where its run reads it.
-  private final Map<ProjectionName, RegistrationCheckpoints> lastRunPairs =
+  // The checkpoint each projection last ran on, so reset() rewinds it where its run reads it.
+  private final Map<ProjectionName, ConsumerCheckpoint> lastRunCheckpoints =
       new ConcurrentHashMap<>();
   // The projections this runner has run: the first cycle of each reports a start not applied.
   private final Set<ProjectionName> seen = ConcurrentHashMap.newKeySet();
@@ -152,7 +153,8 @@ public final class PollingProjectionRunner implements ProjectionRunner {
       throw new IllegalArgumentException("atomicProcessor is required");
     }
     this.eventStore = eventStore;
-    this.ownPair = new RegistrationCheckpoints(offsetStore, atomicProcessor, null);
+    this.offsetStore = offsetStore;
+    this.atomicProcessor = atomicProcessor;
     this.fetchSize = fetchSize;
     this.batchSize = batchSize;
     this.metrics =
@@ -164,7 +166,7 @@ public final class PollingProjectionRunner implements ProjectionRunner {
   @Override
   public void run(
       ProjectionName projectionName, Projection projection, ProjectionDeliveryMode mode) {
-    run(projectionName, projection, mode, ownPair, ProjectionOptions.DEFAULT);
+    run(projectionName, projection, mode, ownCheckpoint(projectionName), ProjectionOptions.DEFAULT);
   }
 
   /**
@@ -185,8 +187,8 @@ public final class PollingProjectionRunner implements ProjectionRunner {
         projectionName,
         projection,
         mode,
-        RegistrationCheckpoints.ofTarget(
-            target, RUNNER_NAME, projectionName, "run(name, projection, mode)"),
+        ConsumerCheckpoint.ofTarget(
+            projectionName, target, RUNNER_NAME, "run(name, projection, mode)"),
         ProjectionOptions.DEFAULT);
   }
 
@@ -213,9 +215,9 @@ public final class PollingProjectionRunner implements ProjectionRunner {
         projection,
         mode,
         target == null
-            ? ownPair
-            : RegistrationCheckpoints.ofTarget(
-                target, RUNNER_NAME, projectionName, "run(name, projection, mode)"),
+            ? ownCheckpoint(projectionName)
+            : ConsumerCheckpoint.ofTarget(
+                projectionName, target, RUNNER_NAME, "run(name, projection, mode)"),
         options == null ? ProjectionOptions.DEFAULT : options);
   }
 
@@ -223,25 +225,24 @@ public final class PollingProjectionRunner implements ProjectionRunner {
       ProjectionName projectionName,
       Projection projection,
       ProjectionDeliveryMode mode,
-      RegistrationCheckpoints pair,
+      ConsumerCheckpoint checkpoint,
       ProjectionOptions options) {
-    AtomicBatchProcessor atomicProcessor = pair.processor();
     // A name the processor cannot store read models under fails before any event is read.
-    atomicProcessor.checkProjectionName(projectionName);
+    checkpoint.requireNameFits();
     var verdict =
         ProjectionDeliveryPolicy.require(
             projection,
             mode,
-            atomicProcessor,
+            checkpoint.processor(),
             RUNNER_NAME,
             projectionName.value(),
-            pair.targetName());
-    lastRunPairs.put(projectionName, pair);
+            checkpoint.targetName());
+    lastRunCheckpoints.put(projectionName, checkpoint);
     logger.info(
         "Projection '{}' delivery mode {} on {} — {}",
         LogSanitizer.sanitizeForLog(projectionName.value()),
         mode,
-        pair.processorLabel(),
+        checkpoint.label(),
         verdict.describe());
     recordDeliveryMode(projectionName, mode);
     ProjectionBatching sizes =
@@ -252,7 +253,7 @@ public final class PollingProjectionRunner implements ProjectionRunner {
             options.startAt().orElse(null),
             mode,
             eventStore,
-            pair.checkpoints(),
+            checkpoint.checkpoints(),
             built);
     if (seen.add(projectionName)) {
       options.batching().ifPresent(own -> ProjectionBatchingWarning.log(logger, RUNNER_NAME, own));
@@ -262,8 +263,7 @@ public final class PollingProjectionRunner implements ProjectionRunner {
     start.decideBeforeLease();
     int consecutiveSaveFailures = 0;
     while (true) {
-      GlobalOffset lastOffset =
-          start.decideUnderLeaseAt(pair.checkpoints().getLastOffset(projectionName));
+      GlobalOffset lastOffset = start.decideUnderLeaseAt(checkpoint.position());
       var events = eventStore.readGlobalStream(lastOffset, sizes.fetchSize());
       if (events.isEmpty()) {
         return;
@@ -274,7 +274,7 @@ public final class PollingProjectionRunner implements ProjectionRunner {
       for (int i = 0; i < events.size() && !reReadFromCheckpoint; i += batchSize) {
         var batch = events.subList(i, Math.min(i + batchSize, events.size()));
         try {
-          processBatch(pair, projectionName, projection, mode, batch);
+          processBatch(checkpoint, projectionName, projection, mode, batch);
           consecutiveSaveFailures = 0;
         } catch (CheckpointRowHeldException held) {
           // Another transaction holds the checkpoint row and nothing ran: read again until it ends.
@@ -335,7 +335,7 @@ public final class PollingProjectionRunner implements ProjectionRunner {
   }
 
   private void processBatch(
-      RegistrationCheckpoints pair,
+      ConsumerCheckpoint checkpoint,
       ProjectionName projectionName,
       Projection projection,
       ProjectionDeliveryMode mode,
@@ -345,23 +345,17 @@ public final class PollingProjectionRunner implements ProjectionRunner {
     try {
       // Only a registration that writes through the handed repository has a read model in the
       // processor's store to prepare.
-      if (mode.writesInCheckpointTransaction()) {
-        pair.processor().prepareReadModel(projectionName);
-      }
-      pair.processor()
-          .executeAtomically(
-              projectionName,
-              batch,
-              newOffset,
-              // Single-runner mode: no leadership on this runner, so the commit is unfenced by
-              // design.
-              0L,
-              // Only a TRANSACTIONAL_LOCAL / EXTERNAL_EFFECT registration may write inside the
-              // processor's transaction; an AT_LEAST_ONCE_IDEMPOTENT one is handed null.
-              txRepository ->
-                  projection.process(
-                      batch, mode.writesInCheckpointTransaction() ? txRepository : null),
-              pair.checkpoints());
+      boolean writesReadModel = mode.writesInCheckpointTransaction();
+      checkpoint.commit(
+          batch,
+          newOffset,
+          // Single-runner mode: no leadership on this runner, so the commit is unfenced by
+          // design.
+          0L,
+          // Only a TRANSACTIONAL_LOCAL / EXTERNAL_EFFECT registration may write inside the
+          // processor's transaction; an AT_LEAST_ONCE_IDEMPOTENT one is handed null.
+          txRepository -> projection.process(batch, writesReadModel ? txRepository : null),
+          writesReadModel);
       recordProcessed(projectionName, batch.size());
     } catch (RuntimeException e) {
       recordFailed(projectionName);
@@ -409,7 +403,7 @@ public final class PollingProjectionRunner implements ProjectionRunner {
    */
   @Override
   public void reset(ProjectionName projectionName) {
-    lastRunPairs.getOrDefault(projectionName, ownPair).reset(projectionName);
+    lastRunCheckpoints.getOrDefault(projectionName, ownCheckpoint(projectionName)).reset();
   }
 
   /**
@@ -423,7 +417,11 @@ public final class PollingProjectionRunner implements ProjectionRunner {
    */
   @Override
   public void reset(ProjectionName projectionName, CheckpointTarget target) {
-    RegistrationCheckpoints.ofTarget(target, RUNNER_NAME, projectionName, "reset(name)")
-        .reset(projectionName);
+    ConsumerCheckpoint.ofTarget(projectionName, target, RUNNER_NAME, "reset(name)").reset();
+  }
+
+  /** The projection's checkpoint in the runner's own pair. */
+  private ConsumerCheckpoint ownCheckpoint(ProjectionName projectionName) {
+    return ConsumerCheckpoint.of(projectionName, offsetStore, atomicProcessor, null);
   }
 }

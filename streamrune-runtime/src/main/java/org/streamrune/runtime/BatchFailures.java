@@ -31,9 +31,8 @@ record BatchFailures(int inARow, int outages, boolean lastIsOutage) {
 
   private static final int MAX_DEPTH = 50;
 
-  /** These failures and {@code failure} after them. */
-  BatchFailures and(Throwable failure) {
-    boolean outage = isOutage(failure);
+  /** These failures and one more after them. {@code outage}: see {@link #isOutage}. */
+  BatchFailures andOne(boolean outage) {
     return new BatchFailures(inARow + 1, outage ? outages + 1 : outages, outage);
   }
 

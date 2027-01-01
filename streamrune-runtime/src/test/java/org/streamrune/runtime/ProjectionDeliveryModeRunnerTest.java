@@ -400,7 +400,7 @@ class ProjectionDeliveryModeRunnerTest {
     var haltAttempts =
         continuousLog.list.stream()
             .map(ILoggingEvent::getFormattedMessage)
-            .filter(m -> m.contains("Error processing live batch"))
+            .filter(m -> m.contains("Error processing batch"))
             .toList();
     assertThat(haltAttempts).hasSize(1);
     assertThat(haltAttempts.getFirst())
