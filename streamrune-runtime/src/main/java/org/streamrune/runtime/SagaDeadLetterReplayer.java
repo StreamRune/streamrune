@@ -777,7 +777,7 @@ public final class SagaDeadLetterReplayer {
     }
     LoadedSaga<? extends SagaState> faulted = row.orElseThrow();
     Instant claim = requireStampedClaim(sagaId, faulted);
-    if (!force && inboxRetentionMaxAge != null && claimOutlivedTheInboxWindow(claim)) {
+    if (!force && isStale(claim)) {
       LOG.warn(
           "Refusing resumeFaulted for saga {}: its faulted compensation episode's claim ({}) is"
               + " older than the command-inbox retention window ({}), so a succeeded"
@@ -805,6 +805,18 @@ public final class SagaDeadLetterReplayer {
           LogSanitizer.sanitizeForLog(sagaId.value()),
           unwritable.getCause());
       return recordResume(ResumeOutcome.STILL_POISON);
+    }
+    if (!force && resumed == StepOutcome.COMPENSATING_REFUSED && isStale(claim)) {
+      // The episode outlived the window while a command waited: the refusal from above, later.
+      LOG.warn(
+          "resumeFaulted for saga {}: its episode's claim ({}) became older than the command-inbox"
+              + " retention window ({}) while the resume ran. A command the inbox had no row for was"
+              + " not run, and the row stays FAULTED. Reconcile what executed downstream, then"
+              + " resumeFaulted(sagaId, true).",
+          LogSanitizer.sanitizeForLog(sagaId.value()),
+          claim,
+          inboxRetentionMaxAge);
+      return recordResume(ResumeOutcome.STALE_COMPENSATION_BLOCKED);
     }
     return recordResume(classifyResume(sagaId, faulted, resumed));
   }
@@ -1342,7 +1354,7 @@ public final class SagaDeadLetterReplayer {
       // The faulted episode's stamp is required before any anchor, feed or write — and
       // whatever force says: force acknowledges at-least-once over KNOWN keys, never a guessed key.
       Instant claim = requireStampedClaim(sagaId, row.get());
-      if (!force && inboxRetentionMaxAge != null && claimOutlivedTheInboxWindow(claim)) {
+      if (!force && isStale(claim)) {
         LOG.warn(
             "Refusing saga dead-letter replay for saga {} at offset {}: the saga faulted"
                 + " mid-compensation and its episode claim ({}) is older than the command-inbox"
@@ -1363,9 +1375,8 @@ public final class SagaDeadLetterReplayer {
       anchor = clock.instant();
       sagaDeadLetterStore.establishFirstReplayAnchor(entrySagaId, sagaType(), offset, anchor);
     }
-    if (!force
-        && inboxRetentionMaxAge != null
-        && Duration.between(anchor, clock.instant()).compareTo(inboxRetentionMaxAge) > 0) {
+    Instant keysSince = anchor;
+    if (!force && isStale(keysSince)) {
       LOG.warn(
           "Refusing saga dead-letter re-drive for saga {} at offset {}: the entry's anchor ({}),"
               + " its event's timestamp for a poison raised after the step dispatched and its first"
@@ -1399,8 +1410,34 @@ public final class SagaDeadLetterReplayer {
     boolean onlyEntry =
         drainOf == null
             && planDrain(sagaId).stream().allMatch(i -> i.entry().eventOffset().equals(offset));
-    StepOutcome fed =
-        sagaRunner.feedReplay(sagaId, event.get(), startPath, force, entrySagaId == null);
+    StepOutcome fed;
+    try {
+      fed =
+          sagaRunner.feedReplay(
+              sagaId,
+              event.get(),
+              startPath,
+              force,
+              entrySagaId == null,
+              // Asked by the bus for a forward command the inbox has no row for: the command can
+              // have waited since the check above, and the inbox can have pruned its key.
+              () -> !force && isStale(keysSince));
+    } catch (RuntimeException refused) {
+      if (!ReplayOutlivedItsKeyException.isCauseOf(refused)) {
+        throw refused;
+      }
+      LOG.warn(
+          "Saga dead-letter re-drive for saga {} at offset {} stopped: the entry's anchor ({})"
+              + " became older than the command-inbox retention window ({}) while a forward command"
+              + " waited, and the inbox has no row under its key. The command was not run, and the"
+              + " saga and the entry stay as they are. Verify which commands executed, reconcile,"
+              + " then replay(..., force=true) if it is safe.",
+          LogSanitizer.sanitizeForLog(sagaId.value()),
+          offset.value(),
+          keysSince,
+          inboxRetentionMaxAge);
+      return new Drained(record(ReplayOutcome.STALE_REDRIVE_BLOCKED), startPath, sagaId);
+    }
     if (fed == StepOutcome.FAULTED) {
       return new Drained(record(ReplayOutcome.STILL_POISON), startPath, sagaId);
     }
@@ -1430,6 +1467,14 @@ public final class SagaDeadLetterReplayer {
       return new Drained(record(ReplayOutcome.REPLAYED), startPath, sagaId);
     }
     if (rowStillFaulted(sagaId, fed)) {
+      if (!force
+          && fed == StepOutcome.COMPENSATING_REFUSED
+          && row.isPresent()
+          && row.get().episodeClaimedAt() != null
+          && isStale(row.get().episodeClaimedAt())) {
+        // The episode outlived the window while a compensation waited: the refusal from above.
+        return new Drained(record(ReplayOutcome.STALE_COMPENSATION_BLOCKED), startPath, sagaId);
+      }
       return new Drained(record(ReplayOutcome.STILL_POISON), startPath, sagaId);
     }
     sagaDeadLetterStore.discard(entrySagaId, sagaType(), offset);
@@ -1484,11 +1529,10 @@ public final class SagaDeadLetterReplayer {
     return row.episodeClaimedAt();
   }
 
-  /**
-   * Stale once older than the window; the claim is never null here ({@link #requireStampedClaim}).
-   */
-  private boolean claimOutlivedTheInboxWindow(Instant claim) {
-    return Duration.between(claim, clock.instant()).compareTo(inboxRetentionMaxAge) > 0;
+  /** Whether the inbox may by now have pruned a key recorded at {@code since}. */
+  private boolean isStale(Instant since) {
+    return inboxRetentionMaxAge != null
+        && Duration.between(since, clock.instant()).compareTo(inboxRetentionMaxAge) > 0;
   }
 
   /**

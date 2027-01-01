@@ -912,12 +912,17 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   }
 
   /**
-   * Refuses a dead-letter replay whose key the inbox may have pruned while the replay waited, for
-   * an interceptor, the lock or another attempt: without its row a command that was applied looks
-   * like one that never ran. Asked after the lookup under the lock. A row is pruned only once the
-   * window is over, so a lookup that found none before that says that nothing was recorded.
+   * Refuses a dead-letter replay, or a saga's command, whose key the inbox may have pruned while
+   * the dispatch waited, for an interceptor, the lock or another attempt: without its row a command
+   * that was applied looks like one that never ran. Asked after the lookup under the lock. A row is
+   * pruned only once the window is over, so a lookup that found none before that says that nothing
+   * was recorded.
    */
-  private static void refuseAReplayThatOutlivedItsKey(Command command) {
+  private static void refuseAReplayThatOutlivedItsKey(
+      Command command, SagaDispatchOffer dispatched) {
+    if (dispatched != null && dispatched.outlivedItsKey().getAsBoolean()) {
+      throw new ReplayOutlivedItsKeyException();
+    }
     if (!Boolean.TRUE.equals(ScopedValueReads.valueOrNull(DLQ_REPLAY))) {
       return;
     }
@@ -1931,7 +1936,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
             postCommitAfterPhase.accept(committedResult);
             return committedResult;
           }
-          refuseAReplayThatOutlivedItsKey(command);
+          refuseAReplayThatOutlivedItsKey(command, dispatched);
         }
         // Under SnapshotPolicy.never() there is no version to match, and — critically —
         // no stored snapshot may be consulted at all (EventStore.IGNORE_SNAPSHOT), never a

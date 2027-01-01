@@ -1,5 +1,6 @@
 package org.streamrune.runtime;
 
+import java.util.function.BooleanSupplier;
 import org.streamrune.core.Command;
 import org.streamrune.core.saga.SagaOrigin;
 import org.streamrune.core.types.CausationId;
@@ -46,13 +47,16 @@ import org.streamrune.core.types.IdempotencyKey;
  * @param key the idempotency key of the command
  * @param forwardFenced whether the command is a forward command fenced at its commit, so the
  *     forward marker of {@code key} is bound
+ * @param outlivedItsKey whether, at the time it is asked, the inbox may have pruned the row of an
+ *     earlier run of the command; the bus asks after a lookup that found none
  */
 record SagaDispatchOffer(
     SagaOrigin origin,
     CausationId causationId,
     Command command,
     IdempotencyKey key,
-    boolean forwardFenced) {
+    boolean forwardFenced,
+    BooleanSupplier outlivedItsKey) {
 
   private static final ThreadLocal<SagaDispatchOffer> OFFERED = new ThreadLocal<>();
 

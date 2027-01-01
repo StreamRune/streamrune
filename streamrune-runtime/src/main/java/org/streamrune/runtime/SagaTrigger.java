@@ -1,5 +1,6 @@
 package org.streamrune.runtime;
 
+import java.util.function.BooleanSupplier;
 import org.streamrune.core.EventEnvelope;
 
 /**
@@ -30,13 +31,17 @@ sealed interface SagaTrigger {
    *     instead of refusing it. A live delivery can never carry it: the compact constructor rejects
    *     {@code operatorForced} without {@code replayRedrive}, the constructors the live paths use
    *     leave it off, and the only caller that sets it is {@code SagaRunner.feedReplay}
+   * @param outlivedItsKeys whether, at the time it is asked, the inbox may have pruned the keys of
+   *     the forward commands an earlier run of this step sent. The replayer's rule for its entry; a
+   *     live delivery has none
    */
   record ForwardStep(
       EventEnvelope event,
       boolean startPath,
       boolean replayRedrive,
       boolean sagaOwnsDeadLetterRecord,
-      boolean operatorForced)
+      boolean operatorForced,
+      BooleanSupplier outlivedItsKeys)
       implements SagaTrigger {
 
     // public: a record nested in an interface is implicitly public, and its canonical constructor
@@ -47,6 +52,16 @@ sealed interface SagaTrigger {
             "operatorForced is an operator's replay acknowledgement (SagaDeadLetterReplayer"
                 + " force); a live delivery (replayRedrive = false) can never carry it");
       }
+    }
+
+    /** A step whose forward keys have no known age. */
+    ForwardStep(
+        EventEnvelope event,
+        boolean startPath,
+        boolean replayRedrive,
+        boolean sagaOwnsDeadLetterRecord,
+        boolean operatorForced) {
+      this(event, startPath, replayRedrive, sagaOwnsDeadLetterRecord, operatorForced, () -> false);
     }
 
     /** A step no operator forced — the live start path passes its own-record lookup through it. */

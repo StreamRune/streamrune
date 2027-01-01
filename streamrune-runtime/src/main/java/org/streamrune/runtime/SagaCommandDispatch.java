@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntFunction;
 import org.slf4j.Logger;
 import org.streamrune.core.CircuitBreakerOpenException;
@@ -170,6 +171,24 @@ final class SagaCommandDispatch {
       Command command,
       IdempotencyKey key,
       boolean forwardFenced) {
+    return dispatch(commandBus, origin, causingEvent, command, key, forwardFenced, () -> false);
+  }
+
+  /**
+   * {@link #dispatch(CommandBus, SagaOrigin, EventId, Command, IdempotencyKey, boolean)} of a
+   * command that may have run before. The command bus asks {@code outlivedItsKey} when the inbox
+   * has no row under {@code key}, and runs the command only when the row cannot have been pruned.
+   *
+   * @throws ReplayOutlivedItsKeyException when it can; the command stored nothing
+   */
+  static boolean dispatch(
+      CommandBus commandBus,
+      SagaOrigin origin,
+      EventId causingEvent,
+      Command command,
+      IdempotencyKey key,
+      boolean forwardFenced,
+      BooleanSupplier outlivedItsKey) {
     Objects.requireNonNull(origin, "origin is required");
     // The bus's view of the caller: CURRENT when bound, else (VirtualThreadCommandBus) its
     // unbound-request-context source — the request an operator replays a saga from, on a thread
@@ -206,7 +225,7 @@ final class SagaCommandDispatch {
     // Beside the scoped values, the bus is handed the saga in a field of this thread. It compares
     // the two before anything of the command runs (VirtualThreadCommandBus refuses a mismatch) and
     // takes the provenance of the command's events, and the forward fence, from the handed saga.
-    new SagaDispatchOffer(origin, causation, command, key, forwardFenced).offer();
+    new SagaDispatchOffer(origin, causation, command, key, forwardFenced, outlivedItsKey).offer();
     CommandBus.CommandResult result;
     try {
       result = carrier.call(() -> commandBus.execute(command, key));
@@ -717,7 +736,14 @@ final class SagaCommandDispatch {
       IntFunction<IdempotencyKey> keyForIndex,
       Logger log) {
     return compensateAndClassify(
-        compensations, commandBus, origin, causingEvent, keyForIndex, log, StreamRuneTracing.NOOP);
+        compensations,
+        commandBus,
+        origin,
+        causingEvent,
+        keyForIndex,
+        () -> false,
+        log,
+        StreamRuneTracing.NOOP);
   }
 
   /**
@@ -739,6 +765,8 @@ final class SagaCommandDispatch {
    * {@link #compensateAndClassify(List, CommandBus, SagaOrigin, EventId, IntFunction, Logger)},
    * with each compensation command dispatched inside the span {@code saga/{SagaType}/compensate}
    * when {@code tracing} records the saga area. A command that fails records its exception there.
+   * {@code outlivedItsKeys} says whether the inbox may have pruned the episode's keys: a command it
+   * has no row for is then refused, and attempts nothing.
    */
   static CompensationOutcome compensateAndClassify(
       List<SagaCommand> compensations,
@@ -746,6 +774,7 @@ final class SagaCommandDispatch {
       SagaOrigin origin,
       EventId causingEvent,
       IntFunction<IdempotencyKey> keyForIndex,
+      BooleanSupplier outlivedItsKeys,
       Logger log,
       StreamRuneTracing tracing) {
     if (compensations.isEmpty()) {
@@ -765,7 +794,8 @@ final class SagaCommandDispatch {
             causingEvent,
             compensations.get(i).command(),
             keyForIndex.apply(i),
-            /* forwardFenced= */ false);
+            /* forwardFenced= */ false,
+            outlivedItsKeys);
         scope.recordSuccess();
       } catch (Exception e) {
         recordCompensationFailure(scope, e);
@@ -925,8 +955,9 @@ final class SagaCommandDispatch {
 
   /**
    * Whether {@code failure} proves that a compensation command attempted nothing: it was refused
-   * admission ({@link #isRefusedAdmission}), or the event store refused to load its aggregate
-   * because this replica is behind the stored schema ({@link
+   * admission ({@link #isRefusedAdmission}), its key may have been pruned while it waited ({@link
+   * ReplayOutlivedItsKeyException}), or the event store refused to load its aggregate because this
+   * replica is behind the stored schema ({@link
    * CommandFailureClassification#isReaderBehindStoredSchema}) — the refusal the forward path reads
    * as retry-later ({@link #isRetryLater}), met by a replica still on the previous release during a
    * rolling deployment of an event-schema change. Nothing was appended either way, and the same
@@ -934,7 +965,8 @@ final class SagaCommandDispatch {
    * compensation retry sweeper does not count such a re-drive toward its give-up horizon.
    */
   static boolean attemptedNothing(Throwable failure) {
-    return isRefusedAdmission(failure)
+    return ReplayOutlivedItsKeyException.isCauseOf(failure)
+        || isRefusedAdmission(failure)
         || CommandFailureClassification.isReaderBehindStoredSchema(failure);
   }
 

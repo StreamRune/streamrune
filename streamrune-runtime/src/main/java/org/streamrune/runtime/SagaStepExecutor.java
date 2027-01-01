@@ -369,7 +369,8 @@ final class SagaStepExecutor<S extends SagaState> {
               loaded.get().version(),
               rc.resumeCause(),
               null,
-              /* catchPoison= */ true);
+              /* catchPoison= */ true,
+              /* operatorForced= */ false);
         } catch (SagaPoisonException unwritable) {
           yield faultUnwritableState(
               sagaId, loaded.get().version(), "resumeFaulted(sagaId)", unwritable.getCause());
@@ -398,7 +399,8 @@ final class SagaStepExecutor<S extends SagaState> {
             row.version(),
             new SagaCompensationResumeException(),
             null,
-            /* catchPoison= */ true);
+            /* catchPoison= */ true,
+            rf.operatorForced());
       }
       case SagaTrigger.ClaimTimeout ct -> {
         // Fresh timeout claim (SagaTimeoutRunner.processTimedOutSaga's fresh-claim half). An absent
@@ -495,7 +497,14 @@ final class SagaStepExecutor<S extends SagaState> {
       return StepOutcome.CLAIM_LOST;
     }
     return compensateEpisode(
-        sagaId, state, episode.get(), claimVersion, cause, null, /* catchPoison= */ true);
+        sagaId,
+        state,
+        episode.get(),
+        claimVersion,
+        cause,
+        null,
+        /* catchPoison= */ true,
+        /* operatorForced= */ false);
   }
 
   /**
@@ -551,7 +560,8 @@ final class SagaStepExecutor<S extends SagaState> {
             row.version(),
             new SagaCompensationResumeException(),
             null,
-            /* catchPoison= */ false);
+            /* catchPoison= */ false,
+            fs.operatorForced());
       }
       if (fs.replayRedrive() && !fs.startPath() && !row.genesisApplied()) {
         // A correlated event is never applied before the genesis: the live path holds it
@@ -843,7 +853,8 @@ final class SagaStepExecutor<S extends SagaState> {
                 fs.event().metadata().eventId(),
                 sagaCommand.command(),
                 SagaCommandDispatch.forwardKey(sagaType, sagaId, triggerOffset, index),
-                forwardFence);
+                forwardFence,
+                fs.outlivedItsKeys());
         if (executed) {
           executedCommands++;
         }
@@ -852,6 +863,13 @@ final class SagaStepExecutor<S extends SagaState> {
           return new ForwardDispatch(
               routeFencedStep(sagaId, type, rowVersion, fs, index, sagaCommand, executedCommands),
               executedCommands);
+        }
+        if (ReplayOutlivedItsKeyException.isCauseOf(primary)) {
+          // The replayer's rule refused it: the command may have run, so nothing is undone either.
+          // The saga and the entry stay as they are, and the replayer answers the operator.
+          throw primary instanceof RuntimeException refused
+              ? refused
+              : new IllegalStateException(primary);
         }
         if (SagaCommandDispatch.isBindingRefusal(primary)) {
           throw forwardBindingRefused(sagaId, index, sagaCommand, primary);
@@ -1434,7 +1452,14 @@ final class SagaStepExecutor<S extends SagaState> {
                           + " was removed after its compensation claim; nothing dispatched");
                 });
     return compensateEpisode(
-        sagaId, state, episode, claimVersion, primary, failedCommand, /* catchPoison= */ false);
+        sagaId,
+        state,
+        episode,
+        claimVersion,
+        primary,
+        failedCommand,
+        /* catchPoison= */ false,
+        /* operatorForced= */ false);
   }
 
   /**
@@ -1487,11 +1512,11 @@ final class SagaStepExecutor<S extends SagaState> {
     if (inboxRetentionMaxAge == null) {
       return;
     }
-    Instant claimInstant = episode.claimedAt();
-    Duration age = Duration.between(claimInstant, clock.instant());
-    if (age.compareTo(inboxRetentionMaxAge) <= 0) {
+    if (!outlivedTheInboxWindow(episode)) {
       return;
     }
+    Instant claimInstant = episode.claimedAt();
+    Duration age = Duration.between(claimInstant, clock.instant());
     if (operatorForced) {
       LOG.warn(
           "Operator forced an at-least-once resume of a stale compensation episode for saga {}:"
@@ -1532,6 +1557,13 @@ final class SagaStepExecutor<S extends SagaState> {
         age,
         inboxRetentionMaxAge);
     throw new SagaPoisonException(sagaId, stale);
+  }
+
+  /** Whether the inbox may by now have pruned a key of {@code episode}. */
+  private boolean outlivedTheInboxWindow(EpisodeStamp episode) {
+    return inboxRetentionMaxAge != null
+        && Duration.between(episode.claimedAt(), clock.instant()).compareTo(inboxRetentionMaxAge)
+            > 0;
   }
 
   /**
@@ -1595,6 +1627,9 @@ final class SagaStepExecutor<S extends SagaState> {
    * the version the caller's own claim landed at. The two versions are equal when a claim stamps a
    * row and DIFFER on a claim over a row that already carries a stamp and on a resume after a
    * fault->replay cycle bumped the row version — the whole point.
+   *
+   * @param operatorForced the operator's acknowledgement that a command whose key was pruned runs
+   *     again
    */
   private StepOutcome compensateEpisode(
       SagaId sagaId,
@@ -1603,7 +1638,8 @@ final class SagaStepExecutor<S extends SagaState> {
       long rowVersion,
       Throwable cause,
       SagaCommand failedCommand,
-      boolean catchPoison) {
+      boolean catchPoison,
+      boolean operatorForced) {
     SagaType type = sagaType;
     SagaOrigin origin = origin(sagaId);
     List<SagaCommand> compensations;
@@ -1624,6 +1660,9 @@ final class SagaStepExecutor<S extends SagaState> {
             origin,
             episode.causeEventId(),
             i -> SagaCommandDispatch.episodeCompensationKey(sagaType, sagaId, episode.version(), i),
+            // The commands go one after the other, and each can wait: the age checked before the
+            // first one is asked again by the bus for a command the inbox has no row for.
+            () -> !operatorForced && outlivedTheInboxWindow(episode),
             LOG,
             tracing);
     recordCompensation(outcome.name());

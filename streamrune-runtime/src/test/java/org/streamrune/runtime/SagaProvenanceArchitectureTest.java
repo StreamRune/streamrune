@@ -31,6 +31,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import org.streamrune.core.Command;
 import org.streamrune.core.CommandBus;
@@ -123,7 +124,8 @@ class SagaProvenanceArchitectureTest {
                       EventId.class,
                       Command.class,
                       IdempotencyKey.class,
-                      boolean.class)
+                      boolean.class,
+                      BooleanSupplier.class)
                   || (unit.getOwner().isEquivalentTo(VirtualThreadCommandBus.class)
                       && "prepareAsyncTask".equals(unit.getName())));
 
@@ -163,7 +165,8 @@ class SagaProvenanceArchitectureTest {
             "org.streamrune.runtime.SagaCommandDispatch.dispatch("
                 + "org.streamrune.core.CommandBus, org.streamrune.core.saga.SagaOrigin,"
                 + " org.streamrune.core.types.EventId, org.streamrune.core.Command,"
-                + " org.streamrune.core.types.IdempotencyKey, boolean)",
+                + " org.streamrune.core.types.IdempotencyKey, boolean,"
+                + " java.util.function.BooleanSupplier)",
             "org.streamrune.runtime.VirtualThreadCommandBus.prepareAsyncTask("
                 + "org.streamrune.core.Command, java.util.concurrent.CompletableFuture,"
                 + " org.streamrune.runtime.VirtualThreadCommandBus$AdmissionSlot)"),
