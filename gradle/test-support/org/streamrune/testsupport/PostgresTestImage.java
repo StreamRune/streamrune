@@ -3,9 +3,13 @@ package org.streamrune.testsupport;
 import com.github.dockerjava.api.model.ExposedPort;
 import com.github.dockerjava.api.model.PortBinding;
 import com.github.dockerjava.api.model.Ports;
+import java.io.IOException;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.net.UnknownHostException;
 import java.util.Optional;
+import java.util.concurrent.ThreadLocalRandom;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
@@ -51,6 +55,22 @@ public final class PostgresTestImage {
   /** The image {@link #container()} starts. */
   public static final String NAME = resolve(System.getProperty(PROPERTY));
 
+  /** The first port {@link #container()} publishes a database on when it picks the port. */
+  static final int FIRST_PORT = 20_000;
+
+  /**
+   * The end, exclusive, of the ports {@link #container()} picks from: the ports Linux (32768),
+   * macOS (49152) and Docker Desktop (55000) hand out by themselves all start here or above.
+   */
+  static final int END_PORT = 32_768;
+
+  /**
+   * Starts of a container on a Mac before its test fails: the picked port can be taken in between.
+   */
+  private static final int MAC_STARTUP_ATTEMPTS = 3;
+
+  private static final boolean IS_MAC = System.getProperty("os.name").startsWith("Mac");
+
   private PostgresTestImage() {}
 
   /**
@@ -63,13 +83,22 @@ public final class PostgresTestImage {
    *       its backend late, as on a loaded machine, then fails the connection with a {@code
    *       SocketTimeoutException}. Without the request a connection waits for the server as long as
    *       its own timeouts allow.
-   *   <li>When Docker is reached on a loopback address, the port is published on that address alone
-   *       ({@code 127.0.0.1} for {@code localhost}), unless {@value #BIND_LOOPBACK_ENV} is {@code
-   *       false}. Docker publishes on every address by default, and on macOS a process that binds
-   *       {@code 127.0.0.1} to the same port is still allowed to; the connections to {@code
-   *       localhost} then reach that process instead of the database, and fail while setting up SSL
-   *       or the session. Published on the loopback address, the port cannot be taken there by
-   *       anyone else.
+   *   <li>When Docker is reached on a loopback address of a Mac, the port is published on every
+   *       address, under a number this class picks below the range macOS and Docker hand out by
+   *       themselves. Docker Desktop forwards a port published on {@code 127.0.0.1} by opening one
+   *       connection inside its virtual machine for each connection of a test. A closed one keeps
+   *       its local port for a minute, the machine has about 10,500 of them for one database
+   *       address, and the containers of successive test classes get the same address. A suite that
+   *       connects often runs out, and Docker then accepts a connection and closes it: the driver
+   *       reports an {@code EOFException}. A port published on every address is forwarded without
+   *       those connections. Its number is picked here because macOS lets a process bind {@code
+   *       127.0.0.1} to a port that is published on every address, and connections to {@code
+   *       localhost} then reach that process instead of the database. A number from the range
+   *       handed out automatically can belong to such a process already or be given to one later.
+   *   <li>When Docker is reached on a loopback address elsewhere, the port is published on that
+   *       address alone ({@code 127.0.0.1} for {@code localhost}).
+   *   <li>With {@value #BIND_LOOPBACK_ENV} set to {@code false}, or a Docker on another machine,
+   *       Docker's default publication stays as it is.
    * </ul>
    *
    * @return a container that is not started
@@ -77,6 +106,7 @@ public final class PostgresTestImage {
   public static PostgreSQLContainer container() {
     return new PostgreSQLContainer(NAME)
         .withUrlParam("sslmode", "disable")
+        .withStartupAttempts(IS_MAC ? MAC_STARTUP_ATTEMPTS : 1)
         .withCreateContainerCmdModifier(
             command ->
                 loopbackAddress()
@@ -86,22 +116,49 @@ public final class PostgresTestImage {
                                 .getHostConfig()
                                 .withPortBindings(
                                     new PortBinding(
-                                        Ports.Binding.bindIp(address),
+                                        IS_MAC
+                                            ? Ports.Binding.bindPort(freePort(address))
+                                            : Ports.Binding.bindIp(address.getHostAddress()),
                                         ExposedPort.tcp(PostgreSQLContainer.POSTGRESQL_PORT)))));
   }
 
   /**
-   * The address to publish the port on: the one the tests reach Docker's published ports on, when
-   * it is a loopback address and {@value #BIND_LOOPBACK_ENV} is not {@code false}.
+   * A port of [{@value #FIRST_PORT}, {@value #END_PORT}) nothing listens on. Another process can
+   * take it before Docker does; the container then starts again with another one.
    */
-  private static Optional<String> loopbackAddress() {
+  private static int freePort(InetAddress loopback) {
+    for (int attempt = 0; attempt < 100; attempt++) {
+      int port = ThreadLocalRandom.current().nextInt(FIRST_PORT, END_PORT);
+      if (canBind(new InetSocketAddress(port)) && canBind(new InetSocketAddress(loopback, port))) {
+        return port;
+      }
+    }
+    throw new IllegalStateException(
+        "No free port found between " + FIRST_PORT + " and " + (END_PORT - 1));
+  }
+
+  private static boolean canBind(InetSocketAddress address) {
+    try (var socket = new ServerSocket()) {
+      socket.setReuseAddress(false);
+      socket.bind(address);
+      return true;
+    } catch (IOException _) {
+      return false;
+    }
+  }
+
+  /**
+   * The address the tests reach Docker's published ports on, when it is a loopback address and
+   * {@value #BIND_LOOPBACK_ENV} is not {@code false}.
+   */
+  private static Optional<InetAddress> loopbackAddress() {
     if ("false".equalsIgnoreCase(System.getenv(BIND_LOOPBACK_ENV))) {
       return Optional.empty();
     }
     try {
       InetAddress host =
           InetAddress.getByName(DockerClientFactory.instance().dockerHostIpAddress());
-      return host.isLoopbackAddress() ? Optional.of(host.getHostAddress()) : Optional.empty();
+      return host.isLoopbackAddress() ? Optional.of(host) : Optional.empty();
     } catch (UnknownHostException _) {
       return Optional.empty();
     }

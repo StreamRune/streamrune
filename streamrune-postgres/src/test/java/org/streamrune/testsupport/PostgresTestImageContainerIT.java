@@ -1,15 +1,11 @@
 package org.streamrune.testsupport;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.github.dockerjava.api.model.ExposedPort;
 import com.github.dockerjava.api.model.Ports;
-import java.net.BindException;
 import java.net.InetAddress;
-import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
@@ -45,19 +41,18 @@ class PostgresTestImageContainerIT {
   }
 
   /**
-   * The port is published on the loopback address the tests connect to, so another process cannot
-   * listen on it there. Published on every address instead, macOS lets it, and the tests then talk
-   * to that process. The bind is tried on macOS only: elsewhere whether it fails depends on whether
-   * Docker forwards the port with a listening proxy, not on the address it is published on.
+   * On a Mac the port is published on every address, which Docker Desktop forwards without using up
+   * the ports of its virtual machine, and its number lies below the ones handed out automatically,
+   * so no process gets it on the loopback address by chance. Elsewhere the port is published on the
+   * loopback address the tests connect to.
    */
   @Test
-  void theDatabasePortCannotBeTakenOnTheLoopbackAddress() throws Exception {
+  void thePortIsPublishedWhereItsConnectionsAreReliable() throws Exception {
     InetAddress host = InetAddress.getByName(PG.getHost());
     assumeTrue(host.isLoopbackAddress(), "Docker runs on another machine: " + PG.getHost());
     assumeTrue(
         !"false".equalsIgnoreCase(System.getenv(PostgresTestImage.BIND_LOOPBACK_ENV)),
-        "the loopback binding is switched off");
-    int port = PG.getMappedPort(PostgreSQLContainer.POSTGRESQL_PORT);
+        "the choice of the port is switched off");
 
     Ports.Binding[] bindings =
         PG.getContainerInfo()
@@ -65,13 +60,13 @@ class PostgresTestImageContainerIT {
             .getPorts()
             .getBindings()
             .get(ExposedPort.tcp(PostgreSQLContainer.POSTGRESQL_PORT));
-    assertThat(bindings).extracting(Ports.Binding::getHostIp).containsOnly(host.getHostAddress());
-
-    assumeTrue(System.getProperty("os.name").startsWith("Mac"), "the bind is tried on macOS");
-    try (var other = new ServerSocket()) {
-      other.setReuseAddress(true);
-      assertThatThrownBy(() -> other.bind(new InetSocketAddress(host, port)))
-          .isInstanceOf(BindException.class);
+    if (System.getProperty("os.name").startsWith("Mac")) {
+      assertThat(bindings).extracting(Ports.Binding::getHostIp).contains("0.0.0.0");
+      assertThat(PG.getMappedPort(PostgreSQLContainer.POSTGRESQL_PORT))
+          .isGreaterThanOrEqualTo(PostgresTestImage.FIRST_PORT)
+          .isLessThan(PostgresTestImage.END_PORT);
+    } else {
+      assertThat(bindings).extracting(Ports.Binding::getHostIp).containsOnly(host.getHostAddress());
     }
   }
 }
