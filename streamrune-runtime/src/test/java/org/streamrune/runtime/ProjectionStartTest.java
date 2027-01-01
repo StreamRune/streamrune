@@ -13,6 +13,8 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -23,12 +25,15 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventEnvelope;
@@ -766,6 +771,48 @@ class ProjectionStartTest {
         .isNotInstanceOf(SubscriptionStartRefusedException.class)
         .hasMessageContaining("poison");
     assertThat(offsets.startOffset(NAME)).isEmpty();
+  }
+
+  /** The store throws what an unreadable event throws too, more often than the bound of those. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aStartThatCannotBeLookedUp_isAnOutage_andNoUnreadableEvent(boolean ofThePosition) {
+    append(3);
+    var failures = new AtomicInteger();
+    var flaky =
+        new FaultInjectingOffsetStore(offsets) {
+          @Override
+          public Optional<GlobalOffset> startOffset(ProjectionName name) {
+            if (!ofThePosition && failures.incrementAndGet() <= 6) {
+              throw new UncheckedIOException(new IOException("checkpoint store away"));
+            }
+            return super.startOffset(name);
+          }
+
+          @Override
+          public GlobalOffset getLastOffset(ProjectionName name) {
+            if (ofThePosition && failures.incrementAndGet() <= 6) {
+              throw new UncheckedIOException(new IOException("checkpoint store away"));
+            }
+            return super.getLastOffset(name);
+          }
+        };
+    var runner =
+        ContinuousProjectionRunner.builder()
+            .eventStore(events)
+            .offsetStore(flaky)
+            .atomicProcessor(offsets)
+            .subscriptionConfig(fast())
+            .readRetryBackoff(SHORT, SHORT)
+            .maxReadPoisonRetries(3)
+            .build();
+    opened.add(runner);
+
+    runOn(runner, EXTERNAL_EFFECT, null, ProjectionOptions.DEFAULT);
+
+    await().atMost(PATIENCE).until(() -> processed.size() == 3);
+    assertThat(runner.lastError()).isNull();
+    assertThat(failures).hasValueGreaterThan(6);
   }
 
   @Test

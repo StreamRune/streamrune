@@ -197,7 +197,8 @@ public final class WindowedProjection<W> implements Projection {
    * of the batch and the fence. An entry keeps the longest range given up from its first offset, so
    * a batch that was given up again in smaller pieces can have a hole at its start and accumulated
    * events after it. Such a batch reports {@code false} and nothing of it is accumulated, so that a
-   * fresh process finds the entry and applies the whole range.
+   * fresh process finds the entry and applies the whole range. An offset this projection was not
+   * handed counts as a hole too, for example one that a validating decorator left out.
    */
   @Override
   public synchronized boolean processDeadLetterReplay(
@@ -279,10 +280,6 @@ public final class WindowedProjection<W> implements Projection {
     // fence-skip its re-emission entirely (silent under-emission). The cost of this ordering is
     // a possible duplicate of the SAME correct re-emission when a sink throws after delivering —
     // never a wrong value, because the value is recomputed from the unmutated maps.
-    // A batch that reaches back to the fence, or starts right after it, leaves no hole.
-    boolean afterAHole =
-        fresh.size() == batch.size()
-            && fresh.getFirst().globalOffset().value() != highestAccumulatedOffset + 1;
     for (var event : fresh) {
       Instant t = event.metadata().timestamp();
 
@@ -345,11 +342,13 @@ public final class WindowedProjection<W> implements Projection {
       // accumulator that throws part-way through the batch therefore leaves the fence at the last
       // fully-applied event, and the re-delivered batch resumes from there rather than re-counting
       // the prefix it already applied.
-      highestAccumulatedOffset = Math.max(highestAccumulatedOffset, event.globalOffset().value());
-      if (afterAHole) {
-        accumulatedSince = event.globalOffset().value();
-        afterAHole = false;
+      // A missing offset counts as a hole also within a batch: a decorator that leaves events out
+      // may let them through at the replay.
+      long offset = event.globalOffset().value();
+      if (offset != highestAccumulatedOffset + 1) {
+        accumulatedSince = offset;
       }
+      highestAccumulatedOffset = Math.max(highestAccumulatedOffset, offset);
     }
 
     // The watermark advances only after every fresh event has committed. It feeds the

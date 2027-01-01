@@ -669,7 +669,9 @@ never moved — replay fills the hole behind it.
 `JdbcProjectionRepository`, the projection's `readmodel_checkpoint` row, `FOR UPDATE` (on the
 subscription checkpoint processor of an at-least-once projection, its `subscription_checkpoint` row). A replay and a
 live batch of one projection therefore never run at the same time, in one process or across
-replicas, and a replay is safe while the runner is live. The lock is what protects a
+replicas, and a replay is safe while the runner is live. That holds for the dead-letter stores of the
+framework. A store of your own, or a decorator, that inherits `discard(entry)` can remove an entry
+that has just grown: stop the runner before you replay from it. The lock is what protects a
 read-modify-write projection (`findById` → change a field → `save`): without it both sides can read
 a row before either saves it, and one of the two writes is lost. **Idempotency does not prevent
 that** — neither side applies anything twice; one side's read is stale.

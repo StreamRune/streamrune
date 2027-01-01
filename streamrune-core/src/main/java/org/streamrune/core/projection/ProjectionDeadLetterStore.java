@@ -17,8 +17,8 @@ public interface ProjectionDeadLetterStore {
    * fromOffset}; saving one for a batch the store already holds (the batch failed again after a
    * replay attempt) refreshes the stored entry instead of adding a second one: {@code errorType},
    * {@code errorMessage} and {@code failedAt} take the new values, and {@code attempts} becomes the
-   * larger of the stored count plus one and the new entry's count, so it never decreases. The last
-   * write counts, also when its failure is the older one.
+   * larger of the stored count plus one and the new entry's count, so it never decreases, and stops
+   * at {@link Integer#MAX_VALUE}. The last write counts, also when its failure is the older one.
    *
    * <p><b>A range never gets shorter.</b> {@code toOffset} and {@code batchSize} take the new
    * values unless the stored entry reaches further. A runner that lost its lease can finish a write
@@ -75,8 +75,9 @@ public interface ProjectionDeadLetterStore {
    * framework decide it in one conditional delete. The default can only read the entry again and
    * then call {@link #discard(ProjectionName, GlobalOffset)}: an entry that grows between the two
    * is removed with the events at its end. That takes a runner that gives up a batch of the same
-   * projection at that moment, in this process or in another one. A decorator forwards this method
-   * to its delegate, or it gets the default instead of the delegate's conditional delete.
+   * projection at that moment, in this process or in another one: with the default, stop the runner
+   * before a replay. A decorator forwards this method to its delegate, or it gets the default
+   * instead of the delegate's conditional delete.
    *
    * @param replayed the entry as it was read before the replay; must not be null
    * @return {@code false} when nothing was removed: the entry covers a longer range by now, or is
@@ -87,14 +88,23 @@ public interface ProjectionDeadLetterStore {
     if (replayed == null) {
       throw new IllegalArgumentException("replayed is required");
     }
-    for (ProjectionDeadLetterEntry now : read(replayed.projectionName(), Integer.MAX_VALUE)) {
-      if (now.fromOffset().equals(replayed.fromOffset())
-          && now.toOffset().value() > replayed.toOffset().value()) {
+    // The oldest entries come first, and a replay takes them in that order: the entry is near the
+    // front, so the whole backlog is read only for one that has grown or is gone.
+    for (int limit = 100; ; limit = (int) Math.min(limit * 10L, Integer.MAX_VALUE)) {
+      List<ProjectionDeadLetterEntry> stored = read(replayed.projectionName(), limit);
+      for (ProjectionDeadLetterEntry now : stored) {
+        if (now.fromOffset().equals(replayed.fromOffset())) {
+          if (now.toOffset().value() > replayed.toOffset().value()) {
+            return false;
+          }
+          discard(replayed.projectionName(), replayed.fromOffset());
+          return true;
+        }
+      }
+      if (stored.size() < limit || limit == Integer.MAX_VALUE) {
         return false;
       }
     }
-    discard(replayed.projectionName(), replayed.fromOffset());
-    return true;
   }
 
   /**

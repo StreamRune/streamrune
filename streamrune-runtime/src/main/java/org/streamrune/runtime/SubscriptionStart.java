@@ -108,6 +108,7 @@ public final class SubscriptionStart {
   // Touched under the poll serialisation only.
   private boolean accepted;
   private boolean recordFailureLogged;
+  private RuntimeException failedRead; // of the oldest event
   private boolean quiet;
   private final ReadPoisonStreak unreadableFirstEvent =
       new ReadPoisonStreak(UNREADABLE_FIRST_EVENT_BOUND);
@@ -587,9 +588,22 @@ public final class SubscriptionStart {
 
   /** When the oldest stored event was recorded; empty on an empty event store. */
   private Optional<Instant> oldestEvent() {
-    return eventStore.readGlobalStream(GlobalOffset.initial(), 1).stream()
-        .findFirst()
-        .map(event -> event.metadata().timestamp());
+    try {
+      return eventStore.readGlobalStream(GlobalOffset.initial(), 1).stream()
+          .findFirst()
+          .map(event -> event.metadata().timestamp());
+    } catch (RuntimeException failed) {
+      failedRead = failed;
+      throw failed;
+    }
+  }
+
+  /**
+   * Whether {@code failure}, which a decision threw, comes from the read of the oldest event, and
+   * not from the checkpoints. Asked on the thread that decides.
+   */
+  boolean couldNotReadEvents(RuntimeException failure) {
+    return failure == failedRead;
   }
 
   private boolean isHistory(Instant recordedAt) {

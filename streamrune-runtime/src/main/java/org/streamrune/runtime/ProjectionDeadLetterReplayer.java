@@ -86,7 +86,9 @@ import org.streamrune.core.types.ProjectionName;
  *
  * <p><b>An entry that grows meanwhile.</b> A runner can extend the entry to a longer range while
  * its shorter one is replayed. {@link ProjectionDeadLetterStore#discard(ProjectionDeadLetterEntry)}
- * then leaves it in the store, and the next replay applies the longer range.
+ * then leaves it in the store, and the next replay applies the longer range. A store or a decorator
+ * that inherits the default of that method cannot rule out that it removes the longer entry: stop
+ * the runner before a replay from such a store.
  *
  * <p><b>Let a failed write propagate.</b> The entry is discarded when the feed returned and the
  * replay committed. Under {@code TRANSACTIONAL_LOCAL} and {@code EXTERNAL_EFFECT} a failed
@@ -230,8 +232,11 @@ public final class ProjectionDeadLetterReplayer {
    * failing entry is kept (and logged) and the remaining entries are still attempted, so one
    * still-poisoned batch does not block recovery of the others.
    *
-   * <p>Safe while the projection's runner is live. The projection's offset checkpoint is never
-   * touched — replay fills holes behind the checkpoint, it does not move it.
+   * <p>Safe while the projection's runner is live, if the dead-letter store implements {@link
+   * ProjectionDeadLetterStore#discard(ProjectionDeadLetterEntry)} as one conditional delete, as the
+   * stores of the framework do. With any other store, stop the runner first and call this method
+   * all the same. The projection's offset checkpoint is never touched — replay fills holes behind
+   * the checkpoint, it does not move it.
    *
    * @param projectionName the projection whose dead letters to replay; must not be null
    * @param projection the projection to feed the re-read batches to; must not be null
@@ -463,8 +468,8 @@ public final class ProjectionDeadLetterReplayer {
 
   /**
    * Outcome of one replay pass. It counts what became of the entries this pass read: no failed and
-   * no fenced entry does not mean that the store is empty ({@link
-   * ProjectionDeadLetterStore#countPending()} says that).
+   * no fenced entry does not mean that the store is empty. {@link ProjectionDeadLetterStore#read}
+   * says whether the projection has entries left.
    *
    * @param replayed entries successfully processed (or empty) and discarded; an entry that grew to
    *     a longer range during the replay counts here too and stays in the store

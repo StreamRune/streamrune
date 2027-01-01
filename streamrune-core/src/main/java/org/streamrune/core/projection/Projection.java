@@ -129,8 +129,9 @@ public interface Projection {
    * @param batch the re-read dead-lettered range, in stream order
    * @param repository the replay transaction's repository to write through, or {@code null} for an
    *     at-least-once registration
-   * @return {@code true} when at least one event of the batch was applied and every other one was
-   *     applied before; {@code false} when the projection applied nothing and the entry must stay
+   * @return {@code true} when the batch is done with: each event was applied, now or before, or was
+   *     left out on purpose, as an event that fails its validation; {@code false} when the
+   *     projection applied nothing and the entry must stay
    */
   default boolean processDeadLetterReplay(
       List<EventEnvelope> batch, ProjectionRepository repository) {

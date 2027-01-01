@@ -253,11 +253,19 @@ final class ProjectionConsumer {
     private final Term term;
     // Null until the lease was looked up, and when the lookup failed.
     private SubscriptionLeadership.Lease lease;
-    // Why the lookup before the commit failed; null when it did not.
-    private RuntimeException lookFailed;
+    // Why the chunk never began, and what it is that failed; null when nothing did.
+    private RuntimeException notBegun;
+    private String whatFailed;
+    // The run was over before the chunk began.
+    private boolean afterTheEnd;
 
     Attempt(Term term) {
       this.term = term;
+    }
+
+    void notBegun(String what, Exception why) {
+      whatFailed = what;
+      notBegun = unchecked(why);
     }
 
     boolean beganUnder(SubscriptionLeadership.Lease held) {
@@ -949,7 +957,7 @@ final class ProjectionConsumer {
       while (true) {
         metrics.sampleDeadLetterBacklog();
         GlobalOffset after = GlobalOffset.initial();
-        boolean readingEvents = false;
+        boolean readingPage = false;
         try {
           // The lease can be lost between two pages: no page is read without it. A look that throws
           // is a failed read: it says nothing about the lease, and the next try looks again.
@@ -957,8 +965,8 @@ final class ProjectionConsumer {
             return Optional.empty();
           }
           GlobalOffset position = checkpoint.position();
-          readingEvents = true; // the start reads the oldest event
           after = run.heldFromClose(() -> start.decideUnderLeaseAt(position));
+          readingPage = true;
           List<EventEnvelope> page = events.readGlobalStream(after, settings.sizes().fetchSize());
           failedReads.set(0);
           poison.reset();
@@ -977,10 +985,13 @@ final class ProjectionConsumer {
           int failures = failedReads.incrementAndGet();
           failedTries++;
           lastFailure = describe(e);
-          // Only a read of the events says that an event cannot be read. A look at the lease or at
-          // the checkpoint can fail with the same kind of exception and is an outage.
+          // Only a read of the events says that an event cannot be read: of the page, or of the
+          // oldest event, which a start asks for. A look at the lease or at the checkpoint can fail
+          // with the same kind of exception and is an outage.
           ProjectionReadPoisonException unreadable =
-              readingEvents ? poison.record(name.value(), after, e) : null;
+              readingPage || start.couldNotReadEvents(e)
+                  ? poison.record(name.value(), after, e)
+                  : null;
           if (unreadable != null) {
             String reason = unreadable.getMessage();
             if (!stillLeads(new AtomicBoolean())) {
@@ -1199,8 +1210,15 @@ final class ProjectionConsumer {
       // landing in them would fail the commit at the socket and hand an intact chunk to the
       // failure rule (SKIP or DLQ would then move past it). close() waits for it.
       boolean leads = run.heldFromClose(() -> commitUnderTheLease(chunk, attempt));
-      if (attempt.lookFailed != null) {
-        return retryWithoutALook(attempt);
+      if (attempt.notBegun != null) {
+        return retryNotBegun(attempt);
+      }
+      if (attempt.afterTheEnd) {
+        logger.info(
+            "Projection '{}' is stopping; a batch that arrived after its run is not applied and is"
+                + " read again on the next start",
+            LogSanitizer.sanitizeForLog(name.value()));
+        return new ChunkOutcome.Stopping();
       }
       if (!leads) {
         // Not a processing error: no dead letter, no backoff.
@@ -1264,10 +1282,11 @@ final class ProjectionConsumer {
   }
 
   /**
-   * The lease could not be looked at, so the chunk never started: its events are not at fault, and
-   * this never reaches the failure rule. It is a failed checkpoint save in all but the words.
+   * The lease could not be looked at, or the list of the chunk could not be read, so the chunk
+   * never started: its events are not at fault, and this never reaches the failure rule. It is a
+   * failed checkpoint save in all but the words.
    */
-  private ChunkOutcome retryWithoutALook(Attempt attempt) {
+  private ChunkOutcome retryNotBegun(Attempt attempt) {
     if (!run.isRunning()) {
       logAbandonedByStop();
       return new ChunkOutcome.Stopping();
@@ -1275,12 +1294,12 @@ final class ProjectionConsumer {
     report(attempt, this::recordHealthError);
     Duration wait = retryBackoff(attempt.term.notSaved());
     logger.warn(
-        "Projection '{}' could not look at its lease before a batch; reading again from the"
-            + " checkpoint{}",
+        "Projection '{}' could not {} a batch; reading again from the checkpoint{}",
         LogSanitizer.sanitizeForLog(name.value()),
+        attempt.whatFailed,
         attempt.term.named(" after %dms", wait),
-        attempt.lookFailed);
-    return new ChunkOutcome.Retry(wait, attempt.lookFailed);
+        attempt.notBegun);
+    return new ChunkOutcome.Retry(wait, attempt.notBegun);
   }
 
   /**
@@ -1290,19 +1309,32 @@ final class ProjectionConsumer {
    * regresses or races it is the split-brain the lease guards against. {@link
    * SubscriptionLeadership#NOOP} always leads, at epoch 0, which is not fenced.
    *
-   * @return {@code false} when this instance does not lead, or when the look failed, which the
-   *     attempt has then; nothing was processed
+   * @return {@code false} when this instance does not lead, when the run is over, or when the chunk
+   *     could not begin; the attempt says which, and nothing was processed
    */
   private boolean commitUnderTheLease(List<EventEnvelope> chunk, Attempt attempt) {
     // What can run code of the application comes before the look: the list of a subscription of its
     // own, and its clock.
-    GlobalOffset end = chunk.getLast().globalOffset();
+    GlobalOffset end;
+    try {
+      end = chunk.getLast().globalOffset();
+    } catch (Exception listFailed) { // a list in another language throws checked ones too
+      attempt.notBegun("read the end of", listFailed);
+      return false;
+    }
     OptionalLong start = clockReading();
     Optional<SubscriptionLeadership.Lease> lease;
     try {
       lease = currentLease();
     } catch (RuntimeException lookFailed) {
-      attempt.lookFailed = lookFailed;
+      attempt.notBegun("look at its lease before", lookFailed);
+      return false;
+    }
+    // The run after the lease: the next run of the projection begins only once this one has ended,
+    // so a chunk that outlasted its run cannot commit under the lease of the next one. Terms do not
+    // tell the two apart, because each run has a consumer of its own.
+    if (run.hasEnded()) {
+      attempt.afterTheEnd = true;
       return false;
     }
     // The term after the lease: a term ends before the next lease is asked for, so a chunk of an

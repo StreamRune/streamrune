@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.LongStream;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
@@ -66,31 +67,40 @@ class ProjectionDeadLetterStoreDefaultMethodsTest {
   }
 
   @Test
-  void discardOfAReplayedEntry_removesByNameAndFirstOffset() {
-    var removed = new ArrayList<String>();
+  void discardOfAReplayedEntry_thatIsGone_removesNothing() {
     ProjectionDeadLetterStore store =
         new AbstractOnlyStore() {
           @Override
           public void discard(ProjectionName projectionName, GlobalOffset fromOffset) {
-            removed.add(projectionName.value() + "@" + fromOffset.value());
+            throw new AssertionError("nothing to remove");
           }
         };
-    var replayed =
-        new ProjectionDeadLetterEntry(
-            ProjectionName.of("orders"),
-            GlobalOffset.of(3),
-            GlobalOffset.of(5),
-            3,
-            "java.lang.IllegalStateException",
-            "boom",
-            1,
-            Instant.EPOCH);
 
-    assertThat(store.discard(replayed)).isTrue();
-
-    assertThat(removed).containsExactly("orders@3");
+    assertThat(store.discard(range(3, 5))).isFalse();
     assertThatThrownBy(() -> store.discard((ProjectionDeadLetterEntry) null))
         .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  /** A replay takes the oldest entries, which a store returns first. */
+  @Test
+  void discardOfAReplayedEntry_readsNoFurtherThanTheEntry() {
+    List<ProjectionDeadLetterEntry> backlog =
+        LongStream.rangeClosed(1, 2500).mapToObj(offset -> range(offset, offset)).toList();
+    var limits = new ArrayList<Integer>();
+    ProjectionDeadLetterStore store =
+        new AbstractOnlyStore() {
+          @Override
+          public List<ProjectionDeadLetterEntry> read(ProjectionName projectionName, int limit) {
+            limits.add(limit);
+            return backlog.subList(0, Math.min(limit, backlog.size()));
+          }
+        };
+
+    assertThat(store.discard(range(40, 40))).isTrue();
+    assertThat(limits).containsExactly(100);
+    limits.clear();
+    assertThat(store.discard(range(2400, 2400))).isTrue();
+    assertThat(limits).containsExactly(100, 1000, 10000);
   }
 
   @Test

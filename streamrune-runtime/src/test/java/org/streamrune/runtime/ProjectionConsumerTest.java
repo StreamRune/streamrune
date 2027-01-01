@@ -24,6 +24,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.AbstractList;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -31,6 +32,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -176,28 +178,16 @@ class ProjectionConsumerTest {
   void aClockThatThrows_costsTheDurationAndNoChunk(int reading, boolean checked) {
     var readings = new AtomicInteger();
     clock =
-        new Clock() {
-          @Override
-          public Instant instant() {
-            if (readings.incrementAndGet() < reading) {
-              return NOW;
-            }
-            if (checked) {
-              ProjectionConsumerTest.<RuntimeException>raise(new IOException("no time"));
-            }
-            throw new IllegalStateException("no time");
-          }
-
-          @Override
-          public ZoneId getZone() {
-            return ZoneOffset.UTC;
-          }
-
-          @Override
-          public Clock withZone(ZoneId zone) {
-            return this;
-          }
-        };
+        reading(
+            () -> {
+              if (readings.incrementAndGet() < reading) {
+                return;
+              }
+              if (checked) {
+                ProjectionConsumerTest.<RuntimeException>raise(new IOException("no time"));
+              }
+              throw new IllegalStateException("no time");
+            });
     var consumer = consumer(FailureRule.SKIP);
 
     assertThat(consumer.applyChunk(chunk())).isEqualTo(new ChunkOutcome.Committed());
@@ -888,10 +878,11 @@ class ProjectionConsumerTest {
   void aLateFailureOfAnEndedRun_haltsNothing_andSaysSo(FailureRule rule) {
     var consumer = consumer(rule);
     handlerFailures.addAll(List.of(new Poison(), new Poison(), new Poison()));
-    ended = true;
-    running = false;
+    whenHandled = this::endTheRun;
 
     for (int i = 0; i < BOUND; i++) {
+      ended = false;
+      running = true;
       assertThat(consumer.applyChunk(chunk())).isEqualTo(new ChunkOutcome.Stopping());
     }
 
@@ -913,6 +904,8 @@ class ProjectionConsumerTest {
 
     assertThat(messages(Level.ERROR)).isEmpty();
     // Nothing halted, so the consumer is not either.
+    ended = false;
+    whenHandled = () -> {};
     assertThat(consumer.applyChunk(chunk())).isEqualTo(new ChunkOutcome.Committed());
   }
 
@@ -920,10 +913,11 @@ class ProjectionConsumerTest {
   void lateRejectionsOfAnEndedRun_haltNothing_andSaySo() {
     var consumer = consumer(FailureRule.HALT);
     commitFailures.addAll(List.of(fenced(Guard.OVERLAP), fenced(Guard.OVERLAP)));
-    ended = true;
-    running = false;
+    whenHandled = this::endTheRun;
 
     assertThat(consumer.applyChunk(chunk())).isInstanceOf(ChunkOutcome.Rejected.class);
+    ended = false;
+    running = true;
     assertThat(consumer.applyChunk(chunk())).isEqualTo(new ChunkOutcome.Stopping());
 
     assertThat(messages(Level.ERROR)).isEmpty();
@@ -931,13 +925,116 @@ class ProjectionConsumerTest {
 
   @Test
   void aLateSuccessOfAnEndedRun_commits_andLeavesTheHealthEntryAlone() {
-    ended = true;
-    running = false;
+    whenHandled = this::endTheRun;
 
     assertThat(consumer(FailureRule.HALT).applyChunk(chunk()))
         .isEqualTo(new ChunkOutcome.Committed());
 
     verify(health, never()).recordSuccess(any());
+  }
+
+  private void endTheRun() {
+    ended = true;
+    running = false;
+  }
+
+  /** The lease found then can be the one of the next run. */
+  @ParameterizedTest
+  @EnumSource(FailureRule.class)
+  void aChunkThatBeginsAfterItsRun_isLeftAlone(FailureRule rule) {
+    endTheRun();
+
+    assertThat(consumer(rule).applyChunk(chunk())).isEqualTo(new ChunkOutcome.Stopping());
+
+    assertThat(calls).isEmpty();
+    assertThat(repositoryHandedOver).isNull();
+    assertThat(messages(Level.INFO)).singleElement().asString().contains("is stopping");
+  }
+
+  /**
+   * The run can also end, or the lease go, while the clock is read or the list asked for its end.
+   */
+  @ParameterizedTest
+  @CsvSource({"clock,end", "clock,lease", "list,end", "list,lease"})
+  void whatTheApplicationHoldsUpBeforeAChunk_isOverBeforeTheLook(String holds, String lost) {
+    Runnable losing = lost.equals("end") ? this::endTheRun : () -> leads = false;
+    if (holds.equals("clock")) {
+      clock = reading(losing);
+    }
+    List<EventEnvelope> chunk = holds.equals("list") ? endingWith(losing) : chunk();
+
+    assertThat(consumer(FailureRule.DLQ).applyChunk(chunk))
+        .isEqualTo(lost.equals("end") ? new ChunkOutcome.Stopping() : new ChunkOutcome.LeaseLost());
+
+    assertThat(calls).isEmpty();
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = FailureRule.class,
+      names = {"THROW"},
+      mode = EnumSource.Mode.EXCLUDE)
+  void aListThatFailsBeforeTheChunkBegins_isReadAgain_andGivesNothingUp(FailureRule rule) {
+    var failed = new AtomicBoolean();
+    List<EventEnvelope> chunk =
+        endingWith(
+            () -> {
+              if (failed.compareAndSet(false, true)) {
+                throw new Poison();
+              }
+            });
+    var consumer = consumer(rule);
+
+    assertRetryBackoff(((ChunkOutcome.Retry) consumer.applyChunk(chunk)).backoff(), 1000);
+
+    assertThat(calls).isEmpty();
+    assertThat(handedToTheApplication).isEmpty();
+    verify(metrics, never()).recordFailed(any());
+    assertThat(messages(Level.WARN))
+        .singleElement()
+        .asString()
+        .contains("could not read the end of a batch");
+    assertThat(consumer.applyChunk(chunk)).isEqualTo(new ChunkOutcome.Committed());
+  }
+
+  /** {@link #chunk()} as the list of an application, which runs {@code step} at its last event. */
+  private static List<EventEnvelope> endingWith(Runnable step) {
+    List<EventEnvelope> events = chunk();
+    return new AbstractList<>() {
+      @Override
+      public EventEnvelope get(int index) {
+        if (index == events.size() - 1) {
+          step.run();
+        }
+        return events.get(index);
+      }
+
+      @Override
+      public int size() {
+        return events.size();
+      }
+    };
+  }
+
+  /** A clock that runs {@code step} at each reading. */
+  private static Clock reading(Runnable step) {
+    return new Clock() {
+      @Override
+      public Instant instant() {
+        step.run();
+        return NOW;
+      }
+
+      @Override
+      public ZoneId getZone() {
+        return ZoneOffset.UTC;
+      }
+
+      @Override
+      public Clock withZone(ZoneId zone) {
+        return this;
+      }
+    };
   }
 
   // ---- a chunk that outlasts its lease ----------------------------------------------------------

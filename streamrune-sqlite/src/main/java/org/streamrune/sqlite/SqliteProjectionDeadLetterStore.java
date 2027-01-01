@@ -25,8 +25,8 @@ import org.streamrune.runtime.jdbc.StoredValues;
  *
  * <p>{@link #save} is one upsert on the primary key {@code (projection_name, from_offset)}: a batch
  * that fails again refreshes its entry, and {@code attempts} becomes the larger of the stored count
- * plus one and the new entry's. {@code failed_at} is the entry's own instant, in epoch
- * microseconds.
+ * plus one and the new entry's, at most {@link Integer#MAX_VALUE}. {@code failed_at} is the entry's
+ * own instant, in epoch microseconds.
  *
  * <p><b>Durable on return.</b> Every write, single statements included, runs as {@code BEGIN
  * IMMEDIATE} … {@code COMMIT} through the one SQLite write helper, so it is committed when it

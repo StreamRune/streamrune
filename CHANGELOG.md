@@ -204,7 +204,14 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   replay its dead letters.
 - **`WindowedProjection` applies nothing from a replayed range that starts in a hole and reaches past
   its fence**, and the entry stays and counts as `fenced`. In the other case, where the start of the
-  range is known to be accumulated, it goes on from there. Replay such an entry from a fresh process.
+  range is known to be accumulated, it goes on from there. An event the projection was not handed, for
+  example one a validating decorator left out, counts as a hole. Replay such an entry from a fresh
+  process.
+- **A batch that arrives after its run has ended is not applied.** A subscription can outlast the
+  `close()` of its runner. In `1.1.1` a batch it delivers then is still committed. If the runner runs
+  the same projection again by then, the commit carries the lease of the new run, which skips those
+  events. The batch is left alone and read again on the next start. A batch that had begun still
+  commits.
 - **A batch is not given up because a clock of your own throws.** In `1.1.1` the failure counts as one
   of the batch, which `SKIP` and `DLQ` then move past. The duration of such a batch is not recorded,
   and a `WARN` says so once.
@@ -245,8 +252,9 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   failed read of the event stream does.
 - **A `SubscriptionLeadership` of your own whose `current()` throws costs no batch, and does not end
   a projection that catches up.** The look at the lease is tried again after a backoff. Before a
-  page it counts as a failed read, and never as an event that cannot be read. Before a batch, and before a batch is skipped or dead-lettered,
-  the batch is read again: no throw counts towards the halt, and none gives a batch up. A checked
+  page it counts as a failed read, and never as an event that cannot be read. A checkpoint store that
+  throws counts the same there. Before a batch, and before a batch is skipped or dead-lettered, the
+  batch is read again: no throw counts towards the halt, and none gives a batch up. A checked
   exception, which Kotlin and Scala code can throw without declaring it, counts the same. `1.1.0` ends
   `ContinuousProjectionRunner` in `ERROR` when the look before a page throws, and takes one before a
   batch for a failure of the batch, which `SKIP` and `DLQ` then move past. A live projection still

@@ -155,4 +155,42 @@ class WindowedProjectionRecoveryTest {
         .sink(r -> {})
         .build();
   }
+
+  /**
+   * A validating decorator left event 2 out, the fourth one failed, and the entry covers all four.
+   * At the replay event 2 is valid: the fence must not take it for an accumulated one.
+   */
+  @Test
+  void anEventLeftOutWithinABatch_isAHoleForTheReplay() {
+    var e1 = evt(T0.plusSeconds(10));
+    var e2 = evt(T0.plusSeconds(20));
+    var e3 = evt(T0.plusSeconds(30));
+    var e4 = evt(T0.plusSeconds(40));
+    var failing = new AtomicBoolean(true);
+    var counted = new AtomicInteger();
+    var windowed =
+        WindowedProjection.<Integer>builder()
+            .size(Duration.ofMinutes(10))
+            .grace(Duration.ZERO)
+            .initialState(() -> 0)
+            .accumulator(
+                (acc, e) -> {
+                  if (e == e4 && failing.get()) {
+                    throw new IllegalStateException("bad event");
+                  }
+                  counted.incrementAndGet();
+                  return acc + 1;
+                })
+            .sink(r -> {})
+            .build();
+    assertThatThrownBy(() -> windowed.process(List.of(e1, e3, e4)))
+        .isInstanceOf(IllegalStateException.class);
+    failing.set(false);
+
+    assertThat(windowed.processDeadLetterReplay(List.of(e1, e2, e3, e4), null)).isFalse();
+    assertThat(counted).hasValue(2);
+
+    assertThat(windowed.processDeadLetterReplay(List.of(e3, e4), null)).isTrue();
+    assertThat(counted).hasValue(3);
+  }
 }
