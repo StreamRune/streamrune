@@ -55,12 +55,13 @@ class LeaseOwnershipIT {
   private static final Duration HOUR = Duration.ofHours(1);
   private static final SubscriptionName NAME = SubscriptionName.of("saga:owned");
   private static final String ACQUIRE = "INSERT INTO subscription_leases";
-  private static final String RENEW = "SET lease_until = now() + (";
+  private static final String RENEW = "SET lease_until = clock_timestamp() + (";
 
   static PGSimpleDataSource dataSource;
 
   private final List<LeaseBasedLeadership> managed = new ArrayList<>();
   private final Delay delay = new Delay();
+  private final Delay secondDelay = new Delay();
 
   @BeforeAll
   static void migrate() {
@@ -87,6 +88,7 @@ class LeaseOwnershipIT {
   @AfterEach
   void closeAll() {
     delay.goOn.countDown();
+    secondDelay.goOn.countDown();
     managed.forEach(LeaseBasedLeadership::close);
   }
 
@@ -194,6 +196,11 @@ class LeaseOwnershipIT {
 
   private LeaseBasedLeadership delayed(Duration ttl, LongSupplier clock) {
     return managed(new LeaseBasedLeadership(delay.over(dataSource), ttl, clock));
+  }
+
+  /** Two calls of one instance can be held, each at a point of its own. */
+  private LeaseBasedLeadership delayedTwice(Duration ttl, LongSupplier clock) {
+    return managed(new LeaseBasedLeadership(delay.over(secondDelay.over(dataSource)), ttl, clock));
   }
 
   private LeaseBasedLeadership other(Duration ttl) {
@@ -333,6 +340,184 @@ class LeaseOwnershipIT {
     assertThat(first.current(NAME)).isEqualTo(epoch(1));
     clock.incrementAndGet();
     assertThat(first.current(NAME)).isEmpty();
+  }
+
+  // --- two renews of one lease ---
+
+  /** On the real clocks: the heartbeat's renew is answered late, beside a renew of the caller. */
+  @Test
+  void aLateHeartbeatDoesNotEndTheLeaseAnotherRenewHasExtended() throws Exception {
+    Duration ttl = Duration.ofSeconds(6);
+    var first = delayedTwice(ttl, System::nanoTime);
+    var second = other(HOUR);
+    delay.theAnswerOf(RENEW);
+    assertThat(first.tryAcquire(NAME)).isEqualTo(epoch(1));
+    delay.awaitReached();
+    long renewed = System.nanoTime();
+    Thread.sleep(ttl.toMillis() / 2);
+    secondDelay.theAnswerOf(RENEW);
+    var live = onAnotherThread(() -> first.tryAcquire(NAME));
+    secondDelay.awaitReached();
+    while (System.nanoTime() - renewed <= ttl.toNanos()) {
+      Thread.sleep(20);
+    }
+
+    delay.goOn.countDown();
+    Thread.sleep(300); // the heartbeat drops the entry, and must send nothing that ends the lease
+
+    assertThat(isLiveInTheDatabase()).isTrue();
+    assertThat(second.tryAcquire(NAME)).isEmpty();
+    secondDelay.goOn.countDown();
+    assertThat(answerOf(live)).isEqualTo(epoch(1));
+    assertThat(first.current(NAME)).isEqualTo(epoch(1));
+    assertThat(second.tryAcquire(NAME)).isEmpty();
+  }
+
+  @Test
+  void aLateRenewLeavesTheLeaseToTheOneSentAfterIt() throws Exception {
+    var clock = new AtomicLong();
+    var first = delayedTwice(HOUR, clock::get);
+    assertThat(first.tryAcquire(NAME)).isEqualTo(epoch(1));
+    var early = renewHeldBy(delay, first);
+    clock.addAndGet(HOUR.toNanos() / 2);
+    var later = renewHeldBy(secondDelay, first);
+    clock.addAndGet(HOUR.toNanos() / 2 + 1);
+
+    delay.goOn.countDown();
+    assertThat(answerOf(early)).isEmpty();
+    assertThat(other(HOUR).tryAcquire(NAME)).as("beside the later renew").isEmpty();
+
+    secondDelay.goOn.countDown();
+    assertThat(answerOf(later)).isEqualTo(epoch(1));
+    assertThat(first.current(NAME)).isEqualTo(epoch(1));
+    assertThat(isLiveInTheDatabase()).isTrue();
+  }
+
+  /** The answer of the later renew is here first. */
+  @Test
+  void aLateRenewLeavesTheLeaseToTheOneThatHoldsIt() throws Exception {
+    var clock = new AtomicLong();
+    var first = delayedTwice(HOUR, clock::get);
+    assertThat(first.tryAcquire(NAME)).isEqualTo(epoch(1));
+    var early = renewHeldBy(delay, first);
+    clock.addAndGet(HOUR.toNanos() / 2);
+    assertThat(first.tryAcquire(NAME)).isEqualTo(epoch(1));
+    clock.addAndGet(HOUR.toNanos() / 2 + 1);
+
+    delay.goOn.countDown();
+
+    assertThat(answerOf(early)).isEqualTo(epoch(1));
+    assertThat(first.current(NAME)).isEqualTo(epoch(1));
+    assertThat(other(HOUR).tryAcquire(NAME)).isEmpty();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void theLastOfTwoLateRenewsGivesTheLeaseBack(boolean theEarlierOneIsFirst) throws Exception {
+    var clock = new AtomicLong();
+    var first = delayedTwice(HOUR, clock::get);
+    var second = other(HOUR);
+    assertThat(first.tryAcquire(NAME)).isEqualTo(epoch(1));
+    var early = renewHeldBy(delay, first);
+    var later = renewHeldBy(secondDelay, first);
+    clock.addAndGet(HOUR.toNanos() + 1);
+
+    (theEarlierOneIsFirst ? delay : secondDelay).goOn.countDown();
+    assertThat(answerOf(theEarlierOneIsFirst ? early : later)).isEmpty();
+    assertThat(second.tryAcquire(NAME)).isEmpty();
+
+    (theEarlierOneIsFirst ? secondDelay : delay).goOn.countDown();
+    assertThat(answerOf(theEarlierOneIsFirst ? later : early)).isEmpty();
+    assertThat(first.current(NAME)).isEmpty();
+    assertThat(second.tryAcquire(NAME)).as("without the TTL").isEqualTo(epoch(2));
+    assertThat(first.current(NAME)).isEmpty();
+  }
+
+  @Test
+  void twoRenewsThatAResignHasOvertakenLeadNowhere() throws Exception {
+    var first = delayedTwice(HOUR, System::nanoTime);
+    var second = other(HOUR);
+    assertThat(first.tryAcquire(NAME)).isEqualTo(epoch(1));
+    var early = renewHeldBy(delay, first);
+    var later = renewHeldBy(secondDelay, first);
+    onAnotherThread(() -> first.resign(NAME));
+    long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+    while (second.tryAcquire(NAME).isEmpty() && System.nanoTime() < deadline) {
+      Thread.sleep(20);
+    }
+    assertThat(second.current(NAME)).isEqualTo(epoch(2));
+
+    delay.goOn.countDown();
+    secondDelay.goOn.countDown();
+
+    assertThat(answerOf(early)).isEmpty();
+    assertThat(answerOf(later)).isEmpty();
+    assertThat(first.current(NAME)).isEmpty();
+    assertThat(isLiveInTheDatabase()).as("the lease of the successor").isTrue();
+  }
+
+  /** A renew may wait for the row while a later one of the same lease passes it. */
+  @Test
+  void aRenewThatWaitedForTheRowTakesNoTimeFromTheLease() throws Exception {
+    var first = other(HOUR);
+    assertThat(first.tryAcquire(NAME)).isEqualTo(epoch(1));
+    try (var later = dataSource.getConnection();
+        var statement = later.createStatement();
+        var waiting = dataSource.getConnection()) {
+      later.setAutoCommit(false);
+      statement.execute("UPDATE subscription_leases SET lease_until = now() + interval '1 hour'");
+      var renewed =
+          onAnotherThread(
+              () -> {
+                try {
+                  return first.renew(waiting, NAME, 1);
+                } catch (SQLException e) {
+                  throw new IllegalStateException(e);
+                }
+              });
+      awaitAWaitForTheRow();
+      statement.execute(
+          "UPDATE subscription_leases SET lease_until = clock_timestamp() + interval '1 hour'");
+      String extendedTo;
+      try (ResultSet row = statement.executeQuery("SELECT lease_until FROM subscription_leases")) {
+        assertThat(row.next()).isTrue();
+        extendedTo = row.getString(1);
+      }
+      later.commit();
+      assertThat(answerOf(renewed)).contains(1L);
+      try (ResultSet row =
+          statement.executeQuery(
+              "SELECT 1 FROM subscription_leases WHERE lease_until >= '" + extendedTo + "'")) {
+        assertThat(row.next()).isTrue();
+      }
+    }
+  }
+
+  private static void awaitAWaitForTheRow() throws Exception {
+    long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+    try (var conn = dataSource.getConnection();
+        var statement = conn.createStatement()) {
+      while (System.nanoTime() < deadline) {
+        try (ResultSet row =
+            statement.executeQuery(
+                "SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'"
+                    + " AND query LIKE '%subscription_leases%'")) {
+          if (row.next()) {
+            return;
+          }
+        }
+        Thread.sleep(20);
+      }
+    }
+    throw new AssertionError("the renew never waited for the row");
+  }
+
+  private static CompletableFuture<Optional<Lease>> renewHeldBy(
+      Delay delay, LeaseBasedLeadership leadership) throws InterruptedException {
+    delay.theAnswerOf(RENEW);
+    var answer = onAnotherThread(() -> leadership.tryAcquire(NAME));
+    delay.awaitReached();
+    return answer;
   }
 
   // --- a resign beside an acquire ---

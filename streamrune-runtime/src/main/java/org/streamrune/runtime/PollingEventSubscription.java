@@ -592,6 +592,9 @@ public final class PollingEventSubscription
         servedSignal = signalled;
         return drained;
       }
+      if (!mayContinueDraining()) {
+        return drained; // closed or paused during the read: the page is read again from here
+      }
 
       deliver(name, events);
       drained += events.size();

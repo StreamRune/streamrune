@@ -869,8 +869,8 @@ public final class PostgresNotificationSubscription implements EventSubscription
         }
         // A successful read clears any read-poison streak.
         resetReadPoison();
-        if (events.isEmpty()) {
-          break;
+        if (events.isEmpty() || !running.get()) {
+          break; // the head, or closed during the read: the page is read again from here
         }
         deliver(name, events);
         if (current != null && !current.stillLeads()) {
