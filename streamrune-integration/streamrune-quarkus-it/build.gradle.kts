@@ -60,8 +60,9 @@ tasks.withType<JacocoCoverageVerification>().configureEach {
 
 tasks.withType<Test>().configureEach {
     // A start that hangs fails the task instead of the CI job: JUnit's own timeouts do not cover
-    // the Quarkus start, which runs in the extension's beforeAll callback.
-    timeout.set(Duration.ofMinutes(10))
+    // the Quarkus start, which runs in the extension's beforeAll callback. The tests take 5 to 8
+    // minutes on a CI runner, and over 10 when other PostgreSQL suites run beside them.
+    timeout.set(Duration.ofMinutes(20))
     // A key set as a system property of the JVM the application starts in, beside the file keys
     // of src/test/resources/application.properties.
     systemProperty("streamrune.projections.legacy-feed.enabled", "false")
