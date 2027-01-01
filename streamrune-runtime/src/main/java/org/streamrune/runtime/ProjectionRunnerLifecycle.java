@@ -42,23 +42,26 @@ final class ProjectionRunnerLifecycle {
     private boolean stopRequested;
 
     /**
-     * Runs {@code begin}, which makes the prepared thread of a projection known and starts it,
-     * unless a stop has been requested.
+     * Runs {@code publish}, which makes the prepared thread of a projection known to a stop, unless
+     * one has been requested. The caller starts the thread next, outside the lock: the JDK can make
+     * a thread of its own for that, which copies an {@code InheritableThreadLocal} of the
+     * application. A stop in between tells the run to end before it begins, and waits for it once
+     * the start is over.
      *
-     * @return {@code false} when it has: the start begins nothing more
+     * @return {@code false} when a stop has been requested: the start begins nothing more
      */
-    boolean launch(Runnable begin) {
+    boolean admit(Runnable publish) {
       synchronized (lock) {
         if (stopRequested) {
           return false;
         }
-        begin.run();
+        publish.run();
         return true;
       }
     }
 
     /**
-     * Requests a stop, after which the start launches nothing more, and takes what it has launched.
+     * Requests a stop, after which the start begins nothing more, and takes what it has begun.
      *
      * @param take takes the threads, all there will be; runs under the lock
      * @return {@code false} when the runner is released from this start: there is nothing to end
@@ -112,7 +115,7 @@ final class ProjectionRunnerLifecycle {
 
     /**
      * Releases the runner for the next start, unless another stop has. To be called once the start
-     * is over and its threads have ended.
+     * is over and, after that, its threads have ended: one it has published can start until then.
      *
      * @param cleanUp runs before, under the lock
      */

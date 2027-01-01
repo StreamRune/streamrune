@@ -4,10 +4,12 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
@@ -33,7 +35,7 @@ class ProjectionRunnerLifecycleTest {
             () ->
                 lifecycle.start(
                     start -> {
-                      start.launch(() -> launched.add("first"));
+                      start.admit(() -> launched.add("first"));
                       preparing.countDown();
                       await(goOn);
                       if (failing) {
@@ -50,16 +52,16 @@ class ProjectionRunnerLifecycleTest {
     await(preparing);
     var stop = new FutureTask<>(() -> lifecycle.stop(this::end), null);
     Thread stopper = Thread.ofPlatform().start(stop);
-    while (stopper.getState() != Thread.State.TIMED_WAITING) {
-      Thread.onSpinWait(); // until it has requested the stop, and waits for the start
-    }
+    Awaitility.await() // until it has requested the stop, and waits for the start
+        .atMost(Duration.ofSeconds(10))
+        .until(() -> stopper.getState() == Thread.State.TIMED_WAITING);
     goOn.countDown();
     await(atItsStop);
     stop.get(10, SECONDS);
 
     lifecycle.start(
         next -> {
-          next.launch(() -> launched.add("second"));
+          next.admit(() -> launched.add("second"));
           stopNow.countDown();
           if (failing) {
             assertThatThrownBy(() -> first.get(10, SECONDS))
@@ -67,7 +69,7 @@ class ProjectionRunnerLifecycleTest {
           } else {
             get(first);
           }
-          assertThat(next.launch(() -> launched.add("third"))).isTrue();
+          assertThat(next.admit(() -> launched.add("third"))).isTrue();
         },
         this::end);
 

@@ -212,16 +212,16 @@ public final class MultiProjectionRunner implements AutoCloseable {
                     }
                   });
 
-      boolean launched =
-          start.launch(
+      boolean admitted =
+          start.admit(
               () -> {
                 runners.put(reg.name(), runner);
                 threads.put(reg.name(), thread);
-                thread.start();
               });
-      if (!launched) {
+      if (!admitted) {
         return;
       }
+      thread.start();
     }
   }
 
@@ -270,8 +270,8 @@ public final class MultiProjectionRunner implements AutoCloseable {
    *
    * <p>A stop that meets a {@link #start()} in progress ends the projections it has begun and waits
    * for the start too, for the same time at most. The start begins no further projection then. When
-   * the wait for it ends first, or the stop comes from inside the start, the start releases the
-   * runner when it ends.
+   * the wait for it ends first, or the stop comes from inside the start, the start stops the runner
+   * itself when it ends, as a call of this method.
    *
    * <p>If a thread does not exit within the timeout (e.g. stuck inside a projection), this runner
    * stays in the started state and {@link #start()} keeps throwing {@link IllegalStateException} —
@@ -313,7 +313,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
     if (start.isInProgressHere()) {
       return; // the start waits for the threads when it ends, and releases the runner
     }
-    boolean allStopped = true;
+    boolean allStopped = start.awaitOver(stopTimeoutMs); // a thread can still start before
     for (var entry : begun.entrySet()) {
       Thread thread = entry.getValue();
       try {
@@ -332,7 +332,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
             stopTimeoutMs);
       }
     }
-    if (allStopped && start.awaitOver(stopTimeoutMs)) {
+    if (allStopped) {
       start.release(() -> {});
     }
   }

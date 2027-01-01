@@ -205,14 +205,25 @@ class ProjectionRunnerStartStopTest {
     runner = runner(kind, interrupted ? Duration.ofSeconds(30) : Duration.ofMillis(300));
     FutureTask<?> start = startHeldBeforeTheSecond();
 
-    var stop = new FutureTask<>(runner.stop(), null);
+    var stop =
+        new FutureTask<>(
+            () -> {
+              runner.stop().run();
+              return Thread.currentThread().isInterrupted();
+            });
     Thread stopper = Thread.ofPlatform().start(stop);
     if (interrupted) {
-      await().atMost(PATIENCE).until(() -> runner.state().apply(FIRST).name().equals("STOPPED"));
+      await()
+          .atMost(PATIENCE)
+          .until(
+              () ->
+                  Stream.of(stopper.getStackTrace())
+                      .anyMatch(frame -> frame.getMethodName().equals("awaitOver")));
       stopper.interrupt();
     }
-    stop.get(10, SECONDS);
 
+    assertThat(stop.get(10, SECONDS)).isEqualTo(interrupted);
+    await().atMost(PATIENCE).until(() -> runner.state().apply(FIRST).name().equals("STOPPED"));
     assertThat(health.health())
         .noneSatisfy(entry -> assertThat(entry.name().value()).contains(SECOND.value()));
     nothingIsHandled();
@@ -336,8 +347,10 @@ class ProjectionRunnerStartStopTest {
     FutureTask<?> late =
         onItsOwn(
             () -> {
-              Thread.currentThread().interrupt(); // its wait ends at once, with a log line
+              // Its wait for the projection ends at once, with a log line; the start is over.
+              Thread.currentThread().interrupt();
               runner.stop().run();
+              assertThat(Thread.currentThread().isInterrupted()).isTrue();
             });
     assertThat(stopping.reached.await(10, SECONDS)).isTrue();
     processing.open.countDown();

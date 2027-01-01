@@ -207,27 +207,31 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
         verdict.describe());
     runnerMetrics.recordDeliveryMode(reg.name(), reg.deliveryMode());
     Thread thread = run.unstarted();
-    boolean launched = false;
+    boolean admitted =
+        start.admit(
+            () -> {
+              run.thread = thread; // before it starts: it finds itself here (heldFromClose)
+              runs.put(reg.name(), run);
+            });
+    if (!admitted) {
+      return false;
+    }
+    boolean started = false;
     try {
       // Register a lifecycle view of this projection with the health contributor (when wired) so
       // health() lists it and overallStatus() reflects its state: a scheduled projection that has
       // stopped or errored surfaces as DOWN instead of the endpoint reporting a silent UP. No-op
-      // when no contributor is present. Last, because the view reads RUNNING before the run does.
+      // when no contributor is present. Only once the run is certain to begin: the view reads
+      // RUNNING before it does.
       registerHealth(run);
-      launched =
-          start.launch(
-              () -> {
-                run.thread = thread; // before it starts: it finds itself here (heldFromClose)
-                runs.put(reg.name(), run);
-                thread.start();
-              });
+      thread.start();
+      started = true;
     } finally {
-      if (!launched) {
-        // It has no thread, and the ones that have can take longer to end than a stop waits.
+      if (!started) {
         healthContributor.unregister(consumerName(reg.name()));
       }
     }
-    return launched;
+    return true;
   }
 
   /**
@@ -409,7 +413,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
    * Signals all projection threads to stop and waits for them to finish. A stop that meets a {@link
    * #start()} in progress ends the projections it has begun and waits for the start too, for the
    * same time at most. The start begins no further projection then. When the wait for it ends
-   * first, or the stop comes from inside the start, the start releases the runner when it ends.
+   * first, or the stop comes from inside the start, the start stops the runner itself when it ends.
    *
    * <p>The threads are interrupted to cut a cron or backoff sleep short, but never a store write: a
    * chunk commit, a dead-letter write, a checkpoint advance, the epoch stamp and the resign run
@@ -445,7 +449,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
     if (start.isInProgressHere()) {
       return; // the start waits for the threads when it ends, and releases the runner
     }
-    boolean anyStuck = false;
+    boolean allStopped = start.awaitOver(stopTimeoutMs); // a thread can still start before
     for (var run : begun) {
       Thread t = run.thread;
       try {
@@ -455,7 +459,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
         logger.warn("Interrupted while waiting for projection '{}' to stop", run.name.value());
       }
       if (t.isAlive()) {
-        anyStuck = true;
+        allStopped = false;
         logger.warn(
             "Projection '{}' thread did not stop within {}ms; leaving the runner not-restartable"
                 + " so a restart cannot spawn a duplicate drain against the same projection."
@@ -464,7 +468,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
             stopTimeoutMs);
       }
     }
-    if (anyStuck || !start.awaitOver(stopTimeoutMs)) {
+    if (!allStopped) {
       // Do NOT reset `stopping` or release the runner while any joined thread is still alive —
       // see the class-level contract in the javadoc above.
       return;
