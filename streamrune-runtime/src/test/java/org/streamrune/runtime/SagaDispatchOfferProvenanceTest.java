@@ -54,7 +54,7 @@ class SagaDispatchOfferProvenanceTest {
   private static final IdempotencyKey KEY = new IdempotencyKey("saga:handed:1:0");
 
   private static SagaDispatchOffer handed(boolean forwardFenced) {
-    return new SagaDispatchOffer(HANDED, HANDED_CAUSE, null, KEY, forwardFenced);
+    return new SagaDispatchOffer(HANDED, HANDED_CAUSE, null, KEY, forwardFenced, () -> false);
   }
 
   record SagasCommand(String id) implements org.streamrune.core.Command {}
@@ -67,7 +67,7 @@ class SagaDispatchOfferProvenanceTest {
   @Test
   void theOfferIsTakenByTheSagasCommandOrKeyOnly_andLeftInPlaceForAnyOtherDispatch() {
     var sagas = new SagasCommand("saga's");
-    var offer = new SagaDispatchOffer(HANDED, HANDED_CAUSE, sagas, KEY, true);
+    var offer = new SagaDispatchOffer(HANDED, HANDED_CAUSE, sagas, KEY, true, () -> false);
     try {
       offer.offer();
 
