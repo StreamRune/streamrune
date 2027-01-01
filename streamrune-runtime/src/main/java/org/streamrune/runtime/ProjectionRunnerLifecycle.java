@@ -88,7 +88,7 @@ final class ProjectionRunnerLifecycle {
      * Waits until the start has returned or failed.
      *
      * @return {@code false} when it goes on after {@code timeoutMs}, or the wait was interrupted:
-     *     it releases the runner itself then
+     *     it stops the runner itself when it ends
      */
     boolean awaitOver(long timeoutMs) {
       if (over.getCount() == 0) {
@@ -100,14 +100,14 @@ final class ProjectionRunnerLifecycle {
         }
         logger.warn(
             "{} was stopped while it starts, and the start has not ended within {} ms; it begins no"
-                + " further projection and releases the runner when it ends",
+                + " further projection and stops the runner itself when it ends",
             runner,
             timeoutMs);
       } catch (InterruptedException _) {
         Thread.currentThread().interrupt();
         logger.warn(
             "Interrupted while waiting for the start of {} to end; it begins no further projection"
-                + " and releases the runner when it ends",
+                + " and stops the runner itself when it ends",
             runner);
       }
       return false;

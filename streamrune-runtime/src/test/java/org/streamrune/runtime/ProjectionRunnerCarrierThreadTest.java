@@ -5,17 +5,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.Projection;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
+import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
+import org.streamrune.test.FaultInjectingEventStore;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 
@@ -42,7 +46,8 @@ class ProjectionRunnerCarrierThreadTest {
             .start();
     try {
       assertThat(child.waitFor(60, TimeUnit.SECONDS)).isTrue();
-      assertThat(Files.readAllLines(output)).contains(Child.STOPPED, Child.RELEASED);
+      assertThat(Files.readAllLines(output))
+          .contains(Child.STOPPED, Child.RELEASED, Child.UNTOUCHED);
     } finally {
       child.destroyForcibly();
     }
@@ -52,14 +57,24 @@ class ProjectionRunnerCarrierThreadTest {
   static final class Child {
     static final String STOPPED = "the stop has returned";
     static final String RELEASED = "the runner is released";
+    static final String UNTOUCHED = "nothing was read, applied or checkpointed";
 
     private static final ProjectionName NAME = ProjectionName.of("first");
     private static Runnable stop;
 
     public static void main(String[] args) {
-      var events = new InMemoryEventStore(SimpleEventTypeRegistry.builder().build());
+      var touched = new AtomicInteger();
+      var events =
+          new FaultInjectingEventStore(
+              new InMemoryEventStore(SimpleEventTypeRegistry.builder().build())) {
+            @Override
+            public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
+              touched.incrementAndGet();
+              return super.readGlobalStream(after, limit);
+            }
+          };
       var offsets = new InMemoryOffsetStore();
-      Projection projection = batch -> {};
+      Projection projection = batch -> touched.incrementAndGet();
       Runnable start;
       Runnable reset;
       if (args[0].equals("scheduled")) {
@@ -107,6 +122,9 @@ class ProjectionRunnerCarrierThreadTest {
 
       start.run();
 
+      if (touched.get() == 0 && offsets.getLastOffset(NAME).value() == 0) {
+        System.out.println(UNTOUCHED);
+      }
       reset.run(); // refused on a runner that is started
       System.out.println(RELEASED);
       System.exit(0);
