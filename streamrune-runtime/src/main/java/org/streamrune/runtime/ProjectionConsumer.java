@@ -613,7 +613,7 @@ final class ProjectionConsumer {
      */
     private Optional<SubscriptionLeadership.Lease> leaseInView() {
       try {
-        return leadership.current(leaseName);
+        return currentLease();
       } catch (RuntimeException lookFailed) {
         logger.warn(
             "Projection '{}' could not look at its lease; asking for it", name.value(), lookFailed);
@@ -950,7 +950,7 @@ final class ProjectionConsumer {
         try {
           // The lease can be lost between two pages: no page is read without it. A look that throws
           // is a failed read: it says nothing about the lease, and the next try looks again.
-          if (leadership.current(leaseName).isEmpty()) {
+          if (currentLease().isEmpty()) {
             return Optional.empty();
           }
           GlobalOffset position = checkpoint.position();
@@ -1118,7 +1118,7 @@ final class ProjectionConsumer {
      */
     private boolean stillLeads(AtomicBoolean failureLogged) {
       try {
-        return leadership.current(leaseName).isPresent();
+        return currentLease().isPresent();
       } catch (RuntimeException probeFailed) {
         if (failureLogged.compareAndSet(false, true)) {
           logger.warn(
@@ -1289,9 +1289,9 @@ final class ProjectionConsumer {
   private boolean commitUnderTheLease(List<EventEnvelope> chunk, Attempt attempt) {
     Optional<SubscriptionLeadership.Lease> lease;
     try {
-      lease = leadership.current(leaseName);
-    } catch (Exception lookFailed) { // a leadership in another language throws checked ones too
-      attempt.lookFailed = unchecked(lookFailed);
+      lease = currentLease();
+    } catch (RuntimeException lookFailed) {
+      attempt.lookFailed = lookFailed;
       return false;
     }
     // The term after the lease: a term ends before the next lease is asked for, so a chunk of an
@@ -1424,13 +1424,12 @@ final class ProjectionConsumer {
 
   /** The dead letter for the range of a failed chunk. It asks the failure for its message. */
   private ProjectionDeadLetterEntry deadLetterOf(GivingUp dead) {
-    List<EventEnvelope> chunk = dead.chunk();
     Exception error = dead.failure();
     return new ProjectionDeadLetterEntry(
         name,
-        chunk.getFirst().globalOffset(),
-        chunk.getLast().globalOffset(),
-        chunk.size(),
+        dead.from(),
+        dead.to(),
+        dead.size(),
         error.getClass().getName(),
         // Persisted free text, sanitized at the projection_dead_letters sink.
         LogSanitizer.sanitizeFreeText(error.getMessage()),
@@ -1656,12 +1655,24 @@ final class ProjectionConsumer {
     return fenced.guard() == ProjectionCommitFencedException.Guard.EPOCH_FENCE;
   }
 
+  /**
+   * The lease this instance holds now. A leadership in another language throws checked exceptions
+   * too; they arrive unchecked, so that every look treats each failure alike.
+   */
+  private Optional<SubscriptionLeadership.Lease> currentLease() {
+    try {
+      return leadership.current(leaseName);
+    } catch (Exception lookFailed) {
+      throw unchecked(lookFailed);
+    }
+  }
+
   /** Whether this instance still holds the lease a chunk began under and no newer term began. */
   private boolean leaseKept(Attempt attempt) {
     if (attempt.term != term) {
       return false;
     }
-    boolean kept = leadership.current(leaseName).filter(attempt::beganUnder).isPresent();
+    boolean kept = currentLease().filter(attempt::beganUnder).isPresent();
     // The term again, after the lease: the answer may be older than the term that began meanwhile.
     return kept && attempt.term == term;
   }
@@ -1676,7 +1687,7 @@ final class ProjectionConsumer {
     }
     boolean ledAgain;
     try {
-      ledAgain = leadership.current(leaseName).filter(now -> !attempt.beganUnder(now)).isPresent();
+      ledAgain = currentLease().filter(now -> !attempt.beganUnder(now)).isPresent();
     } catch (RuntimeException _) {
       ledAgain = false; // unknown; the chunk is judged as one of the lease it began under
     }
@@ -1804,7 +1815,7 @@ final class ProjectionConsumer {
     if (refusal != null) {
       return refusal;
     }
-    var givenUp = new GivingUp(chunk, e, failures, attempt);
+    var givenUp = GivingUp.of(chunk, e, failures, attempt);
     return settings.onFailure() == FailureRule.SKIP
         ? skip(givenUp)
         : deadLetter(givenUp, errorClass);
@@ -1858,7 +1869,7 @@ final class ProjectionConsumer {
         logger.info(
             "Projection '{}' has stopped; the failed batch is dead-lettered but the checkpoint has"
                 + " not moved past it: it is read again on the next start, and its entry is"
-                + " replaced if it fails again",
+                + " refreshed if it fails again",
             LogSanitizer.sanitizeForLog(name.value()));
       } else {
         logAbandonedByStop();
@@ -1890,9 +1901,28 @@ final class ProjectionConsumer {
     return new ChunkOutcome.Retry(wait, unchecked(e));
   }
 
-  /** A chunk that is given up. */
+  /**
+   * A chunk that is given up. Its range is read from the list once, before the last look at the
+   * lease: the list of a subscription of the application's own can run code of the application.
+   */
   private record GivingUp(
-      List<EventEnvelope> chunk, Exception failure, BatchFailures failures, Attempt attempt) {
+      GlobalOffset from,
+      GlobalOffset to,
+      int size,
+      Exception failure,
+      BatchFailures failures,
+      Attempt attempt) {
+
+    static GivingUp of(
+        List<EventEnvelope> chunk, Exception failure, BatchFailures failures, Attempt attempt) {
+      return new GivingUp(
+          chunk.getFirst().globalOffset(),
+          chunk.getLast().globalOffset(),
+          chunk.size(),
+          failure,
+          failures,
+          attempt);
+    }
 
     /** The epoch the advance of the checkpoint is fenced with: the one the chunk began under. */
     long epoch() {
@@ -1945,9 +1975,9 @@ final class ProjectionConsumer {
         "SKIP: Projection '{}' skipping batch [{}-{}] of {} event(s) after {} failure(s) in a row"
             + " due to error: {}",
         name.value(),
-        skipped.chunk().getFirst().globalOffset().value(),
-        skipped.chunk().getLast().globalOffset().value(),
-        skipped.chunk().size(),
+        skipped.from().value(),
+        skipped.to().value(),
+        skipped.size(),
         skipped.failures().inARow(),
         skipped.failure().getMessage(),
         skipped.failure());
@@ -2042,8 +2072,8 @@ final class ProjectionConsumer {
    * <p>A rejection of the advance is a leadership or compare-and-set signal, as for a chunk's
    * commit, and a held row is waited for as there. Any other failure is a transient one of the
    * infrastructure and no reason to end the projection. After each of them the chunk is read again
-   * and given up again. The dead-letter store upserts on {@code (projection_name, from_offset)}, so
-   * a second entry for the same range replaces the first.
+   * and given up again. The dead-letter store keeps one entry per first offset, which covers the
+   * longest range saved for it.
    */
   private ChunkOutcome moveOn(GivingUp givenUp) {
     ChunkOutcome refusal =
@@ -2055,8 +2085,8 @@ final class ProjectionConsumer {
     if (refusal != null) {
       return refusal;
     }
-    long start = givenUp.chunk().getFirst().globalOffset().value();
-    GlobalOffset end = givenUp.chunk().getLast().globalOffset();
+    long start = givenUp.from().value();
+    GlobalOffset end = givenUp.to();
     Term counts = givenUp.attempt().term;
     try {
       run.heldFromClose(

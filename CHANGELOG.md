@@ -27,6 +27,10 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 - **`stopTimeout(Duration)`** on the builders of `OutboxPoller`, `DeadLetterRetryRunner`,
   `SagaTimeoutRunner` and `SagaCompensationRetrySweeper`, as on that of `MultiProjectionRunner`, and
   a constructor with a stop timeout for each of the four retention sweepers.
+- **`ProjectionDeadLetterStore.discard(ProjectionDeadLetterEntry)`** removes the entry of a batch
+  that was replayed, unless the entry has grown to a longer range since it was read. The dead-letter
+  replay uses it. The default calls `discard(projectionName, fromOffset)`, which removes the entry in
+  any case: a store of your own that several processes write to should override it.
 
 ### Fixed
 
@@ -179,9 +183,22 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   runner leads again under a newer lease, a late batch that fails is neither skipped nor
   dead-lettered and does not halt the projection: the runner has read its events again. The same
   holds after the run has ended: the next start reads the events again. This includes a lease or a
-  run that ends while the failure is being handled, for example in a slow log appender. A write that
-  has begun is finished: a dead letter can stand for a batch that is read again, and is replaced if
-  the batch fails again. A late batch of a run that has ended logs no `ERROR` about a halt.
+  run that ends while the failure is being handled, for example in a slow log appender, in a
+  leadership of your own that throws, or while the list of a subscription of your own is read. A
+  late batch of a run that has ended logs no `ERROR` about a halt.
+- **What a write that has begun can still do.** A late batch finishes the store call it is in. A move
+  of the checkpoint is rejected once a newer lease has stamped its epoch on the row. Without a
+  leadership, or under the same epoch, nothing in the database tells the two apart. A dead letter
+  has no epoch and is always written, so an entry can stand for a batch that is read again. If that
+  batch fails again, the entry is refreshed. If it goes through, the entry stays, and a replay applies
+  the batch once more.
+- **A dead letter written late does not lose events.** A leader that loses its lease while it writes
+  a dead letter can finish after the next leader has given up a longer batch from the same offset and
+  moved the checkpoint past it. In `1.1.1` the late write shortens the entry, and a replay then
+  reports success without the events at its end. The entry keeps the longer range, in PostgreSQL,
+  SQLite and the in-memory store, and a replay leaves an entry in place that has grown meanwhile.
+  This holds once every instance runs this version. A `ProjectionDeadLetterStore` of your own has to
+  keep the longer range in its `save` too.
 - **An instance that has lost its lease does not halt on a page it cannot read.** A catch-up and a
   scheduled projection stand by when the lease is gone at the last try, and the next leader reads
   the page with a count of its own. `1.1.0` ends in `ERROR`. When the lease cannot be looked at, the
@@ -219,7 +236,8 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 - **A `SubscriptionLeadership` of your own whose `current()` throws costs no batch, and does not end
   a projection that catches up.** The look at the lease is tried again after a backoff. Before a
   page it counts as a failed read. Before a batch, and before a batch is skipped or dead-lettered,
-  the batch is read again: no throw counts towards the halt, and none gives a batch up. `1.1.0` ends
+  the batch is read again: no throw counts towards the halt, and none gives a batch up. A checked
+  exception, which Kotlin and Scala code can throw without declaring it, counts the same. `1.1.0` ends
   `ContinuousProjectionRunner` in `ERROR` when the look before a page throws, and takes one before a
   batch for a failure of the batch, which `SKIP` and `DLQ` then move past. A live projection still
   ends in `ERROR` when its look between two batches, once a second, throws. The leaderships of

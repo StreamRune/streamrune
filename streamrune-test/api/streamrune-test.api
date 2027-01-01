@@ -714,6 +714,7 @@ public class org.streamrune.test.FaultInjectingProjectionDeadLetterStore impleme
   protected final org.streamrune.test.FaultSchedule schedule
   public <init>(org.streamrune.core.projection.ProjectionDeadLetterStore)
   public <init>(org.streamrune.core.projection.ProjectionDeadLetterStore, org.streamrune.test.FaultSchedule)
+  public boolean discard(org.streamrune.core.projection.ProjectionDeadLetterEntry)
   public java.util.List<org.streamrune.core.projection.ProjectionDeadLetterEntry> read(org.streamrune.core.types.ProjectionName, int)
   public java.util.List<org.streamrune.core.projection.ProjectionDeadLetterEntry> readAll(int)
   public long countPending()
@@ -925,6 +926,7 @@ public final class org.streamrune.test.InMemoryOutboxStore implements org.stream
 
 public final class org.streamrune.test.InMemoryProjectionDeadLetterStore implements org.streamrune.core.projection.ProjectionDeadLetterStore
   public <init>()
+  public boolean discard(org.streamrune.core.projection.ProjectionDeadLetterEntry)
   public java.util.List<org.streamrune.core.projection.ProjectionDeadLetterEntry> all()
   public java.util.List<org.streamrune.core.projection.ProjectionDeadLetterEntry> read(org.streamrune.core.types.ProjectionName, int)
   public java.util.List<org.streamrune.core.projection.ProjectionDeadLetterEntry> readAll(int)

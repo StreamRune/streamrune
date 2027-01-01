@@ -28,7 +28,7 @@ class FaultInjectingProjectionDeadLetterStoreTest {
   @Test
   void everyMethodOfTheInterfaceIsOverridden_countPendingIncluded() {
     ForwardingDecoratorChecks.assertEveryMethodOverridden(
-        ProjectionDeadLetterStore.class, FaultInjectingProjectionDeadLetterStore.class, 5);
+        ProjectionDeadLetterStore.class, FaultInjectingProjectionDeadLetterStore.class, 6);
   }
 
   @Test

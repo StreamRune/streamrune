@@ -195,6 +195,76 @@ class ProjectionLateLiveBatchTest {
     assertThat(deadLetters.all()).isEmpty();
   }
 
+  @ParameterizedTest
+  @EnumSource(
+      value = ProjectionErrorStrategy.class,
+      names = {"SKIP", "DLQ"})
+  void aRunThatEndsWhileTheDeliveredListIsRead_movesNoCheckpoint(ProjectionErrorStrategy strategy)
+      throws Exception {
+    var listener = new AtomicReference<EventListener>();
+    runner =
+        runner(
+            strategy,
+            AtomicBatchProcessor.nonAtomicAtLeastOnce(),
+            keepingTheFirstListener(listener));
+    Thread first = run(A, ProjectionLateLiveBatchTest::failOnEvent6);
+    awaitLive();
+    append(6);
+    var page = event6();
+    var armed = new AtomicBoolean();
+    var access = new AtomicBoolean();
+    var ready = new CountDownLatch(1);
+    // The list of a subscription of the application's own runs code of the application.
+    List<EventEnvelope> delivered =
+        new java.util.AbstractList<>() {
+          @Override
+          public int size() {
+            return page.size();
+          }
+
+          @Override
+          public EventEnvelope get(int index) {
+            if (armed.get() && access.compareAndSet(false, true)) {
+              ready.countDown();
+              holdThroughInterrupts(aMayGoOn);
+            }
+            return page.get(index);
+          }
+        };
+    String line =
+        strategy == ProjectionErrorStrategy.SKIP
+            ? "skipping batch"
+            : "written to dead letter store";
+    try (var _ = OnLogLine.containing(line, () -> armed.set(true))) {
+      Thread delivery =
+          Thread.ofVirtual()
+              .start(
+                  () -> {
+                    try {
+                      listener.get().onEvents(delivered);
+                    } catch (RuntimeException abandoned) {
+                    } finally {
+                      ready.countDown();
+                    }
+                  });
+      assertThat(ready.await(10, SECONDS)).isTrue();
+      assertThat(armed).isTrue();
+      runner.close();
+      assertThat(first.join(PATIENCE)).isTrue();
+      long atClose = offsets.getLastOffset(A).value();
+      aMayGoOn.countDown();
+      assertThat(delivery.join(PATIENCE)).isTrue();
+      long beforeRestart = offsets.getLastOffset(A).value();
+      var replayed = new CopyOnWriteArrayList<Long>();
+      run(A, batch -> batch.forEach(e -> replayed.add(e.globalOffset().value())));
+      awaitLive();
+      // A runner that has read the range before its last look moves on before the close.
+      assertThat(atClose).isEqualTo(access.get() ? 5L : 6L);
+      assertThat(beforeRestart).isEqualTo(atClose);
+      assertThat(replayed).isEqualTo(atClose == 5 ? List.of(6L) : List.of());
+    }
+  }
+
   @Test
   void aBatchDeliveredAfterTheClose_commitsToItsOwnProjection_notTheOneRunning() throws Exception {
     var listener = new AtomicReference<EventListener>();

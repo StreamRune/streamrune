@@ -2,6 +2,7 @@ package org.streamrune.sqlite;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -221,6 +222,7 @@ class SqliteProjectionDeadLetterStoreTest {
             () -> store.read(ORDERS, 1),
             () -> store.readAll(1),
             () -> store.discard(ORDERS, GlobalOffset.of(1)),
+            () -> store.discard(entry(1, 1, T0)),
             () -> store.countPending());
     for (Runnable call : calls) {
       assertThatThrownBy(call::run)
@@ -238,5 +240,48 @@ class SqliteProjectionDeadLetterStoreTest {
           .hasCauseExactlyInstanceOf(SQLException.class)
           .hasRootCauseInstanceOf(IllegalStateException.class);
     }
+  }
+
+  @Test
+  void theEntryKeepsTheLongerRange_inWhicheverOrderTheTwoAreSaved() {
+    var store = new SqliteProjectionDeadLetterStore(migrated("range.db", ""));
+    store.save(range(1, 2));
+    store.save(range(1, 1));
+    store.save(range(5, 5));
+    store.save(range(5, 6));
+
+    assertThat(store.read(ORDERS, 10))
+        .extracting(e -> e.toOffset().value(), ProjectionDeadLetterEntry::batchSize)
+        .containsExactly(tuple(2L, 2), tuple(6L, 2));
+  }
+
+  @Test
+  void discardOfAReplayedEntry_keepsOneThatGrewMeanwhile() {
+    var store = new SqliteProjectionDeadLetterStore(migrated("grown.db", ""));
+    store.save(range(1, 1));
+    store.save(range(2, 2));
+    ProjectionDeadLetterEntry replayed = range(1, 1);
+    store.save(range(1, 2));
+
+    assertThat(store.discard(replayed)).isFalse();
+    assertThat(store.countPending()).isEqualTo(2);
+
+    assertThat(store.discard(range(1, 2))).isTrue();
+    assertThat(store.discard(range(1, 2))).as("it is gone already").isFalse();
+    assertThat(store.read(ORDERS, 10)).containsExactly(range(2, 2));
+    assertThatThrownBy(() -> store.discard((ProjectionDeadLetterEntry) null))
+        .isExactlyInstanceOf(IllegalArgumentException.class);
+  }
+
+  private static ProjectionDeadLetterEntry range(long from, long to) {
+    return new ProjectionDeadLetterEntry(
+        ORDERS,
+        GlobalOffset.of(from),
+        GlobalOffset.of(to),
+        (int) (to - from + 1),
+        "java.lang.IllegalStateException",
+        "boom",
+        1,
+        T0);
   }
 }

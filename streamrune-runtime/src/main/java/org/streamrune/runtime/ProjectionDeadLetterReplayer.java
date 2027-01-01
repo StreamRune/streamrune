@@ -84,6 +84,10 @@ import org.streamrune.core.types.ProjectionName;
  *       do.
  * </ul>
  *
+ * <p><b>An entry that grows meanwhile.</b> A runner can extend the entry to a longer range while
+ * its shorter one is replayed. {@link ProjectionDeadLetterStore#discard(ProjectionDeadLetterEntry)}
+ * then leaves it in the store, and the next replay applies the longer range.
+ *
  * <p><b>Let a failed write propagate.</b> The entry is discarded when the feed returned and the
  * replay committed. Under {@code TRANSACTIONAL_LOCAL} and {@code EXTERNAL_EFFECT} a failed
  * statement on the handed repository fails the replay even if the projection catches its exception:
@@ -384,7 +388,15 @@ public final class ProjectionDeadLetterReplayer {
               name);
           continue;
         }
-        deadLetterStore.discard(projectionName, entry.fromOffset());
+        if (!deadLetterStore.discard(entry)) {
+          logger.info(
+              "Dead-letter batch [{}-{}] for projection '{}' was replayed, but its entry was not"
+                  + " removed: it covers a longer range by now and stays for the next replay, or it"
+                  + " is gone already",
+              entry.fromOffset().value(),
+              entry.toOffset().value(),
+              name);
+        }
         replayed++;
       } catch (RuntimeException e) {
         failed++;
@@ -448,7 +460,8 @@ public final class ProjectionDeadLetterReplayer {
   /**
    * Outcome of one replay pass.
    *
-   * @param replayed entries successfully processed (or empty) and discarded
+   * @param replayed entries successfully processed (or empty) and discarded; an entry that grew to
+   *     a longer range during the replay counts here too and stays in the store
    * @param failed entries that failed again and were kept in the store
    * @param fenced entries whose feed returned normally but applied NOTHING — the projection fenced
    *     the whole range out — and were kept in the store; replay them from a fresh process

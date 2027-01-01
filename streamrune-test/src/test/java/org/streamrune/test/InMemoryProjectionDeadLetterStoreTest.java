@@ -2,6 +2,7 @@ package org.streamrune.test;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -206,5 +207,66 @@ class InMemoryProjectionDeadLetterStoreTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> store.discard(ProjectionName.of("OrderProjection"), null));
+  }
+
+  @Test
+  void aShorterRangeSavedLaterDoesNotShortenTheEntry() {
+    store.save(range(1, 2));
+    store.save(range(1, 1));
+
+    var stored = store.read(ProjectionName.of("OrderProjection"), 10).getFirst();
+    assertEquals(2, stored.toOffset().value());
+    assertEquals(2, stored.batchSize());
+    assertEquals(4, stored.attempts());
+  }
+
+  @Test
+  void aLongerRangeSavedLaterExtendsTheEntry() {
+    store.save(range(1, 1));
+    store.save(range(1, 2));
+
+    var stored = store.read(ProjectionName.of("OrderProjection"), 10).getFirst();
+    assertEquals(2, stored.toOffset().value());
+    assertEquals(2, stored.batchSize());
+  }
+
+  @Test
+  void discardOfAReplayedEntry_keepsOneThatGrewMeanwhile() {
+    store.save(range(1, 1));
+    var replayed = store.read(ProjectionName.of("OrderProjection"), 10).getFirst();
+    store.save(range(1, 2));
+
+    assertFalse(store.discard(replayed));
+    assertEquals(1, store.countPending());
+
+    var grown = store.read(ProjectionName.of("OrderProjection"), 10).getFirst();
+    assertTrue(store.discard(grown));
+    assertFalse(store.discard(grown), "it is gone already");
+    assertEquals(0, store.countPending());
+  }
+
+  @Test
+  void discardOfAReplayedEntry_leavesOtherEntriesAlone() {
+    store.save(range(1, 1));
+    store.save(range(2, 2));
+
+    assertTrue(store.discard(range(1, 1)));
+
+    assertEquals(
+        2, store.read(ProjectionName.of("OrderProjection"), 10).getFirst().fromOffset().value());
+    assertThrows(
+        IllegalArgumentException.class, () -> store.discard((ProjectionDeadLetterEntry) null));
+  }
+
+  private static ProjectionDeadLetterEntry range(long from, long to) {
+    return new ProjectionDeadLetterEntry(
+        ProjectionName.of("OrderProjection"),
+        GlobalOffset.of(from),
+        GlobalOffset.of(to),
+        (int) (to - from + 1),
+        "java.lang.IllegalStateException",
+        "boom",
+        3,
+        Instant.now());
   }
 }

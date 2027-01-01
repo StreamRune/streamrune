@@ -1367,6 +1367,7 @@ public interface org.streamrune.core.projection.ProjectionDeadLetterStore
   public abstract java.util.List<org.streamrune.core.projection.ProjectionDeadLetterEntry> readAll(int)
   public abstract void discard(org.streamrune.core.types.ProjectionName, org.streamrune.core.types.GlobalOffset)
   public abstract void save(org.streamrune.core.projection.ProjectionDeadLetterEntry)
+  public default boolean discard(org.streamrune.core.projection.ProjectionDeadLetterEntry)
   public default long countPending()
 
 public enum org.streamrune.core.projection.ProjectionDeliveryMode

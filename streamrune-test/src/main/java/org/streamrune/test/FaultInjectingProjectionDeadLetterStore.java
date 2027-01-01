@@ -75,6 +75,11 @@ public class FaultInjectingProjectionDeadLetterStore implements ProjectionDeadLe
   }
 
   @Override
+  public boolean discard(ProjectionDeadLetterEntry replayed) {
+    return schedule.call("discard", () -> delegate.discard(replayed));
+  }
+
+  @Override
   public long countPending() {
     return schedule.call("countPending", delegate::countPending);
   }

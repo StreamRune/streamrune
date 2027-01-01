@@ -407,14 +407,21 @@ class ProjectionPathFailedBatchTest {
           "the end is read",
           () -> harness.calls(Op.READ_PAGE).stream().anyMatch(call -> call.offset() == 4));
 
-      // A live subscription may have read once more from 0 before the events were there.
-      assertThat(harness.calls(Op.READ_PAGE))
-          .extracting(Call::offset)
-          .filteredOn(offset -> offset != 0)
-          .startsWith(
-              path == Path.LIVE
-                  ? new Long[] {2L, 2L, 4L} // a page is one batch
-                  : new Long[] {2L, 4L});
+      if (path == Path.LIVE) {
+        // Calls are cleared before append. A poll from 0 may already be in progress.
+        var calls = harness.calls(Op.READ_PAGE, Op.HANDLE);
+        assertThat(calls.stream().takeWhile(c -> c.op() != Op.HANDLE).toList())
+            .allMatch(c -> c.offset() == 0);
+        assertThat(
+                calls.stream()
+                    .dropWhile(c -> c.op() != Op.HANDLE)
+                    .filter(c -> c.op() == Op.READ_PAGE)
+                    .map(Call::offset)
+                    .toList())
+            .startsWith(2L, 2L, 4L);
+      } else {
+        assertThat(harness.calls(Op.READ_PAGE)).extracting(Call::offset).startsWith(0L, 2L, 4L);
+      }
       assertThat(harness.applied()).isEqualTo(Map.of(1L, 1, 2L, 1, 3L, 1, 4L, 1));
     }
   }

@@ -649,7 +649,8 @@ because a batch that failed deterministically would only re-fail on a schedule. 
 deleted by age either: they stay in `projection_dead_letters` until a replay or `discard` removes
 them. An entry says that the range was given up, not that it is missing: when the checkpoint could
 not be moved past the range, the runner reads it again and may apply it, and the entry stays. A
-replay then applies the range once more.
+replay then applies the range once more. An entry never gets shorter: saving a batch from the same
+offset again keeps the longer of the two ranges.
 
 Construct it directly (no builder) with the event store, the dead-letter store and **the
 checkpoint target of each projection's runner registration**: a

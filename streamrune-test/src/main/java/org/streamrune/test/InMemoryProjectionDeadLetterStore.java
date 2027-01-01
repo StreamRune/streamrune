@@ -36,14 +36,16 @@ public final class InMemoryProjectionDeadLetterStore implements ProjectionDeadLe
       if (stored.projectionName().equals(entry.projectionName())
           && stored.fromOffset().equals(entry.fromOffset())) {
         // The same batch failed again: refresh it, keeping attempts monotonic like the upsert of
-        // the PostgreSQL store.
+        // the PostgreSQL store, and the longer of the two ranges.
+        ProjectionDeadLetterEntry longer =
+            stored.toOffset().value() > entry.toOffset().value() ? stored : entry;
         entries.set(
             i,
             new ProjectionDeadLetterEntry(
                 entry.projectionName(),
                 entry.fromOffset(),
-                entry.toOffset(),
-                entry.batchSize(),
+                longer.toOffset(),
+                longer.batchSize(),
                 entry.errorType(),
                 entry.errorMessage(),
                 Math.max(stored.attempts() + 1, entry.attempts()),
@@ -81,6 +83,16 @@ public final class InMemoryProjectionDeadLetterStore implements ProjectionDeadLe
     requireArgument(fromOffset, "fromOffset");
     entries.removeIf(
         e -> e.projectionName().equals(projectionName) && e.fromOffset().equals(fromOffset));
+  }
+
+  @Override
+  public synchronized boolean discard(ProjectionDeadLetterEntry replayed) {
+    requireArgument(replayed, "replayed");
+    return entries.removeIf(
+        e ->
+            e.projectionName().equals(replayed.projectionName())
+                && e.fromOffset().equals(replayed.fromOffset())
+                && e.toOffset().value() <= replayed.toOffset().value());
   }
 
   /** {@inheritDoc} Total entries across all projections. */

@@ -15,10 +15,15 @@ public interface ProjectionDeadLetterStore {
   /**
    * Persists a dead-letter entry. An entry is identified by its projection name and {@code
    * fromOffset}; saving one for a batch the store already holds (the batch failed again after a
-   * replay attempt) refreshes the stored entry instead of adding a second one: {@code toOffset},
-   * {@code batchSize}, {@code errorType}, {@code errorMessage} and {@code failedAt} take the new
-   * values, and {@code attempts} becomes the larger of the stored count plus one and the new
-   * entry's count, so it never decreases.
+   * replay attempt) refreshes the stored entry instead of adding a second one: {@code errorType},
+   * {@code errorMessage} and {@code failedAt} take the new values, and {@code attempts} becomes the
+   * larger of the stored count plus one and the new entry's count, so it never decreases.
+   *
+   * <p><b>A range never gets shorter.</b> {@code toOffset} and {@code batchSize} take the new
+   * values unless the stored entry reaches further. A runner that lost its lease can finish a write
+   * after the next leader has recorded a longer batch from the same offset and moved the checkpoint
+   * past it; the entry is then the only record of the events at its end. The store must decide this
+   * in the write itself, not from an earlier read.
    *
    * @param entry the entry to save; must not be null
    * @throws IllegalArgumentException if {@code entry} is null
@@ -59,6 +64,28 @@ public interface ProjectionDeadLetterStore {
    * @throws IllegalArgumentException if {@code projectionName} or {@code fromOffset} is null
    */
   void discard(ProjectionName projectionName, GlobalOffset fromOffset);
+
+  /**
+   * Removes the dead-letter entry of a batch that was replayed, unless a longer range has been
+   * saved for it since {@code replayed} was read: the events at its end were not replayed then, and
+   * the entry stays.
+   *
+   * <p>The default calls {@link #discard(ProjectionName, GlobalOffset)} and returns {@code true},
+   * so it removes an entry that has grown too. A store that several processes write to should
+   * override it with one conditional delete, as the stores of the framework do.
+   *
+   * @param replayed the entry as it was read before the replay; must not be null
+   * @return {@code false} when nothing was removed: the entry covers a longer range by now, or is
+   *     gone already
+   * @throws IllegalArgumentException if {@code replayed} is null
+   */
+  default boolean discard(ProjectionDeadLetterEntry replayed) {
+    if (replayed == null) {
+      throw new IllegalArgumentException("replayed is required");
+    }
+    discard(replayed.projectionName(), replayed.fromOffset());
+    return true;
+  }
 
   /**
    * Returns the current projection dead-letter backlog — the total number of dead-letter entries

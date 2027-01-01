@@ -98,6 +98,33 @@ class ProjectionDeadLetterReplayerTest {
   }
 
   @Test
+  void anEntryThatGrowsDuringItsReplayStays_andTheNextReplayAppliesTheLongerRange() {
+    var eventStore = new FixedOffsetEventStore();
+    eventStore.addEvents(envelope(1), envelope(2));
+    var dlqStore = new InMemoryProjectionDeadLetterStore();
+    dlqStore.save(entry(1, 1, 1, Instant.now()));
+    var processed = new ArrayList<List<Long>>();
+    Projection growing =
+        batch -> {
+          if (processed.isEmpty()) {
+            dlqStore.save(entry(1, 2, 2, Instant.now())); // a runner gives a longer batch up
+          }
+          processed.add(offsets(batch));
+        };
+    var replayer = replayer(eventStore, dlqStore);
+
+    var first = replayer.replay(PROJ, growing, AT_LEAST_ONCE_IDEMPOTENT, 10);
+
+    assertEquals(new ProjectionDeadLetterReplayer.ReplayResult(1, 0, 0), first);
+    assertEquals(2, dlqStore.all().getFirst().toOffset().value());
+
+    replayer.replay(PROJ, growing, AT_LEAST_ONCE_IDEMPOTENT, 10);
+
+    assertEquals(List.of(List.of(1L), List.of(1L, 2L)), processed);
+    assertTrue(dlqStore.all().isEmpty());
+  }
+
+  @Test
   void replaysOldestRangeFirst() {
     var eventStore = new FixedOffsetEventStore();
     eventStore.addEvents(envelope(1), envelope(2), envelope(3), envelope(4));

@@ -3,6 +3,8 @@ package org.streamrune.core.projection;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.types.GlobalOffset;
@@ -61,5 +63,33 @@ class ProjectionDeadLetterStoreDefaultMethodsTest {
           }
         };
     assertThat(counting.countPending()).isEqualTo(7L);
+  }
+
+  @Test
+  void discardOfAReplayedEntry_removesByNameAndFirstOffset() {
+    var removed = new ArrayList<String>();
+    ProjectionDeadLetterStore store =
+        new AbstractOnlyStore() {
+          @Override
+          public void discard(ProjectionName projectionName, GlobalOffset fromOffset) {
+            removed.add(projectionName.value() + "@" + fromOffset.value());
+          }
+        };
+    var replayed =
+        new ProjectionDeadLetterEntry(
+            ProjectionName.of("orders"),
+            GlobalOffset.of(3),
+            GlobalOffset.of(5),
+            3,
+            "java.lang.IllegalStateException",
+            "boom",
+            1,
+            Instant.EPOCH);
+
+    assertThat(store.discard(replayed)).isTrue();
+
+    assertThat(removed).containsExactly("orders@3");
+    assertThatThrownBy(() -> store.discard((ProjectionDeadLetterEntry) null))
+        .isInstanceOf(IllegalArgumentException.class);
   }
 }

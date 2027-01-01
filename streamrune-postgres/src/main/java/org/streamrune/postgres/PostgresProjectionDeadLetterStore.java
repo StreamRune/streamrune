@@ -32,14 +32,17 @@ public final class PostgresProjectionDeadLetterStore implements ProjectionDeadLe
 
   // The table's primary key is (projection_name, from_offset). A batch that fails again after a
   // replay attempt hits the same key — refresh the entry instead of violating the PK. attempts is
-  // kept monotonic: at least one more than the stored value, or the caller's count if higher.
+  // kept monotonic: at least one more than the stored value, or the caller's count if higher. The
+  // range never gets shorter: a superseded leader can write after the next one, which may have
+  // moved the checkpoint past a longer batch.
   private static final String UPSERT =
       "INSERT INTO projection_dead_letters "
           + "(projection_name, from_offset, to_offset, batch_size, error_type, error_message, attempts, failed_at) "
           + "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
           + "ON CONFLICT (projection_name, from_offset) DO UPDATE SET "
-          + "to_offset = EXCLUDED.to_offset, "
-          + "batch_size = EXCLUDED.batch_size, "
+          + "to_offset = GREATEST(projection_dead_letters.to_offset, EXCLUDED.to_offset), "
+          + "batch_size = CASE WHEN projection_dead_letters.to_offset > EXCLUDED.to_offset "
+          + "THEN projection_dead_letters.batch_size ELSE EXCLUDED.batch_size END, "
           + "error_type = EXCLUDED.error_type, "
           + "error_message = EXCLUDED.error_message, "
           + "attempts = GREATEST(projection_dead_letters.attempts + 1, EXCLUDED.attempts), "
@@ -56,6 +59,11 @@ public final class PostgresProjectionDeadLetterStore implements ProjectionDeadLe
 
   private static final String DELETE =
       "DELETE FROM projection_dead_letters WHERE projection_name = ? AND from_offset = ?";
+
+  // Keeps an entry that covers a longer range than the one replayed.
+  private static final String DELETE_REPLAYED =
+      "DELETE FROM projection_dead_letters "
+          + "WHERE projection_name = ? AND from_offset = ? AND to_offset <= ?";
 
   private final DataSource dataSource;
 
@@ -76,8 +84,8 @@ public final class PostgresProjectionDeadLetterStore implements ProjectionDeadLe
    * {@inheritDoc}
    *
    * <p>Repeat failures of the same batch (same projection name and from-offset) update the existing
-   * row — refreshing the error, bumping {@code attempts}, and setting {@code failed_at} to the
-   * latest failure — instead of violating the primary key.
+   * row — refreshing the error, bumping {@code attempts}, setting {@code failed_at} to the latest
+   * failure and keeping the longer of the two ranges — instead of violating the primary key.
    */
   @Override
   public void save(ProjectionDeadLetterEntry entry) {
@@ -164,6 +172,34 @@ public final class PostgresProjectionDeadLetterStore implements ProjectionDeadLe
     } catch (SQLException e) {
       throw new EventStoreException(
           "Failed to discard projection dead letter: " + projectionName.value() + "/" + fromOffset,
+          e);
+    }
+  }
+
+  @Override
+  public boolean discard(ProjectionDeadLetterEntry replayed) {
+    if (replayed == null) {
+      throw new IllegalArgumentException("replayed is required");
+    }
+    try {
+      return PostgresTransactions.onBorrowed(
+          dataSource,
+          log,
+          "projection dead letter discard",
+          conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(DELETE_REPLAYED)) {
+              ps.setString(1, replayed.projectionName().value());
+              ps.setLong(2, replayed.fromOffset().value());
+              ps.setLong(3, replayed.toOffset().value());
+              return ps.executeUpdate() > 0;
+            }
+          });
+    } catch (SQLException e) {
+      throw new EventStoreException(
+          "Failed to discard projection dead letter: "
+              + LogSanitizer.sanitizeForLog(replayed.projectionName().value())
+              + "/"
+              + replayed.fromOffset(),
           e);
     }
   }
