@@ -94,6 +94,13 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
   // once every thread has exited: a stop() landing during a reset would release the claim, let a
   // start() through, and the reset's own release would then clear a running runner's flag.
   private final Object resetLock = new Object();
+  // Held while start() creates its threads, and by stop() while it takes them and while it releases
+  // the runner: a stop finds every thread of a start or none. Never held over a join. start() takes
+  // it inside resetLock, so a stop does not wait for a reset.
+  private final Object threadsLock = new Object();
+  // Guarded by threadsLock. A stop releases only the start whose threads it took: another stop can
+  // have ended them too, and the runner can run again by then.
+  private long starts;
   private final AtomicBoolean stopping = new AtomicBoolean(false);
 
   private ScheduledProjectionRunner(Builder b) {
@@ -176,11 +183,17 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
   public void start() {
     // A reset in progress finishes before the claim: start() waits for it rather than racing it.
     synchronized (resetLock) {
-      if (!started.compareAndSet(false, true)) {
-        throw new IllegalStateException("ScheduledProjectionRunner already started");
+      synchronized (threadsLock) {
+        if (!started.compareAndSet(false, true)) {
+          throw new IllegalStateException("ScheduledProjectionRunner already started");
+        }
+        starts++;
+        startThreads();
       }
     }
+  }
 
+  private void startThreads() {
     for (var reg : registrations) {
       var run = new ScheduledRun(reg);
       ProjectionConsumer before = runs.get(reg.name()).consumer;
@@ -407,8 +420,16 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
    * {@code !stopping.get()} as true again and resume its own loop.
    */
   public void stop() {
-    stopping.set(true);
-    List<ScheduledRun> begun = runs.values().stream().filter(run -> run.thread != null).toList();
+    List<ScheduledRun> begun;
+    long stopped;
+    synchronized (threadsLock) {
+      if (!started.get()) {
+        return;
+      }
+      stopping.set(true);
+      begun = runs.values().stream().filter(run -> run.thread != null).toList();
+      stopped = starts;
+    }
     for (var run : begun) {
       run.interrupts.interrupt(run.thread);
     }
@@ -436,15 +457,20 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
       // see the class-level contract in the javadoc above.
       return;
     }
-    // Drop each projection from the health view — a stopped runner should not linger as a
-    // registered subscription.
-    for (var reg : registrations) {
-      healthContributor.unregister(consumerName(reg.name()));
+    synchronized (threadsLock) {
+      if (starts != stopped) {
+        return;
+      }
+      // Drop each projection from the health view — a stopped runner should not linger as a
+      // registered subscription.
+      for (var reg : registrations) {
+        healthContributor.unregister(consumerName(reg.name()));
+      }
+      // Reset both guards so start() can be called again on the same instance — matches the
+      // restartable lifecycle contract (actuator restart, context refresh).
+      stopping.set(false);
+      started.set(false);
     }
-    // Reset both guards so start() can be called again on the same instance — matches the
-    // restartable lifecycle contract (actuator restart, context refresh).
-    stopping.set(false);
-    started.set(false);
   }
 
   /**

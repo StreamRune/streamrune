@@ -210,6 +210,11 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   An epoch stamp that fails, a checkpoint that cannot be saved and a commit that is rejected are
   tried again after a backoff, for as long as the runner leads. `1.1.0` leaves each of them to the
   next fire of the cron.
+- **A `stop()` of `ScheduledProjectionRunner` or `MultiProjectionRunner` that meets a `start()` leaves
+  no projection running.** It waits for the start and ends its threads. In `1.1.1` the runner can read
+  as stopped with a projection running, and take a second start, which runs the same projection twice.
+  The same holds for two stops at once: the one that ends later does not release a runner that has
+  been started again since.
 - **A scheduled projection stops between two batches.** `ScheduledProjectionRunner.stop()` waits for
   the batch in progress, where `1.1.0` finishes the page it has read.
 - **An `Error` out of the epoch stamp puts a scheduled projection in `ERROR`**, with an ERROR line,

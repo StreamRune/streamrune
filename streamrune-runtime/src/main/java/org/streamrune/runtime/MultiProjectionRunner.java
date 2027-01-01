@@ -78,6 +78,13 @@ public final class MultiProjectionRunner implements AutoCloseable {
   // once every thread has exited: a stop() landing during a reset would release the claim, let a
   // start() through, and the reset's own release would then clear a running runner's flag.
   private final Object resetLock = new Object();
+  // Held while start() creates its threads, and by stop() while it takes them and while it releases
+  // the runner: a stop finds every thread of a start or none. Never held over a join. start() takes
+  // it inside resetLock, so a stop does not wait for a reset.
+  private final Object threadsLock = new Object();
+  // Guarded by threadsLock. A stop releases only the start whose threads it took: another stop can
+  // have ended them too, and the runner can run again by then.
+  private long starts;
 
   MultiProjectionRunner(
       List<ProjectionRegistration> registrations,
@@ -150,11 +157,17 @@ public final class MultiProjectionRunner implements AutoCloseable {
   public void start() {
     // A reset in progress finishes before the claim: start() waits for it rather than racing it.
     synchronized (resetLock) {
-      if (!started.compareAndSet(false, true)) {
-        throw new IllegalStateException("MultiProjectionRunner already started");
+      synchronized (threadsLock) {
+        if (!started.compareAndSet(false, true)) {
+          throw new IllegalStateException("MultiProjectionRunner already started");
+        }
+        starts++;
+        startThreads();
       }
     }
+  }
 
+  private void startThreads() {
     // One backlog for all of them: the gauge covers the whole store.
     var deadLetterBacklog = new DeadLetterBacklog(deadLetterStore);
     for (var reg : registrations) {
@@ -275,20 +288,31 @@ public final class MultiProjectionRunner implements AutoCloseable {
    * offset rows while the old thread is still alive.
    */
   public void stop() {
+    Map<ProjectionName, ContinuousProjectionRunner> running;
+    Map<ProjectionName, Thread> begun;
+    long stopped;
+    synchronized (threadsLock) {
+      if (!started.get()) {
+        return;
+      }
+      running = Map.copyOf(runners);
+      begun = Map.copyOf(threads);
+      stopped = starts;
+    }
     // requestStop() only flips each runner's flag (non-blocking), so all runners are signalled
     // before any join; runner.close() would interrupt and join serially per runner instead.
-    for (var runner : runners.values()) {
+    for (var runner : running.values()) {
       runner.requestStop();
     }
     boolean allStopped = true;
-    for (var entry : threads.entrySet()) {
+    for (var entry : begun.entrySet()) {
       Thread thread = entry.getValue();
       // The interrupt wakes backoff/live-mode sleeps (up to 60s — longer than the stop timeout)
       // so the flag is observed before the join times out. It goes through the runner, which
       // holds it back while the run is in a store write (a batch commit, a resign) and delivers it
       // afterwards; a thread whose run() has not claimed the runner yet is interrupted directly
       // (the stop requested above is held for that run()).
-      ContinuousProjectionRunner runner = runners.get(entry.getKey());
+      ContinuousProjectionRunner runner = running.get(entry.getKey());
       if (runner == null || !runner.interruptRun()) {
         thread.interrupt();
       }
@@ -308,8 +332,10 @@ public final class MultiProjectionRunner implements AutoCloseable {
             stopTimeoutMs);
       }
     }
-    if (allStopped) {
-      started.set(false);
+    synchronized (threadsLock) {
+      if (allStopped && starts == stopped) {
+        started.set(false);
+      }
     }
   }
 
