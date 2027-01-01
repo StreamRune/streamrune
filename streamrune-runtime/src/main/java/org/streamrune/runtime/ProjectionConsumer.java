@@ -984,7 +984,11 @@ final class ProjectionConsumer {
         } catch (SubscriptionStartRefusedException refused) {
           throw logged(refused);
         } catch (Exception e) { // a store or a list in another language throws checked ones too
-          if (!run.isRunning()) {
+          boolean interrupted = e instanceof InterruptedException;
+          if (interrupted) {
+            Thread.currentThread().interrupt(); // it ends the run, without a stop too
+          }
+          if (interrupted || !run.isRunning()) {
             // Cut short by the interrupt of a stop, from which a read is not held back: no failure
             // worth an ERROR, and no input to the bound of the unreadable pages.
             return Optional.empty();

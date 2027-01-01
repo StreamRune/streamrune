@@ -753,12 +753,15 @@ class ProjectionStartTest {
     assertThat(processed).containsExactly(1L, 2L, 3L);
   }
 
-  @Test
-  void anOldestEventThatCannotBeRead_stopsTheContinuousRunner_afterItsBoundedRetries() {
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void anOldestEventThatCannotBeRead_stopsTheContinuousRunner_afterItsBoundedRetries(
+      boolean checked) {
+    var reads = new AtomicInteger();
     append(3, HISTORY);
     var runner =
         ContinuousProjectionRunner.builder()
-            .eventStore(unreadable())
+            .eventStore(unreadable(checked, reads))
             .offsetStore(offsets)
             .atomicProcessor(offsets)
             .subscriptionConfig(fast())
@@ -771,6 +774,7 @@ class ProjectionStartTest {
         .isNotNull()
         .isNotInstanceOf(SubscriptionStartRefusedException.class)
         .hasMessageContaining("poison");
+    assertThat(reads).hasValue(3);
     assertThat(offsets.startOffset(NAME)).isEmpty();
   }
 
@@ -920,18 +924,67 @@ class ProjectionStartTest {
     assertThat(runner.lastError()).isNull();
   }
 
+  /**
+   * The store waits, and lets the exception of an interrupt out as it is, with the flag cleared.
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void anInterruptedRead_endsTheRun_andIsNotTriedAgain(boolean byAStop) throws Exception {
+    var reads = new AtomicInteger();
+    var reading = new CountDownLatch(1);
+    var waiting =
+        new FaultInjectingEventStore(events) {
+          @Override
+          public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
+            reads.incrementAndGet();
+            reading.countDown();
+            try {
+              new CountDownLatch(1).await();
+            } catch (InterruptedException e) {
+              throw ProjectionStartTest.<RuntimeException>unchecked(e);
+            }
+            throw new AssertionError("nobody opens it");
+          }
+        };
+    var runner =
+        ContinuousProjectionRunner.builder()
+            .eventStore(waiting)
+            .offsetStore(offsets)
+            .atomicProcessor(offsets)
+            .subscriptionConfig(fast())
+            .readRetryBackoff(SHORT, SHORT)
+            .build();
+    opened.add(runner);
+    Thread run =
+        Thread.ofVirtual().start(() -> runner.run(NAME, projection, AT_LEAST_ONCE_IDEMPOTENT));
+    assertThat(reading.await(PATIENCE.toSeconds(), TimeUnit.SECONDS)).isTrue();
+
+    if (byAStop) {
+      runner.close();
+    } else {
+      run.interrupt();
+    }
+
+    assertThat(run.join(PATIENCE)).isTrue();
+    assertThat(runner.state()).isEqualTo(ProjectionState.STOPPED);
+    assertThat(reads).hasValue(1);
+  }
+
   /** As Kotlin and Scala code throws a checked exception: undeclared. */
   @SuppressWarnings("unchecked")
   private static <E extends Exception> E unchecked(Exception failure) throws E {
     throw (E) failure;
   }
 
-  @Test
-  void anOldestEventThatCannotBeRead_stopsTheScheduledRunner_afterItsBoundedRetries() {
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void anOldestEventThatCannotBeRead_stopsTheScheduledRunner_afterItsBoundedRetries(
+      boolean checked) {
+    var reads = new AtomicInteger();
     append(3, HISTORY);
     var runner =
         ScheduledProjectionRunner.builder()
-            .eventStore(unreadable())
+            .eventStore(unreadable(checked, reads))
             .offsetStore(offsets)
             .atomicProcessor(offsets)
             .drainRetryBackoff(SHORT, SHORT)
@@ -946,6 +999,7 @@ class ProjectionStartTest {
         .atMost(PATIENCE)
         .until(() -> runner.status().get(NAME).state() == ScheduledProjectionState.ERROR);
     assertThat(runner.status().get(NAME).lastError()).contains("poison");
+    assertThat(reads).hasValue(3);
     assertThat(offsets.startOffset(NAME)).isEmpty();
   }
 
@@ -1269,11 +1323,17 @@ class ProjectionStartTest {
     return new PollingProjectionRunner(events, store, 10, 10, offsets);
   }
 
-  private FaultInjectingEventStore unreadable() {
+  /** Each read fails the same way for good. */
+  private FaultInjectingEventStore unreadable(boolean checked, AtomicInteger reads) {
+    Exception failure =
+        checked
+            ? new IOException("corrupt event")
+            : new UnknownEventTypeException("event type", "Removed", List.of("Happened"));
     return new FaultInjectingEventStore(events) {
       @Override
       public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
-        throw new UnknownEventTypeException("event type", "Removed", List.of("Happened"));
+        reads.incrementAndGet();
+        throw ProjectionStartTest.<RuntimeException>unchecked(failure);
       }
     };
   }

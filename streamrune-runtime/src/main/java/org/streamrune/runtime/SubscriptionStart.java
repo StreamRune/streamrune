@@ -593,7 +593,7 @@ public final class SubscriptionStart {
       return eventStore.readGlobalStream(GlobalOffset.initial(), 1).stream()
           .findFirst()
           .map(event -> event.metadata().timestamp());
-    } catch (RuntimeException failed) {
+    } catch (Exception failed) { // a store in another language throws checked ones too
       oldestEventUnread = true;
       throw failed;
     }
