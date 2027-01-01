@@ -157,6 +157,13 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   longer than the lease lives, the lease is given back only if this instance neither holds it nor has
   another renew of it under way. Otherwise another instance could take over while this one reads as
   the leader. A renew that has waited for the row in PostgreSQL does not shorten the lease either.
+- **A replay of a dead-lettered command does not apply it twice when it waits past the inbox
+  window.** The runner refuses a keyed entry that is older than the retention of the command inbox
+  (7 days by default). In `1.1.0` it looks at the age only before the dispatch. When the replay then
+  waits, for an interceptor or the lock of the stream, and the sweeper prunes the key meanwhile, a
+  command that had been applied runs again. The age is checked again under the lock when the inbox
+  has no row: `retry` answers `STALE_REPLAY_BLOCKED`, and the entry stays for an operator. The
+  schedule does the same. `force` still replays such an entry.
 - **A dead-lettered command without an idempotency key is replayed whatever the characters of its
   id.** A command id may have 255 characters, and the key of its replay is the id with a prefix. With
   more than 250 characters outside the Basic Multilingual Plane (emoji, for example) the key is too
