@@ -92,4 +92,38 @@ class ProjectionDeadLetterStoreDefaultMethodsTest {
     assertThatThrownBy(() -> store.discard((ProjectionDeadLetterEntry) null))
         .isInstanceOf(IllegalArgumentException.class);
   }
+
+  @Test
+  void discardOfAReplayedEntry_keepsOneThatReadsLongerByNow() {
+    var removed = new ArrayList<GlobalOffset>();
+    ProjectionDeadLetterStore store =
+        new AbstractOnlyStore() {
+          @Override
+          public List<ProjectionDeadLetterEntry> read(ProjectionName projectionName, int limit) {
+            return List.of(range(1, 9), range(3, 6));
+          }
+
+          @Override
+          public void discard(ProjectionName projectionName, GlobalOffset fromOffset) {
+            removed.add(fromOffset);
+          }
+        };
+
+    assertThat(store.discard(range(3, 5))).isFalse();
+    assertThat(removed).isEmpty();
+    assertThat(store.discard(range(3, 6))).isTrue();
+    assertThat(removed).containsExactly(GlobalOffset.of(3));
+  }
+
+  private static ProjectionDeadLetterEntry range(long from, long to) {
+    return new ProjectionDeadLetterEntry(
+        ProjectionName.of("orders"),
+        GlobalOffset.of(from),
+        GlobalOffset.of(to),
+        (int) (to - from + 1),
+        "java.lang.IllegalStateException",
+        "boom",
+        1,
+        Instant.EPOCH);
+  }
 }

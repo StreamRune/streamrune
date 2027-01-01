@@ -141,6 +141,12 @@ public final class WindowedProjection<W> implements Projection {
    */
   private long highestAccumulatedOffset = -1L;
 
+  /**
+   * First offset of the unbroken run that ends at {@link #highestAccumulatedOffset}: every event
+   * from here to the fence was accumulated. An event below it may be one of a hole.
+   */
+  private long accumulatedSince;
+
   private WindowedProjection(Builder<W> b) {
     this.size = b.size;
     this.slide = b.slide != null ? b.slide : b.size;
@@ -184,14 +190,23 @@ public final class WindowedProjection<W> implements Projection {
    * would destroy the range's only record. The fence semantics are deliberately NOT weakened here
    * (a genuinely re-delivered range must still dedup); the replayer keeps the entry instead, and
    * the operator replays from a fresh process (see the class doc's rebuild contract). The windows
-   * live on the heap, so the handed repository is not used. A PARTIALLY fenced batch reports {@code
-   * true}: the fence advances per applied event, so a fence sitting inside the range proves its
-   * prefix was genuinely accumulated — only later batches can move it past a hole, and then the
-   * whole range is below it.
+   * live on the heap, so the handed repository is not used.
+   *
+   * <p>A batch with the fence INSIDE it is accumulated from the fence on and reports {@code true}
+   * only when the part below the fence is known to be accumulated: no hole between the first event
+   * of the batch and the fence. An entry keeps the longest range given up from its first offset, so
+   * a batch that was given up again in smaller pieces can have a hole at its start and accumulated
+   * events after it. Such a batch reports {@code false} and nothing of it is accumulated, so that a
+   * fresh process finds the entry and applies the whole range.
    */
   @Override
   public synchronized boolean processDeadLetterReplay(
       List<EventEnvelope> batch, ProjectionRepository repository) {
+    if (!batch.isEmpty()
+        && batch.getFirst().globalOffset().value() < accumulatedSince
+        && batch.getLast().globalOffset().value() > highestAccumulatedOffset) {
+      return false;
+    }
     return accumulate(batch) > 0;
   }
 
@@ -264,6 +279,10 @@ public final class WindowedProjection<W> implements Projection {
     // fence-skip its re-emission entirely (silent under-emission). The cost of this ordering is
     // a possible duplicate of the SAME correct re-emission when a sink throws after delivering —
     // never a wrong value, because the value is recomputed from the unmutated maps.
+    // A batch that reaches back to the fence, or starts right after it, leaves no hole.
+    boolean afterAHole =
+        fresh.size() == batch.size()
+            && fresh.getFirst().globalOffset().value() != highestAccumulatedOffset + 1;
     for (var event : fresh) {
       Instant t = event.metadata().timestamp();
 
@@ -327,6 +346,10 @@ public final class WindowedProjection<W> implements Projection {
       // fully-applied event, and the re-delivered batch resumes from there rather than re-counting
       // the prefix it already applied.
       highestAccumulatedOffset = Math.max(highestAccumulatedOffset, event.globalOffset().value());
+      if (afterAHole) {
+        accumulatedSince = event.globalOffset().value();
+        afterAHole = false;
+      }
     }
 
     // The watermark advances only after every fresh event has committed. It feeds the

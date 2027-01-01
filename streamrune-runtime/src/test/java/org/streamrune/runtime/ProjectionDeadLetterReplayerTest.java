@@ -291,6 +291,52 @@ class ProjectionDeadLetterReplayerTest {
         1, dlqStore.all().size(), "a feed that applied NOTHING must keep the range's only record");
   }
 
+  /**
+   * The batch [1-3] is given up and its checkpoint does not move. Read again one by one, 1 and 3
+   * are given up and 2 goes through: two entries that overlap, and event 1 is only in the first.
+   */
+  @Test
+  void anEntryWithAHoleAtItsStart_staysUntilAFreshProcessAppliesIt() {
+    var eventStore = new FixedOffsetEventStore();
+    eventStore.addEvents(envelope(1), envelope(2), envelope(3));
+    var dlqStore = new InMemoryProjectionDeadLetterStore();
+    dlqStore.save(entry(1, 3, 3, Instant.parse("2026-01-01T00:00:00Z")));
+    dlqStore.save(entry(1, 1, 1, Instant.parse("2026-01-01T00:00:01Z")));
+    dlqStore.save(entry(3, 3, 1, Instant.parse("2026-01-01T00:00:02Z")));
+    var counted = new ArrayList<Long>();
+    var windowed = counting(counted);
+    windowed.process(List.of(envelope(2)));
+    var replayer = replayer(eventStore, dlqStore);
+
+    var result = replayer.replay(PROJ, windowed, AT_LEAST_ONCE_IDEMPOTENT, 10);
+
+    assertEquals(new ProjectionDeadLetterReplayer.ReplayResult(1, 0, 1), result);
+    assertEquals(List.of(2L, 3L), counted);
+    assertEquals(1, dlqStore.all().size());
+    assertEquals(3, dlqStore.all().getFirst().toOffset().value());
+
+    counted.clear();
+    var again = replayer.replay(PROJ, counting(counted), AT_LEAST_ONCE_IDEMPOTENT, 10);
+
+    assertEquals(new ProjectionDeadLetterReplayer.ReplayResult(1, 0, 0), again);
+    assertEquals(List.of(1L, 2L, 3L), counted);
+    assertTrue(dlqStore.all().isEmpty());
+  }
+
+  private static WindowedProjection<Integer> counting(List<Long> offsets) {
+    return WindowedProjection.<Integer>builder()
+        .size(java.time.Duration.ofMinutes(10))
+        .grace(java.time.Duration.ZERO)
+        .initialState(() -> 0)
+        .accumulator(
+            (acc, e) -> {
+              offsets.add(e.globalOffset().value());
+              return acc + 1;
+            })
+        .sink(r -> {})
+        .build();
+  }
+
   @Test
   void whollyFencedWindowedProjection_endToEnd_keepsTheEntry() {
     // On the real projection: the live runner dead-lettered [2-3], skipped past it and applied a

@@ -45,7 +45,8 @@ public final class PostgresProjectionDeadLetterStore implements ProjectionDeadLe
           + "THEN projection_dead_letters.batch_size ELSE EXCLUDED.batch_size END, "
           + "error_type = EXCLUDED.error_type, "
           + "error_message = EXCLUDED.error_message, "
-          + "attempts = GREATEST(projection_dead_letters.attempts + 1, EXCLUDED.attempts), "
+          + "attempts = GREATEST(LEAST(projection_dead_letters.attempts, 2147483646) + 1, "
+          + "EXCLUDED.attempts), "
           + "failed_at = EXCLUDED.failed_at";
 
   private static final String SELECT_BY_NAME =
@@ -84,8 +85,8 @@ public final class PostgresProjectionDeadLetterStore implements ProjectionDeadLe
    * {@inheritDoc}
    *
    * <p>Repeat failures of the same batch (same projection name and from-offset) update the existing
-   * row — refreshing the error, bumping {@code attempts}, setting {@code failed_at} to the latest
-   * failure and keeping the longer of the two ranges — instead of violating the primary key.
+   * row — refreshing the error, bumping {@code attempts}, setting {@code failed_at} to that of the
+   * last write and keeping the longer of the two ranges — instead of violating the primary key.
    */
   @Override
   public void save(ProjectionDeadLetterEntry entry) {

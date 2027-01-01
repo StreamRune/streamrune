@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -153,6 +154,7 @@ final class ProjectionConsumer {
   private final SubscriptionHealthContributor health;
   private final Consumer<Throwable> errorHandler;
   private final TimeSource time;
+  private final AtomicBoolean clockFailureLogged = new AtomicBoolean();
   private final Logger logger;
 
   // Tells a commit rejection the re-read resolves from one that repeats at an unchanged checkpoint.
@@ -947,6 +949,7 @@ final class ProjectionConsumer {
       while (true) {
         metrics.sampleDeadLetterBacklog();
         GlobalOffset after = GlobalOffset.initial();
+        boolean readingEvents = false;
         try {
           // The lease can be lost between two pages: no page is read without it. A look that throws
           // is a failed read: it says nothing about the lease, and the next try looks again.
@@ -954,6 +957,7 @@ final class ProjectionConsumer {
             return Optional.empty();
           }
           GlobalOffset position = checkpoint.position();
+          readingEvents = true; // the start reads the oldest event
           after = run.heldFromClose(() -> start.decideUnderLeaseAt(position));
           List<EventEnvelope> page = events.readGlobalStream(after, settings.sizes().fetchSize());
           failedReads.set(0);
@@ -973,7 +977,10 @@ final class ProjectionConsumer {
           int failures = failedReads.incrementAndGet();
           failedTries++;
           lastFailure = describe(e);
-          ProjectionReadPoisonException unreadable = poison.record(name.value(), after, e);
+          // Only a read of the events says that an event cannot be read. A look at the lease or at
+          // the checkpoint can fail with the same kind of exception and is an outage.
+          ProjectionReadPoisonException unreadable =
+              readingEvents ? poison.record(name.value(), after, e) : null;
           if (unreadable != null) {
             String reason = unreadable.getMessage();
             if (!stillLeads(new AtomicBoolean())) {
@@ -1287,6 +1294,10 @@ final class ProjectionConsumer {
    *     attempt has then; nothing was processed
    */
   private boolean commitUnderTheLease(List<EventEnvelope> chunk, Attempt attempt) {
+    // What can run code of the application comes before the look: the list of a subscription of its
+    // own, and its clock.
+    GlobalOffset end = chunk.getLast().globalOffset();
+    OptionalLong start = clockReading();
     Optional<SubscriptionLeadership.Lease> lease;
     try {
       lease = currentLease();
@@ -1300,7 +1311,7 @@ final class ProjectionConsumer {
       return false;
     }
     attempt.lease = lease.get();
-    commit(chunk, lease.get().epoch());
+    commit(chunk, end, lease.get().epoch(), start);
     return true;
   }
 
@@ -1337,9 +1348,11 @@ final class ProjectionConsumer {
    * Processes {@code chunk} and moves the checkpoint to its end under {@code epoch}, and records
    * the metrics of the attempt. A commit the processor's guards reject is not counted as failed,
    * nor is a checked exception under {@link FailureRule#THROW}.
+   *
+   * @param end the offset of the last event of {@code chunk}
+   * @param start the clock before the chunk; empty when it could not be read
    */
-  private void commit(List<EventEnvelope> chunk, long epoch) {
-    long start = time.nanoTime();
+  private void commit(List<EventEnvelope> chunk, GlobalOffset end, long epoch, OptionalLong start) {
     try {
       // Only a registration that writes through the handed repository has a read model in the
       // processor's store to prepare; an at-least-once one keeps its read models wherever it
@@ -1350,7 +1363,7 @@ final class ProjectionConsumer {
       // superseded (partitioned old) leader.
       checkpoint.commit(
           chunk,
-          chunk.getLast().globalOffset(),
+          end,
           epoch,
           // Only a TRANSACTIONAL_LOCAL / EXTERNAL_EFFECT registration may write inside the
           // processor's transaction; an AT_LEAST_ONCE_IDEMPOTENT one is handed null and writes
@@ -1367,7 +1380,29 @@ final class ProjectionConsumer {
       }
       throw e;
     } finally {
-      metrics.recordDuration(name, time.nanoTime() - start);
+      if (start.isPresent()) {
+        clockReading().ifPresent(now -> metrics.recordDuration(name, now - start.getAsLong()));
+      }
+    }
+  }
+
+  /**
+   * The clock, for the duration metric; empty when a clock of the application's own throws. A chunk
+   * is not at fault for that: thrown on, it would reach the failure rule, which could give up a
+   * chunk that was never processed, or one that was committed.
+   */
+  private OptionalLong clockReading() {
+    try {
+      return OptionalLong.of(time.nanoTime());
+    } catch (Exception clockFailed) { // a clock in another language throws checked ones too
+      if (clockFailureLogged.compareAndSet(false, true)) {
+        logger.warn(
+            "Projection '{}' could not read its clock; the duration of such a batch is not"
+                + " recorded. Logged once",
+            LogSanitizer.sanitizeForLog(name.value()),
+            clockFailed);
+      }
+      return OptionalLong.empty();
     }
   }
 

@@ -17,7 +17,8 @@ public interface ProjectionDeadLetterStore {
    * fromOffset}; saving one for a batch the store already holds (the batch failed again after a
    * replay attempt) refreshes the stored entry instead of adding a second one: {@code errorType},
    * {@code errorMessage} and {@code failedAt} take the new values, and {@code attempts} becomes the
-   * larger of the stored count plus one and the new entry's count, so it never decreases.
+   * larger of the stored count plus one and the new entry's count, so it never decreases. The last
+   * write counts, also when its failure is the older one.
    *
    * <p><b>A range never gets shorter.</b> {@code toOffset} and {@code batchSize} take the new
    * values unless the stored entry reaches further. A runner that lost its lease can finish a write
@@ -70,9 +71,12 @@ public interface ProjectionDeadLetterStore {
    * saved for it since {@code replayed} was read: the events at its end were not replayed then, and
    * the entry stays.
    *
-   * <p>The default calls {@link #discard(ProjectionName, GlobalOffset)} and returns {@code true},
-   * so it removes an entry that has grown too. A store that several processes write to should
-   * override it with one conditional delete, as the stores of the framework do.
+   * <p><b>A store of your own, and a decorator, should override this.</b> The stores of the
+   * framework decide it in one conditional delete. The default can only read the entry again and
+   * then call {@link #discard(ProjectionName, GlobalOffset)}: an entry that grows between the two
+   * is removed with the events at its end. That takes a runner that gives up a batch of the same
+   * projection at that moment, in this process or in another one. A decorator forwards this method
+   * to its delegate, or it gets the default instead of the delegate's conditional delete.
    *
    * @param replayed the entry as it was read before the replay; must not be null
    * @return {@code false} when nothing was removed: the entry covers a longer range by now, or is
@@ -82,6 +86,12 @@ public interface ProjectionDeadLetterStore {
   default boolean discard(ProjectionDeadLetterEntry replayed) {
     if (replayed == null) {
       throw new IllegalArgumentException("replayed is required");
+    }
+    for (ProjectionDeadLetterEntry now : read(replayed.projectionName(), Integer.MAX_VALUE)) {
+      if (now.fromOffset().equals(replayed.fromOffset())
+          && now.toOffset().value() > replayed.toOffset().value()) {
+        return false;
+      }
     }
     discard(replayed.projectionName(), replayed.fromOffset());
     return true;

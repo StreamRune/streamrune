@@ -29,8 +29,9 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   a constructor with a stop timeout for each of the four retention sweepers.
 - **`ProjectionDeadLetterStore.discard(ProjectionDeadLetterEntry)`** removes the entry of a batch
   that was replayed, unless the entry has grown to a longer range since it was read. The dead-letter
-  replay uses it. The default calls `discard(projectionName, fromOffset)`, which removes the entry in
-  any case: a store of your own that several processes write to should override it.
+  replay uses it. The default reads the entry again and then calls `discard(projectionName,
+  fromOffset)`, which an entry that grows between the two does not survive. A store of your own
+  should override it with one conditional delete, and a decorator has to forward it.
 
 ### Fixed
 
@@ -197,8 +198,17 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   moved the checkpoint past it. In `1.1.1` the late write shortens the entry, and a replay then
   reports success without the events at its end. The entry keeps the longer range, in PostgreSQL,
   SQLite and the in-memory store, and a replay leaves an entry in place that has grown meanwhile.
-  This holds once every instance runs this version. A `ProjectionDeadLetterStore` of your own has to
-  keep the longer range in its `save` too.
+  This holds once every instance runs this version. **A `ProjectionDeadLetterStore` of your own has
+  to change too:** its `save` keeps the longer range, where the contract of `1.1.1` asks for the new
+  one, and it implements `discard(entry)`. Until then, stop the runner of a projection before you
+  replay its dead letters.
+- **`WindowedProjection` applies nothing from a replayed range that starts in a hole and reaches past
+  its fence**, and the entry stays and counts as `fenced`. In the other case, where the start of the
+  range is known to be accumulated, it goes on from there. Replay such an entry from a fresh process.
+- **A batch is not given up because a clock of your own throws.** In `1.1.1` the failure counts as one
+  of the batch, which `SKIP` and `DLQ` then move past. The duration of such a batch is not recorded,
+  and a `WARN` says so once.
+- **`attempts` of a dead letter stops at the largest `int`**, in all three stores.
 - **An instance that has lost its lease does not halt on a page it cannot read.** A catch-up and a
   scheduled projection stand by when the lease is gone at the last try, and the next leader reads
   the page with a count of its own. `1.1.0` ends in `ERROR`. When the lease cannot be looked at, the
@@ -235,7 +245,7 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   failed read of the event stream does.
 - **A `SubscriptionLeadership` of your own whose `current()` throws costs no batch, and does not end
   a projection that catches up.** The look at the lease is tried again after a backoff. Before a
-  page it counts as a failed read. Before a batch, and before a batch is skipped or dead-lettered,
+  page it counts as a failed read, and never as an event that cannot be read. Before a batch, and before a batch is skipped or dead-lettered,
   the batch is read again: no throw counts towards the halt, and none gives a batch up. A checked
   exception, which Kotlin and Scala code can throw without declaring it, counts the same. `1.1.0` ends
   `ContinuousProjectionRunner` in `ERROR` when the look before a page throws, and takes one before a

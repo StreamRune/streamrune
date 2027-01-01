@@ -22,6 +22,7 @@ import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -30,6 +31,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -37,6 +39,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.DomainEvent;
@@ -108,6 +111,7 @@ class ProjectionConsumerTest {
   private final OffsetStore positions = mock(OffsetStore.class);
   private final ProjectionDeadLetterStore deadLetters = mock(ProjectionDeadLetterStore.class);
 
+  private Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
   private boolean leads = true;
   private long epoch = 7;
   private RuntimeException leadershipFailure;
@@ -162,6 +166,59 @@ class ProjectionConsumerTest {
     verify(health).recordSuccess(LEASE);
     verify(health, never()).recordError(any());
     assertThat(appender.list).isEmpty();
+  }
+
+  /**
+   * A clock of the application that throws at its {@code reading}-th reading, and at each later.
+   */
+  @ParameterizedTest
+  @CsvSource({"1,true", "1,false", "2,true", "2,false"})
+  void aClockThatThrows_costsTheDurationAndNoChunk(int reading, boolean checked) {
+    var readings = new AtomicInteger();
+    clock =
+        new Clock() {
+          @Override
+          public Instant instant() {
+            if (readings.incrementAndGet() < reading) {
+              return NOW;
+            }
+            if (checked) {
+              ProjectionConsumerTest.<RuntimeException>raise(new IOException("no time"));
+            }
+            throw new IllegalStateException("no time");
+          }
+
+          @Override
+          public ZoneId getZone() {
+            return ZoneOffset.UTC;
+          }
+
+          @Override
+          public Clock withZone(ZoneId zone) {
+            return this;
+          }
+        };
+    var consumer = consumer(FailureRule.SKIP);
+
+    assertThat(consumer.applyChunk(chunk())).isEqualTo(new ChunkOutcome.Committed());
+    assertThat(consumer.applyChunk(chunk())).isEqualTo(new ChunkOutcome.Committed());
+
+    assertThat(calls)
+        .containsExactly(
+            "held commit 2 events to 12 epoch 7", "held commit 2 events to 12 epoch 7");
+    verify(metrics, times(2)).recordProcessed(NAME, 2);
+    verify(metrics, never()).recordDuration(any(), anyLong());
+    verify(metrics, never()).recordFailed(any());
+    assertThat(messages(Level.WARN))
+        .singleElement()
+        .asString()
+        .contains("could not read its clock");
+  }
+
+  /** Throws without declaring it, as code in Kotlin or Scala can. */
+  @SuppressWarnings("unchecked")
+  private static <T extends Throwable> void raise(Throwable problem) throws T {
+    throw (T) problem;
   }
 
   @ParameterizedTest
@@ -1208,7 +1265,7 @@ class ProjectionConsumerTest {
             metrics,
             health,
             errorHandler,
-            TimeSource.of(Clock.fixed(NOW, ZoneOffset.UTC)),
+            TimeSource.of(clock),
             log));
     return built.get();
   }

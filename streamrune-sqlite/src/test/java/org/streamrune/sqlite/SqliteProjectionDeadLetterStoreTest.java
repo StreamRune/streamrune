@@ -284,4 +284,14 @@ class SqliteProjectionDeadLetterStoreTest {
         1,
         T0);
   }
+
+  @Test
+  void attemptsStopAtTheLargestInt_andTheLastWriteGivesTheTime() {
+    var store = new SqliteProjectionDeadLetterStore(migrated("attempts.db", ""));
+    store.save(entry(1, Integer.MAX_VALUE, T0));
+    store.save(entry(1, 1, T0.minusSeconds(60)));
+
+    assertThat(store.read(ORDERS, 10))
+        .containsExactly(entry(1, Integer.MAX_VALUE, T0.minusSeconds(60)));
+  }
 }

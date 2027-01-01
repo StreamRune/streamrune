@@ -713,14 +713,14 @@ not — re-application and order:
 Each range is fed through `Projection#processDeadLetterReplay(List, ProjectionRepository)`, which
 reports whether the projection applied anything, and an entry is discarded only when it did:
 
-- `replayed` — the feed succeeded (or the range's events are not in the event store) and the entry
-  was discarded;
+- `replayed` — the feed succeeded (or the range's events are not in the event store). The entry was
+  discarded, unless it grew to a longer range during the replay: it then stays for the next one;
 - `failed` — the feed threw, or a statement on the replay transaction's repository failed and the
   projection caught its exception; the entry is kept for a later replay, and the remaining entries
   are still attempted;
 - `fenced` — the feed returned normally but applied **nothing**, because a self-fencing projection
   (the deprecated `WindowedProjection`, which dedups on the highest offset it has accumulated) had already moved
-  its fence past the range. The entry is kept, not discarded, with a WARN naming the remedy: replay
+  its fence past the range, or past a hole at its start. The entry is kept, not discarded, with a WARN naming the remedy: replay
   it from a fresh process (the fence is per-JVM) before the live runner advances again, or discard
   it deliberately.
 

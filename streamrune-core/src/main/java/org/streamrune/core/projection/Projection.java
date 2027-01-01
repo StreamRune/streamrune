@@ -96,11 +96,11 @@ public interface Projection {
   /**
    * Processes a batch that a runner dead-lettered and an operator replays through {@code
    * ProjectionDeadLetterReplayer}, and reports whether this projection <b>applied anything</b> from
-   * it. The replayer calls it inside {@link AtomicBatchProcessor#executeReplay}, under the lock a
-   * live batch of this projection takes, and hands it what a live batch is handed: the replay
-   * transaction's repository for a {@link ProjectionDeliveryMode#TRANSACTIONAL_LOCAL} or {@link
-   * ProjectionDeliveryMode#EXTERNAL_EFFECT} registration, {@code null} for an {@link
-   * ProjectionDeliveryMode#AT_LEAST_ONCE_IDEMPOTENT} one.
+   * it, so that its dead-letter entry can go. The replayer calls it inside {@link
+   * AtomicBatchProcessor#executeReplay}, under the lock a live batch of this projection takes, and
+   * hands it what a live batch is handed: the replay transaction's repository for a {@link
+   * ProjectionDeliveryMode#TRANSACTIONAL_LOCAL} or {@link ProjectionDeliveryMode#EXTERNAL_EFFECT}
+   * registration, {@code null} for an {@link ProjectionDeliveryMode#AT_LEAST_ONCE_IDEMPOTENT} one.
    *
    * <p>The default processes the batch through {@link #process(List, ProjectionRepository)} and
    * reports {@code true}. That is the truthful answer for every projection honouring the
@@ -113,6 +113,11 @@ public interface Projection {
    * entry (the range's only record) with a truthful outcome instead of discarding it on a feed that
    * changed nothing.
    *
+   * <p>A range can also have such a hole at its start and applied events after it, because an entry
+   * keeps the longest range given up from its first offset. A self-fencing projection that cannot
+   * tell that it applied every event it leaves out must report {@code false} for such a batch, and
+   * apply nothing of it.
+   *
    * <p><b>Decorators MUST override this and forward to the delegate's {@code
    * processDeadLetterReplay}</b>. A wrapper that overrides only the two {@code process} overloads
    * inherits this default, which calls the WRAPPER's own {@code process} — reaching the delegate's
@@ -124,8 +129,8 @@ public interface Projection {
    * @param batch the re-read dead-lettered range, in stream order
    * @param repository the replay transaction's repository to write through, or {@code null} for an
    *     at-least-once registration
-   * @return {@code true} when at least one event of the batch was applied; {@code false} when the
-   *     projection fenced the whole batch out and applied nothing
+   * @return {@code true} when at least one event of the batch was applied and every other one was
+   *     applied before; {@code false} when the projection applied nothing and the entry must stay
    */
   default boolean processDeadLetterReplay(
       List<EventEnvelope> batch, ProjectionRepository repository) {

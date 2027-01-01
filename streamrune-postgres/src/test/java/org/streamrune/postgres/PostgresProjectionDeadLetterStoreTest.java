@@ -378,4 +378,29 @@ class PostgresProjectionDeadLetterStoreTest {
         3,
         Instant.now());
   }
+
+  @Test
+  void attemptsStopAtTheLargestInt_andTheLastWriteGivesTheErrorAndTheTime() {
+    Instant late = Instant.parse("2026-01-02T00:00:00Z");
+    Instant early = Instant.parse("2026-01-01T00:00:00Z");
+    store.save(failed(Integer.MAX_VALUE, "the later failure", late));
+    store.save(failed(1, "the earlier failure", early));
+
+    var stored = store.read(ProjectionName.of("OrderView"), 10).getFirst();
+    assertEquals(Integer.MAX_VALUE, stored.attempts());
+    assertEquals("the earlier failure", stored.errorMessage());
+    assertEquals(early, stored.failedAt());
+  }
+
+  private static ProjectionDeadLetterEntry failed(int attempts, String message, Instant at) {
+    return new ProjectionDeadLetterEntry(
+        ProjectionName.of("OrderView"),
+        GlobalOffset.of(1),
+        GlobalOffset.of(1),
+        1,
+        "java.lang.IllegalStateException",
+        message,
+        attempts,
+        at);
+  }
 }

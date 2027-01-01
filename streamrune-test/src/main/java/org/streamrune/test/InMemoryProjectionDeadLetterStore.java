@@ -48,7 +48,7 @@ public final class InMemoryProjectionDeadLetterStore implements ProjectionDeadLe
                 longer.batchSize(),
                 entry.errorType(),
                 entry.errorMessage(),
-                Math.max(stored.attempts() + 1, entry.attempts()),
+                Math.max(Math.min(stored.attempts(), Integer.MAX_VALUE - 1) + 1, entry.attempts()),
                 entry.failedAt()));
         return;
       }

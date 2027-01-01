@@ -61,7 +61,8 @@ public final class SqliteProjectionDeadLetterStore implements ProjectionDeadLett
           + "THEN projection_dead_letters.batch_size ELSE excluded.batch_size END, "
           + "error_type = excluded.error_type, "
           + "error_message = excluded.error_message, "
-          + "attempts = max(projection_dead_letters.attempts + 1, excluded.attempts), "
+          + "attempts = max(min(projection_dead_letters.attempts, 2147483646) + 1, "
+          + "excluded.attempts), "
           + "failed_at = excluded.failed_at";
 
   private static final String SELECT_BY_NAME =
