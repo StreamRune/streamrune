@@ -180,6 +180,8 @@ final class ProjectionConsumer {
   // Written under the monitor of this object, terminalError first: who reads ERROR reads its
   // reason.
   private volatile Phase phase = Phase.PENDING;
+  // The thread of the run; the live batches come on the one of the subscription.
+  private volatile Thread loopThread;
   private volatile String terminalError;
 
   // The latest failure that is tried again, until a chunk is done, the end of the stream is read or
@@ -266,7 +268,6 @@ final class ProjectionConsumer {
     }
 
     void notBegun(String what, Exception why) {
-      keepInterrupt(why);
       whatFailed = what;
       notBegun = unchecked(why);
     }
@@ -421,6 +422,7 @@ final class ProjectionConsumer {
    * @param pacing what follows once the end of the stream is reached
    */
   void run(EventStore events, SubscriptionStart start, Pacing pacing) {
+    loopThread = Thread.currentThread();
     try {
       new Loop(events, start, pacing).turn();
     } catch (Throwable e) {
@@ -935,7 +937,7 @@ final class ProjectionConsumer {
           }
           if (page.get().isEmpty()) {
             lastFailure = null;
-            return run.isRunning() && stillLeads(new AtomicBoolean());
+            return run.isRunning() && goesOnLeading(new AtomicBoolean());
           }
           if (!applyPage(page.get())) {
             return false;
@@ -1128,11 +1130,18 @@ final class ProjectionConsumer {
         if (!sleepQuietly(Math.clamp(left, 0, LEASE_CHECK_MILLIS)) || !run.isRunning()) {
           return false;
         }
-        if (!stillLeads(probeFailureLogged)) {
+        if (!goesOnLeading(probeFailureLogged)) {
           return false;
         }
       } while (end - System.nanoTime() > 0);
       return true;
+    }
+
+    /**
+     * Whether the run may go on as the leader. An interrupt can cut the look at the lease short.
+     */
+    private boolean goesOnLeading(AtomicBoolean failureLogged) {
+      return stillLeads(failureLogged) && goesOn();
     }
 
     /**
@@ -1224,6 +1233,7 @@ final class ProjectionConsumer {
       if (throwsFailures()) {
         throw listFailed;
       }
+      keepInterrupt(listFailed);
       attempt.notBegun("read the events of", listFailed);
       return retryNotBegun(attempt);
     }
@@ -2146,11 +2156,13 @@ final class ProjectionConsumer {
   }
 
   /**
-   * Sets the flag again that the exception of an interrupt has cleared. Code in another language
-   * lets it out undeclared, and an interrupt ends the run.
+   * Sets the flag again that the exception of an interrupt has cleared, on the thread of the run,
+   * which an interrupt ends. Code in another language lets that exception out undeclared. The
+   * thread of a live subscription tries the batch again instead: with the flag set it would end
+   * alone, and the run would wait for batches that never come.
    */
-  private static void keepInterrupt(Exception failure) {
-    if (failure instanceof InterruptedException) {
+  private void keepInterrupt(Exception failure) {
+    if (failure instanceof InterruptedException && Thread.currentThread() == loopThread) {
       Thread.currentThread().interrupt();
     }
   }

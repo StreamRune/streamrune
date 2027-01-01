@@ -34,11 +34,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventMetadata;
+import org.streamrune.core.EventStore;
 import org.streamrune.core.IdGenerator;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.UnknownEventTypeException;
@@ -970,63 +972,141 @@ class ProjectionStartTest {
     assertThat(reads).hasValue(1);
   }
 
-  /** The first look comes before the page, the second one before its batch. */
+  /** Where the run looks at its lease when the interrupt comes. */
+  enum Look {
+    BEFORE_A_PAGE(1),
+    BEFORE_A_BATCH(2),
+    /** The page was empty: the live phase is next. */
+    BEFORE_THE_LIVE_PHASE(2),
+    /** A read has failed: the same read is next. */
+    WHILE_IT_WAITS(2);
+
+    private final int number;
+
+    Look(int number) {
+      this.number = number;
+    }
+  }
+
   @ParameterizedTest
-  @ValueSource(ints = {1, 2})
-  void anInterruptedLookAtTheLease_endsTheRun_andIsNotTriedAgain(int interrupted) throws Exception {
-    append(3);
-    var looks = new AtomicInteger();
-    var looking = new CountDownLatch(1);
-    var waiting =
-        new SubscriptionLeadership() {
+  @EnumSource
+  @SuppressWarnings("deprecation") // the factory tells whether the live phase has begun
+  void anInterruptedLookAtTheLease_endsTheRun_andIsNotTriedAgain(Look look) throws Exception {
+    if (look != Look.BEFORE_THE_LIVE_PHASE) {
+      append(3);
+    }
+    var leadership = new WaitingLeadership();
+    leadership.waitAtLook(look.number);
+    var fails = new AtomicBoolean(look == Look.WHILE_IT_WAITS);
+    var flaky =
+        new FaultInjectingEventStore(events) {
           @Override
-          public Optional<Lease> tryAcquire(SubscriptionName name) {
-            return Optional.of(new Lease(1));
-          }
-
-          @Override
-          public Optional<Lease> current(SubscriptionName name) {
-            if (looks.incrementAndGet() == interrupted) {
-              looking.countDown();
-              try {
-                new CountDownLatch(1).await();
-              } catch (InterruptedException e) {
-                throw ProjectionStartTest.<RuntimeException>unchecked(e);
-              }
+          public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
+            if (fails.getAndSet(false)) {
+              throw new UncheckedIOException(new IOException("event store away"));
             }
-            return Optional.of(new Lease(1));
-          }
-
-          @Override
-          public void resign(SubscriptionName name) {
-            // Nobody else waits for it.
-          }
-
-          @Override
-          public void close() {
-            // Holds nothing.
+            return super.readGlobalStream(after, limit);
           }
         };
-    var runner =
-        ContinuousProjectionRunner.builder()
-            .eventStore(events)
-            .offsetStore(offsets)
-            .atomicProcessor(offsets)
-            .leadership(waiting)
-            .subscriptionConfig(fast())
-            .readRetryBackoff(SHORT, SHORT)
+    var live = new AtomicInteger();
+    ContinuousProjectionRunner runner =
+        led(leadership, flaky)
+            .subscriptionFactory(
+                (name, listener, bound, checkpoints) -> {
+                  live.incrementAndGet();
+                  throw new IllegalStateException("the live phase has begun");
+                })
             .build();
     opened.add(runner);
     Thread run =
         Thread.ofVirtual().start(() -> runner.run(NAME, projection, AT_LEAST_ONCE_IDEMPOTENT));
-    assertThat(looking.await(PATIENCE.toSeconds(), TimeUnit.SECONDS)).isTrue();
+    assertThat(leadership.waiting.await(PATIENCE.toSeconds(), TimeUnit.SECONDS)).isTrue();
 
     run.interrupt();
 
     assertThat(run.join(PATIENCE)).isTrue();
     assertThat(runner.state()).isEqualTo(ProjectionState.STOPPED);
-    assertThat(looks).hasValue(interrupted);
+    assertThat(leadership.looks).hasValue(look.number);
     assertThat(processed).isEmpty();
+    assertThat(live).hasValue(0);
+  }
+
+  /** The thread of the live subscription is none of the run: it tries the batch again. */
+  @Test
+  void anInterruptedLookBeforeALiveBatch_isTriedAgain() throws Exception {
+    var leadership = new WaitingLeadership();
+    ContinuousProjectionRunner runner = led(leadership, events).build();
+    opened.add(runner);
+    Thread run =
+        Thread.ofVirtual().start(() -> runner.run(NAME, projection, AT_LEAST_ONCE_IDEMPOTENT));
+    await().atMost(PATIENCE).until(() -> runner.state() == ProjectionState.LIVE);
+    leadership.waitOffThread(run);
+    append(1);
+    assertThat(leadership.waiting.await(PATIENCE.toSeconds(), TimeUnit.SECONDS)).isTrue();
+
+    leadership.waiter.interrupt();
+
+    await().atMost(PATIENCE).until(() -> processed.size() == 1);
+    assertThat(runner.state()).isEqualTo(ProjectionState.LIVE);
+  }
+
+  private ContinuousProjectionRunner.Builder led(
+      SubscriptionLeadership leadership, EventStore store) {
+    return ContinuousProjectionRunner.builder()
+        .eventStore(store)
+        .offsetStore(offsets)
+        .atomicProcessor(offsets)
+        .leadership(leadership)
+        .subscriptionConfig(fast())
+        .readRetryBackoff(SHORT, SHORT);
+  }
+
+  /** Always leads. One look waits until its thread is interrupted, and lets the exception out. */
+  private static final class WaitingLeadership implements SubscriptionLeadership {
+    final AtomicInteger looks = new AtomicInteger();
+    final CountDownLatch waiting = new CountDownLatch(1);
+    volatile Thread waiter;
+    private volatile int waitingLook;
+    private volatile Thread other;
+
+    void waitAtLook(int number) {
+      waitingLook = number;
+    }
+
+    /** The next look of any thread but {@code run} waits. */
+    void waitOffThread(Thread run) {
+      other = run;
+    }
+
+    @Override
+    public Optional<Lease> tryAcquire(SubscriptionName name) {
+      return Optional.of(new Lease(1));
+    }
+
+    @Override
+    public Optional<Lease> current(SubscriptionName name) {
+      boolean off = other != null && Thread.currentThread() != other && waiter == null;
+      if (looks.incrementAndGet() == waitingLook || off) {
+        waiter = Thread.currentThread();
+        waiting.countDown();
+        try {
+          new CountDownLatch(1).await();
+        } catch (InterruptedException e) {
+          throw ProjectionStartTest.<RuntimeException>unchecked(e);
+        }
+      }
+      return Optional.of(new Lease(1));
+    }
+
+    @Override
+    public void resign(SubscriptionName name) {
+      // Nobody else waits for it.
+    }
+
+    @Override
+    public void close() {
+      // Holds nothing.
+    }
   }
 
   /** As Kotlin and Scala code throws a checked exception: undeclared. */
