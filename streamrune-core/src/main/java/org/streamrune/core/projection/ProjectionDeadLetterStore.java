@@ -91,8 +91,9 @@ public interface ProjectionDeadLetterStore {
     }
     // The oldest entries come first, and a replay takes the oldest: as a rule only entries it kept
     // lie before this one. Many of those, or an entry that has grown or is gone, cost more reads.
-    int found = -1;
-    for (int limit = 100; ; limit = (int) Math.min(limit * 10L, Integer.MAX_VALUE)) {
+    // A store may return fewer than it was asked for, so a short answer does not say that the entry
+    // is gone.
+    for (int limit = 100; limit <= 10_000_000; limit *= 10) {
       List<ProjectionDeadLetterEntry> stored = read(replayed.projectionName(), limit);
       for (ProjectionDeadLetterEntry now : stored) {
         if (now.fromOffset().equals(replayed.fromOffset())) {
@@ -103,13 +104,8 @@ public interface ProjectionDeadLetterStore {
           return true;
         }
       }
-      // A store may return fewer than it was asked for. It has no more when a larger limit brings
-      // nothing new.
-      if (stored.size() == found || limit == Integer.MAX_VALUE) {
-        return false;
-      }
-      found = stored.size();
     }
+    return false;
   }
 
   /**

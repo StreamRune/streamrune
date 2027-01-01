@@ -3,6 +3,7 @@ package org.streamrune.runtime;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -970,7 +971,10 @@ final class ProjectionConsumer {
           deciding = true;
           after = run.heldFromClose(() -> start.decideUnderLeaseAt(position));
           readingPage = true;
-          List<EventEnvelope> page = events.readGlobalStream(after, settings.sizes().fetchSize());
+          // The list of an event store of the application's own can fail too, and then the read
+          // has.
+          List<EventEnvelope> page =
+              copyOf(events.readGlobalStream(after, settings.sizes().fetchSize()));
           failedReads.set(0);
           poison.reset();
           if (!chunkFailed || page.isEmpty()) {
@@ -1213,7 +1217,7 @@ final class ProjectionConsumer {
     // no failure of the projection, and nothing that follows waits for it under the lease.
     List<EventEnvelope> chunk;
     try {
-      chunk = new ArrayList<>(delivered);
+      chunk = copyOf(delivered);
     } catch (Exception listFailed) { // a list in another language throws checked ones too
       if (throwsFailures()) {
         throw listFailed;
@@ -1973,6 +1977,14 @@ final class ProjectionConsumer {
         e.getMessage(),
         lookFailed);
     return new ChunkOutcome.Retry(wait, unchecked(e));
+  }
+
+  /**
+   * A list that neither runs code of the application nor lets the projection or its processor
+   * change it: the range of a chunk that is given up is read from it after both had it.
+   */
+  private static List<EventEnvelope> copyOf(List<EventEnvelope> events) {
+    return Collections.unmodifiableList(new ArrayList<>(events));
   }
 
   /** A chunk that is given up. */

@@ -217,8 +217,12 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   and a `WARN` says so once.
 - **A batch is not given up because its list throws.** The list can come from an `EventStore` or a
   subscription of your own. In `1.1.1` its failure counts as one of the projection, which `SKIP` and
-  `DLQ` then move past. The list is read once, before the batch begins, and a batch whose list throws
-  is read again after a backoff. `PollingProjectionRunner.run()` throws the exception, as in `1.1.1`.
+  `DLQ` then move past. The runner copies the list before the batch begins, and a batch whose list
+  throws is read again after a backoff. A page of a catch-up or of a scheduled projection whose list
+  throws counts as a failed read. `PollingProjectionRunner.run()` throws the exception, as in `1.1.1`.
+- **A projection or an `AtomicBatchProcessor` cannot change the list of a batch.** The range of a
+  dead letter is read from it after a failure. A list of your own `EventStore` or subscription can be
+  changed in `1.1.1`, and a dead letter then lacks the events that were removed.
 - **`attempts` of a dead letter stops at the largest `int`**, in all three stores.
 - **An instance that has lost its lease does not halt on a page it cannot read.** A catch-up and a
   scheduled projection stand by when the lease is gone at the last try, and the next leader reads

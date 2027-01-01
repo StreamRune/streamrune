@@ -123,6 +123,8 @@ class ProjectionConsumerTest {
   private final List<String> halts = new ArrayList<>();
   private boolean held;
   private Runnable whenHandled = () -> {};
+  private Consumer<List<EventEnvelope>> whenProjected = batch -> {};
+  private Consumer<List<EventEnvelope>> whenCommitted = batch -> {};
   private Runnable whenClassified = () -> {};
   private Runnable whenHalted = () -> {};
   private Consumer<Throwable> errorHandler = handedToTheApplication::add;
@@ -998,6 +1000,37 @@ class ProjectionConsumerTest {
     assertThat(consumer.applyChunk(chunk)).isEqualTo(new ChunkOutcome.Committed());
   }
 
+  /** The range of the dead letter is read after the projection and the processor had the list. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aBatchTheApplicationTriesToShorten_isDeadLetteredWhole(boolean byTheProcessor) {
+    Consumer<List<EventEnvelope>> shortening =
+        batch -> {
+          try {
+            batch.removeFirst();
+          } catch (UnsupportedOperationException _) {
+            // the list stays whole
+          }
+          throw new Poison();
+        };
+    if (byTheProcessor) {
+      whenCommitted = shortening;
+    } else {
+      whenProjected = shortening;
+    }
+
+    consumer(FailureRule.DLQ).applyChunk(new ArrayList<>(chunk()));
+
+    assertThat(entries)
+        .singleElement()
+        .satisfies(
+            entry -> {
+              assertThat(entry.fromOffset()).isEqualTo(GlobalOffset.of(11));
+              assertThat(entry.toOffset()).isEqualTo(GlobalOffset.of(12));
+              assertThat(entry.batchSize()).isEqualTo(2);
+            });
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
   void underThrow_aListThatFailsLeavesAsItIs(boolean checked) {
@@ -1347,6 +1380,7 @@ class ProjectionConsumerTest {
           @Override
           public void process(List<EventEnvelope> events, ProjectionRepository repository) {
             repositoryHandedOver = repository;
+            whenProjected.accept(events);
             whenHandled.run();
             throwNext(handlerFailures);
           }
@@ -1401,6 +1435,7 @@ class ProjectionConsumerTest {
         throwNext(advanceFailures);
         return;
       }
+      whenCommitted.accept(batch);
       updater.update(mock(ProjectionRepository.class));
       throwNext(commitFailures);
     }

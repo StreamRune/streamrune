@@ -88,12 +88,12 @@ public final class CacheAwareProjection implements Projection {
 
   /**
    * Forwards to the delegate's OWN {@link Projection#processDeadLetterReplay} with the repository
-   * it was handed, notifies the invalidator only when the delegate reports it APPLIED something,
-   * and reports the delegate's answer. As in {@link #process(List, ProjectionRepository)}, the
-   * notification waits for the replay transaction's commit when a repository is handed, and happens
-   * at once when it is {@code null}. The inherited default would call THIS decorator's {@code
-   * process} — reaching the delegate's {@code process}, never its override — and report {@code
-   * true}, so a decorated self-fencing projection ({@code WindowedProjection}) would read as
+   * it was handed, notifies the invalidator only when the delegate reports that it is done with the
+   * range, and reports the delegate's answer. As in {@link #process(List, ProjectionRepository)},
+   * the notification waits for the replay transaction's commit when a repository is handed, and
+   * happens at once when it is {@code null}. The inherited default would call THIS decorator's
+   * {@code process} — reaching the delegate's {@code process}, never its override — and report
+   * {@code true}, so a decorated self-fencing projection ({@code WindowedProjection}) would read as
    * "applied" on a wholly fenced replay, the replayer would discard the range's only record, and
    * the cache would be invalidated for a read model that did not change.
    *

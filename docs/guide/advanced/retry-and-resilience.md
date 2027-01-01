@@ -717,7 +717,9 @@ reports whether the projection is done with the range: it applied the events, or
 those that fail their validation. Only then is the entry discarded:
 
 - `replayed` — the feed succeeded (or the range's events are not in the event store). The entry was
-  discarded, unless it grew to a longer range during the replay: it then stays for the next one;
+  discarded, unless it grew to a longer range during the replay: it then stays for the next one. So
+  does an entry that the default `discard(entry)` of a store of your own did not find, and an `INFO`
+  line says so;
 - `failed` — the feed threw, or a statement on the replay transaction's repository failed and the
   projection caught its exception; the entry is kept for a later replay, and the remaining entries
   are still attempted;

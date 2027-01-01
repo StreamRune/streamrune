@@ -17,6 +17,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -816,8 +817,10 @@ class ProjectionStartTest {
   }
 
   /** One adapter under both stores can throw one and the same exception for both. */
-  @Test
-  void theExceptionOfAnUnreadableEvent_thrownByTheCheckpointsNext_isAnOutage() {
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void theExceptionOfAnUnreadableEvent_thrownByTheCheckpointsNext_isAnOutage(
+      boolean ofThePosition) {
     append(3);
     var away = new UncheckedIOException(new IOException("database away"));
     var reads = new AtomicInteger();
@@ -836,7 +839,7 @@ class ProjectionStartTest {
         new FaultInjectingOffsetStore(offsets) {
           @Override
           public GlobalOffset getLastOffset(ProjectionName name) {
-            if (reads.get() == 1 && looks.incrementAndGet() <= 3) {
+            if (ofThePosition && reads.get() == 1 && looks.incrementAndGet() <= 5) {
               throw away;
             }
             return super.getLastOffset(name);
@@ -844,7 +847,7 @@ class ProjectionStartTest {
 
           @Override
           public Optional<GlobalOffset> startOffset(ProjectionName name) {
-            if (reads.get() == 1 && looks.incrementAndGet() <= 6) {
+            if (!ofThePosition && reads.get() == 1 && looks.incrementAndGet() <= 5) {
               throw away;
             }
             return super.startOffset(name);
@@ -866,6 +869,53 @@ class ProjectionStartTest {
     await().atMost(PATIENCE).until(() -> processed.size() == 3);
     assertThat(runner.lastError()).isNull();
     assertThat(looks).hasValueGreaterThan(5);
+  }
+
+  /** The list of an event store of the application's own fails once, wherever it is asked. */
+  @Test
+  void aPageWhoseListThrowsOnce_isReadAgain() {
+    append(3);
+    var failed = new AtomicBoolean();
+    var flaky =
+        new FaultInjectingEventStore(events) {
+          @Override
+          public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
+            List<EventEnvelope> page = super.readGlobalStream(after, limit);
+            return page.isEmpty() || !failed.compareAndSet(false, true)
+                ? page
+                : new AbstractList<>() {
+                  @Override
+                  public int size() {
+                    return page.size();
+                  }
+
+                  @Override
+                  public EventEnvelope get(int index) {
+                    throw new IllegalStateException("list");
+                  }
+
+                  @Override
+                  public List<EventEnvelope> subList(int from, int to) {
+                    throw new IllegalStateException("list");
+                  }
+                };
+          }
+        };
+    var runner =
+        ContinuousProjectionRunner.builder()
+            .eventStore(flaky)
+            .offsetStore(offsets)
+            .atomicProcessor(offsets)
+            .subscriptionConfig(fast())
+            .readRetryBackoff(SHORT, SHORT)
+            .build();
+    opened.add(runner);
+
+    runOn(runner, AT_LEAST_ONCE_IDEMPOTENT, null, ProjectionOptions.DEFAULT);
+
+    await().atMost(PATIENCE).until(() -> processed.size() == 3);
+    assertThat(failed).isTrue();
+    assertThat(runner.lastError()).isNull();
   }
 
   @Test

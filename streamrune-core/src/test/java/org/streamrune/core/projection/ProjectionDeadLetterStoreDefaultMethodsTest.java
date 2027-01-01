@@ -81,6 +81,31 @@ class ProjectionDeadLetterStoreDefaultMethodsTest {
         .isInstanceOf(IllegalArgumentException.class);
   }
 
+  /**
+   * {@code read} promises at most the limit, and not that the same answer twice is all there is.
+   */
+  @Test
+  void discardOfAReplayedEntry_looksOnAfterTheSameShortAnswerTwice() {
+    List<ProjectionDeadLetterEntry> backlog =
+        LongStream.rangeClosed(1, 150).mapToObj(offset -> range(offset, offset)).toList();
+    List<GlobalOffset> discarded = new ArrayList<>();
+    ProjectionDeadLetterStore store =
+        new AbstractOnlyStore() {
+          @Override
+          public List<ProjectionDeadLetterEntry> read(ProjectionName projectionName, int limit) {
+            return backlog.subList(0, limit < 2_000 ? 100 : 150);
+          }
+
+          @Override
+          public void discard(ProjectionName projectionName, GlobalOffset fromOffset) {
+            discarded.add(fromOffset);
+          }
+        };
+
+    assertThat(store.discard(range(101, 101))).isTrue();
+    assertThat(discarded).containsExactly(GlobalOffset.of(101));
+  }
+
   /** {@code read} promises at most the limit, and not that a shorter answer is all there is. */
   @Test
   void discardOfAReplayedEntry_looksOnAfterAShortAnswer() {

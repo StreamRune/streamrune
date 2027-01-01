@@ -109,7 +109,7 @@ import org.streamrune.core.types.ProjectionName;
  * [REDACTED]} value fails the read instead, and its entry is kept and counted in {@link
  * ReplayResult#failed()}.
  *
- * <p><b>A feed that applied nothing keeps the entry.</b> The batch is fed through {@link
+ * <p><b>A range the projection refuses keeps its entry.</b> The batch is fed through {@link
  * Projection#processDeadLetterReplay(List, org.streamrune.core.projection.ProjectionRepository)},
  * which reports whether the projection is done with the range: it applied the events, or left out
  * on purpose those that fail their validation. Only then is the entry discarded. A self-fencing
@@ -245,8 +245,8 @@ public final class ProjectionDeadLetterReplayer {
    *     projection is handed, exactly as for a live batch
    * @param maxEntries maximum number of entries to replay in this pass; must be > 0
    * @return how many entries were replayed, how many failed and were kept, and how many the
-   *     projection fenced out and were kept; a replayed entry is discarded unless it grew to a
-   *     longer range meanwhile
+   *     projection fenced out and were kept; a replayed entry is discarded, but see {@link
+   *     ReplayResult#replayed()}
    * @throws IllegalArgumentException if the projection has no checkpoint target, or cannot run
    *     under {@code deliveryMode} on its target's processor (the check a runner makes at
    *     registration)
@@ -318,8 +318,8 @@ public final class ProjectionDeadLetterReplayer {
    * @param projection the projection to feed the re-read batches to; must not be null
    * @param maxEntries maximum number of entries to replay in this pass; must be > 0
    * @return how many entries were replayed, how many failed and were kept, and how many the
-   *     projection fenced out and were kept; a replayed entry is discarded unless it grew to a
-   *     longer range meanwhile
+   *     projection fenced out and were kept; a replayed entry is discarded, but see {@link
+   *     ReplayResult#replayed()}
    * @throws IllegalArgumentException if the projection has no checkpoint target
    * @throws IllegalStateException if the projection's processor serializes replays
    */
@@ -355,8 +355,8 @@ public final class ProjectionDeadLetterReplayer {
 
   /**
    * The replay pass shared by both entry points: read the entries, re-read each range, hand it to
-   * {@code feed} (which reports whether the projection applied anything) and discard the entry
-   * after a feed that applied.
+   * {@code feed} (which reports whether the projection is done with the range) and discard the
+   * entry once it is.
    */
   private ReplayResult replayEntries(
       ProjectionName projectionName, int maxEntries, Predicate<List<EventEnvelope>> feed) {
@@ -402,8 +402,8 @@ public final class ProjectionDeadLetterReplayer {
         if (!deadLetterStore.discard(entry)) {
           logger.info(
               "Dead-letter batch [{}-{}] for projection '{}' was replayed, but its entry was not"
-                  + " removed: it covers a longer range by now and stays for the next replay, or it"
-                  + " is gone already",
+                  + " removed: it covers a longer range by now and stays for the next replay, it is"
+                  + " gone already, or the dead-letter store did not find it",
               entry.fromOffset().value(),
               entry.toOffset().value(),
               name);
@@ -473,8 +473,9 @@ public final class ProjectionDeadLetterReplayer {
    * no fenced entry does not mean that the store is empty. {@link ProjectionDeadLetterStore#read}
    * says whether the projection has entries left.
    *
-   * @param replayed entries successfully processed (or empty) and discarded; an entry that grew to
-   *     a longer range during the replay counts here too and stays in the store
+   * @param replayed entries successfully processed (or empty). Each is discarded, but one that grew
+   *     to a longer range during the replay stays in the store, and so does one that {@link
+   *     ProjectionDeadLetterStore#discard(ProjectionDeadLetterEntry)} did not find
    * @param failed entries that failed again and were kept in the store
    * @param fenced entries whose feed returned normally but applied NOTHING — the projection fenced
    *     the range out — and were kept in the store; replay them from a fresh process
