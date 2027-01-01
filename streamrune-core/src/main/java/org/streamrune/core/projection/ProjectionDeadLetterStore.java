@@ -77,19 +77,21 @@ public interface ProjectionDeadLetterStore {
    * is removed with the events at its end. That takes a runner that gives up a batch of the same
    * projection at that moment, in this process or in another one: with the default, stop the runner
    * before a replay. A decorator forwards this method to its delegate, or it gets the default
-   * instead of the delegate's conditional delete.
+   * instead of the delegate's conditional delete. The default also reads the backlog up to the
+   * entry, for each entry replayed.
    *
    * @param replayed the entry as it was read before the replay; must not be null
-   * @return {@code false} when nothing was removed: the entry covers a longer range by now, or is
-   *     gone already
+   * @return {@code false} when nothing was removed: the entry covers a longer range by now, is gone
+   *     already, or {@link #read} did not return it to the default
    * @throws IllegalArgumentException if {@code replayed} is null
    */
   default boolean discard(ProjectionDeadLetterEntry replayed) {
     if (replayed == null) {
       throw new IllegalArgumentException("replayed is required");
     }
-    // The oldest entries come first, and a replay takes them in that order: the entry is near the
-    // front, so the whole backlog is read only for one that has grown or is gone.
+    // The oldest entries come first, and a replay takes the oldest: as a rule only entries it kept
+    // lie before this one. Many of those, or an entry that has grown or is gone, cost more reads.
+    int found = -1;
     for (int limit = 100; ; limit = (int) Math.min(limit * 10L, Integer.MAX_VALUE)) {
       List<ProjectionDeadLetterEntry> stored = read(replayed.projectionName(), limit);
       for (ProjectionDeadLetterEntry now : stored) {
@@ -101,9 +103,12 @@ public interface ProjectionDeadLetterStore {
           return true;
         }
       }
-      if (stored.size() < limit || limit == Integer.MAX_VALUE) {
+      // A store may return fewer than it was asked for. It has no more when a larger limit brings
+      // nothing new.
+      if (stored.size() == found || limit == Integer.MAX_VALUE) {
         return false;
       }
+      found = stored.size();
     }
   }
 

@@ -81,7 +81,24 @@ class ProjectionDeadLetterStoreDefaultMethodsTest {
         .isInstanceOf(IllegalArgumentException.class);
   }
 
-  /** A replay takes the oldest entries, which a store returns first. */
+  /** {@code read} promises at most the limit, and not that a shorter answer is all there is. */
+  @Test
+  void discardOfAReplayedEntry_looksOnAfterAShortAnswer() {
+    List<ProjectionDeadLetterEntry> backlog =
+        LongStream.rangeClosed(1, 150).mapToObj(offset -> range(offset, offset)).toList();
+    ProjectionDeadLetterStore store =
+        new AbstractOnlyStore() {
+          @Override
+          public List<ProjectionDeadLetterEntry> read(ProjectionName projectionName, int limit) {
+            return backlog.subList(0, Math.min(limit - 1, backlog.size()));
+          }
+        };
+
+    assertThat(store.discard(range(100, 100))).isTrue();
+    assertThat(store.discard(range(151, 151))).isFalse();
+  }
+
+  /** A replay takes the oldest entries, which a store returns first. Kept ones lie before it. */
   @Test
   void discardOfAReplayedEntry_readsNoFurtherThanTheEntry() {
     List<ProjectionDeadLetterEntry> backlog =

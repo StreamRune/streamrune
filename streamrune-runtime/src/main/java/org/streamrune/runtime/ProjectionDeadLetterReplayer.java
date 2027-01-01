@@ -111,15 +111,16 @@ import org.streamrune.core.types.ProjectionName;
  *
  * <p><b>A feed that applied nothing keeps the entry.</b> The batch is fed through {@link
  * Projection#processDeadLetterReplay(List, org.streamrune.core.projection.ProjectionRepository)},
- * which reports whether the projection applied anything; discard happens only on a non-exceptional
- * feed that DID apply. A self-fencing projection — {@link WindowedProjection}, which dedups on the
- * highest offset it ever accumulated — fences a dead-lettered range out wholesale once the live
- * runner has advanced its fence past the hole the entry records, so its {@code process} returns
- * normally having changed nothing. It applies nothing either from a range that starts in such a
- * hole and reaches past the fence. Such entries are counted as {@link ReplayResult#fenced()} and
- * kept, with the remedy logged: replay from a fresh process (the fence and the windows are per-JVM
- * — see {@code WindowedProjection}'s rebuild contract), before the live runner advances again. The
- * fence itself is deliberately not weakened — a genuinely re-delivered range must still dedup.
+ * which reports whether the projection is done with the range: it applied the events, or left out
+ * on purpose those that fail their validation. Only then is the entry discarded. A self-fencing
+ * projection — {@link WindowedProjection}, which dedups on the highest offset it ever accumulated —
+ * fences a dead-lettered range out wholesale once the live runner has advanced its fence past the
+ * hole the entry records, so its {@code process} returns normally having changed nothing. It
+ * applies nothing either from a range that starts in such a hole and reaches past the fence. Such
+ * entries are counted as {@link ReplayResult#fenced()} and kept, with the remedy logged: replay
+ * from a fresh process (the fence and the windows are per-JVM — see {@code WindowedProjection}'s
+ * rebuild contract), before the live runner advances again. The fence itself is deliberately not
+ * weakened — a genuinely re-delivered range must still dedup.
  */
 public final class ProjectionDeadLetterReplayer {
 
@@ -310,8 +311,8 @@ public final class ProjectionDeadLetterReplayer {
    * other way round, and the entry is discarded either way.
    *
    * <p>Refused on a processor whose {@link AtomicBatchProcessor#serializesReplay()} is {@code
-   * true}: there {@link #replay} gives the same result with the runner live or stopped, and applies
-   * a transactional registration's range all-or-nothing.
+   * true}: there {@link #replay} works with the runner stopped too, and applies a transactional
+   * registration's range all-or-nothing.
    *
    * @param projectionName the projection whose dead letters to replay; must not be null
    * @param projection the projection to feed the re-read batches to; must not be null
@@ -332,7 +333,8 @@ public final class ProjectionDeadLetterReplayer {
               + resolved.label()
               + " serializes a replay with a live batch, so call replay(...) for projection '"
               + LogSanitizer.sanitizeForLog(projectionName.value())
-              + "' — with the runner live or stopped.");
+              + "'. It works with the runner stopped too; keep it stopped if the dead-letter store"
+              + " does not remove an entry with one conditional delete.");
     }
     return replayEntries(
         projectionName, maxEntries, batch -> projection.processDeadLetterReplay(batch, null));

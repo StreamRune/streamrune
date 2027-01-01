@@ -2,6 +2,7 @@ package org.streamrune.runtime;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -957,6 +958,7 @@ final class ProjectionConsumer {
       while (true) {
         metrics.sampleDeadLetterBacklog();
         GlobalOffset after = GlobalOffset.initial();
+        boolean deciding = false;
         boolean readingPage = false;
         try {
           // The lease can be lost between two pages: no page is read without it. A look that throws
@@ -965,6 +967,7 @@ final class ProjectionConsumer {
             return Optional.empty();
           }
           GlobalOffset position = checkpoint.position();
+          deciding = true;
           after = run.heldFromClose(() -> start.decideUnderLeaseAt(position));
           readingPage = true;
           List<EventEnvelope> page = events.readGlobalStream(after, settings.sizes().fetchSize());
@@ -989,7 +992,7 @@ final class ProjectionConsumer {
           // oldest event, which a start asks for. A look at the lease or at the checkpoint can fail
           // with the same kind of exception and is an outage.
           ProjectionReadPoisonException unreadable =
-              readingPage || start.couldNotReadEvents(e)
+              readingPage || (deciding && start.couldNotReadEvents())
                   ? poison.record(name.value(), after, e)
                   : null;
           if (unreadable != null) {
@@ -1199,12 +1202,25 @@ final class ProjectionConsumer {
    * the chunk is abandoned, also when this instance leads again: its failures are not for the lease
    * held now to settle.
    */
-  ChunkOutcome applyChunk(List<EventEnvelope> chunk, Term of) {
+  ChunkOutcome applyChunk(List<EventEnvelope> delivered, Term of) {
     ChunkOutcome.Terminal haltedBefore = halted;
     if (haltedBefore != null) {
       return haltedBefore;
     }
     var attempt = new Attempt(of);
+    // The list of a subscription or an event store of the application's own can run code of the
+    // application, and fail or wait in it. It is read once, before the chunk begins: a failure is
+    // no failure of the projection, and nothing that follows waits for it under the lease.
+    List<EventEnvelope> chunk;
+    try {
+      chunk = new ArrayList<>(delivered);
+    } catch (Exception listFailed) { // a list in another language throws checked ones too
+      if (throwsFailures()) {
+        throw listFailed;
+      }
+      attempt.notBegun("read the events of", listFailed);
+      return retryNotBegun(attempt);
+    }
     try {
       // The chunk and its checkpoint commit run with close()'s interrupt held back: an interrupt
       // landing in them would fail the commit at the socket and hand an intact chunk to the
@@ -1313,15 +1329,7 @@ final class ProjectionConsumer {
    *     could not begin; the attempt says which, and nothing was processed
    */
   private boolean commitUnderTheLease(List<EventEnvelope> chunk, Attempt attempt) {
-    // What can run code of the application comes before the look: the list of a subscription of its
-    // own, and its clock.
-    GlobalOffset end;
-    try {
-      end = chunk.getLast().globalOffset();
-    } catch (Exception listFailed) { // a list in another language throws checked ones too
-      attempt.notBegun("read the end of", listFailed);
-      return false;
-    }
+    // Before the look: the clock can be one of the application's own, and wait.
     OptionalLong start = clockReading();
     Optional<SubscriptionLeadership.Lease> lease;
     try {
@@ -1343,7 +1351,7 @@ final class ProjectionConsumer {
       return false;
     }
     attempt.lease = lease.get();
-    commit(chunk, end, lease.get().epoch(), start);
+    commit(chunk, lease.get().epoch(), start);
     return true;
   }
 
@@ -1381,10 +1389,9 @@ final class ProjectionConsumer {
    * the metrics of the attempt. A commit the processor's guards reject is not counted as failed,
    * nor is a checked exception under {@link FailureRule#THROW}.
    *
-   * @param end the offset of the last event of {@code chunk}
    * @param start the clock before the chunk; empty when it could not be read
    */
-  private void commit(List<EventEnvelope> chunk, GlobalOffset end, long epoch, OptionalLong start) {
+  private void commit(List<EventEnvelope> chunk, long epoch, OptionalLong start) {
     try {
       // Only a registration that writes through the handed repository has a read model in the
       // processor's store to prepare; an at-least-once one keeps its read models wherever it
@@ -1395,7 +1402,7 @@ final class ProjectionConsumer {
       // superseded (partitioned old) leader.
       checkpoint.commit(
           chunk,
-          end,
+          chunk.getLast().globalOffset(),
           epoch,
           // Only a TRANSACTIONAL_LOCAL / EXTERNAL_EFFECT registration may write inside the
           // processor's transaction; an AT_LEAST_ONCE_IDEMPOTENT one is handed null and writes
@@ -1968,10 +1975,7 @@ final class ProjectionConsumer {
     return new ChunkOutcome.Retry(wait, unchecked(e));
   }
 
-  /**
-   * A chunk that is given up. Its range is read from the list once, before the last look at the
-   * lease: the list of a subscription of the application's own can run code of the application.
-   */
+  /** A chunk that is given up. */
   private record GivingUp(
       GlobalOffset from,
       GlobalOffset to,

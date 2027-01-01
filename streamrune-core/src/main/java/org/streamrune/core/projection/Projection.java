@@ -95,8 +95,8 @@ public interface Projection {
 
   /**
    * Processes a batch that a runner dead-lettered and an operator replays through {@code
-   * ProjectionDeadLetterReplayer}, and reports whether this projection <b>applied anything</b> from
-   * it, so that its dead-letter entry can go. The replayer calls it inside {@link
+   * ProjectionDeadLetterReplayer}, and reports whether this projection <b>is done with</b> it, so
+   * that its dead-letter entry can go. The replayer calls it inside {@link
    * AtomicBatchProcessor#executeReplay}, under the lock a live batch of this projection takes, and
    * hands it what a live batch is handed: the replay transaction's repository for a {@link
    * ProjectionDeliveryMode#TRANSACTIONAL_LOCAL} or {@link ProjectionDeliveryMode#EXTERNAL_EFFECT}

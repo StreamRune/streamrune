@@ -43,6 +43,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventEnvelope;
@@ -961,7 +962,7 @@ class ProjectionConsumerTest {
     if (holds.equals("clock")) {
       clock = reading(losing);
     }
-    List<EventEnvelope> chunk = holds.equals("list") ? endingWith(losing) : chunk();
+    List<EventEnvelope> chunk = holds.equals("list") ? listRunning(1, losing) : chunk();
 
     assertThat(consumer(FailureRule.DLQ).applyChunk(chunk))
         .isEqualTo(lost.equals("end") ? new ChunkOutcome.Stopping() : new ChunkOutcome.LeaseLost());
@@ -969,15 +970,15 @@ class ProjectionConsumerTest {
     assertThat(calls).isEmpty();
   }
 
+  /** At the first event or the last one. The projection has seen none of them. */
   @ParameterizedTest
-  @EnumSource(
-      value = FailureRule.class,
-      names = {"THROW"},
-      mode = EnumSource.Mode.EXCLUDE)
-  void aListThatFailsBeforeTheChunkBegins_isReadAgain_andGivesNothingUp(FailureRule rule) {
+  @CsvSource({"HALT,0", "HALT,1", "SKIP,0", "SKIP,1", "DLQ,0", "DLQ,1"})
+  void aListThatFailsBeforeTheChunkBegins_isReadAgain_andGivesNothingUp(
+      FailureRule rule, int index) {
     var failed = new AtomicBoolean();
     List<EventEnvelope> chunk =
-        endingWith(
+        listRunning(
+            index,
             () -> {
               if (failed.compareAndSet(false, true)) {
                 throw new Poison();
@@ -993,17 +994,32 @@ class ProjectionConsumerTest {
     assertThat(messages(Level.WARN))
         .singleElement()
         .asString()
-        .contains("could not read the end of a batch");
+        .contains("could not read the events of a batch");
     assertThat(consumer.applyChunk(chunk)).isEqualTo(new ChunkOutcome.Committed());
   }
 
-  /** {@link #chunk()} as the list of an application, which runs {@code step} at its last event. */
-  private static List<EventEnvelope> endingWith(Runnable step) {
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void underThrow_aListThatFailsLeavesAsItIs(boolean checked) {
+    Exception failure = checked ? new IOException("list") : new Poison();
+    List<EventEnvelope> chunk =
+        listRunning(1, () -> ProjectionConsumerTest.<RuntimeException>raise(failure));
+
+    assertThatThrownBy(() -> consumer(FailureRule.THROW).applyChunk(chunk)).isSameAs(failure);
+
+    assertThat(calls).isEmpty();
+  }
+
+  /**
+   * {@link #chunk()} as the list of an application, which runs {@code step} at the event {@code
+   * at}.
+   */
+  private static List<EventEnvelope> listRunning(int at, Runnable step) {
     List<EventEnvelope> events = chunk();
     return new AbstractList<>() {
       @Override
       public EventEnvelope get(int index) {
-        if (index == events.size() - 1) {
+        if (index == at) {
           step.run();
         }
         return events.get(index);

@@ -691,8 +691,8 @@ above. For such a registration stop the projection's runner and call
 `replayWithRunnerStopped(ProjectionName, Projection, int maxEntries)`: it feeds each range with no
 lock and no transaction, and the method name is your statement that nothing else is processing the
 projection, in this process or any other. Nothing verifies it. `replayWithRunnerStopped` is in turn
-refused on a processor that serializes replays, where `replay` gives the same result with the
-runner live or stopped. Under `nonAtomicAtLeastOnce()` a dead-letter entry can only come from a
+refused on a processor that serializes replays: `replay` works there with the runner stopped too, and
+with the runner live if the dead-letter store removes an entry with one conditional delete. Under `nonAtomicAtLeastOnce()` a dead-letter entry can only come from a
 projection failure, never from a checkpoint-save failure.
 
 **`process` must still be idempotent, under every delivery mode.** That covers what the lock does
@@ -713,7 +713,8 @@ not — re-application and order:
   the projection sees an older event after a newer one.
 
 Each range is fed through `Projection#processDeadLetterReplay(List, ProjectionRepository)`, which
-reports whether the projection applied anything, and an entry is discarded only when it did:
+reports whether the projection is done with the range: it applied the events, or left out on purpose
+those that fail their validation. Only then is the entry discarded:
 
 - `replayed` — the feed succeeded (or the range's events are not in the event store). The entry was
   discarded, unless it grew to a longer range during the replay: it then stays for the next one;

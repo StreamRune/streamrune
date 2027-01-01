@@ -184,9 +184,9 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   runner leads again under a newer lease, a late batch that fails is neither skipped nor
   dead-lettered and does not halt the projection: the runner has read its events again. The same
   holds after the run has ended: the next start reads the events again. This includes a lease or a
-  run that ends while the failure is being handled, for example in a slow log appender, in a
-  leadership of your own that throws, or while the list of a subscription of your own is read. A
-  late batch of a run that has ended logs no `ERROR` about a halt.
+  run that ends while the failure is being handled, for example in a slow log appender or in a
+  leadership of your own that throws. A late batch of a run that has ended logs no `ERROR` about a
+  halt.
 - **What a write that has begun can still do.** A late batch finishes the store call it is in. A move
   of the checkpoint is rejected once a newer lease has stamped its epoch on the row. Without a
   leadership, or under the same epoch, nothing in the database tells the two apart. A dead letter
@@ -215,6 +215,10 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 - **A batch is not given up because a clock of your own throws.** In `1.1.1` the failure counts as one
   of the batch, which `SKIP` and `DLQ` then move past. The duration of such a batch is not recorded,
   and a `WARN` says so once.
+- **A batch is not given up because its list throws.** The list can come from an `EventStore` or a
+  subscription of your own. In `1.1.1` its failure counts as one of the projection, which `SKIP` and
+  `DLQ` then move past. The list is read once, before the batch begins, and a batch whose list throws
+  is read again after a backoff. `PollingProjectionRunner.run()` throws the exception, as in `1.1.1`.
 - **`attempts` of a dead letter stops at the largest `int`**, in all three stores.
 - **An instance that has lost its lease does not halt on a page it cannot read.** A catch-up and a
   scheduled projection stand by when the lease is gone at the last try, and the next leader reads

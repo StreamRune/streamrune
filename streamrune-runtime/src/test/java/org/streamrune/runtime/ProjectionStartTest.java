@@ -815,6 +815,59 @@ class ProjectionStartTest {
     assertThat(failures).hasValueGreaterThan(6);
   }
 
+  /** One adapter under both stores can throw one and the same exception for both. */
+  @Test
+  void theExceptionOfAnUnreadableEvent_thrownByTheCheckpointsNext_isAnOutage() {
+    append(3);
+    var away = new UncheckedIOException(new IOException("database away"));
+    var reads = new AtomicInteger();
+    var looks = new AtomicInteger();
+    var flakyEvents =
+        new FaultInjectingEventStore(events) {
+          @Override
+          public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
+            if (reads.incrementAndGet() == 1) {
+              throw away;
+            }
+            return super.readGlobalStream(after, limit);
+          }
+        };
+    var flaky =
+        new FaultInjectingOffsetStore(offsets) {
+          @Override
+          public GlobalOffset getLastOffset(ProjectionName name) {
+            if (reads.get() == 1 && looks.incrementAndGet() <= 3) {
+              throw away;
+            }
+            return super.getLastOffset(name);
+          }
+
+          @Override
+          public Optional<GlobalOffset> startOffset(ProjectionName name) {
+            if (reads.get() == 1 && looks.incrementAndGet() <= 6) {
+              throw away;
+            }
+            return super.startOffset(name);
+          }
+        };
+    var runner =
+        ContinuousProjectionRunner.builder()
+            .eventStore(flakyEvents)
+            .offsetStore(flaky)
+            .atomicProcessor(offsets)
+            .subscriptionConfig(fast())
+            .readRetryBackoff(SHORT, SHORT)
+            .maxReadPoisonRetries(3)
+            .build();
+    opened.add(runner);
+
+    runOn(runner, EXTERNAL_EFFECT, null, ProjectionOptions.DEFAULT);
+
+    await().atMost(PATIENCE).until(() -> processed.size() == 3);
+    assertThat(runner.lastError()).isNull();
+    assertThat(looks).hasValueGreaterThan(5);
+  }
+
   @Test
   void anOldestEventThatCannotBeRead_stopsTheScheduledRunner_afterItsBoundedRetries() {
     append(3, HISTORY);

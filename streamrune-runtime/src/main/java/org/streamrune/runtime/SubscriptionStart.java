@@ -108,7 +108,7 @@ public final class SubscriptionStart {
   // Touched under the poll serialisation only.
   private boolean accepted;
   private boolean recordFailureLogged;
-  private RuntimeException failedRead; // of the oldest event
+  private boolean oldestEventUnread; // the decision in progress failed to read it
   private boolean quiet;
   private final ReadPoisonStreak unreadableFirstEvent =
       new ReadPoisonStreak(UNREADABLE_FIRST_EVENT_BOUND);
@@ -323,6 +323,7 @@ public final class SubscriptionStart {
    *     then, because another instance may have recorded a start meanwhile
    */
   GlobalOffset decideUnderLeaseAt(GlobalOffset position) {
+    oldestEventUnread = false;
     boolean decided = decideUnderLease(position);
     return decided && position.value() == 0 ? offsetStore.getLastOffset(checkpoint) : position;
   }
@@ -593,17 +594,17 @@ public final class SubscriptionStart {
           .findFirst()
           .map(event -> event.metadata().timestamp());
     } catch (RuntimeException failed) {
-      failedRead = failed;
+      oldestEventUnread = true;
       throw failed;
     }
   }
 
   /**
-   * Whether {@code failure}, which a decision threw, comes from the read of the oldest event, and
-   * not from the checkpoints. Asked on the thread that decides.
+   * Whether the last {@link #decideUnderLeaseAt} that threw did so at the read of the oldest event,
+   * and not at the checkpoints. Asked on the thread that decides.
    */
-  boolean couldNotReadEvents(RuntimeException failure) {
-    return failure == failedRead;
+  boolean couldNotReadEvents() {
+    return oldestEventUnread;
   }
 
   private boolean isHistory(Instant recordedAt) {
