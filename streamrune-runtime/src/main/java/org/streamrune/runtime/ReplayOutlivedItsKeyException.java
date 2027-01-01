@@ -1,9 +1,9 @@
 package org.streamrune.runtime;
 
 /**
- * A dead-letter replay that found no inbox row under its key at a time when the inbox may have
- * pruned it: the command may have been applied, and nothing of this dispatch was. {@link
- * DeadLetterRetryRunner} answers it as a stale entry.
+ * A command sent again under its key found no inbox row at a time when the inbox may have pruned
+ * it: the command may have been applied, and nothing of this dispatch was. {@link
+ * DeadLetterRetryRunner} answers it as a stale entry, and a saga as a stale key.
  */
 final class ReplayOutlivedItsKeyException extends RuntimeException {
 
@@ -11,7 +11,7 @@ final class ReplayOutlivedItsKeyException extends RuntimeException {
 
   ReplayOutlivedItsKeyException() {
     super(
-        "The replay of a dead-letter entry waited past the command-inbox retention window, and the"
+        "The command was sent again and waited past the command-inbox retention window, and the"
             + " inbox has no row under its key: the command may have been applied before, so it is"
             + " not run");
   }
