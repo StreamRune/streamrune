@@ -14,7 +14,15 @@ migration; a migration that no release has shipped yet can still change between 
 database created by an earlier snapshot can fail Flyway's checksum validation: recreate it (with
 Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
-## [Unreleased]
+## [1.1.1] — 2027-01-01
+
+Fixes for instances that share their work under a lease, and for the replay of dead letters. An
+upgrade from `1.1.0` needs no change to the code, the configuration or the database. **Look at this
+if you run a continuous projection with a leadership:** under `SKIP` or `DLQ`, `1.1.0` can move the
+checkpoint past events the projection has not applied. It takes a read, or a custom subscription,
+that outlasts the close after a lost lease, and the same instance leading again. Where the log has
+`SKIP:` or `DLQ:` lines right after a lost leadership, compare the read model with the events, and
+rebuild the projection if it misses any.
 
 ### Fixed
 
