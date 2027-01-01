@@ -564,6 +564,11 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     }
 
     @Override
+    public boolean hasEnded() {
+      return ended;
+    }
+
+    @Override
     public synchronized boolean halt(Runnable haltConsumer) {
       // The slot decides between this halt and an owner's stop: the first to move it wins.
       if (ended || slot.getAndUpdate(RunSlot::afterRunStops).phase() != Phase.RUNNING) {

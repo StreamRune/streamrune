@@ -138,6 +138,63 @@ class ProjectionLateLiveBatchTest {
     bHandlesEveryEvent();
   }
 
+  /**
+   * The run is stopped while the failure of a live batch is being settled, here in the message of
+   * the exception. The batch is neither skipped nor dead-lettered: the next run reads it again.
+   */
+  @ParameterizedTest
+  @EnumSource(
+      value = ProjectionErrorStrategy.class,
+      names = {"SKIP", "DLQ"})
+  void oldDecisionCannotMoveTheCheckpointAfterClose(ProjectionErrorStrategy strategy)
+      throws Exception {
+    var listener = new AtomicReference<EventListener>();
+    runner =
+        runner(
+            strategy,
+            AtomicBatchProcessor.nonAtomicAtLeastOnce(),
+            keepingTheFirstListener(listener));
+    Thread first =
+        run(
+            A,
+            batch -> {
+              if (batch.getLast().globalOffset().value() == 6) {
+                throw new IllegalArgumentException("poison") {
+                  @Override
+                  public String getMessage() {
+                    aHoldsEvent6.countDown();
+                    holdThroughInterrupts(aMayGoOn);
+                    return super.getMessage();
+                  }
+                };
+              }
+            });
+    awaitLive();
+    append(6);
+    Thread delivery =
+        Thread.ofVirtual()
+            .start(
+                () -> {
+                  try {
+                    listener.get().onEvents(event6());
+                  } catch (RuntimeException abandoned) {
+                  }
+                });
+    assertThat(aHoldsEvent6.await(10, SECONDS)).isTrue();
+    runner.close();
+    assertThat(first.join(PATIENCE)).isTrue();
+    assertThat(offsets.getLastOffset(A)).isEqualTo(GlobalOffset.of(5));
+    aMayGoOn.countDown();
+    assertThat(delivery.join(PATIENCE)).isTrue();
+    var beforeRestart = offsets.getLastOffset(A);
+    var replayed = new CopyOnWriteArrayList<Long>();
+    run(A, batch -> batch.forEach(e -> replayed.add(e.globalOffset().value())));
+    awaitLive();
+    assertThat(replayed).containsExactly(6L);
+    assertThat(beforeRestart).isEqualTo(GlobalOffset.of(5));
+    assertThat(deadLetters.all()).isEmpty();
+  }
+
   @Test
   void aBatchDeliveredAfterTheClose_commitsToItsOwnProjection_notTheOneRunning() throws Exception {
     var listener = new AtomicReference<EventListener>();

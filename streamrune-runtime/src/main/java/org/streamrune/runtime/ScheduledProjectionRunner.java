@@ -337,7 +337,8 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
     }
 
     /** Whether the run stopped or failed. */
-    boolean hasEnded() {
+    @Override
+    public boolean hasEnded() {
       return switch (consumer.phase()) {
         case STOPPED, ERROR -> true;
         case PENDING, STANDBY, DRAINING, IDLE -> false;

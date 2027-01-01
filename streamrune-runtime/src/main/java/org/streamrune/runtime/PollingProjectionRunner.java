@@ -355,6 +355,11 @@ public final class PollingProjectionRunner implements ProjectionRunner {
     }
 
     @Override
+    public boolean hasEnded() {
+      return false; // who asks is the thread of the run
+    }
+
+    @Override
     public void unlessEnded(Runnable record) {
       // The projection has no health entry here.
     }

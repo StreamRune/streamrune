@@ -167,7 +167,8 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   and the health entry counts the wait until it is over.
 - **A catch-up under `DLQ` says that it dead-letters a batch only when it does**, as a live
   projection does. The `WARN` follows the look at the lease and at the stop, so a runner that lost
-  its lease or is being stopped does not log it.
+  its lease or is being stopped does not log it. When the lease or the run ends after that line,
+  the next one says so.
 - **A batch that ends after its run leaves the health entry of the next run alone.** A live batch
   can outlast the 30 seconds a stop waits for it. Its result is not counted for a run of the same
   projection that has started since.
@@ -176,8 +177,15 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   or `ERROR` of the run before.
 - **A live batch that outlasts its lease or its run decides nothing for what follows.** When its
   runner leads again under a newer lease, a late batch that fails is neither skipped nor
-  dead-lettered and does not halt the projection: the runner has read its events again. A late batch
-  of a run that has ended logs no `ERROR` about a halt.
+  dead-lettered and does not halt the projection: the runner has read its events again. The same
+  holds after the run has ended: the next start reads the events again. This includes a lease or a
+  run that ends while the failure is being handled, for example in a slow log appender. A write that
+  has begun is finished: a dead letter can stand for a batch that is read again, and is replaced if
+  the batch fails again. A late batch of a run that has ended logs no `ERROR` about a halt.
+- **An instance that has lost its lease does not halt on a page it cannot read.** A catch-up and a
+  scheduled projection stand by when the lease is gone at the last try, and the next leader reads
+  the page with a count of its own. `1.1.0` ends in `ERROR`. When the lease cannot be looked at, the
+  projection halts.
 - **A stop does not end a scheduled projection in `ERROR`.** Under `HALT` too, a batch that fails
   while `ScheduledProjectionRunner` is being stopped is left for the next start, and an INFO line
   says so.
@@ -358,6 +366,9 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   second rejection at one checkpoint. `1.1.0` halts at the second fire.
 - **Another failure between two reads of an unreadable event starts the count to the halt again**
   for a scheduled projection, as for a continuous one.
+- **For a scheduled projection and the catch-up of a continuous one, a change of the checkpoint also
+  starts the count of unreadable pages in a row again.** `1.1.0` counts on when another process
+  moves the checkpoint between two reads.
 - **A catch-up waits a moment after a rejected commit and reads the batch again.** It stays
   `CATCHING_UP`, where `1.1.0` goes live and reads on there.
 - **The count of a batch's failures goes on when a commit of the batch is rejected in between**, so

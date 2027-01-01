@@ -1120,6 +1120,11 @@ class ProjectionConsumerTest {
           }
 
           @Override
+          public boolean hasEnded() {
+            return ended;
+          }
+
+          @Override
           public void unlessEnded(Runnable record) {
             if (!ended) {
               record.run();
