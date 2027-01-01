@@ -110,6 +110,9 @@ public abstract class MultiReadModelStoreScenario {
   /** The checkpoint table of the event store's subscription checkpoint, in database A. */
   static final String SUBSCRIPTION_CHECKPOINT = OffsetStore.SUBSCRIPTION_CHECKPOINT;
 
+  /** Creates the scenario. */
+  public MultiReadModelStoreScenario() {}
+
   /**
    * The application's configuration: the single-active-consumer lease on (the default with a {@code
    * DataSource}, stated), and runners that poll every 50 ms.
@@ -473,13 +476,21 @@ public abstract class MultiReadModelStoreScenario {
 
   /** The application's second read-model store, {@code secondary}, on database B. */
   public static final class SecondaryStoreBean implements Supplier<ReadModelStore> {
+    /** Creates the bean of the second read-model store. */
+    public SecondaryStoreBean() {}
+
     @Override
     public ReadModelStore get() {
       return SecondaryDatabase.store();
     }
   }
 
-  /** What a counting projection keeps per event: its offset and how often it was applied. */
+  /**
+   * What a counting projection keeps per event: its offset and how often it was applied.
+   *
+   * @param offset the offset of the event
+   * @param applications how often the event was applied
+   */
   public record AppliedEvent(long offset, int applications) {}
 
   /**
@@ -580,6 +591,9 @@ public abstract class MultiReadModelStoreScenario {
     private final List<String> uncommitted = new CopyOnWriteArrayList<>();
     private volatile long lastNotified;
 
+    /** Creates a reader of the committed state. */
+    public CommittedStateReader() {}
+
     @Override
     public void onEventsProcessed(List<EventEnvelope> batch) {
       long last = batch.getLast().globalOffset().value();
@@ -637,6 +651,9 @@ public abstract class MultiReadModelStoreScenario {
 
     private final Map<Long, Integer> applied = new ConcurrentHashMap<>();
 
+    /** Creates the projection. */
+    public UnroutedProjection() {}
+
     @Override
     public void process(List<EventEnvelope> batch) {
       for (EventEnvelope envelope : batch) {
@@ -666,6 +683,9 @@ public abstract class MultiReadModelStoreScenario {
 
     /** The projection's name. */
     public static final String NAME = "p4_ambiguous";
+
+    /** Creates the projection. */
+    public AmbiguousProjection() {}
 
     @Override
     public void process(List<EventEnvelope> batch) {

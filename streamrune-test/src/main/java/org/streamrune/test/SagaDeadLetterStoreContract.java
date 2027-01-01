@@ -39,10 +39,22 @@ import org.streamrune.test.SagaStoreContract.ContractState;
  */
 public abstract class SagaDeadLetterStoreContract {
 
-  /** A fresh saga store (rows the dead-letter store consults for FAULTED / shield). */
+  /** Creates the contract suite. A subclass supplies the stores under test. */
+  public SagaDeadLetterStoreContract() {}
+
+  /**
+   * A fresh saga store (rows the dead-letter store consults for FAULTED / shield).
+   *
+   * @return a fresh saga store, which the dead-letter store consults for faulted and shielded rows
+   */
   protected abstract SagaStore newSagaStore();
 
-  /** A fresh, empty dead-letter store consulting {@code sagaStore}. */
+  /**
+   * A fresh, empty dead-letter store consulting {@code sagaStore}.
+   *
+   * @param sagaStore the saga store that the dead-letter store consults
+   * @return a fresh, empty dead-letter store
+   */
   protected abstract SagaDeadLetterStore newStore(SagaStore sagaStore);
 
   /**
@@ -76,17 +88,29 @@ public abstract class SagaDeadLetterStoreContract {
    * more than this, so the delete needs a second batch. The default is 1000, the batch size of
    * every store the framework ships; a store with another batch size, or a test that lowers it to
    * keep the seeding cheap, overrides it.
+   *
+   * @return the batch size, 1000 by default
    */
   protected int retentionDeleteBatchSize() {
     return 1000;
   }
 
+  /** The saga type of the cases, shared with the saga store contract. */
   protected static final SagaType TYPE = SagaStoreContract.TYPE;
+
+  /** Another saga type, for the cases that tell types apart. */
   protected static final SagaType OTHER = SagaType.of("other");
+
+  /** The id of the saga of the cases. */
   protected static final SagaId A = SagaId.of("dl-saga-a");
+
+  /** The base instant of the cases. */
   protected static final Instant T0 = Instant.parse("2026-09-10T00:00:00Z");
 
+  /** The saga store that the dead-letter store consults. */
   protected SagaStore sagaStore;
+
+  /** The dead-letter store under test. */
   protected SagaDeadLetterStore store;
 
   @BeforeEach
@@ -95,6 +119,14 @@ public abstract class SagaDeadLetterStoreContract {
     store = newStore(sagaStore);
   }
 
+  /**
+   * Creates an entry of the saga at the offset, with its first fault at the faulted instant.
+   *
+   * @param sagaId the saga of the entry
+   * @param offset the global offset of the entry
+   * @param faultedAt the instant of the fault
+   * @return the entry
+   */
   protected static SagaDeadLetterEntry entry(SagaId sagaId, long offset, Instant faultedAt) {
     return new SagaDeadLetterEntry(
         sagaId,
@@ -106,6 +138,12 @@ public abstract class SagaDeadLetterStoreContract {
         faultedAt);
   }
 
+  /**
+   * Creates a row of the saga, with the status, in the saga store.
+   *
+   * @param id the saga of the row
+   * @param status the status of the row
+   */
   protected void row(SagaId id, SagaStatus status) {
     sagaStore.create(id, TYPE, new ContractState(status, "m"), status);
   }
@@ -136,6 +174,10 @@ public abstract class SagaDeadLetterStoreContract {
     assertEquals(java.util.Set.of(TYPE.value()), store.storedSagaTypes());
   }
 
+  /**
+   * Publishing a named entry again refreshes its error details, and keeps its first fault and its
+   * anchor.
+   */
   @Test
   public void publish_named_refreshesErrorDetails_keepsFirstFaultedAtAnchorAndTarget() {
     store.publish(entry(A, 10L, T0));
@@ -157,6 +199,9 @@ public abstract class SagaDeadLetterStoreContract {
     assertEquals(T0.plusSeconds(5), e.firstReplayStartedAt());
   }
 
+  /**
+   * Publishing a null-saga entry again keeps its first fault, its anchor and its resolved target.
+   */
   @Test
   public void publish_nullSaga_keepsFirstFaultedAtAnchorAndResolvedTarget_acrossRefreshes() {
     store.publish(entry(null, 20L, T0));
@@ -170,7 +215,15 @@ public abstract class SagaDeadLetterStoreContract {
     assertEquals(A, e.targetSagaId());
   }
 
-  /** {@code entry(sagaId, offset, faultedAt)} carrying the first-replay anchor {@code anchor}. */
+  /**
+   * {@code entry(sagaId, offset, faultedAt)} carrying the first-replay anchor {@code anchor}.
+   *
+   * @param sagaId the saga of the entry
+   * @param offset the global offset of the entry
+   * @param faultedAt the instant of the fault
+   * @param anchor the first-replay anchor
+   * @return the entry with the anchor
+   */
   protected static SagaDeadLetterEntry anchored(
       SagaId sagaId, long offset, Instant faultedAt, Instant anchor) {
     return new SagaDeadLetterEntry(
@@ -229,6 +282,7 @@ public abstract class SagaDeadLetterStoreContract {
     assertEquals(T0, entryOf(A, TYPE, 10L).firstReplayStartedAt());
   }
 
+  /** Establishing the first replay anchor keeps the stored value. */
   @Test
   public void establishFirstReplayAnchor_storedValueWins() {
     store.publish(entry(A, 10L, T0));
@@ -237,6 +291,10 @@ public abstract class SagaDeadLetterStoreContract {
     assertEquals(T0.plusSeconds(1), store.findBySaga(A).getFirst().firstReplayStartedAt());
   }
 
+  /**
+   * Finding the null-saga entries by resolved target gives the newest entry per offset, in
+   * ascending offset order.
+   */
   @Test
   public void findNullSagaEntriesByResolvedTarget_newestPerOffset_ascendingByOffset() {
     store.publish(entry(null, 31L, T0));
@@ -251,6 +309,7 @@ public abstract class SagaDeadLetterStoreContract {
     assertEquals(31L, folded.get(1).eventOffset().value());
   }
 
+  /** An entry with the longest names and a long error type is stored, found and discarded. */
   @Test
   public void anEntryWithTheLongestNamesAndALongErrorType_isStoredFoundAndDiscarded() {
     SagaId longestId = SagaId.of("i".repeat(SagaId.MAX_LENGTH));
@@ -271,6 +330,7 @@ public abstract class SagaDeadLetterStoreContract {
     assertTrue(store.findBySaga(longestId).isEmpty());
   }
 
+  /** A typed discard removes only the entry of the matching type. */
   @Test
   public void discard_typed_removesOnlyTheMatchingType() {
     store.publish(entry(A, 10L, T0));
@@ -392,6 +452,7 @@ public abstract class SagaDeadLetterStoreContract {
         T0);
   }
 
+  /** Deleting older than a cutoff never prunes the entries of a faulted or shielded owner. */
   @Test
   public void deleteOlderThan_neverPrunesEntriesOfAFaultedOrShieldedOwner() {
     row(A, SagaStatus.RUNNING);
@@ -403,6 +464,10 @@ public abstract class SagaDeadLetterStoreContract {
     assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
   }
 
+  /**
+   * Deleting older than a cutoff prunes the entries of a healthy, unshielded owner and the
+   * unroutable null-saga entries.
+   */
   @Test
   public void deleteOlderThan_prunesEntriesOfAHealthyUnshieldedOwner_andUnroutableNullEntries() {
     row(A, SagaStatus.RUNNING);
@@ -412,6 +477,7 @@ public abstract class SagaDeadLetterStoreContract {
     assertEquals(2, store.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
   }
 
+  /** Deleting older than a cutoff starts no batch when the stop is already requested. */
   @Test
   public void deleteOlderThan_startsNoBatchWhenTheStopIsAlreadyRequested() {
     store.publish(entry(null, 11L, T0));
@@ -423,6 +489,10 @@ public abstract class SagaDeadLetterStoreContract {
     assertTrue(store.findNullSagaEntry(TYPE, GlobalOffset.of(11L)).isPresent());
   }
 
+  /**
+   * Deleting older than a cutoff stops after the batch in flight, and the next call deletes the
+   * rest.
+   */
   @Test
   public void deleteOlderThan_stopsAfterTheBatchInFlight_andTheNextCallDeletesTheRest() {
     int batch = retentionDeleteBatchSize();
@@ -438,6 +508,7 @@ public abstract class SagaDeadLetterStoreContract {
     assertEquals(1, store.deleteOlderThan(cutoff, StopSignal.NEVER), "the rest");
   }
 
+  /** Deleting older than a cutoff rejects a null cutoff. */
   @Test
   public void deleteOlderThan_rejectsANullCutoff() {
     store.publish(entry(null, 11L, T0));
@@ -446,6 +517,7 @@ public abstract class SagaDeadLetterStoreContract {
     assertTrue(store.findNullSagaEntry(TYPE, GlobalOffset.of(11L)).isPresent());
   }
 
+  /** Deleting older than a cutoff rejects a null stop signal. */
   @Test
   public void deleteOlderThan_rejectsANullStopSignal() {
     store.publish(entry(null, 11L, T0));
@@ -466,12 +538,17 @@ public abstract class SagaDeadLetterStoreContract {
     assertEquals(1L, store.countFaultedBacklog());
   }
 
+  /** Deleting older than a cutoff never prunes a named entry whose saga has no row. */
   @Test
   public void deleteOlderThan_neverPrunesANamedEntryWhoseSagaHasNoRow() {
     store.publish(entry(A, 10L, T0)); // the row-less residual: initialState threw
     assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
   }
 
+  /**
+   * Deleting older than a cutoff never prunes a resolved null-saga entry, whatever its target looks
+   * like.
+   */
   @Test
   public void deleteOlderThan_neverPrunesAResolvedNullEntry_whateverItsTargetLooksLike() {
     store.publish(entry(null, 40L, T0));
@@ -536,6 +613,7 @@ public abstract class SagaDeadLetterStoreContract {
     assertTrue(shield(A));
   }
 
+  /** Publishing a shielded entry whose owner has no row records the entry, and does not throw. */
   @Test
   public void publishShielded_absentOwnerRow_recordsTheEntry_andDoesNotThrow() {
     var rowless = SagaId.of("dl-rowless-shielded");
@@ -792,6 +870,10 @@ public abstract class SagaDeadLetterStoreContract {
     return found.getFirst();
   }
 
+  /**
+   * Publishing a shielded entry if absent records an entry whose owner has no row, and rejects a
+   * null saga.
+   */
   @Test
   public void publishShieldedIfAbsent_absentOwnerRow_recordsTheEntry_andRejectsANullSaga() {
     var rowless = SagaId.of("dl-rowless-held");
@@ -838,6 +920,10 @@ public abstract class SagaDeadLetterStoreContract {
     assertTrue(shield(A));
   }
 
+  /**
+   * The faulted backlog counts the named entries of shielded, faulted or absent owners, and the
+   * resolved null-saga entries.
+   */
   @Test
   public void countFaultedBacklog_countsShieldedOrFaultedOwners_rowlessNamed_andResolvedNull() {
     row(A, SagaStatus.RUNNING);
@@ -852,6 +938,10 @@ public abstract class SagaDeadLetterStoreContract {
     assertEquals(3L, store.countFaultedBacklog());
   }
 
+  /**
+   * The convenience constructor of an entry defaults its first fault to the fault instant, and its
+   * anchor and target to none.
+   */
   @Test
   public void entry_convenienceConstructors_defaultFirstFaultedAtToFaultedAt() {
     SagaDeadLetterEntry e = entry(A, 10L, T0);
@@ -860,7 +950,11 @@ public abstract class SagaDeadLetterStoreContract {
     assertNull(e.targetSagaId());
   }
 
-  /** Two concurrent holds of one event write it once: exactly one is Written, the rest Kept. */
+  /**
+   * Two concurrent holds of one event write it once: exactly one is Written, the rest Kept.
+   *
+   * @throws Exception if a thread or a store call fails
+   */
   @Test
   @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
   public void concurrentHoldsOfOneEventWriteItOnce() throws Exception {

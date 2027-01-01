@@ -87,7 +87,11 @@ public final class SnapshotMigrationChain {
     return new SnapshotMigrationChain(Map.copyOf(map));
   }
 
-  /** Whether this chain holds no migration steps (nothing can ever be migrated). */
+  /**
+   * Whether this chain holds no migration steps (nothing can ever be migrated).
+   *
+   * @return {@code true} if the chain holds no migration steps
+   */
   public boolean isEmpty() {
     return byFromVersion.isEmpty();
   }

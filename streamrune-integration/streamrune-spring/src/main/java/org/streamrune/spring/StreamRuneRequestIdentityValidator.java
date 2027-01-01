@@ -43,6 +43,8 @@ public class StreamRuneRequestIdentityValidator implements SmartInitializingSing
   private final ObjectProvider<VirtualThreadCommandBus> commandBuses;
 
   /**
+   * Creates the validator, which checks the request identity at startup.
+   *
    * @param identityPolicy the policy the request filter and SSE endpoint resolve identities with
    * @param commandBuses every command bus of the application context
    */

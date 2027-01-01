@@ -284,6 +284,7 @@ public final class PostgresNotificationSubscription implements EventSubscription
    *
    * @param subscriptionName the subscription's name; it keys the checkpoint in the offset store and
    *     names the listen thread
+   * @return a new builder
    */
   public static Builder builder(SubscriptionName subscriptionName) {
     return new Builder(subscriptionName);
@@ -320,13 +321,21 @@ public final class PostgresNotificationSubscription implements EventSubscription
      * (see "Where the LISTEN connection comes from" in the class documentation). The subscription
      * owns it and closes it in {@link PostgresNotificationSubscription#close()} when it is {@link
      * AutoCloseable}; never pass the application's own pool.
+     *
+     * @param listenDataSource the dedicated data source of the LISTEN connection
+     * @return this builder
      */
     public Builder listenDataSource(DataSource listenDataSource) {
       this.listenDataSource = listenDataSource;
       return this;
     }
 
-    /** The event store the subscription reads the global stream from. */
+    /**
+     * The event store the subscription reads the global stream from.
+     *
+     * @param eventStore the event store to poll
+     * @return this builder
+     */
     public Builder eventStore(EventStore eventStore) {
       this.eventStore = eventStore;
       return this;
@@ -337,25 +346,43 @@ public final class PostgresNotificationSubscription implements EventSubscription
      * ContinuousProjectionRunner.SubscriptionFactory}, pass the {@code checkpoints} the factory is
      * handed — the run's checkpoints, which the runner commits every batch through — never an
      * offset store the factory captured.
+     *
+     * @param offsetStore the offset store that records the checkpoints
+     * @return this builder
      */
     public Builder offsetStore(OffsetStore offsetStore) {
       this.offsetStore = offsetStore;
       return this;
     }
 
-    /** The listener each read page is delivered to. */
+    /**
+     * The listener each read page is delivered to.
+     *
+     * @param listener the listener that receives the events
+     * @return this builder
+     */
     public Builder listener(EventListener listener) {
       this.listener = listener;
       return this;
     }
 
-    /** The subscription config; its polling interval drives the poll fallback. */
+    /**
+     * The subscription config; its polling interval drives the poll fallback.
+     *
+     * @param config the subscription configuration
+     * @return this builder
+     */
     public Builder config(SubscriptionConfig config) {
       this.config = config;
       return this;
     }
 
-    /** The page size of each global-stream read; must be positive. */
+    /**
+     * The page size of each global-stream read; must be positive.
+     *
+     * @param fetchSize the maximum number of events per read
+     * @return this builder
+     */
     public Builder fetchSize(int fetchSize) {
       this.fetchSize = fetchSize;
       return this;
@@ -372,6 +399,9 @@ public final class PostgresNotificationSubscription implements EventSubscription
      * subscription, a saga's above all: an event no replica can read stops each replica that takes
      * the lease in turn, and then no replica holds the lease, so none claims the saga type's
      * deadlines.
+     *
+     * @param readPoisonBound the read-poison bound, {@code 0} for unbounded
+     * @return this builder
      */
     public Builder readPoisonBound(int readPoisonBound) {
       this.readPoisonBound = readPoisonBound;
@@ -393,6 +423,9 @@ public final class PostgresNotificationSubscription implements EventSubscription
      * anchors it from {@code start()} to its close. Optional; without a lease, a leadership or a
      * saga runner the subscription delivers on every replica that runs it. Not together with {@link
      * #leadership} or {@link #sagaRunner}.
+     *
+     * @param lease the lease this subscription delivers under
+     * @return this builder
      */
     public Builder lease(SubscriptionLease lease) {
       this.lease = lease;
@@ -424,6 +457,9 @@ public final class PostgresNotificationSubscription implements EventSubscription
      * the saga type's lease in this process, and the runner's timeout runner and compensation-retry
      * sweeper act while it leads. Not together with {@link #listener}, {@link #lease} or {@link
      * #leadership}.
+     *
+     * @param sagaRunner the runner that handles the events of the saga type
+     * @return this builder
      */
     public Builder sagaRunner(SagaRunner<?> sagaRunner) {
       this.sagaRunner = sagaRunner;
@@ -472,6 +508,7 @@ public final class PostgresNotificationSubscription implements EventSubscription
     /**
      * Builds the subscription; it does not start it.
      *
+     * @return the subscription
      * @throws IllegalArgumentException if a required value is missing or {@code fetchSize} is not
      *     positive, or when two of the settings name one thing: {@code sagaRunner} with {@code
      *     listener}, {@code lease} or {@code leadership}; {@code lease} with {@code leadership}
@@ -913,6 +950,8 @@ public final class PostgresNotificationSubscription implements EventSubscription
   /**
    * Why this subscription ended itself before its first event: it has no start position and needs
    * one, or {@link StartPosition#HEAD} cannot be recorded. Empty when it did not.
+   *
+   * @return the reason the subscription ended before its first event, or empty if it did not
    */
   public Optional<SubscriptionStartRefusedException> startRefusal() {
     return Optional.ofNullable(startRefusal.get());

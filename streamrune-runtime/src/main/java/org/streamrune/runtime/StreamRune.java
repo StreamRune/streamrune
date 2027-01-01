@@ -119,7 +119,11 @@ public final class StreamRune implements CommandBus, AutoCloseable {
     this.eventStoreFactory = eventStoreFactory;
   }
 
-  /** Creates a new builder for configuring StreamRune. */
+  /**
+   * Creates a new builder for configuring StreamRune.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }
@@ -625,6 +629,9 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * Sets the event store for persistence. The facade cannot read the store's registry, so this
      * form needs {@link #eventTypeRegistry(EventTypeRegistry)} as well: the registry the store was
      * built with.
+     *
+     * @param eventStore the event store to persist to
+     * @return this builder
      */
     public Builder eventStore(EventStore eventStore) {
       busBuilder.eventStore(eventStore);
@@ -636,6 +643,9 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * configure {@link #cryptoEngine(CryptoEngine)}, {@link #upcasters(List)} or register
      * event/state types, use {@link #eventStoreFactory(ConfiguredEventStoreFactory)} instead so
      * those settings reach the store.
+     *
+     * @param factory the factory that creates the event store
+     * @return this builder
      */
     public Builder eventStoreFactory(EventStoreFactory factory) {
       this.eventStoreFactory = factory;
@@ -650,6 +660,9 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * #eventStoreFactoryProvider(ConfiguredEventStoreFactoryProvider)} when the factory needs
      * closing too; the constructed {@link EventStore} is closed by {@link StreamRune#close()} when
      * it is {@link AutoCloseable}.
+     *
+     * @param factory the factory that receives the builder's settings and creates the event store
+     * @return this builder
      */
     public Builder eventStoreFactory(ConfiguredEventStoreFactory factory) {
       this.configuredEventStoreFactory = factory;
@@ -667,6 +680,9 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * primary way to combine builder-accumulated settings with a factory, and the one that cleans
      * up a factory owning resources (a pool it built, for instance). See {@link
      * ConfiguredEventStoreFactoryProvider}'s javadoc for an example.
+     *
+     * @param provider the provider of the event store factory
+     * @return this builder
      */
     public Builder eventStoreFactoryProvider(ConfiguredEventStoreFactoryProvider provider) {
       this.configuredEventStoreFactoryProvider = provider;
@@ -707,6 +723,10 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * {@link #eventStoreFactoryProvider(ConfiguredEventStoreFactoryProvider)} — {@link #build()}
      * throws otherwise, because the facade cannot inject the registry into a pre-built store — and
      * exclusive with {@link #eventTypeRegistry(EventTypeRegistry)}.
+     *
+     * @param name the name the event type is stored under
+     * @param eventClass the event class
+     * @return this builder
      */
     public Builder registerEventType(String name, Class<?> eventClass) {
       typeRegistryBuilder.registerEvent(name, eventClass);
@@ -725,6 +745,10 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * decider and state types only passes {@link #build()}, and its first command whose decider
      * returns an event is refused with {@code UnregisteredEventClassException} before anything is
      * written. Register the events with {@link #registerEventType(String, Class)} too.
+     *
+     * @param name the name the state type is stored under
+     * @param stateClass the state class
+     * @return this builder
      */
     public Builder registerStateType(String name, Class<?> stateClass) {
       typeRegistryBuilder.registerState(name, stateClass);
@@ -739,6 +763,9 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * {@link #eventStoreFactory(ConfiguredEventStoreFactory)} or {@link
      * #eventStoreFactoryProvider(ConfiguredEventStoreFactoryProvider)} — {@link #build()} throws
      * otherwise, because the facade cannot retrofit encryption onto a pre-built store.
+     *
+     * @param cryptoEngine the crypto engine that encrypts the event fields
+     * @return this builder
      */
     public Builder cryptoEngine(CryptoEngine cryptoEngine) {
       this.cryptoEngine = cryptoEngine;
@@ -761,19 +788,34 @@ public final class StreamRune implements CommandBus, AutoCloseable {
 
     // ==================== Command Processing ====================
 
-    /** Sets the aggregate locker for concurrency control. */
+    /**
+     * Sets the aggregate locker for concurrency control.
+     *
+     * @param locker the aggregate locker
+     * @return this builder
+     */
     public Builder locker(AggregateLocker locker) {
       busBuilder.locker(locker);
       return this;
     }
 
-    /** Sets the retry policy for optimistic lock conflicts. */
+    /**
+     * Sets the retry policy for optimistic lock conflicts.
+     *
+     * @param retryPolicy the retry policy for an optimistic lock conflict
+     * @return this builder
+     */
     public Builder retryPolicy(RetryPolicy retryPolicy) {
       busBuilder.retryPolicy(retryPolicy);
       return this;
     }
 
-    /** Sets the snapshot policy. */
+    /**
+     * Sets the snapshot policy.
+     *
+     * @param snapshotPolicy the snapshot policy
+     * @return this builder
+     */
     public Builder snapshotPolicy(SnapshotPolicy snapshotPolicy) {
       busBuilder.snapshotPolicy(snapshotPolicy);
       return this;
@@ -816,6 +858,9 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * Sets the command names the application chooses itself (see {@link
      * VirtualThreadCommandBus.Builder#commandNames}). Optional; cannot be combined with {@link
      * #commandTypeRegistry}.
+     *
+     * @param commandNames the command names of the application
+     * @return this builder
      */
     public Builder commandNames(CommandNames commandNames) {
       busBuilder.commandNames(commandNames);
@@ -827,19 +872,32 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * from the decider registrations (see {@link
      * VirtualThreadCommandBus.Builder#commandTypeRegistry}). Optional; cannot be combined with
      * {@link #commandNames}.
+     *
+     * @param commandTypeRegistry the command type registry
+     * @return this builder
      */
     public Builder commandTypeRegistry(CommandTypeRegistry commandTypeRegistry) {
       busBuilder.commandTypeRegistry(commandTypeRegistry);
       return this;
     }
 
-    /** Sets the lock timeout for aggregate locking. Defaults to 5 seconds. */
+    /**
+     * Sets the lock timeout for aggregate locking. Defaults to 5 seconds.
+     *
+     * @param lockTimeout the time to wait for an aggregate lock
+     * @return this builder
+     */
     public Builder lockTimeout(Duration lockTimeout) {
       busBuilder.lockTimeout(lockTimeout);
       return this;
     }
 
-    /** Sets the stripe count for the default striped locker. Defaults to 1024. */
+    /**
+     * Sets the stripe count for the default striped locker. Defaults to 1024.
+     *
+     * @param stripeCount the number of stripes of the default striped locker
+     * @return this builder
+     */
     public Builder stripeCount(int stripeCount) {
       busBuilder.stripeCount(stripeCount);
       return this;
@@ -856,6 +914,12 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      *     already registered, it overlaps a registered command type under a different aggregate
      *     type, {@code decider} is already registered under a different aggregate type, or any
      *     argument is null
+     * @param <C> the command type
+     * @param aggregateType the aggregate type the command type is registered under
+     * @param commandType the command type
+     * @param idExtractor the function that reads the aggregate id from a command
+     * @param decider the decider of the command type
+     * @return this builder
      */
     public <C extends Command> Builder register(
         AggregateType aggregateType,
@@ -879,6 +943,10 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * @deprecated build a {@link MultiProjectionRunner} beside the facade and register the
      *     projection there. It needs the event store: where a factory given to this builder creates
      *     it, create it yourself instead and pass it to both.
+     * @param name the name of the projection
+     * @param projection the projection to run
+     * @param mode how the projection is delivered
+     * @return this builder
      */
     @Deprecated(since = "1.1.0")
     public Builder registerProjection(
@@ -902,6 +970,11 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * @deprecated build a {@link MultiProjectionRunner} beside the facade and register the
      *     projection there. It needs the event store: where a factory given to this builder creates
      *     it, create it yourself instead and pass it to both.
+     * @param name the name of the projection
+     * @param projection the projection to run
+     * @param mode how the projection is delivered
+     * @param store the read-model store that holds the checkpoint
+     * @return this builder
      */
     @Deprecated(since = "1.1.0")
     public Builder registerProjection(
@@ -952,6 +1025,11 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * @deprecated build a {@link MultiProjectionRunner} beside the facade and register the
      *     projection there. It needs the event store: where a factory given to this builder creates
      *     it, create it yourself instead and pass it to both.
+     * @param name the name of the projection
+     * @param projection the projection to run
+     * @param mode how the projection is delivered
+     * @param target the checkpoint target
+     * @return this builder
      */
     @Deprecated(since = "1.1.0")
     public Builder registerProjection(
@@ -1031,6 +1109,8 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * @deprecated build a {@link MultiProjectionRunner} beside the facade and register the
      *     projections there. It needs the event store: where a factory given to this builder
      *     creates it, create it yourself instead and pass it to both.
+     * @param runner the projection runner
+     * @return this builder
      */
     @Deprecated(since = "1.1.0")
     public Builder projectionRunner(ProjectionRunner runner) {
@@ -1086,6 +1166,8 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * @deprecated build a {@link MultiProjectionRunner} beside the facade and register the
      *     projections there. It needs the event store: where a factory given to this builder
      *     creates it, create it yourself instead and pass it to both.
+     * @param factory the factory that creates the projection runner
+     * @return this builder
      */
     @Deprecated(since = "1.1.0")
     public Builder projectionRunnerFactory(ProjectionRunnerFactory factory) {
@@ -1100,6 +1182,8 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      *
      * @deprecated give it to {@link MultiProjectionRunner.Builder#subscriptionConfig} of a runner
      *     built beside the facade.
+     * @param config the subscription configuration
+     * @return this builder
      */
     @Deprecated(since = "1.1.0")
     public Builder subscriptionConfig(SubscriptionConfig config) {
@@ -1113,6 +1197,9 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * Required when deadLetterQueue is configured. A command type that can be dead-lettered must
      * round-trip through it, because the dead-letter retry runner rebuilds the command from that
      * JSON on replay (a {@code record} does by default; see {@link Command}).
+     *
+     * @param objectMapper the object mapper that serializes a dead-lettered command
+     * @return this builder
      */
     public Builder objectMapper(ObjectMapper objectMapper) {
       busBuilder.objectMapper(objectMapper);
@@ -1122,6 +1209,9 @@ public final class StreamRune implements CommandBus, AutoCloseable {
     /**
      * Sets the dead letter queue for failed commands. When a command exhausts all retry attempts,
      * it is published here before the exception propagates.
+     *
+     * @param deadLetterQueue the queue that receives the failed commands
+     * @return this builder
      */
     public Builder deadLetterQueue(DeadLetterQueue deadLetterQueue) {
       busBuilder.deadLetterQueue(deadLetterQueue);
@@ -1131,6 +1221,9 @@ public final class StreamRune implements CommandBus, AutoCloseable {
     /**
      * Sets the metrics collector. If not set, metrics are not recorded. Use {@code
      * org.streamrune.integration.MicrometerStreamRuneMetrics} for Micrometer-backed metrics.
+     *
+     * @param metrics the metrics collector
+     * @return this builder
      */
     public Builder metrics(StreamRuneMetrics metrics) {
       this.metrics = Objects.requireNonNull(metrics, "metrics is required");
@@ -1142,6 +1235,9 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * Adds command interceptors for cross-cutting concerns (audit logging, rate limiting, etc.).
      * Repeated calls accumulate: interceptors from every call (either overload) run in the order
      * they were added — a later call never silently replaces earlier ones.
+     *
+     * @param interceptors the interceptors to add
+     * @return this builder
      */
     public Builder interceptors(List<CommandInterceptor> interceptors) {
       busBuilder.interceptors(interceptors);
@@ -1151,6 +1247,9 @@ public final class StreamRune implements CommandBus, AutoCloseable {
     /**
      * Adds command interceptors. Convenience varargs overload; repeated calls accumulate — see
      * {@link #interceptors(List)}.
+     *
+     * @param interceptors the interceptors to add
+     * @return this builder
      */
     public Builder interceptors(CommandInterceptor... interceptors) {
       busBuilder.interceptors(List.of(interceptors));
@@ -1185,6 +1284,9 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * bus. Invoked on the submitting thread, so it can capture thread-bound caller context (e.g.
      * the current OpenTelemetry context) that does not cross {@code Thread.start()}. See {@link
      * VirtualThreadCommandBus.Builder#asyncTaskWrapper(UnaryOperator)}.
+     *
+     * @param asyncTaskWrapper the wrapper applied to each task
+     * @return this builder
      */
     public Builder asyncTaskWrapper(UnaryOperator<Runnable> asyncTaskWrapper) {
       busBuilder.asyncTaskWrapper(asyncTaskWrapper);
@@ -1226,6 +1328,7 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      *     VirtualThreadCommandBus.Builder#commandTypeRegistry} and {@link
      *     VirtualThreadCommandBus.Builder#commandNames}), all of which are refused before any event
      *     store is created
+     * @return the StreamRune instance
      */
     public StreamRune build() {
       // The tracing meets the metrics here: one guard, bound once, for everything the facade

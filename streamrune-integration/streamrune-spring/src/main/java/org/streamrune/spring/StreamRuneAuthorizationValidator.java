@@ -27,6 +27,8 @@ public class StreamRuneAuthorizationValidator implements SmartInitializingSingle
   private final ObjectProvider<VirtualThreadCommandBus> commandBuses;
 
   /**
+   * Creates the validator, which checks the command buses at startup.
+   *
    * @param commandBuses every command bus of the application context
    */
   public StreamRuneAuthorizationValidator(ObjectProvider<VirtualThreadCommandBus> commandBuses) {

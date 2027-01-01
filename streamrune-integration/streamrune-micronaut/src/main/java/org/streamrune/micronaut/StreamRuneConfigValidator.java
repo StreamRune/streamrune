@@ -20,6 +20,12 @@ public class StreamRuneConfigValidator implements ApplicationEventListener<Start
   private final StreamRuneMicronautProperties properties;
   private final ApplicationContext ctx;
 
+  /**
+   * Creates the validator with the application properties and the context.
+   *
+   * @param properties the StreamRune configuration
+   * @param ctx the application context
+   */
   public StreamRuneConfigValidator(
       StreamRuneMicronautProperties properties, ApplicationContext ctx) {
     this.properties = properties;

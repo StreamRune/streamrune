@@ -140,6 +140,20 @@ public class ProjectionProducer {
    * EXTERNAL_EFFECT} registration's writes and its checkpoint commit in its store's one
    * transaction.
    *
+   * @param projections the {@link Projection} beans of the application
+   * @param eventStore the event store the projections read
+   * @param routesInstance the projection routes, if the application declares any
+   * @param dlqInstance the dead-letter stores of the projections, if any
+   * @param metricsInstance the metrics collector, if one exists
+   * @param leadershipInstance the single-active-consumer leadership, if one exists
+   * @param classifierInstance the poison-versus-transient classifier, if one exists
+   * @param healthInstance the subscription health contributor, if one exists
+   * @param properties the StreamRune configuration
+   * @param config the configuration of the application, read for the auto-discovery switch
+   * @param tracing the tracing that starts the projection spans
+   * @param appendSignalInstance the signal that wakes the runner after an append, if one exists
+   * @return the runner, or {@code null} when projection auto-discovery is off or no CONTINUOUS
+   *     projection is found
    * @throws IllegalStateException if the store set is invalid or a registration cannot be routed
    *     ({@link ProjectionStoreRouting#route})
    * @hidden
@@ -247,6 +261,18 @@ public class ProjectionProducer {
    * {@code null} when no SCHEDULED projection is found. Each registration is routed as the
    * continuous runner's are.
    *
+   * @param projections the {@link Projection} beans of the application
+   * @param eventStore the event store the projections read
+   * @param routesInstance the projection routes, if the application declares any
+   * @param dlqInstance the dead-letter stores of the projections, if any
+   * @param metricsInstance the metrics collector, if one exists
+   * @param leadershipInstance the single-active-consumer leadership, if one exists
+   * @param classifierInstance the poison-versus-transient classifier, if one exists
+   * @param healthInstance the subscription health contributor, if one exists
+   * @param config the configuration of the application
+   * @param tracing the tracing that starts the projection spans
+   * @return the runner, or {@code null} when projection auto-discovery is off or no SCHEDULED
+   *     projection is found
    * @throws IllegalStateException if a projection has no cron, the store set is invalid, or a
    *     registration cannot be routed ({@link ProjectionStoreRouting#route})
    * @hidden
@@ -343,6 +369,13 @@ public class ProjectionProducer {
    * delivery_mode} gauge when a metrics bean exists. Each one is decorated with a {@link
    * TracingProjectionDecorator} over the {@link StreamRuneTracing} bean, so its batch starts {@code
    * projection/{name}/process} under the command's span.
+   *
+   * @param projections the {@link Projection} beans of the application
+   * @param config the configuration of the application
+   * @param metricsInstance the metrics collector, if one exists
+   * @param tracing the tracing that starts the projection spans
+   * @return the interceptor, or {@code null} when projection auto-discovery is off or no INLINE
+   *     projection is found
    */
   @Produces
   @DefaultBean

@@ -240,6 +240,7 @@ public interface CryptoEngine {
    * terminal-erasure enforcement inside {@code encrypt}.
    *
    * @param subjectId the data subject to check; must not be null
+   * @return {@code true} if an encryption key exists for the subject, which is advisory only
    * @throws IllegalArgumentException if {@code subjectId} is null
    * @throws CryptoOperationException if the lookup fails, or if the engine cannot tell: a shared
    *     master key that is disabled or pending deletion is no missing key

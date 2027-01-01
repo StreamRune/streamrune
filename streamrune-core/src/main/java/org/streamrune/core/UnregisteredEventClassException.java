@@ -19,6 +19,7 @@ import java.util.Objects;
  */
 public class UnregisteredEventClassException extends EventStoreException {
 
+  /** The class that has no name under which it can be stored. */
   private final Class<?> type;
 
   /**
@@ -87,7 +88,11 @@ public class UnregisteredEventClassException extends EventStoreException {
         + ") before it is stored";
   }
 
-  /** The class that has no name under which it can be stored. */
+  /**
+   * The class that has no name under which it can be stored.
+   *
+   * @return the class that has no name under which it can be stored
+   */
   public Class<?> type() {
     return type;
   }

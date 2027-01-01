@@ -64,6 +64,7 @@ public interface ProjectionRepository {
    * @param projectionName the name of the projection
    * @param id the unique identifier of the read model
    * @param readModel the read model to save
+   * @param <T> the read model type
    * @throws IllegalArgumentException if {@code id} is {@code null}, blank or holds an unpaired
    *     surrogate
    * @throws org.streamrune.core.ReadModelSerializationException if the read model cannot be written
@@ -78,6 +79,7 @@ public interface ProjectionRepository {
    * @param id the unique identifier of the read model
    * @param type the class type of the read model
    * @return an Optional containing the read model if found, empty otherwise
+   * @param <T> the read model type
    * @throws IllegalArgumentException if {@code id} is {@code null}, blank or holds an unpaired
    *     surrogate
    */
@@ -89,6 +91,7 @@ public interface ProjectionRepository {
    * @param projectionName the name of the projection
    * @param type the class type of the read model
    * @return a list of all read models for the projection, empty if none
+   * @param <T> the read model type
    */
   <T> List<T> findAll(ProjectionName projectionName, Class<T> type);
 
@@ -201,6 +204,7 @@ public interface ProjectionRepository {
    * @param type the class type of the read model
    * @param pageRequest pagination and sort parameters
    * @return a page of read models
+   * @param <T> the read model type
    */
   <T> Page<T> findAll(ProjectionName projectionName, Class<T> type, PageRequest pageRequest);
 
@@ -219,6 +223,7 @@ public interface ProjectionRepository {
    * @param filter the field and the value it must hold
    * @param pageRequest pagination and sort parameters
    * @return a page of the matching read models
+   * @param <T> the read model type
    * @throws IllegalArgumentException if an argument is {@code null}, or the filter or a sort order
    *     names a field the repository refuses (outside {@code [A-Za-z0-9_]+}, or an {@code
    *     Encrypted} record component of {@code type})
@@ -256,6 +261,7 @@ public interface ProjectionRepository {
    * @param type the class type of the read model
    * @param lockMode the lock mode to use
    * @return an Optional containing the versioned read model if found, empty otherwise
+   * @param <T> the read model type
    * @throws IllegalArgumentException if {@code id} is {@code null}, blank or holds an unpaired
    *     surrogate
    */
@@ -270,6 +276,7 @@ public interface ProjectionRepository {
    * @param id the unique identifier of the read model
    * @param readModel the read model to save
    * @param expectedVersion the version expected to be in the store
+   * @param <T> the read model type
    * @throws IllegalArgumentException if {@code id} is {@code null}, blank or holds an unpaired
    *     surrogate
    * @throws OptimisticLockException if the current version does not match expectedVersion

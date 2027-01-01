@@ -32,6 +32,9 @@ public class AppendSignalLifecycle
   private boolean started;
   private boolean closed;
 
+  /** Creates the lifecycle bean. The factory hands it the signals later. */
+  public AppendSignalLifecycle() {}
+
   /** Starts {@code signal} with the runners, or at once once they are started, and closes it. */
   synchronized void manage(PostgresAppendSignal signal) {
     if (closed) {

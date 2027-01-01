@@ -44,16 +44,23 @@ public abstract class CommandAuditQueryContract {
   private static final UserId USER = UserId.of("user-1");
   private static final String TYPE = "PlaceOrder";
 
+  /** Creates the contract suite. A subclass supplies the sink and the query under test. */
+  public CommandAuditQueryContract() {}
+
   /**
    * The sink the entries are written through; it shares its storage with {@link #query()}. Called
    * once at the start of every test, before {@link #query()}, and must return a sink over a fresh,
    * empty trail: no entry of an earlier test is visible.
+   *
+   * @return the sink over a fresh, empty trail
    */
   protected abstract AuditStore writer();
 
   /**
    * The query under test, over the storage {@link #writer()} writes. Called once at the start of
    * every test, right after {@link #writer()}, and must read the same fresh, empty trail.
+   *
+   * @return the query over the storage that {@link #writer()} writes
    */
   protected abstract CommandAuditQuery query();
 

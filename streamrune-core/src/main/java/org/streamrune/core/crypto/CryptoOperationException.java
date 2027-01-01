@@ -10,10 +10,21 @@ package org.streamrune.core.crypto;
  */
 public class CryptoOperationException extends RuntimeException {
 
+  /**
+   * Creates an exception with the given message.
+   *
+   * @param message the detail message
+   */
   public CryptoOperationException(String message) {
     super(message);
   }
 
+  /**
+   * Creates an exception with the given message and cause.
+   *
+   * @param message the detail message
+   * @param cause the cause of the failure
+   */
   public CryptoOperationException(String message, Throwable cause) {
     super(message, cause);
   }

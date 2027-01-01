@@ -63,12 +63,20 @@ public final class ProjectionOptions {
         batching, Objects.requireNonNull(position, "position is required"));
   }
 
-  /** The projection's own sizes; empty for its runner's. */
+  /**
+   * The projection's own sizes; empty for its runner's.
+   *
+   * @return the projection's own batch sizes, or empty for its runner's
+   */
   public Optional<ProjectionBatching> batching() {
     return Optional.ofNullable(batching);
   }
 
-  /** The stated start position; empty when none is stated. */
+  /**
+   * The stated start position; empty when none is stated.
+   *
+   * @return the stated start position, or empty if none is stated
+   */
   public Optional<StartPosition> startAt() {
     return Optional.ofNullable(startAt);
   }

@@ -46,7 +46,14 @@ import org.streamrune.core.types.ProjectionName;
  */
 public abstract class OffsetStoreContract {
 
-  /** A fresh, empty store for each test. */
+  /** Creates the contract suite. A subclass supplies the store under test. */
+  public OffsetStoreContract() {}
+
+  /**
+   * A fresh, empty store for each test.
+   *
+   * @return a store over empty storage
+   */
   protected abstract OffsetStore newStore();
 
   /**
@@ -79,14 +86,20 @@ public abstract class OffsetStoreContract {
    * Whether the store applies the monotonic guard of the {@link OffsetStore} javadoc: {@code true}
    * by default, as every shipped store does. Override it to return {@code false} for a store
    * without the guard.
+   *
+   * @return {@code true} by default, which runs the cases that need a monotonic guard
    */
   protected boolean guardsAgainstRegression() {
     return true;
   }
 
+  /** The name of the first projection of the cases. */
   protected static final ProjectionName ORDERS = ProjectionName.of("contract-orders");
+
+  /** The name of the second projection of the cases. */
   protected static final ProjectionName CUSTOMERS = ProjectionName.of("contract-customers");
 
+  /** The store under test. */
   protected OffsetStore store;
 
   @BeforeEach
@@ -94,6 +107,10 @@ public abstract class OffsetStoreContract {
     store = newStore();
   }
 
+  /**
+   * A name at the longest allowed length keeps its offset, whether its characters are ASCII or
+   * supplementary.
+   */
   @Test
   public void aNameOfTheLongestLengthKeepsItsOffset() {
     ProjectionName ascii = ProjectionName.of("p".repeat(ProjectionName.MAX_LENGTH));
@@ -107,11 +124,13 @@ public abstract class OffsetStoreContract {
     assertEquals(GlobalOffset.of(9), store.getLastOffset(supplementary));
   }
 
+  /** An unknown name reads the initial offset. */
   @Test
   public void anUnknownNameReadsTheInitialOffset() {
     assertEquals(GlobalOffset.initial(), store.getLastOffset(ORDERS));
   }
 
+  /** A saved offset is read back. */
   @Test
   public void aSavedOffsetIsReadBack() {
     store.saveOffset(ORDERS, GlobalOffset.of(42));
@@ -119,6 +138,7 @@ public abstract class OffsetStoreContract {
     assertEquals(GlobalOffset.of(42), store.getLastOffset(ORDERS));
   }
 
+  /** A greater offset replaces the saved one. */
   @Test
   public void aGreaterOffsetReplacesTheSavedOne() {
     store.saveOffset(ORDERS, GlobalOffset.of(10));
@@ -127,6 +147,7 @@ public abstract class OffsetStoreContract {
     assertEquals(GlobalOffset.of(50), store.getLastOffset(ORDERS));
   }
 
+  /** A first save of the initial offset reads back as the initial offset. */
   @Test
   public void aFirstSaveOfTheInitialOffsetReadsTheInitialOffset() {
     store.saveOffset(ORDERS, GlobalOffset.initial());
@@ -136,6 +157,7 @@ public abstract class OffsetStoreContract {
     assertEquals(GlobalOffset.of(1), store.getLastOffset(ORDERS));
   }
 
+  /** Offsets are kept per name. */
   @Test
   public void offsetsAreKeptPerName() {
     store.saveOffset(ORDERS, GlobalOffset.of(100));
@@ -145,6 +167,7 @@ public abstract class OffsetStoreContract {
     assertEquals(GlobalOffset.of(200), store.getLastOffset(CUSTOMERS));
   }
 
+  /** A reset rewinds a name to the initial offset. */
   @Test
   public void resetRewindsToTheInitialOffset() {
     store.saveOffset(ORDERS, GlobalOffset.of(500));
@@ -154,6 +177,7 @@ public abstract class OffsetStoreContract {
     assertEquals(GlobalOffset.initial(), store.getLastOffset(ORDERS));
   }
 
+  /** A save after a reset moves the offset forward again. */
   @Test
   public void forwardSavesResumeAfterAReset() {
     store.saveOffset(ORDERS, GlobalOffset.of(500));
@@ -164,6 +188,7 @@ public abstract class OffsetStoreContract {
     assertEquals(GlobalOffset.of(10), store.getLastOffset(ORDERS));
   }
 
+  /** A reset of an unknown name reads the initial offset. */
   @Test
   public void resetOfAnUnknownNameReadsTheInitialOffset() {
     store.reset(ORDERS);
@@ -171,6 +196,7 @@ public abstract class OffsetStoreContract {
     assertEquals(GlobalOffset.initial(), store.getLastOffset(ORDERS));
   }
 
+  /** A reset leaves the offsets of the other names alone. */
   @Test
   public void resetLeavesOtherNamesAlone() {
     store.saveOffset(ORDERS, GlobalOffset.of(7));
@@ -181,6 +207,7 @@ public abstract class OffsetStoreContract {
     assertEquals(GlobalOffset.of(9), store.getLastOffset(CUSTOMERS));
   }
 
+  /** A backward or sideways save changes nothing, where the store guards against regression. */
   @Test
   public void aBackwardOrSidewaysSaveChangesNothing() {
     assumeTrue(guardsAgainstRegression(), "the store applies no monotonic guard");
@@ -196,6 +223,9 @@ public abstract class OffsetStoreContract {
     assertEquals(GlobalOffset.of(301), store.getLastOffset(ORDERS), "forward saves still advance");
   }
 
+  /**
+   * A save of the initial offset does not rewind a name, where the store guards against regression.
+   */
   @Test
   public void aSaveOfTheInitialOffsetDoesNotRewind() {
     assumeTrue(guardsAgainstRegression(), "the store applies no monotonic guard");
@@ -211,6 +241,8 @@ public abstract class OffsetStoreContract {
    * Threads save rising offsets under one name at the same time, interleaved so that every thread
    * saves values below another thread's latest: the offset read afterwards is the greatest saved,
    * and a reader never sees it move backward meanwhile.
+   *
+   * @throws Exception if a thread or a save fails
    */
   @Test
   public void concurrentRisingSavesLeaveTheGreatestOffset() throws Exception {

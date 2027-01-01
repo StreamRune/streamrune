@@ -64,6 +64,12 @@ public final class PostgresCommandInbox implements CommandInbox {
 
   private final DataSource dataSource;
 
+  /**
+   * Creates an inbox on the data source.
+   *
+   * @param dataSource the data source of the inbox
+   * @throws IllegalArgumentException if {@code dataSource} is {@code null}
+   */
   public PostgresCommandInbox(DataSource dataSource) {
     if (dataSource == null) {
       throw new IllegalArgumentException("dataSource is required");

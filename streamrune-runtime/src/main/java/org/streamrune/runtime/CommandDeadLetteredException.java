@@ -94,6 +94,8 @@ public final class CommandDeadLetteredException extends CommandExecutionExceptio
   }
 
   private final transient IdempotencyKey idempotencyKey;
+
+  /** The outcome the caller is told to act on, see {@link PendingOutcome}. */
   private final PendingOutcome pendingOutcome;
 
   /**

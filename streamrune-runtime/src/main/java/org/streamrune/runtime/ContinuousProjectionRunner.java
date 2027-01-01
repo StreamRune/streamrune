@@ -855,6 +855,8 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
   /**
    * Returns the current lifecycle state of this runner. {@link ProjectionState#ERROR} is reported
    * before the lease is given back: another instance can take over once {@code run} has ended.
+   *
+   * @return the lifecycle state of this runner
    */
   public ProjectionState state() {
     ProjectionConsumer consumer = reported;
@@ -876,6 +878,8 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    * {@code null} when the runner has not failed. Cleared at the start of each {@link
    * #run(ProjectionName, Projection, ProjectionDeliveryMode)} invocation that processes, and kept
    * by one that returns at once on a held stop.
+   *
+   * @return the message of the failure, or {@code null} when the runner has not failed
    */
   public String lastError() {
     ProjectionConsumer consumer = reported;
@@ -947,10 +951,16 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
   }
 
   // Builder
+  /**
+   * Returns a new builder for the runner.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }
 
+  /** Collects the settings of the runner. */
   public static final class Builder {
     private EventStore eventStore;
     private OffsetStore offsetStore;
@@ -1024,6 +1034,15 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       return this;
     }
 
+    /** Creates an empty builder. */
+    public Builder() {}
+
+    /**
+     * Sets the event store to read from.
+     *
+     * @param store the event store
+     * @return this builder
+     */
     public Builder eventStore(EventStore store) {
       this.eventStore = store;
       return this;
@@ -1033,6 +1052,9 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
      * Sets the offset store the runner reads its position from when {@link #run(ProjectionName,
      * Projection, ProjectionDeliveryMode)} is given no {@link CheckpointTarget}; a pair with {@link
      * #atomicProcessor}: set both, or neither.
+     *
+     * @param store the offset store that holds the position
+     * @return this builder
      */
     public Builder offsetStore(OffsetStore store) {
       this.offsetStore = store;
@@ -1070,6 +1092,12 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       return this;
     }
 
+    /**
+     * Sets the subscription configuration.
+     *
+     * @param config the subscription configuration
+     * @return this builder
+     */
     public Builder subscriptionConfig(SubscriptionConfig config) {
       this.subscriptionConfig = config;
       return this;
@@ -1132,17 +1160,32 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
      * same {@code DataSource} ({@code PostgresReadModelStore#checkpointTarget()}), never a {@code
      * PostgresOffsetStore}. {@link #run} checks the projection's declared mode against it before
      * any event is read.
+     *
+     * @param processor the batch processor of the default pair
+     * @return this builder
      */
     public Builder atomicProcessor(AtomicBatchProcessor processor) {
       this.atomicProcessor = processor;
       return this;
     }
 
+    /**
+     * Sets the error strategy for a failing projection.
+     *
+     * @param strategy the error strategy
+     * @return this builder
+     */
     public Builder errorStrategy(ProjectionErrorStrategy strategy) {
       this.errorStrategy = strategy;
       return this;
     }
 
+    /**
+     * Sets the dead-letter store.
+     *
+     * @param store the dead-letter store
+     * @return this builder
+     */
     public Builder deadLetterStore(ProjectionDeadLetterStore store) {
       this.deadLetterStore = store;
       return this;
@@ -1188,6 +1231,9 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
      * (skip or dead-letter after the first failure). Optional; defaults to {@link
      * ProjectionErrorClassifier#DEFAULT} (infrastructure/SQL/IO failures are transient, a row the
      * database refuses and everything else poison). Not consulted by HALT.
+     *
+     * @param classifier the error classifier
+     * @return this builder
      */
     public Builder classifier(ProjectionErrorClassifier classifier) {
       this.classifier = classifier != null ? classifier : ProjectionErrorClassifier.DEFAULT;
@@ -1245,6 +1291,11 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       return this;
     }
 
+    /**
+     * Builds the runner.
+     *
+     * @return the runner
+     */
     public ContinuousProjectionRunner build() {
       if (errorStrategy == ProjectionErrorStrategy.DLQ && deadLetterStore == null) {
         throw new IllegalArgumentException("deadLetterStore is required when errorStrategy is DLQ");

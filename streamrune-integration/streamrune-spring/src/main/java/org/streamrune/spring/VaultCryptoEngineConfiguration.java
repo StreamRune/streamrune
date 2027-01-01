@@ -13,11 +13,14 @@ import org.streamrune.crypto.CachedCryptoEngine;
 import org.streamrune.crypto.CryptoBackend;
 import org.streamrune.crypto.vault.VaultCryptoEngine;
 
+/** Creates the Vault crypto engine when {@code streamrune.crypto.vault.enabled} is {@code true}. */
 @Configuration
 @ConditionalOnClass(CryptoEngine.class)
 @Import(CryptoBackendConfiguration.class)
 @ConditionalOnProperty(prefix = "streamrune.crypto.vault", name = "enabled", havingValue = "true")
 public class VaultCryptoEngineConfiguration {
+  /** Creates the configuration. */
+  public VaultCryptoEngineConfiguration() {}
 
   /**
    * The framework's own Vault HTTP client, wrapped in a StreamRune-owned holder type.

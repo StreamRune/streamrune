@@ -1488,14 +1488,29 @@ public final class MicrometerStreamRuneMetrics implements StreamRuneMetrics {
     dlqSweptRows.increment(rows);
   }
 
+  /**
+   * Returns a new builder.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }
 
+  /** Builds a {@link MicrometerStreamRuneMetrics}. The registry is required. */
   public static class Builder {
     private MeterRegistry registry;
     private String prefix = DEFAULT_PREFIX;
 
+    /** Creates a builder with the default prefix. */
+    public Builder() {}
+
+    /**
+     * Sets the meter registry that receives the meters. Required.
+     *
+     * @param registry the registry to register the meters in
+     * @return this builder
+     */
     public Builder registry(MeterRegistry registry) {
       this.registry = registry;
       return this;
@@ -1512,6 +1527,12 @@ public final class MicrometerStreamRuneMetrics implements StreamRuneMetrics {
       return this;
     }
 
+    /**
+     * Returns a new metrics collector.
+     *
+     * @return the configured collector
+     * @throws IllegalArgumentException if no registry is set, or the prefix is blank
+     */
     public MicrometerStreamRuneMetrics build() {
       if (registry == null) {
         throw new IllegalArgumentException("MeterRegistry is required");

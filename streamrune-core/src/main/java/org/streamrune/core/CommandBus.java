@@ -74,6 +74,11 @@ public interface CommandBus {
    *
    * <p>Implementations without a command inbox throw {@link UnsupportedOperationException}
    * (default).
+   *
+   * @param <C> the command type
+   * @param command the command to execute
+   * @param key the idempotency key that identifies the command
+   * @return the result of the execution, or of the recorded execution on a replay
    */
   default <C extends Command> CommandResult execute(C command, IdempotencyKey key) {
     throw new UnsupportedOperationException("This CommandBus does not support idempotency keys");
@@ -94,6 +99,8 @@ public interface CommandBus {
    * <p>Defaults to {@code false}. Implementations that support keyed execution must override this
    * to report {@code true} once (and only once) their idempotency inbox is configured. A decorator
    * forwards it to the bus it wraps (see the class javadoc).
+   *
+   * @return {@code true} if keyed execution is usable on this bus
    */
   default boolean supportsIdempotentExecution() {
     return false;
@@ -109,6 +116,8 @@ public interface CommandBus {
    *
    * <p>Defaults to {@code null}. A decorator forwards it to the bus it wraps (see the class
    * javadoc).
+   *
+   * @return the fence identity of the event store, or {@code null} if it cannot fence
    */
   default Object sagaFenceStorageIdentity() {
     return null;
@@ -208,6 +217,12 @@ public interface CommandBus {
     /**
      * Convenience constructor: an executed, not short-circuited result. Defaults {@code
      * shortCircuitedBy} to {@code null} and {@code reason} to {@link ShortCircuitReason#NONE}.
+     *
+     * @param events the domain events produced by the command
+     * @param streamId the stream the events were appended to
+     * @param finalVersion the version of the stream after the append
+     * @param globalOffsets the global offsets assigned to the events
+     * @param envelopes the envelopes of the events, in the same order
      */
     public CommandResult(
         List<? extends DomainEvent> events,
@@ -223,6 +238,11 @@ public interface CommandBus {
      * an empty list and {@code reason} to {@link ShortCircuitReason#NONE}. A result carrying events
      * must use a constructor that takes {@code envelopes}, so consumers can rely on offsets and
      * metadata.
+     *
+     * @param events the domain events produced by the command
+     * @param streamId the stream the events were appended to
+     * @param finalVersion the version of the stream after the append
+     * @param globalOffsets the global offsets assigned to the events
      */
     public CommandResult(
         List<? extends DomainEvent> events,
@@ -239,6 +259,8 @@ public interface CommandBus {
      * events. <b>A {@code true} value does not mean failure</b> — an {@link
      * ShortCircuitReason#IDEMPOTENT_REPLAY} is a success. Branch on {@link #vetoed()} / {@link
      * #idempotentReplay()} (or {@link #reason()}) to tell the two apart.
+     *
+     * @return {@code true} if the handler did not run to produce new events in this call
      */
     public boolean shortCircuited() {
       return reason != ShortCircuitReason.NONE;
@@ -248,6 +270,8 @@ public interface CommandBus {
      * Returns {@code true} when this result is a <b>rejection</b>: an interceptor's {@code
      * before()} vetoed the command, so nothing was executed or persisted. Distinct from {@link
      * #idempotentReplay()}.
+     *
+     * @return {@code true} if an interceptor vetoed the command
      */
     public boolean vetoed() {
       return reason == ShortCircuitReason.VETOED;
@@ -259,6 +283,8 @@ public interface CommandBus {
      * re-runs no handler and appends nothing, but the outcome ({@code streamId}, {@code
      * finalVersion}, {@code globalOffsets}) is the original success. <b>Not a rejection</b> — do
      * not map this onto an error status.
+     *
+     * @return {@code true} if this result replays a prior keyed execution
      */
     public boolean idempotentReplay() {
       return reason == ShortCircuitReason.IDEMPOTENT_REPLAY;

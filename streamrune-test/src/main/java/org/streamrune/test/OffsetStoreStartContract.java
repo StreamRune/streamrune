@@ -46,7 +46,14 @@ import org.streamrune.core.types.ProjectionName;
  */
 public abstract class OffsetStoreStartContract {
 
-  /** A fresh, empty store for each test. */
+  /** Creates the contract suite. A subclass supplies the store under test. */
+  public OffsetStoreStartContract() {}
+
+  /**
+   * A fresh, empty store for each test.
+   *
+   * @return a store over empty storage
+   */
   protected abstract OffsetStore newStore();
 
   /**
@@ -72,9 +79,13 @@ public abstract class OffsetStoreStartContract {
     throw new UnsupportedOperationException("the suite cannot fail the storage of the store");
   }
 
+  /** The name of the first projection of the cases. */
   protected static final ProjectionName ORDERS = ProjectionName.of("contract-orders");
+
+  /** The name of the second projection of the cases. */
   protected static final ProjectionName CUSTOMERS = ProjectionName.of("contract-customers");
 
+  /** The store under test. */
   protected OffsetStore store;
 
   @BeforeEach
@@ -82,6 +93,7 @@ public abstract class OffsetStoreStartContract {
     store = newStore();
   }
 
+  /** A name that has never begun has no start offset. */
   @Test
   public void aNameThatHasNeverBegunBeginsAtTheGivenOffset() {
     assertEquals(Optional.empty(), store.startOffset(ORDERS));
@@ -91,6 +103,7 @@ public abstract class OffsetStoreStartContract {
     assertBegan(42, 42);
   }
 
+  /** A checkpoint at zero without a start has not begun. */
   @Test
   public void aCheckpointAtZeroWithoutAStartHasNotBegun() {
     store.saveOffset(ORDERS, GlobalOffset.initial());
@@ -101,6 +114,7 @@ public abstract class OffsetStoreStartContract {
     assertBegan(42, 42);
   }
 
+  /** A checkpoint with progress has begun, and has no recorded start. */
   @Test
   public void aCheckpointWithProgressHasBegun_andHasNoRecordedStart() {
     store.saveOffset(ORDERS, GlobalOffset.of(5));
@@ -111,6 +125,7 @@ public abstract class OffsetStoreStartContract {
     assertEquals(Optional.empty(), store.startOffset(ORDERS));
   }
 
+  /** The first start of a name stands. */
   @Test
   public void theFirstStartStands() {
     assertTrue(store.beginAt(ORDERS, GlobalOffset.of(42)));
@@ -136,6 +151,7 @@ public abstract class OffsetStoreStartContract {
     assertBegan(0, 0);
   }
 
+  /** A save moves the checkpoint and leaves the start alone. */
   @Test
   public void aSaveMovesTheCheckpointAndLeavesTheStart() {
     store.beginAt(ORDERS, GlobalOffset.of(42));
@@ -147,6 +163,7 @@ public abstract class OffsetStoreStartContract {
     assertBegan(42, 43);
   }
 
+  /** A reset records the first event as the start. */
   @Test
   public void resetRecordsTheFirstEventAsTheStart() {
     store.beginAt(ORDERS, GlobalOffset.of(42));
@@ -159,6 +176,7 @@ public abstract class OffsetStoreStartContract {
     assertBegan(0, 0);
   }
 
+  /** A reset of an unknown name records the first event as the start. */
   @Test
   public void resetOfAnUnknownNameRecordsTheFirstEventAsTheStart() {
     store.reset(ORDERS);
@@ -167,6 +185,7 @@ public abstract class OffsetStoreStartContract {
     assertFalse(store.beginAt(ORDERS, GlobalOffset.of(42)));
   }
 
+  /** A discarded name has never begun. */
   @Test
   public void aDiscardedNameHasNeverBegun() {
     store.beginAt(ORDERS, GlobalOffset.of(42));
@@ -180,6 +199,7 @@ public abstract class OffsetStoreStartContract {
     assertBegan(7, 7);
   }
 
+  /** A discard of an unknown name changes nothing. */
   @Test
   public void discardOfAnUnknownNameChangesNothing() {
     store.discard(ORDERS);
@@ -188,6 +208,7 @@ public abstract class OffsetStoreStartContract {
     assertEquals(Optional.empty(), store.startOffset(ORDERS));
   }
 
+  /** Starts are kept per name. */
   @Test
   public void startsAreKeptPerName() {
     store.beginAt(ORDERS, GlobalOffset.of(42));
@@ -203,6 +224,8 @@ public abstract class OffsetStoreStartContract {
   /**
    * Several instances begin one name at the same moment, each at the head it read: one start is
    * recorded, the caller that recorded it knows, and every other one reads the same checkpoint.
+   *
+   * @throws Exception if a thread or a start fails
    */
   @Test
   public void ofConcurrentStartsExactlyOneIsRecorded() throws Exception {

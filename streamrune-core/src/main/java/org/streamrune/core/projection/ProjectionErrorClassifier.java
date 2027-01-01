@@ -17,6 +17,9 @@ public interface ProjectionErrorClassifier {
 
   /**
    * Classifies {@code error} as a transient infrastructure blip or a deterministic poison batch.
+   *
+   * @param error the failure to classify
+   * @return the class of the failure
    */
   ProjectionErrorClass classify(Throwable error);
 

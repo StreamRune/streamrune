@@ -122,6 +122,9 @@ public final class CircuitBreakerCommandInterceptor implements CommandIntercepto
   /**
    * Creates a breaker with the default failure predicate ({@link #INFRASTRUCTURE_FAILURES}) and
    * probe timeout ({@link #DEFAULT_PROBE_TIMEOUT}).
+   *
+   * @param failureThreshold the consecutive failures that open the circuit
+   * @param cooldown how long the circuit stays open before a probe
    */
   public CircuitBreakerCommandInterceptor(int failureThreshold, Duration cooldown) {
     this(failureThreshold, cooldown, DEFAULT_PROBE_TIMEOUT, INFRASTRUCTURE_FAILURES);
@@ -357,7 +360,11 @@ public final class CircuitBreakerCommandInterceptor implements CommandIntercepto
     return false;
   }
 
-  /** Returns the current circuit state name. Useful for monitoring and tests. */
+  /**
+   * Returns the current circuit state name. Useful for monitoring and tests.
+   *
+   * @return the name of the current circuit state
+   */
   public String circuitState() {
     return state.get().name();
   }

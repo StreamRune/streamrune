@@ -31,6 +31,11 @@ package org.streamrune.core;
  */
 public class CommandBusOverloadedException extends IllegalStateException {
 
+  /**
+   * Creates an exception with the given message.
+   *
+   * @param message the detail message
+   */
   public CommandBusOverloadedException(String message) {
     super(message);
   }

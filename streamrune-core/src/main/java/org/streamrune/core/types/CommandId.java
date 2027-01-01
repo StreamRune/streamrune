@@ -6,6 +6,8 @@ import com.fasterxml.jackson.annotation.JsonValue;
 /**
  * Unique identifier assigned to each command execution. Used for idempotency checks and dead-letter
  * queue correlation.
+ *
+ * @param value the command identifier
  */
 public record CommandId(@JsonValue String value) {
 
@@ -31,6 +33,11 @@ public record CommandId(@JsonValue String value) {
     StoredLength.requireAtMost(value, MAX_LENGTH, "commandId");
   }
 
+  /**
+   * Creates a command ID with the given value.
+   *
+   * @return the command ID with the given value
+   */
   public static CommandId of(String value) {
     return new CommandId(value);
   }

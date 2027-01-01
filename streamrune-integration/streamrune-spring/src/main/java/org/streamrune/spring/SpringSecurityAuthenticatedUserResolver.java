@@ -17,6 +17,8 @@ import org.streamrune.integration.AuthenticatedUserResolver;
  * client-supplied {@code X-User-Id} header.
  */
 public class SpringSecurityAuthenticatedUserResolver implements AuthenticatedUserResolver {
+  /** Creates the resolver. */
+  public SpringSecurityAuthenticatedUserResolver() {}
 
   @Override
   public Optional<UserId> currentUser() {

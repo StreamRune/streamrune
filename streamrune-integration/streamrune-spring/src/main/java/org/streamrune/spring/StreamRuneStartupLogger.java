@@ -41,6 +41,11 @@ public class StreamRuneStartupLogger implements SmartInitializingSingleton {
 
   private final ApplicationContext ctx;
 
+  /**
+   * Creates the logger of the startup summary.
+   *
+   * @param ctx the application context
+   */
   public StreamRuneStartupLogger(ApplicationContext ctx) {
     this.ctx = ctx;
   }

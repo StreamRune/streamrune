@@ -39,8 +39,13 @@ import org.streamrune.core.types.EventType;
  */
 public final class EventSchemaAheadException extends EventStoreException {
 
+  /** The event type of the refused event. */
   private final EventType eventType;
+
+  /** The schema version the event was stored with. */
   private final int storedVersion;
+
+  /** The highest schema version this reader reaches for the type. */
   private final int readerVersion;
 
   /**

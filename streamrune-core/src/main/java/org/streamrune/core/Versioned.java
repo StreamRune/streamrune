@@ -11,6 +11,7 @@ import java.util.Objects;
  */
 public record Versioned<T>(T data, long version) {
 
+  /** Checks that the data is not null and that the version is not negative. */
   public Versioned {
     Objects.requireNonNull(data, "data");
     if (version < 0) {

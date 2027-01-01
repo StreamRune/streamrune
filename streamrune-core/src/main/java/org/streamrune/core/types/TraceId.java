@@ -19,9 +19,12 @@ import com.fasterxml.jackson.annotation.JsonValue;
  * affected stream permanently unloadable rather than preventing anything. Nor is it in the {@code
  * RequestContext} constructor, which is also the DLQ-replay and saga-dispatch reconstruction path.
  * See {@link IdConstraints}.
+ *
+ * @param value the trace identifier
  */
 public record TraceId(@JsonValue String value) {
 
+  /** Checks that the value is not blank. */
   @JsonCreator
   public TraceId {
     if (value == null || value.isBlank()) {
@@ -29,6 +32,11 @@ public record TraceId(@JsonValue String value) {
     }
   }
 
+  /**
+   * Creates a trace ID with the given value.
+   *
+   * @return the trace ID with the given value
+   */
   public static TraceId of(String value) {
     return new TraceId(value);
   }

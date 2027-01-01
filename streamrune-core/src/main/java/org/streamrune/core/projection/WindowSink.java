@@ -19,11 +19,17 @@ package org.streamrune.core.projection;
  * <p>The {@link WindowResult#state()} passed in is the projection's live window state, not a copy:
  * treat it as read-only.
  *
+ * @param <W> the state type
  * @deprecated it belongs to {@code WindowedProjection}, which is deprecated: keep a read model with
  *     the window in its id.
  */
 @FunctionalInterface
 @Deprecated(since = "1.1.0")
 public interface WindowSink<W> {
+  /**
+   * Receives the result of a window.
+   *
+   * @param result the result of the window
+   */
   void onWindow(WindowResult<W> result);
 }

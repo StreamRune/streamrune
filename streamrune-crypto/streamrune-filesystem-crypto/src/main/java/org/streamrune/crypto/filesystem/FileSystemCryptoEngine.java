@@ -340,6 +340,11 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
         });
   }
 
+  /**
+   * Returns a new builder for the engine.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }
@@ -1617,6 +1622,7 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
     }
   }
 
+  /** Builds a {@link FileSystemCryptoEngine}. The key directory is required. */
   public static final class Builder {
     private Path keyDirectory;
     private Durability durability;
@@ -1624,6 +1630,9 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
     private StreamRuneMetrics metrics = StreamRuneMetrics.NOOP;
     private VerifiedCipher.CipherFactory cipherFactory = VerifiedCipher.FRESH_CIPHERS;
     private boolean existingStoreRequired;
+
+    /** Creates a builder with the default settings. */
+    public Builder() {}
 
     /**
      * Whether the key directory must hold a key store already. With {@code true}, {@link #build()}
@@ -1646,6 +1655,12 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
       return this;
     }
 
+    /**
+     * Sets the directory that holds the key store. Required.
+     *
+     * @param path the key directory
+     * @return this builder
+     */
     public Builder keyDirectory(Path path) {
       this.keyDirectory = path;
       return this;
@@ -1688,6 +1703,14 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
       return this;
     }
 
+    /**
+     * Returns a new engine. Fails when no key directory is set, or when {@link
+     * #requireExistingKeyStore} is on and the directory holds no key store.
+     *
+     * @return the configured engine
+     * @throws IllegalStateException if no key directory is set, or a required key store is missing
+     * @throws CryptoOperationException if a required key store cannot be listed
+     */
     public FileSystemCryptoEngine build() {
       if (keyDirectory == null) {
         throw new IllegalStateException("keyDirectory is required");

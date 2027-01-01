@@ -29,6 +29,7 @@ public record DeciderRegistration<
     Function<C, AggregateId> idExtractor,
     Decider<C, S, E> decider) {
 
+  /** Checks that every part of the registration is given. */
   public DeciderRegistration {
     if (aggregateType == null) {
       throw new IllegalArgumentException("aggregateType is required");

@@ -1,3 +1,6 @@
+/**
+ * Crypto shredding for StreamRune: field encryption, a key cache and the forgotten-subject store.
+ */
 open module org.streamrune.crypto {
   // Transitive: the exported signatures name the core crypto SPI and value types (CryptoEngine,
   // SubjectId, StreamRuneMetrics), Jackson's databind and core types (CryptoShreddingModule is a

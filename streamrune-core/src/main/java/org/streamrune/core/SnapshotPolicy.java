@@ -20,6 +20,7 @@ public sealed interface SnapshotPolicy permits SnapshotPolicy.EveryNEvents, Snap
    *     the old structure are automatically ignored and the aggregate is rebuilt from events.
    */
   record EveryNEvents(int n, int snapshotVersion) implements SnapshotPolicy {
+    /** Checks that {@code n} and {@code snapshotVersion} are at least 1. */
     public EveryNEvents {
       if (n < 1) {
         throw new IllegalArgumentException("n must be >= 1");
@@ -33,7 +34,12 @@ public sealed interface SnapshotPolicy permits SnapshotPolicy.EveryNEvents, Snap
   /** Never create snapshots. */
   record Never() implements SnapshotPolicy {}
 
-  /** Creates a policy that snapshots every {@code n} events using snapshot schema version 1. */
+  /**
+   * Creates a policy that snapshots every {@code n} events using snapshot schema version 1.
+   *
+   * @param n the event count threshold
+   * @return a policy that snapshots every {@code n} events using snapshot schema version 1
+   */
   static SnapshotPolicy everyNEvents(int n) {
     return new EveryNEvents(n, 1);
   }
@@ -41,12 +47,20 @@ public sealed interface SnapshotPolicy permits SnapshotPolicy.EveryNEvents, Snap
   /**
    * Creates a policy that snapshots every {@code n} events using the given snapshot schema version.
    * Increment {@code snapshotVersion} whenever the aggregate state class structure changes.
+   *
+   * @param n the event count threshold
+   * @param snapshotVersion the schema version of the snapshot state
+   * @return a policy that snapshots every {@code n} events
    */
   static SnapshotPolicy everyNEvents(int n, int snapshotVersion) {
     return new EveryNEvents(n, snapshotVersion);
   }
 
-  /** Creates a policy that never snapshots. */
+  /**
+   * Creates a policy that never snapshots.
+   *
+   * @return a policy that never snapshots
+   */
   static SnapshotPolicy never() {
     return new Never();
   }

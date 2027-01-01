@@ -111,6 +111,11 @@ public final class PgAdvisoryLocker implements AggregateLocker, AutoCloseable {
    */
   private final boolean dedicatedPool;
 
+  /**
+   * Creates a locker on the data source.
+   *
+   * @param dataSource the data source of the locker
+   */
   public PgAdvisoryLocker(DataSource dataSource) {
     this(dataSource, null, false);
   }

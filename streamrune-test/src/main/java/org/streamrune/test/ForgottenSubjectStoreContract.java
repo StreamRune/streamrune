@@ -39,12 +39,21 @@ public abstract class ForgottenSubjectStoreContract {
   private static final Instant EVIDENCE = Instant.parse("2026-01-01T10:00:00.123456Z");
   private static final Instant OTHER_EVIDENCE = Instant.parse("2026-01-02T11:00:00.654321Z");
 
-  /** A store that starts with no tombstone for any subject id the tests use. */
+  /** Creates the contract suite. A subclass supplies the store under test. */
+  public ForgottenSubjectStoreContract() {}
+
+  /**
+   * A store that starts with no tombstone for any subject id the tests use.
+   *
+   * @return a store with no tombstone for any subject of the tests
+   */
   protected abstract ForgottenSubjectStore newStore();
 
   /**
    * Whether tombstones survive a restart (the JDBC store: yes; a heap-only store: no). A durable
    * store must also override {@link #sameStateNewInstance(ForgottenSubjectStore)}.
+   *
+   * @return {@code false} by default, so the restart cases are skipped
    */
   protected boolean durable() {
     return false;
@@ -54,6 +63,9 @@ public abstract class ForgottenSubjectStoreContract {
    * A second store instance over the same storage as {@code store}, as after a process restart:
    * nothing held in the first instance's memory carries over. Called only when {@link #durable()}
    * is true.
+   *
+   * @param store the first store, whose storage the new instance shares
+   * @return a second store instance over the same storage, as after a restart
    */
   protected ForgottenSubjectStore sameStateNewInstance(ForgottenSubjectStore store) {
     throw new UnsupportedOperationException(

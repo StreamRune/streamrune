@@ -14,7 +14,11 @@ import java.util.List;
  */
 public interface Decider<C extends Command, S extends AggregateState, E extends DomainEvent> {
 
-  /** Returns the initial state before any events have been applied. */
+  /**
+   * Returns the initial state before any events have been applied.
+   *
+   * @return the state before any events have been applied
+   */
   S initialState();
 
   /**
@@ -26,10 +30,20 @@ public interface Decider<C extends Command, S extends AggregateState, E extends 
    * <p>Must never return {@code null}: return an empty list when the command is valid but produces
    * no events. The runtime treats an empty list as a successful no-op and persists nothing, so an
    * empty list is not a way to reject a command; a {@code null} return is a contract violation.
+   *
+   * @param command the command to evaluate
+   * @param state the current state of the aggregate
+   * @return the events the command produces, empty if it produces none
    */
   List<E> decide(C command, S state);
 
-  /** Applies a single event to the current state, returning the new state. */
+  /**
+   * Applies a single event to the current state, returning the new state.
+   *
+   * @param state the state before the event
+   * @param event the event to apply
+   * @return the state after the event
+   */
   S evolve(S state, E event);
 
   /**

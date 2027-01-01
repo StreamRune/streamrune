@@ -1,3 +1,7 @@
+/**
+ * Crypto engine that encrypts with data keys wrapped by one shared key in AWS Key Management
+ * Service (KMS).
+ */
 open module org.streamrune.crypto.aws {
   requires transitive org.streamrune.core;
   requires transitive software.amazon.awssdk.services.kms;

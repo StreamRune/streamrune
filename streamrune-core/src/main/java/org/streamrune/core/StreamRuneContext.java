@@ -371,6 +371,8 @@ public final class StreamRuneContext {
    * event, holds a reserved correlation id; rebound on another thread without the cause, it makes
    * the command and query buses refuse what is dispatched under it ({@link
    * #requireNoForeignReservedCorrelationId()}).
+   *
+   * @return the request context bound to the current thread, or {@code null} if none is bound
    */
   public static RequestContext capture() {
     return ScopedValueReads.valueOrNull(CURRENT);
@@ -478,6 +480,7 @@ public final class StreamRuneContext {
       Map<String, String> baggage,
       UserAuthority authority) {
 
+    /** Checks the correlation ID and the timestamp, which are required. */
     public RequestContext {
       if (correlationId == null) {
         throw new IllegalArgumentException("correlationId is required");
@@ -641,6 +644,12 @@ public final class StreamRuneContext {
      * is made. Like the canonical constructor, it does not run {@link #fromRequest}'s ingress
      * checks: it accepts an id of any length, a control character and a correlation id with the
      * reserved prefix. Build a context from request input with {@link #fromRequest}.
+     *
+     * @param traceId the trace ID, or {@code null}
+     * @param userId the user ID, or {@code null}
+     * @param correlationId the correlation ID
+     * @param timestamp when the request was received
+     * @param baggage the OpenTelemetry baggage pairs
      */
     public RequestContext(
         TraceId traceId,

@@ -29,6 +29,7 @@ public record ComplianceReport(
     Map<String, Long> queryCountsByType,
     Map<String, Long> activityByUser) {
 
+  /** Checks that the period and the maps are present, and copies the maps. */
   public ComplianceReport {
     Objects.requireNonNull(from, "from is required");
     Objects.requireNonNull(to, "to is required");

@@ -116,6 +116,8 @@ public final class RecordingDataSource implements DataSource, AutoCloseable {
   }
 
   /**
+   * Returns whether {@link #close()} was called.
+   *
    * @return whether {@link #close()} was called
    */
   public boolean isClosed() {
@@ -123,6 +125,8 @@ public final class RecordingDataSource implements DataSource, AutoCloseable {
   }
 
   /**
+   * Returns how many connections this data source handed out.
+   *
    * @return how many connections this data source handed out
    */
   public long connectionsGranted() {
@@ -130,6 +134,8 @@ public final class RecordingDataSource implements DataSource, AutoCloseable {
   }
 
   /**
+   * Returns how many connections were still open when this data source closed.
+   *
    * @return how many connections it handed out were not yet closed by their borrower when this data
    *     source closed; {@code -1} while it is open
    */
@@ -138,6 +144,8 @@ public final class RecordingDataSource implements DataSource, AutoCloseable {
   }
 
   /**
+   * Returns the thread name of every request for a connection after the close.
+   *
    * @return the name of the thread of every request for a connection after the close, in the order
    *     they came
    */

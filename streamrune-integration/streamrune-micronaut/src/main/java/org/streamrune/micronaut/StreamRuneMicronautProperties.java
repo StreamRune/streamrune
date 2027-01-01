@@ -14,6 +14,91 @@ import java.util.List;
  *
  * <p>Do not register a second bean of this type (e.g., from a {@code @Factory}); that would cause a
  * {@code NonUniqueBeanException} for every property-dependent bean.
+ *
+ * @param snapshotEveryNEvents number of events between automatic snapshots
+ * @param retryMaxAttempts maximum number of attempts of a command on a concurrency conflict, the
+ *     first one included. 1 means no retry
+ * @param retryInitialDelay delay before the first retry
+ * @param retryBackoffMultiplier multiplier applied to the delay between successive retries
+ * @param pollingInterval catch-up polling interval of the projection subscriptions
+ * @param pollingJitter random jitter added to the polling interval
+ * @param lockTimeout lock acquisition timeout
+ * @param stripeCount number of stripes of the striped locker
+ * @param maxInFlightAsyncCommands admission-control budget of {@code executeAsync}. Commands beyond
+ *     it are refused with {@code CommandBusOverloadedException}
+ * @param circuitBreakerFailureThreshold number of consecutive failures before the circuit opens
+ * @param circuitBreakerCooldown how long the circuit stays open before a probe
+ * @param eventAuditEnabled whether the event audit trail is enabled
+ * @param projectionDlqEnabled whether the projection dead-letter queue is enabled
+ * @param sagaEnabled whether StreamRune provides its saga stores, runs its saga sweepers
+ *     (compensation retry and dead-letter retention) and makes its saga startup checks. It does not
+ *     switch off runners the application declares
+ * @param sagaDeadLetterRetentionMaxAge how long to keep quarantined saga dead-letter entries. Must
+ *     not exceed the command inbox retention
+ * @param outboxEnabled whether outbox polling is enabled (opt-in)
+ * @param outboxBatchSize entries the relay claims per batch
+ * @param outboxFlushInterval interval between two polls of the relay
+ * @param deadLetterEnabled whether the automatic dead-letter retry runner is enabled. It does not
+ *     stop the pruning of the queue
+ * @param deadLetterMaxRetries maximum automatic retry attempts of an entry. An entry that has used
+ *     them up is kept for an operator
+ * @param deadLetterRetryInterval interval between two polls of the dead-letter retry runner, and
+ *     the delay before the first retry of an entry. The delay doubles with each attempt, with
+ *     jitter
+ * @param deadLetterRetentionMaxAge how long to keep command dead-letter-queue entries. Must not
+ *     exceed the command inbox retention
+ * @param metricsEnabled whether Micrometer metrics publishing is enabled
+ * @param metricsPrefix metric name prefix
+ * @param validationEnabled whether the command validation interceptor is enabled
+ * @param startupLog whether to log the StreamRune banner at startup
+ * @param autoInitializeSchema whether the event store creates or migrates its schema on startup
+ * @param outboxRetentionMaxAge how long to keep delivered outbox entries before they are pruned
+ * @param inboxRetentionMaxAge how long to keep processed command-inbox rows before they are pruned
+ * @param metadataBaggageAllowlist the OpenTelemetry baggage keys allowed into the request context
+ *     and the event metadata. None are allowed by default
+ * @param outboxSkippedRetentionMaxAge how long to keep SKIPPED outbox entries, the audit of an
+ *     operator's skip. Zero or negative disables that sweep. FAILED entries are never pruned
+ * @param subscriptionSingleActiveConsumerEnabled whether only one replica of each subscription is
+ *     the active consumer, or {@code null} to follow the backend (on for PostgreSQL, off for
+ *     SQLite)
+ * @param outboxRetryMaxAttempts delivery attempts a per-entry rejection may accrue before the entry
+ *     is FAILED. Transport failures do not count
+ * @param outboxRetryInitialDelay initial retry backoff of the outbox, which grows by the multiplier
+ *     per attempt
+ * @param outboxRetryBackoffMultiplier multiplier applied to the outbox retry delay per attempt
+ * @param subscriptionLeaseTtl how long a granted lease stays live before another replica may take
+ *     it over. The renew heartbeat runs at a third of it
+ * @param sseTimeout timeout of an SSE stream. Zero or negative disables it
+ * @param sseKeepAliveInterval interval between keepalive comment frames on an SSE stream. Zero or
+ *     negative disables it
+ * @param eventStoreStatementTimeout bound on every statement the event store runs. {@code 0s} sets
+ *     no bound of the store's own. A negative value, or a positive one below one millisecond, fails
+ *     the boot
+ * @param ssePollingInterval how often the SSE feed reads the global stream for new events
+ * @param sagaForwardFence forward fence of the saga runners whose builder named none: {@code auto},
+ *     {@code on} or {@code off}. {@code auto} follows the single-active-consumer setting
+ * @param gdprSnapshotPurge whether the forget service must run a snapshot purger: {@code required}
+ *     (the default) or {@code none}
+ * @param deadLetterUnkeyedReplay whether the automatic retry replays entries of commands that ran
+ *     without an idempotency key: {@code operator-only} (the default) or {@code automatic}
+ * @param tracingEnabled master switch of the spans StreamRune starts. It takes effect only with
+ *     OpenTelemetry
+ * @param tracingCommandEnabled whether the command spans are started
+ * @param tracingSubscriptionEnabled whether the subscription spans are started
+ * @param tracingProjectionEnabled whether the projection spans are started
+ * @param tracingEventStoreEnabled whether the event store spans are started
+ * @param tracingLockEnabled whether the lock spans are started
+ * @param tracingOutboxEnabled whether the outbox spans are started
+ * @param tracingSagaEnabled whether the saga spans are started
+ * @param readModelAutoInitializeSchema whether the default read-model store migrates its schema on
+ *     startup, or {@code null} to follow the event store setting
+ * @param sagaParallelism how many saga steps a runner runs at once, from 1 to 64, for the runners
+ *     whose builder named none and whose subscription has no value of its own
+ * @param backend the storage backend: {@code postgres} (the default) or {@code sqlite}
+ * @param eventStoreMaxConcurrentAppends how many appends may be in flight at once on one event
+ *     store of this instance. Minimum 1. SQLite ignores it
+ * @param eventStoreAppendMode how the event store sends its appends: {@code single-flight} (the
+ *     default) or {@code group-commit}, which is PostgreSQL only
  */
 @ConfigurationProperties("streamrune")
 public record StreamRuneMicronautProperties(
@@ -284,6 +369,7 @@ public record StreamRuneMicronautProperties(
         @io.micronaut.context.annotation.Property(name = "streamrune.event-store.append-mode")
         String eventStoreAppendMode) {
 
+  /** Checks the settings that binding cannot check, and copies the baggage allowlist. */
   public StreamRuneMicronautProperties {
     org.streamrune.integration.SingleActiveConsumerSetting.requireBoolean(
         subscriptionSingleActiveConsumerEnabled);

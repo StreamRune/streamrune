@@ -45,6 +45,21 @@ import org.streamrune.core.types.StreamId;
  *
  * <p>{@link #toString()} identifies the message and leaves out the payload and {@code lastError}: a
  * payload holds personal data in the clear, and a transport's error can quote it.
+ *
+ * @param id the entry identifier
+ * @param payload the JSON payload
+ * @param payloadType the event type name for receivers
+ * @param streamId the stream whose delivery order the consumer depends on, or {@code null}
+ * @param status the delivery status
+ * @param attempts the number of delivery attempts; replaying a {@code FAILED} entry resets it to 0
+ * @param lastError the error of the last failed attempt, or {@code null}
+ * @param createdAt when the entry was created
+ * @param processedAt when the entry was last marked {@code DELIVERED} or {@code FAILED}, or {@code
+ *     null} if it never was
+ * @param nextRetryAt the earliest time for the next attempt, set when an attempt fails and is to be
+ *     retried, or {@code null}
+ * @param skip the operator's skip audit, present only if the entry is {@code SKIPPED}
+ * @param traceLink the link to the trace of the command that wrote the entry
  */
 public record OutboxEntry(
     OutboxEntryId id,
@@ -65,6 +80,10 @@ public record OutboxEntry(
    * {@code status == SKIPPED}. {@code processedAt} keeps the time the entry reached {@code FAILED};
    * {@code skippedAt} is the resolution time. {@link #toString()} shows {@code skippedAt} only: the
    * other two name a person and are free text.
+   *
+   * @param skippedAt when the entry was skipped
+   * @param skippedBy the operator who skipped the entry
+   * @param reason the reason for skipping the entry
    */
   public record SkipRecord(Instant skippedAt, String skippedBy, String reason) {
     /**
@@ -171,6 +190,11 @@ public record OutboxEntry(
    * createdAt} set to {@link Instant#now()}. Only an {@link OutboxOrderingMode#AVAILABILITY_FIRST}
    * channel accepts such an entry; a {@link OutboxOrderingMode#STRICT_PER_AGGREGATE} store rejects
    * it at save time with {@link OutboxOrderingViolationException}.
+   *
+   * @param id the entry identifier
+   * @param payload the JSON payload
+   * @param payloadType the event type name for receivers
+   * @return the new entry
    */
   public static OutboxEntry pending(OutboxEntryId id, String payload, String payloadType) {
     return pending(id, payload, payloadType, null);
@@ -183,6 +207,10 @@ public record OutboxEntry(
    * @param streamId the stream whose delivery order the consumer depends on (also the partition key
    *     in partitioned transports); may be {@code null} only on an {@link
    *     OutboxOrderingMode#AVAILABILITY_FIRST} channel
+   * @param id the entry identifier
+   * @param payload the JSON payload
+   * @param payloadType the event type name for receivers
+   * @return the new entry
    */
   public static OutboxEntry pending(
       OutboxEntryId id, String payload, String payloadType, StreamId streamId) {

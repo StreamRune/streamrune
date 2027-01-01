@@ -453,7 +453,12 @@ public final class PostgresOutboxStore implements OutboxStore {
   private final String claimPending;
   private final String claimedBy;
 
-  /** Default lease, strict by default; see {@link OutboxOrderingMode}. */
+  /**
+   * Default lease, strict by default; see {@link OutboxOrderingMode}.
+   *
+   * @param dataSource the data source of the store
+   * @throws IllegalArgumentException if {@code dataSource} is {@code null}
+   */
   public PostgresOutboxStore(DataSource dataSource) {
     this(dataSource, DEFAULT_CLAIM_LEASE);
   }

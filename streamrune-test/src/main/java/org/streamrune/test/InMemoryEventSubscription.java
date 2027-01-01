@@ -116,7 +116,12 @@ public final class InMemoryEventSubscription implements EventSubscription {
   private volatile long lastDeliveredOffset; // written under deliveryLock
   private volatile Thread deliveringThread; // written under deliveryLock
 
-  /** Creates a subscription delivering batches of at most 100 events. */
+  /**
+   * Creates a subscription delivering batches of at most 100 events.
+   *
+   * @param eventStore the store to subscribe to
+   * @param listener the listener to deliver the batches to
+   */
   public InMemoryEventSubscription(InMemoryEventStore eventStore, EventListener listener) {
     this(eventStore, listener, DEFAULT_BATCH_SIZE);
   }
@@ -189,6 +194,8 @@ public final class InMemoryEventSubscription implements EventSubscription {
    * Toggles notification dropping. While {@code true}, every incoming notification is discarded
    * (counted in {@link #droppedNotificationCount()}) and never redelivered — simulating the window
    * where a LISTEN connection is down and {@code pg_notify} wake-ups are lost.
+   *
+   * @param drop {@code true} to drop the notifications
    */
   public void dropNotifications(boolean drop) {
     this.droppingNotifications = drop;
@@ -210,17 +217,28 @@ public final class InMemoryEventSubscription implements EventSubscription {
   /**
    * Returns the highest global offset acknowledged by the listener so far; before the first one,
    * the offset the subscription started after.
+   *
+   * @return the highest acknowledged global offset, or the start offset before the first
+   *     acknowledgement
    */
   public long lastDeliveredOffset() {
     return lastDeliveredOffset;
   }
 
-  /** Returns how many notifications were discarded while dropping was enabled. */
+  /**
+   * Returns how many notifications were discarded while dropping was enabled.
+   *
+   * @return the number of notifications dropped
+   */
   public long droppedNotificationCount() {
     return droppedNotifications.get();
   }
 
-  /** Returns how many batch deliveries failed because the listener threw. */
+  /**
+   * Returns how many batch deliveries failed because the listener threw.
+   *
+   * @return the number of batch deliveries that failed
+   */
   public long deliveryFailureCount() {
     return deliveryFailures.get();
   }

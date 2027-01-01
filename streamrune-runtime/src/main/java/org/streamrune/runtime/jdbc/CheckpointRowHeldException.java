@@ -18,6 +18,8 @@ import org.streamrune.core.Internal;
 public final class CheckpointRowHeldException extends EventStoreException {
 
   /**
+   * Creates the exception for a wait on a locked checkpoint row.
+   *
    * @param message what waited, for which row and how long
    * @param cause the driver's failure
    */

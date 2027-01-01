@@ -115,7 +115,11 @@ public final class InMemorySagaStore implements SagaStore {
     this(Clock.systemUTC());
   }
 
-  /** Creates a store reading time from the given clock (e.g. a {@link MutableClock}). */
+  /**
+   * Creates a store reading time from the given clock (e.g. a {@link MutableClock}).
+   *
+   * @param clock the clock to read the time from
+   */
   public InMemorySagaStore(Clock clock) {
     this.clock = Objects.requireNonNull(clock, "clock is required");
   }
@@ -611,7 +615,11 @@ public final class InMemorySagaStore implements SagaStore {
         .toList();
   }
 
-  /** Returns all stored saga IDs. For test assertions only. */
+  /**
+   * Returns all stored saga IDs. For test assertions only.
+   *
+   * @return the ids of all stored sagas
+   */
   public Set<SagaId> all() {
     return Set.copyOf(store.keySet());
   }

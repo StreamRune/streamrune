@@ -20,7 +20,11 @@ package org.streamrune.runtime;
  */
 public interface RetentionSweeper extends AutoCloseable {
 
-  /** Stable component name, e.g. {@code outbox-retention-sweeper}; also the sweep thread's name. */
+  /**
+   * Stable component name, e.g. {@code outbox-retention-sweeper}; also the sweep thread's name.
+   *
+   * @return the component name
+   */
   String name();
 
   /** Starts the sweep thread; a no-op (no thread) when the sweeper's retention is disabled. */
@@ -34,15 +38,23 @@ public interface RetentionSweeper extends AutoCloseable {
    * Whether {@link #start()} launched a sweep thread that {@link #close()} has not yet stopped.
    * {@code false} when retention is disabled — such a sweeper never had a thread and must not read
    * as a dead one.
+   *
+   * @return {@code true} if a sweep thread was started and has not been stopped
    */
   boolean isStarted();
 
   /**
    * Whether the sweep thread is currently alive; {@code false} once it died, and after a {@link
    * #close()}, unless that close gave up waiting for a sweep that still runs.
+   *
+   * @return {@code true} if the sweep thread is alive
    */
   boolean isAlive();
 
-  /** Consecutive failed sweep cycles; {@code 0} when the last sweep succeeded. */
+  /**
+   * Consecutive failed sweep cycles; {@code 0} when the last sweep succeeded.
+   *
+   * @return the number of consecutive failed sweep cycles
+   */
   int consecutiveFailures();
 }

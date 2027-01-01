@@ -36,7 +36,14 @@ public abstract class ProjectionDeadLetterStoreContract {
   private static final ProjectionName ORDERS = ProjectionName.of("orders");
   private static final ProjectionName STOCK = ProjectionName.of("stock");
 
-  /** A fresh, empty store. */
+  /** Creates the contract suite. A subclass supplies the store under test. */
+  public ProjectionDeadLetterStoreContract() {}
+
+  /**
+   * A fresh, empty store.
+   *
+   * @return a store over empty storage
+   */
   protected abstract ProjectionDeadLetterStore newStore();
 
   /**

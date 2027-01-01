@@ -8,6 +8,10 @@ import org.streamrune.core.AggregateState;
  */
 public interface SagaState extends AggregateState {
 
-  /** Current lifecycle status of this saga. */
+  /**
+   * Current lifecycle status of this saga.
+   *
+   * @return the lifecycle status of this saga
+   */
   SagaStatus status();
 }

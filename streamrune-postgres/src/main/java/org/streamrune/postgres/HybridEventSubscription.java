@@ -273,6 +273,8 @@ public final class HybridEventSubscription
    * flip this; a connection that cannot be re-established within the grace does, until it is.
    * Delivery continues via polling regardless; a {@code false} here means notifications are not
    * lowering delivery latency and warrants attention.
+   *
+   * @return {@code true} if the LISTEN/NOTIFY push path is live
    */
   public boolean pushHealthy() {
     // With LISTEN/NOTIFY disabled (pollingOnly) there is no push path — report false
@@ -305,6 +307,8 @@ public final class HybridEventSubscription
   /**
    * Why this subscription ended itself before its first event: it has no start position and needs
    * one, or {@link StartPosition#HEAD} cannot be recorded. Empty when it did not.
+   *
+   * @return the reason the subscription ended before its first event, or empty if it did not
    */
   public Optional<SubscriptionStartRefusedException> startRefusal() {
     return pollingSubscription.startRefusal();
@@ -388,10 +392,16 @@ public final class HybridEventSubscription
   }
 
   // Builder
+  /**
+   * Returns a new builder for a subscription.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }
 
+  /** Collects the settings of a HybridEventSubscription. */
   public static final class Builder {
     private SubscriptionName subscriptionName;
     private DataSource dataSource;
@@ -410,10 +420,16 @@ public final class HybridEventSubscription
     private StartPosition startAt;
     private UnaryOperator<PgNotificationListener.Builder> listenerTuning = UnaryOperator.identity();
 
+    /** Creates a builder with the default settings. */
+    public Builder() {}
+
     /**
      * Sets the stable subscription name (required). The name is the durable offset key in the
      * {@link OffsetStore} — reuse the same name across restarts to resume from the last
      * checkpointed position. Changing the name re-delivers the full event history.
+     *
+     * @param name the stable subscription name
+     * @return this builder
      */
     public Builder subscriptionName(SubscriptionName name) {
       this.subscriptionName = name;
@@ -424,13 +440,21 @@ public final class HybridEventSubscription
      * Sets the JDBC data source for LISTEN/NOTIFY (required). A {@link ListenDataSource} is closed
      * with the subscription: by its listener, or by the subscription itself when its {@link
      * SubscriptionConfig} disables LISTEN/NOTIFY and no listener is built.
+     *
+     * @param ds the data source of the subscription
+     * @return this builder
      */
     public Builder dataSource(DataSource ds) {
       this.dataSource = ds;
       return this;
     }
 
-    /** Sets the event store to poll (required). */
+    /**
+     * Sets the event store to poll (required).
+     *
+     * @param store the event store to poll
+     * @return this builder
+     */
     public Builder eventStore(EventStore store) {
       this.eventStore = store;
       return this;
@@ -441,25 +465,43 @@ public final class HybridEventSubscription
      * ContinuousProjectionRunner.SubscriptionFactory}, pass the {@code checkpoints} the factory is
      * handed — the run's checkpoints, which the runner commits every batch through — never an
      * offset store the factory captured.
+     *
+     * @param store the offset store that records the checkpoints
+     * @return this builder
      */
     public Builder offsetStore(OffsetStore store) {
       this.offsetStore = store;
       return this;
     }
 
-    /** Sets the event listener callback (required). */
+    /**
+     * Sets the event listener callback (required).
+     *
+     * @param listener the listener that receives the events
+     * @return this builder
+     */
     public Builder listener(EventListener listener) {
       this.listener = listener;
       return this;
     }
 
-    /** Sets the subscription configuration (default: {@link SubscriptionConfig#DEFAULT}). */
+    /**
+     * Sets the subscription configuration (default: {@link SubscriptionConfig#DEFAULT}).
+     *
+     * @param config the subscription configuration
+     * @return this builder
+     */
     public Builder config(SubscriptionConfig config) {
       this.config = config;
       return this;
     }
 
-    /** Sets the maximum number of events per poll cycle (default: 100). */
+    /**
+     * Sets the maximum number of events per poll cycle (default: 100).
+     *
+     * @param size the maximum number of events per read
+     * @return this builder
+     */
     public Builder fetchSize(int size) {
       this.fetchSize = size;
       return this;
@@ -489,6 +531,9 @@ public final class HybridEventSubscription
      * subscription, a saga's above all: an event no replica can read stops each replica that takes
      * the lease in turn, the health of every replica then reads {@code DOWN}, and no replica holds
      * the lease, so none claims the saga type's deadlines.
+     *
+     * @param bound the read-poison bound, {@code 0} for unbounded
+     * @return this builder
      */
     public Builder readPoisonBound(int bound) {
       this.readPoisonBound = bound;
@@ -500,6 +545,9 @@ public final class HybridEventSubscription
      * anchors it from {@code start()} to its close. Optional; without a lease, a leadership or a
      * saga runner the subscription delivers on every replica that runs it. Not together with {@link
      * #leadership} or {@link #sagaRunner}.
+     *
+     * @param lease the lease this subscription delivers under
+     * @return this builder
      */
     public Builder lease(SubscriptionLease lease) {
       this.lease = lease;
@@ -531,6 +579,9 @@ public final class HybridEventSubscription
      * the saga type's lease in this process, and the runner's timeout runner and compensation-retry
      * sweeper act while it leads. Not together with {@link #listener}, {@link #lease} or {@link
      * #leadership}.
+     *
+     * @param sagaRunner the runner that handles the events of the saga type
+     * @return this builder
      */
     public Builder sagaRunner(SagaRunner<?> sagaRunner) {
       this.sagaRunner = sagaRunner;
@@ -549,6 +600,9 @@ public final class HybridEventSubscription
      * itself, so do not wrap it again: a listener that is already a {@code
      * HealthTrackingEventListener} for this contributor and name is left as it is and counted once,
      * but one wrapped inside another decorator would count twice.
+     *
+     * @param contributor the contributor that reports the health of this subscription
+     * @return this builder
      */
     public Builder healthContributor(SubscriptionHealthContributor contributor) {
       this.healthContributor = Objects.requireNonNull(contributor, "healthContributor is required");
@@ -609,6 +663,7 @@ public final class HybridEventSubscription
      * sagaRunner}. A leased subscription's standby attempts are spaced by the polling interval of
      * {@link #config} even when notifications wake it: keep that fallback interval short.
      *
+     * @return the subscription
      * @throws IllegalStateException if {@code subscriptionName} was not set
      * @throws IllegalStateException when {@code sagaRunner} is already bound to a subscription
      *     whose configured parallelism differs from this one's

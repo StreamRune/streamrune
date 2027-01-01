@@ -41,7 +41,11 @@ public final class SimpleCommandTypeRegistry implements CommandTypeRegistry {
     this.namesByClass = Collections.unmodifiableMap(new LinkedHashMap<>(builder.canonicalNames));
   }
 
-  /** Creates a new builder for constructing a {@link SimpleCommandTypeRegistry}. */
+  /**
+   * Creates a new builder for constructing a {@link SimpleCommandTypeRegistry}.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }
@@ -127,6 +131,8 @@ public final class SimpleCommandTypeRegistry implements CommandTypeRegistry {
      * canonical name. Two classes with the same simple name collide here; register one of them
      * under an explicit name with {@link #registerCommand(String, Class)}.
      *
+     * @param type the command class
+     * @return this builder
      * @throws IllegalArgumentException if {@code type} has no simple name (an anonymous class), its
      *     simple name breaks the name rules, or no command is an instance of exactly {@code type}
      *     (an interface, an abstract class, or an enum whose constants have class bodies)
@@ -155,6 +161,9 @@ public final class SimpleCommandTypeRegistry implements CommandTypeRegistry {
      * Registers {@code name} as the canonical name of the command class {@code type}: commands of
      * that class are stored under it, and rows stored under it are read as that class.
      *
+     * @param name the canonical name
+     * @param type the command class
+     * @return this builder
      * @throws IllegalArgumentException if {@code name} breaks the name rules of this builder, or no
      *     command is an instance of exactly {@code type} (an interface, an abstract class, or an
      *     enum whose constants have class bodies)
@@ -180,6 +189,9 @@ public final class SimpleCommandTypeRegistry implements CommandTypeRegistry {
      * stored name change without rewriting the inbox rows and dead-letter entries stored under the
      * former name.
      *
+     * @param formerName the former name, which is read but never written
+     * @param type the command class
+     * @return this builder
      * @throws IllegalArgumentException if {@code formerName} breaks the name rules of this builder,
      *     or no command is an instance of exactly {@code type}
      * @throws IllegalStateException if {@code formerName} is already registered
@@ -214,6 +226,8 @@ public final class SimpleCommandTypeRegistry implements CommandTypeRegistry {
      * registered here cannot also be registered with {@link #registerCommand(String, Class)}: to
      * give one leaf another name, the naming function returns it for that leaf.
      *
+     * @param sealedRoot a sealed class or interface
+     * @return this builder
      * @throws IllegalArgumentException if {@code sealedRoot} is not sealed, a leaf's simple name
      *     breaks the name rules of this builder, or the hierarchy holds an enum whose constants
      *     have class bodies
@@ -235,6 +249,7 @@ public final class SimpleCommandTypeRegistry implements CommandTypeRegistry {
      * @param sealedRoot a sealed class or interface
      * @param naming the canonical name of each leaf, for example {@code leaf -> "order." +
      *     leaf.getSimpleName()}
+     * @return this builder
      * @throws IllegalArgumentException if {@code sealedRoot} is not sealed, the hierarchy holds an
      *     enum whose constants have class bodies, or {@code naming} returns for a leaf {@code null}
      *     or a name that breaks the name rules of this builder (the message names the leaf)
@@ -279,6 +294,7 @@ public final class SimpleCommandTypeRegistry implements CommandTypeRegistry {
     /**
      * Builds an immutable {@link SimpleCommandTypeRegistry}.
      *
+     * @return the immutable registry
      * @throws IllegalStateException if an alias points at a class that has no canonical name
      */
     public SimpleCommandTypeRegistry build() {

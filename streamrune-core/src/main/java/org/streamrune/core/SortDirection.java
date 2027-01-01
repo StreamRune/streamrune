@@ -7,6 +7,8 @@ package org.streamrune.core;
  * without a {@code default} branch.
  */
 public enum SortDirection {
+  /** Ascending order. */
   ASC,
+  /** Descending order. */
   DESC
 }

@@ -14,6 +14,9 @@ import jakarta.enterprise.event.Observes;
 @ApplicationScoped
 public class StreamRuneDevServicesConfig {
 
+  /** Creates the bean. Its one observer does nothing. */
+  public StreamRuneDevServicesConfig() {}
+
   /**
    * Does nothing.
    *

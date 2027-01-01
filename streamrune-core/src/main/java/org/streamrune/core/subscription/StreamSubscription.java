@@ -24,7 +24,11 @@ import org.streamrune.core.types.StreamId;
 @Deprecated(since = "1.1.0")
 public interface StreamSubscription extends AutoCloseable {
 
-  /** Returns the stream ID this subscription is for. */
+  /**
+   * Returns the stream ID this subscription is for.
+   *
+   * @return the stream ID of this subscription
+   */
   StreamId streamId();
 
   /**
@@ -40,7 +44,11 @@ public interface StreamSubscription extends AutoCloseable {
    */
   void start();
 
-  /** Returns true if the subscription is actively delivering events. */
+  /**
+   * Returns true if the subscription is actively delivering events.
+   *
+   * @return {@code true} if the subscription is delivering events
+   */
   boolean isRunning();
 
   /**

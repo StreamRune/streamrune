@@ -30,7 +30,12 @@ public final class DefaultRendering {
 
   private DefaultRendering() {}
 
-  /** Renders {@code value} as the guides write it; see the class javadoc. */
+  /**
+   * Renders {@code value} as the guides write it; see the class javadoc.
+   *
+   * @param value the value of a key's default, or {@code null}
+   * @return the rendered text, or {@link #NONE} when there is no default
+   */
   public static String render(Object value) {
     return switch (value) {
       case null -> NONE;

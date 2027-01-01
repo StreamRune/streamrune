@@ -138,12 +138,25 @@ public abstract class BaseProjection implements Projection {
     return Optional.ofNullable(repository);
   }
 
-  /** Saves a read model with upsert semantics (idempotent). */
+  /**
+   * Saves a read model with upsert semantics (idempotent).
+   *
+   * @param <T> the read model type
+   * @param id the ID of the read model
+   * @param readModel the read model to save
+   */
   protected <T> void save(String id, T readModel) {
     activeRepository().save(projectionName(), id, readModel);
   }
 
-  /** Finds a read model by ID. */
+  /**
+   * Finds a read model by ID.
+   *
+   * @param <T> the read model type
+   * @param id the ID of the read model
+   * @param type the class of the read model
+   * @return the read model, or empty if there is none with that ID
+   */
   protected <T> Optional<T> findById(String id, Class<T> type) {
     return activeRepository().findById(projectionName(), id, type);
   }
@@ -151,6 +164,8 @@ public abstract class BaseProjection implements Projection {
   /**
    * Deletes a read model by ID, through the batch's transaction-scoped repository when one is bound
    * (like {@link #save(String, Object)}). Deleting a missing ID is a no-op.
+   *
+   * @param id the ID of the read model to delete
    */
   protected void delete(String id) {
     activeRepository().delete(projectionName(), id);
@@ -269,7 +284,11 @@ public abstract class BaseProjection implements Projection {
     rows.markStored();
   }
 
-  /** Returns the projection name, the namespace of its read models in the repository. */
+  /**
+   * Returns the projection name, the namespace of its read models in the repository.
+   *
+   * @return the projection name, which is the namespace of its read models
+   */
   protected ProjectionName projectionName() {
     return projectionName;
   }

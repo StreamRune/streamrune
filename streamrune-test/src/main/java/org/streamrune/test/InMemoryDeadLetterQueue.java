@@ -77,7 +77,11 @@ public final class InMemoryDeadLetterQueue implements DeadLetterQueue {
     this(Clock.systemUTC());
   }
 
-  /** Creates a queue reading time from the given clock (e.g. a {@link MutableClock}). */
+  /**
+   * Creates a queue reading time from the given clock (e.g. a {@link MutableClock}).
+   *
+   * @param clock the clock to read the time from
+   */
   public InMemoryDeadLetterQueue(Clock clock) {
     this.clock = Objects.requireNonNull(clock, "clock is required");
   }
@@ -263,7 +267,11 @@ public final class InMemoryDeadLetterQueue implements DeadLetterQueue {
     return deleted[0];
   }
 
-  /** Returns all entries in the order they were published. Use in test assertions. */
+  /**
+   * Returns all entries in the order they were published. Use in test assertions.
+   *
+   * @return all entries, in the order they were published
+   */
   public List<DeadLetterEntry> all() {
     return List.copyOf(entries);
   }

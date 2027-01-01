@@ -16,6 +16,10 @@ import org.streamrune.crypto.CryptoBackend;
 import org.streamrune.crypto.filesystem.FileSystemCryptoEngine;
 import org.streamrune.integration.KeyStoreRequirement;
 
+/**
+ * Creates the file-system crypto engine when {@code streamrune.crypto.filesystem.enabled} is {@code
+ * true}.
+ */
 @Configuration
 @ConditionalOnClass(CryptoEngine.class)
 @Import(CryptoBackendConfiguration.class)
@@ -24,6 +28,8 @@ import org.streamrune.integration.KeyStoreRequirement;
     name = "enabled",
     havingValue = "true")
 public class FileSystemCryptoEngineConfiguration {
+  /** Creates the configuration. */
+  public FileSystemCryptoEngineConfiguration() {}
 
   // Inferred destroy method (not an explicit destroyMethod = "close"). When the cache is
   // enabled the bean is an AutoCloseable CachedCryptoEngine, so Spring still closes it on shutdown;

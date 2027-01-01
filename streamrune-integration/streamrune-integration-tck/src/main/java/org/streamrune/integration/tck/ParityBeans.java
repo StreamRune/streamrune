@@ -70,7 +70,11 @@ public final class ParityBeans {
       super(delegate);
     }
 
-    /** The commands handed to this bus, in order. */
+    /**
+     * The commands handed to this bus, in order.
+     *
+     * @return the commands handed to this bus
+     */
     public List<Command> seen() {
       return List.copyOf(seen);
     }
@@ -90,6 +94,9 @@ public final class ParityBeans {
 
   /** The application's own aggregate locker, an {@link OwnLocker}. */
   public static final class ApplicationLocker implements Supplier<AggregateLocker> {
+    /** Creates the fixture. */
+    public ApplicationLocker() {}
+
     @Override
     public AggregateLocker get() {
       return new OwnLocker();
@@ -108,6 +115,9 @@ public final class ParityBeans {
 
   /** A second command inbox beside {@link ContractBeans.CommandInboxBean}. */
   public static final class SecondCommandInbox implements Supplier<CommandInbox> {
+    /** Creates the fixture. */
+    public SecondCommandInbox() {}
+
     @Override
     public CommandInbox get() {
       return new InMemoryCommandInbox();
@@ -116,6 +126,9 @@ public final class ParityBeans {
 
   /** An application's snapshot policy. */
   public static final class FirstSnapshotPolicy implements Supplier<SnapshotPolicy> {
+    /** Creates the fixture. */
+    public FirstSnapshotPolicy() {}
+
     @Override
     public SnapshotPolicy get() {
       return SnapshotPolicy.everyNEvents(10);
@@ -124,6 +137,9 @@ public final class ParityBeans {
 
   /** A second snapshot policy, of another threshold than {@link FirstSnapshotPolicy}. */
   public static final class SecondSnapshotPolicy implements Supplier<SnapshotPolicy> {
+    /** Creates the fixture. */
+    public SecondSnapshotPolicy() {}
+
     @Override
     public SnapshotPolicy get() {
       return SnapshotPolicy.everyNEvents(20);
@@ -133,6 +149,9 @@ public final class ParityBeans {
   /** The preferred crypto engine beside {@link ContractBeans.CryptoEngineBean}. */
   public static final class PreferredCryptoEngine
       implements Supplier<CryptoEngine>, ContractBeans.Preferred {
+    /** Creates the fixture. */
+    public PreferredCryptoEngine() {}
+
     @Override
     public CryptoEngine get() {
       return new InMemoryCryptoEngine();
@@ -141,6 +160,9 @@ public final class ParityBeans {
 
   /** A crypto engine no container prefers, beside {@link ContractBeans.CryptoEngineBean}. */
   public static final class SecondCryptoEngine implements Supplier<CryptoEngine> {
+    /** Creates the fixture. */
+    public SecondCryptoEngine() {}
+
     @Override
     public CryptoEngine get() {
       return new InMemoryCryptoEngine();
@@ -165,7 +187,11 @@ public final class ParityBeans {
       this.delegate = delegate;
     }
 
-    /** The commands handed to this bus, in order. */
+    /**
+     * The commands handed to this bus, in order.
+     *
+     * @return the commands handed to this bus
+     */
     public List<Command> seen() {
       return List.copyOf(seen);
     }
@@ -190,6 +216,9 @@ public final class ParityBeans {
     private static volatile SubscriptionLeadership observed;
     private static volatile CompletableFuture<SagaType> underWay = new CompletableFuture<>();
     private static volatile CompletableFuture<Boolean> ledAtTheEnd = new CompletableFuture<>();
+
+    /** Creates the fixture. */
+    public SweptSagaStore() {}
 
     @Override
     public SagaStore get() {
@@ -280,12 +309,18 @@ public final class ParityBeans {
     /** The projection's name. */
     public static final String NAME = "orders.v2";
 
+    /** Creates the fixture. */
+    public DottedProjection() {}
+
     @Override
     public void process(List<EventEnvelope> batch) {}
   }
 
   /** A saga runner without a lease of its own, whose saga type is {@code parity-saga-1}. */
   public static final class FirstSweptSaga implements Supplier<SagaRunner<ContractSagaState>> {
+    /** Creates the fixture. */
+    public FirstSweptSaga() {}
+
     @Override
     public SagaRunner<ContractSagaState> get() {
       return sagaRunner("parity-saga-1", new InMemorySagaStore());
@@ -354,6 +389,9 @@ public final class ParityBeans {
 
     /** The runner of the saga type {@code parity-saga-2}. */
     public static final class One implements Supplier<SagaRunner<ContractSagaState>> {
+      /** Creates the fixture. */
+      public One() {}
+
       @Override
       public SagaRunner<ContractSagaState> get() {
         return runner("parity-saga-2");
@@ -362,6 +400,9 @@ public final class ParityBeans {
 
     /** The runner of the saga type {@code parity-saga-3}. */
     public static final class Other implements Supplier<SagaRunner<ContractSagaState>> {
+      /** Creates the fixture. */
+      public Other() {}
+
       @Override
       public SagaRunner<ContractSagaState> get() {
         return runner("parity-saga-3");

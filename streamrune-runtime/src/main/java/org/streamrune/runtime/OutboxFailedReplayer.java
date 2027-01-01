@@ -43,17 +43,21 @@ public final class OutboxFailedReplayer {
 
   /** Outcome of {@link #replay(OutboxEntryId)}. */
   public enum ReplayOutcome {
+    /** The entry was replayed: it is {@code PENDING} again. */
     REPLAYED,
     /** The entry exists but is not {@code FAILED}: already replayed, skipped, or never failed. */
     NOT_FAILED,
+    /** No entry has this id. */
     NOT_FOUND
   }
 
   /** Outcome of {@link #skip(OutboxEntryId, String, String)}. */
   public enum SkipOutcome {
+    /** The entry was skipped: it is {@code SKIPPED} now. */
     SKIPPED,
     /** The entry exists but is not {@code FAILED}: already replayed, skipped, or never failed. */
     NOT_FAILED,
+    /** No entry has this id. */
     NOT_FOUND
   }
 
@@ -116,6 +120,9 @@ public final class OutboxFailedReplayer {
    * Replays one {@code FAILED} entry: {@code FAILED → PENDING} at its original position (same row,
    * same {@code seq}). One statement; a rerun finds the row in another status than {@code FAILED}
    * and returns {@link ReplayOutcome#NOT_FAILED}.
+   *
+   * @param id the id of the entry to replay
+   * @return the outcome of the replay
    */
   public ReplayOutcome replay(OutboxEntryId id) {
     Objects.requireNonNull(id, "id is required");
@@ -141,6 +148,8 @@ public final class OutboxFailedReplayer {
    *
    * @param skippedBy the operator identity the application resolved (required, non-blank)
    * @param reason why the entry will never be delivered — the ticket (required, non-blank)
+   * @param id the id of the entry to skip
+   * @return the outcome of the skip
    */
   public SkipOutcome skip(OutboxEntryId id, String skippedBy, String reason) {
     Objects.requireNonNull(id, "id is required");
@@ -177,6 +186,9 @@ public final class OutboxFailedReplayer {
    * rerun enumerates only the rows still {@code FAILED}.
    *
    * @return the number of rows that became {@code SKIPPED}
+   * @param maxEntries the most {@code FAILED} entries to skip
+   * @param skippedBy the operator identity the application resolved
+   * @param reason why the entries will never be delivered
    */
   public int skipFailed(int maxEntries, String skippedBy, String reason) {
     if (maxEntries < 1) {

@@ -14,9 +14,18 @@ import org.streamrune.core.types.LogSanitizer;
  */
 public final class SagaTimeoutException extends RuntimeException {
 
+  /** The ID of the saga that timed out. */
   private final SagaId sagaId;
+
+  /** The timeout the saga exceeded. */
   private final Duration timeout;
 
+  /**
+   * Creates the exception for a saga that timed out.
+   *
+   * @param sagaId the ID of the saga that timed out
+   * @param timeout the timeout the saga exceeded
+   */
   public SagaTimeoutException(SagaId sagaId, Duration timeout) {
     super(
         "Saga '%s' timed out after %s"
@@ -25,10 +34,20 @@ public final class SagaTimeoutException extends RuntimeException {
     this.timeout = timeout;
   }
 
+  /**
+   * Returns the ID of the saga that timed out.
+   *
+   * @return the ID of the saga that timed out
+   */
   public SagaId sagaId() {
     return sagaId;
   }
 
+  /**
+   * Returns the timeout the saga exceeded.
+   *
+   * @return the timeout the saga exceeded
+   */
   public Duration timeout() {
     return timeout;
   }

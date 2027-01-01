@@ -49,6 +49,8 @@ public final class JdbcForgottenSubjectStore implements ForgottenSubjectStore {
   private final DataSource dataSource;
 
   /**
+   * Creates a store that keeps the tombstones in the {@code forgotten_subjects} table.
+   *
    * @param dataSource a pooled {@link DataSource} whose database has the {@code forgotten_subjects}
    *     table (created by the crypto Flyway baseline); must not be null
    */

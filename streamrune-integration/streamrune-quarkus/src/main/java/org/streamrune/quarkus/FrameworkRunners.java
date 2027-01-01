@@ -223,7 +223,12 @@ public class FrameworkRunners {
     this.beanManager = null;
   }
 
-  /** The continuous projections' runner; see {@link ProjectionProducer#multiProjectionRunner}. */
+  /**
+   * The continuous projections' runner; see {@link ProjectionProducer#multiProjectionRunner}.
+   *
+   * @return the runner of the continuous projections, or {@code null} when there is none to run or
+   *     the application declares its own
+   */
   @Produces
   @DefaultBean
   @Named(ProjectionProducer.FRAMEWORK_MULTI_RUNNER)
@@ -245,7 +250,12 @@ public class FrameworkRunners {
                 appendSignal));
   }
 
-  /** The scheduled ones'; see {@link ProjectionProducer#scheduledProjectionRunner}. */
+  /**
+   * The scheduled ones'; see {@link ProjectionProducer#scheduledProjectionRunner}.
+   *
+   * @return the runner of the scheduled projections, or {@code null} when there is none to run or
+   *     the application declares its own
+   */
   @Produces
   @DefaultBean
   @Named(ProjectionProducer.FRAMEWORK_SCHEDULED_RUNNER)
@@ -265,7 +275,12 @@ public class FrameworkRunners {
                 tracing.get()));
   }
 
-  /** The outbox relay; see {@link StreamRuneProducers#outboxPoller}. */
+  /**
+   * The outbox relay; see {@link StreamRuneProducers#outboxPoller}.
+   *
+   * @return the outbox relay, or {@code null} when the producer builds none or the application
+   *     declares its own
+   */
   @Produces
   @DefaultBean
   @Named(StreamRuneProducers.FRAMEWORK_OUTBOX_POLLER)
@@ -282,7 +297,12 @@ public class FrameworkRunners {
                 appendSignal));
   }
 
-  /** See {@link StreamRuneProducers#outboxRetentionSweeper}. */
+  /**
+   * See {@link StreamRuneProducers#outboxRetentionSweeper}.
+   *
+   * @return the outbox retention sweeper, or {@code null} when the producer builds none or the
+   *     application declares its own
+   */
   @Produces
   @DefaultBean
   @Named(StreamRuneProducers.FRAMEWORK_OUTBOX_RETENTION_SWEEPER)
@@ -291,7 +311,12 @@ public class FrameworkRunners {
         () -> producers.outboxRetentionSweeper(outboxStore, properties, metrics, relayHealth));
   }
 
-  /** See {@link StreamRuneProducers#inboxRetentionSweeper}. */
+  /**
+   * See {@link StreamRuneProducers#inboxRetentionSweeper}.
+   *
+   * @return the command-inbox retention sweeper, or {@code null} when the producer builds none or
+   *     the application declares its own
+   */
   @Produces
   @DefaultBean
   @Named(StreamRuneProducers.FRAMEWORK_INBOX_RETENTION_SWEEPER)
@@ -302,7 +327,12 @@ public class FrameworkRunners {
                 applicationInbox, backendStores, properties, metrics, relayHealth));
   }
 
-  /** See {@link StreamRuneProducers#sagaDeadLetterRetentionSweeper}. */
+  /**
+   * See {@link StreamRuneProducers#sagaDeadLetterRetentionSweeper}.
+   *
+   * @return the saga dead-letter retention sweeper, or {@code null} when the producer builds none
+   *     or the application declares its own
+   */
   @Produces
   @DefaultBean
   @Named(StreamRuneProducers.FRAMEWORK_SAGA_DEAD_LETTER_RETENTION_SWEEPER)
@@ -313,7 +343,12 @@ public class FrameworkRunners {
                 applicationSagaDeadLetterStore, backendStores, properties, metrics, relayHealth));
   }
 
-  /** See {@link StreamRuneProducers#deadLetterRetentionSweeper}. */
+  /**
+   * See {@link StreamRuneProducers#deadLetterRetentionSweeper}.
+   *
+   * @return the dead-letter retention sweeper, or {@code null} when the producer builds none or the
+   *     application declares its own
+   */
   @Produces
   @DefaultBean
   @Named(StreamRuneProducers.FRAMEWORK_DEAD_LETTER_RETENTION_SWEEPER)
@@ -324,7 +359,12 @@ public class FrameworkRunners {
                 deadLetterQueue, properties, metrics, relayHealth));
   }
 
-  /** See {@link StreamRuneProducers#deadLetterRetryRunner}. */
+  /**
+   * See {@link StreamRuneProducers#deadLetterRetryRunner}.
+   *
+   * @return the dead-letter retry runner, or {@code null} when the producer builds none or the
+   *     application declares its own
+   */
   @Produces
   @DefaultBean
   @Named(StreamRuneProducers.FRAMEWORK_DEAD_LETTER_RETRY_RUNNER)

@@ -42,15 +42,29 @@ package org.streamrune.core.saga;
  * </ul>
  */
 public enum SagaStatus {
+  /** The saga exists and has not progressed past its start. */
   STARTED,
+  /** One or more steps are in progress. */
   RUNNING,
+  /** All steps succeeded. Terminal. */
   COMPLETED,
+  /** A compensation episode is in progress. */
   COMPENSATING,
+  /** All compensation steps completed. Terminal. */
   COMPENSATED,
+  /** An unrecoverable failure. Terminal. */
   FAILED,
+  /**
+   * The saga is quarantined and processes no further events. A dead-letter replay or an operator
+   * can bring it back.
+   */
   FAULTED;
 
-  /** Terminal statuses: the saga is finished and must not be processed further. */
+  /**
+   * Terminal statuses: the saga is finished and must not be processed further.
+   *
+   * @return {@code true} if the saga is finished
+   */
   public boolean isTerminal() {
     return this == COMPLETED || this == COMPENSATED || this == FAILED;
   }
@@ -71,6 +85,8 @@ public enum SagaStatus {
    * in-flight compensation episode (re-driving it at the existing version under the shared
    * episode-scoped key), which is what lets a saga with no {@code SagaTimeoutRunner} configured
    * still reach a terminal status after its compensation owner crashes.
+   *
+   * @return {@code true} if the saga is terminal or faulted
    */
   public boolean isHalted() {
     return isTerminal() || this == FAULTED;

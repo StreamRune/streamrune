@@ -62,6 +62,13 @@ public final class AuditingQueryBus implements QueryBus {
   private final StreamRuneMetrics metrics;
   private final Map<Class<?>, Boolean> auditableCache = new ConcurrentHashMap<>();
 
+  /**
+   * Creates an auditing bus with no metrics. A dispatched query whose class is annotated
+   * {@code @Auditable} is recorded in the audit store.
+   *
+   * @param delegate the query bus to delegate to
+   * @param auditStore the audit store to write to
+   */
   public AuditingQueryBus(QueryBus delegate, AuditStore auditStore) {
     this(delegate, auditStore, StreamRuneMetrics.NOOP);
   }
@@ -71,6 +78,8 @@ public final class AuditingQueryBus implements QueryBus {
    *
    * @param metrics the metrics collector; {@link StreamRuneMetrics#NOOP} records nothing, not
    *     {@code null}
+   * @param delegate the query bus to delegate to
+   * @param auditStore the audit store to write to
    */
   public AuditingQueryBus(QueryBus delegate, AuditStore auditStore, StreamRuneMetrics metrics) {
     this.delegate = Objects.requireNonNull(delegate, "delegate");

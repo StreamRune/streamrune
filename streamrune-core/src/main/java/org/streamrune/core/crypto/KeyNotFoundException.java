@@ -9,10 +9,21 @@ package org.streamrune.core.crypto;
  */
 public class KeyNotFoundException extends RuntimeException {
 
+  /**
+   * Creates an exception with the given message.
+   *
+   * @param message the detail message
+   */
   public KeyNotFoundException(String message) {
     super(message);
   }
 
+  /**
+   * Creates an exception with the given message and cause.
+   *
+   * @param message the detail message
+   * @param cause the cause of the failure
+   */
   public KeyNotFoundException(String message, Throwable cause) {
     super(message, cause);
   }

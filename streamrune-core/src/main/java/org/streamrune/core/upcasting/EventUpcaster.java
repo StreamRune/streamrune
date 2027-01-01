@@ -26,6 +26,8 @@ public interface EventUpcaster {
    * The event type this upcaster handles: a name the store's {@link
    * org.streamrune.core.EventTypeRegistry} resolves, canonical or an alias. Building a store with
    * an upcaster for any other name fails with an {@link IllegalStateException}.
+   *
+   * @return the event type this upcaster handles
    */
   EventType eventType();
 
@@ -33,6 +35,8 @@ public interface EventUpcaster {
    * The current (latest) schema version this upcaster produces: 1 or more, as schema versions start
    * at 1. The store reads it once, when it is built, and refuses a value below 1 with an {@link
    * IllegalStateException}.
+   *
+   * @return the current schema version this upcaster produces
    */
   int currentVersion();
 

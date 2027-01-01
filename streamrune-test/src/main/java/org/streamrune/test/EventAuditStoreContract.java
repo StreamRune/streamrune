@@ -45,7 +45,14 @@ public abstract class EventAuditStoreContract {
 
   private static final Instant T0 = Instant.parse("2026-01-01T10:00:00.123Z");
 
-  /** A fresh, empty store. */
+  /** Creates the contract suite. A subclass supplies the store under test. */
+  public EventAuditStoreContract() {}
+
+  /**
+   * A fresh, empty store.
+   *
+   * @return a store over empty storage
+   */
   protected abstract EventAuditStore newStore();
 
   /**

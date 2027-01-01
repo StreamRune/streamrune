@@ -34,9 +34,12 @@ import com.fasterxml.jackson.annotation.JsonValue;
  * whose bound correlation id is reserved and is not the bound saga origin's own. This constructor
  * accepts the prefix, as it accepts everything else already at rest. No API turns a correlation id
  * back into a saga id.
+ *
+ * @param value the correlation identifier
  */
 public record CorrelationId(@JsonValue String value) {
 
+  /** Checks that the value is not blank and has no unpaired surrogate. */
   @JsonCreator
   public CorrelationId {
     if (value == null || value.isBlank()) {
@@ -45,6 +48,11 @@ public record CorrelationId(@JsonValue String value) {
     IdConstraints.requirePairedSurrogates(value, "correlationId");
   }
 
+  /**
+   * Creates a correlation ID with the given value.
+   *
+   * @return the correlation ID with the given value
+   */
   public static CorrelationId of(String value) {
     return new CorrelationId(value);
   }

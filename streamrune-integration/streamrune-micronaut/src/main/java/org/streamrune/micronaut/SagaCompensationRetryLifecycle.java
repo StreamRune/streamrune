@@ -66,6 +66,20 @@ public class SagaCompensationRetryLifecycle
   private Duration stopTimeout = StartupSettings.BACKGROUND_STOP_TIMEOUT_DEFAULT;
   private final List<SagaCompensationRetrySweeper<?>> sweepers = new ArrayList<>();
 
+  /**
+   * Creates the lifecycle with the saga runners and the stores it sweeps.
+   *
+   * @param sagaRunners the saga runners of the application
+   * @param sagaStore the saga store, if one exists
+   * @param leadership the single-active-consumer leadership, if one exists
+   * @param metrics the metrics collector, if one exists
+   * @param relayHealth the relay health contributor, if one exists
+   * @param retryInterval how often the sweeper re-drives compensations
+   * @param giveUpAfter how long a saga may stay {@code COMPENSATING} before it is terminalized
+   * @param inboxRetentionMaxAge how long to keep processed command-inbox rows
+   * @param sagaDeadLetterRetentionMaxAge how long to keep quarantined saga dead-letter entries
+   * @param compensationRetryEnabled whether the compensation-retry sweeper re-drives stuck sagas
+   */
   public SagaCompensationRetryLifecycle(
       List<SagaRunner<?>> sagaRunners,
       @Nullable SagaStore sagaStore,

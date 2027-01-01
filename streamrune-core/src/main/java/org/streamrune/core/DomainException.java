@@ -11,6 +11,11 @@ package org.streamrune.core;
  */
 public class DomainException extends RuntimeException {
 
+  /**
+   * Creates an exception with the given message.
+   *
+   * @param message the detail message
+   */
   public DomainException(String message) {
     super(message);
   }

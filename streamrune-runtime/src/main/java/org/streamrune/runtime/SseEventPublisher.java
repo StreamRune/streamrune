@@ -483,6 +483,11 @@ public class SseEventPublisher implements AutoCloseable {
    */
   @FunctionalInterface
   public interface SseSubscriber {
+    /**
+     * Delivers one event to the subscriber.
+     *
+     * @param envelope the event to deliver
+     */
     void send(EventEnvelope envelope);
   }
 
@@ -490,6 +495,8 @@ public class SseEventPublisher implements AutoCloseable {
   public static final class SlowConsumerException extends RuntimeException {
 
     private final transient StreamId streamId;
+
+    /** The queue capacity that was exceeded. */
     private final int queueCapacity;
 
     SlowConsumerException(StreamId streamId, int queueCapacity) {
@@ -506,12 +513,20 @@ public class SseEventPublisher implements AutoCloseable {
       this.queueCapacity = queueCapacity;
     }
 
-    /** The stream the evicted subscriber was reading. */
+    /**
+     * The stream the evicted subscriber was reading.
+     *
+     * @return the stream the evicted subscriber was reading
+     */
     public StreamId streamId() {
       return streamId;
     }
 
-    /** The per-subscriber queue capacity that was exceeded. */
+    /**
+     * The per-subscriber queue capacity that was exceeded.
+     *
+     * @return the queue capacity that was exceeded
+     */
     public int queueCapacity() {
       return queueCapacity;
     }

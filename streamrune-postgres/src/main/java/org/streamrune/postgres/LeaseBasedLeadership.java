@@ -246,6 +246,8 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
   }
 
   /**
+   * Creates a leadership that keeps its leases in the database of the data source.
+   *
    * @param dataSource pooled data source used for every (stateless, single-statement) operation
    * @param leaseTtl how long a granted lease stays live before it may be taken over; the renew
    *     heartbeat runs at {@code leaseTtl/3}. Must be at least one millisecond — see the Note on

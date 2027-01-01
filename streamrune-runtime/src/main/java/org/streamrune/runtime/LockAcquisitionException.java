@@ -11,19 +11,37 @@ import org.streamrune.core.types.StreamId;
  */
 public class LockAcquisitionException extends LockException {
 
+  /** The stream whose lock could not be acquired. */
   private final StreamId streamId;
 
+  /**
+   * Creates the exception for a lock that could not be acquired.
+   *
+   * @param streamId the stream whose lock is not acquired
+   * @param message the detail message
+   */
   public LockAcquisitionException(StreamId streamId, String message) {
     super(message);
     this.streamId = streamId;
   }
 
+  /**
+   * Creates the exception for a lock that could not be acquired, with its cause.
+   *
+   * @param streamId the stream whose lock is not acquired
+   * @param message the detail message
+   * @param cause the cause
+   */
   public LockAcquisitionException(StreamId streamId, String message, Throwable cause) {
     super(message, cause);
     this.streamId = streamId;
   }
 
-  /** The stream whose lock could not be acquired; its id is {@code streamId().aggregateId()}. */
+  /**
+   * The stream whose lock could not be acquired; its id is {@code streamId().aggregateId()}.
+   *
+   * @return the stream whose lock could not be acquired
+   */
   public StreamId streamId() {
     return streamId;
   }

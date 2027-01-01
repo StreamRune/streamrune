@@ -47,8 +47,13 @@ import org.streamrune.core.types.SubjectId;
  */
 public abstract class CryptoKeyStoreContract {
 
+  /** Creates the contract suite. A subclass supplies the engine under test. */
+  public CryptoKeyStoreContract() {}
+
   /**
    * An engine over key storage that holds no key or tombstone for the subject ids the tests use.
+   *
+   * @return an engine over key storage without keys or tombstones for the subjects of the tests
    */
   protected abstract CryptoEngine newEngine();
 
@@ -56,6 +61,8 @@ public abstract class CryptoKeyStoreContract {
    * Whether keys and tombstones survive a restart (PostgreSQL, filesystem: yes; the in-memory
    * double: no). A durable engine must also implement {@link #sameKeysNewInstance(CryptoEngine)};
    * the restart cases are skipped for an engine that is not.
+   *
+   * @return {@code true} by default, which runs the restart cases
    */
   protected boolean durable() {
     return true;
@@ -65,6 +72,9 @@ public abstract class CryptoKeyStoreContract {
    * A second engine over the same key storage as {@code engine}, as after a process restart:
    * nothing held in the first engine's memory (cached keys, counters) carries over. Called only
    * when {@link #durable()} is true.
+   *
+   * @param engine the first engine, whose keys the new engine reads
+   * @return a second engine over the same key storage, as after a restart
    */
   protected abstract CryptoEngine sameKeysNewInstance(CryptoEngine engine);
 

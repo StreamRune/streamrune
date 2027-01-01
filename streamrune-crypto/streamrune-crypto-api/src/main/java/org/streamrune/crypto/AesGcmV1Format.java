@@ -42,7 +42,11 @@ public final class AesGcmV1Format {
   private final VerifiedCipher verified;
   private final SecureRandom random = new SecureRandom();
 
-  /** Creates the format over the cipher seam of the owning engine. */
+  /**
+   * Creates the format over the cipher seam of the owning engine.
+   *
+   * @param cipher the cipher seam of the owning engine. Must not be null.
+   */
   public AesGcmV1Format(VerifiedCipher cipher) {
     this.verified = Objects.requireNonNull(cipher, "cipher must not be null");
   }
@@ -50,12 +54,23 @@ public final class AesGcmV1Format {
   /**
    * The length of a sealed value of {@code plaintextLength} bytes: the header, the IV, the
    * ciphertext (as long as the plaintext) and the tag.
+   *
+   * @param plaintextLength the plaintext length in bytes
+   * @return the length of the sealed value in bytes
    */
   public static long sealedLength(long plaintextLength) {
     return HEADER_LENGTH + GCM_IV_LENGTH + plaintextLength + GCM_TAG_LENGTH / 8;
   }
 
-  /** Seals {@code plaintext} under {@code key}, naming {@code keyVersion} in the header. */
+  /**
+   * Seals {@code plaintext} under {@code key}, naming {@code keyVersion} in the header.
+   *
+   * @param key the AES-GCM key to seal under
+   * @param keyVersion the key generation to write into the header
+   * @param plaintext the value to seal
+   * @return the sealed value: header, IV, ciphertext and tag
+   * @throws GeneralSecurityException if the cipher fails
+   */
   public byte[] seal(SecretKey key, int keyVersion, byte[] plaintext)
       throws GeneralSecurityException {
     byte[] iv = new byte[GCM_IV_LENGTH];
@@ -71,7 +86,14 @@ public final class AesGcmV1Format {
     return result;
   }
 
-  /** One decryption attempt with a cipher of its own; the caller owns any retry. */
+  /**
+   * One decryption attempt with a cipher of its own; the caller owns any retry.
+   *
+   * @param key the AES-GCM key to open the value with
+   * @param blob the sealed value
+   * @return the plaintext
+   * @throws GeneralSecurityException if the authentication tag does not match, or the cipher fails
+   */
   public byte[] openOnce(SecretKey key, byte[] blob) throws GeneralSecurityException {
     Cipher cipher =
         verified.cipher(
@@ -135,6 +157,10 @@ public final class AesGcmV1Format {
    * version byte of {@code < 1} or {@code > currentKeyVersion} is not a generation an engine ever
    * minted for the subject, so it stays a loud corruption error — otherwise flipping the byte low
    * would silently redact ANY subject's field, including never-erased ones.
+   *
+   * @param subjectDigest the hashed subject id, for the message
+   * @param blob the sealed value to check
+   * @param currentKeyVersion the current key generation of the subject
    */
   public static void validateHeader(String subjectDigest, byte[] blob, int currentKeyVersion) {
     // Every rejection below is DETERMINISTIC (a property of the blob, not of the key store), so it

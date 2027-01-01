@@ -51,6 +51,7 @@ public interface AggregateLocker {
    * @throws LockException if the lock cannot be acquired (e.g. the timeout elapses while another
    *     holder keeps it, or the acquisition is interrupted). Implementations throw this type or a
    *     subtype of it; the command bus classifies it as a transient, retryable failure.
+   * @return the handle that releases the lock when closed
    */
   AutoCloseable acquireLock(StreamId streamId, Duration timeout);
 

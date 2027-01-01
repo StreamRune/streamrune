@@ -59,14 +59,27 @@ public final class VerifiedCipher {
    */
   @FunctionalInterface
   public interface CipherFactory {
-    /** Creates a cipher initialised for {@code mode} under {@code key} with {@code params}. */
+    /**
+     * Creates a cipher initialised for {@code mode} under {@code key} with {@code params}.
+     *
+     * @param mode the cipher mode, such as {@code Cipher.ENCRYPT_MODE}
+     * @param key the key to initialise the cipher with
+     * @param params the algorithm parameters, such as the GCM IV and tag length
+     * @return the initialised cipher
+     * @throws GeneralSecurityException if the cipher cannot be created or initialised
+     */
     Cipher create(int mode, Key key, AlgorithmParameterSpec params) throws GeneralSecurityException;
   }
 
   /** One attempt to open a value with a cipher of its own. */
   @FunctionalInterface
   public interface Attempt {
-    /** Runs the attempt and returns the plaintext it opened. */
+    /**
+     * Runs the attempt and returns the plaintext it opened.
+     *
+     * @return the plaintext
+     * @throws GeneralSecurityException if the attempt fails
+     */
     byte[] run() throws GeneralSecurityException;
   }
 
@@ -89,6 +102,8 @@ public final class VerifiedCipher {
   private final CipherFactory ciphers;
 
   /**
+   * Creates the cipher seam and the self-check of one engine.
+   *
    * @param metrics counts failed self-checks and retried decryptions; a sample it fails to record
    *     never changes the outcome of the operation
    * @param log the owning engine's logger; the WARN lines are logged under its category
@@ -101,7 +116,15 @@ public final class VerifiedCipher {
     this.ciphers = Objects.requireNonNull(ciphers, "ciphers must not be null");
   }
 
-  /** One fresh cipher per call, from the factory. */
+  /**
+   * Creates one fresh cipher from the factory.
+   *
+   * @param mode the cipher mode, such as {@code Cipher.ENCRYPT_MODE}
+   * @param key the key to initialise the cipher with
+   * @param params the algorithm parameters
+   * @return the initialised cipher
+   * @throws GeneralSecurityException if the cipher cannot be created or initialised
+   */
   public Cipher cipher(int mode, Key key, AlgorithmParameterSpec params)
       throws GeneralSecurityException {
     return ciphers.create(mode, key, params);
@@ -112,6 +135,10 @@ public final class VerifiedCipher {
    * plaintext}. Any failure — a mismatch, a tag failure or an exception of the check itself —
    * throws the transient {@link CryptoOperationException}; see the class comment for where the
    * failure is attached.
+   *
+   * @param subjectId the subject the value belongs to
+   * @param plaintext the value that the fresh encryption must decrypt to
+   * @param openOnce the attempt that decrypts the fresh encryption
    */
   public void verify(SubjectId subjectId, byte[] plaintext, Attempt openOnce) {
     Exception failure = null;
@@ -155,6 +182,12 @@ public final class VerifiedCipher {
   /**
    * Decrypts, and retries once with a fresh cipher when the authentication tag does not match. A
    * second mismatch propagates with the first attached as suppressed: the value itself is bad.
+   *
+   * @param subjectId the subject the value belongs to
+   * @param openOnce the attempt that opens the value
+   * @return the plaintext
+   * @throws GeneralSecurityException if the value fails its authentication tag twice, or an attempt
+   *     fails otherwise
    */
   public byte[] openWithOneRetry(SubjectId subjectId, Attempt openOnce)
       throws GeneralSecurityException {

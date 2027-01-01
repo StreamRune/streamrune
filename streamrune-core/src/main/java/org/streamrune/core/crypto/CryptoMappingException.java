@@ -53,10 +53,21 @@ public class CryptoMappingException extends CryptoOperationException {
 
   @Serial private static final long serialVersionUID = 1L;
 
+  /**
+   * Creates an exception with the given message.
+   *
+   * @param message the detail message
+   */
   public CryptoMappingException(String message) {
     super(message);
   }
 
+  /**
+   * Creates an exception with the given message and cause.
+   *
+   * @param message the detail message
+   * @param cause the cause of the failure
+   */
   public CryptoMappingException(String message, Throwable cause) {
     super(message, cause);
   }

@@ -21,6 +21,7 @@ import org.streamrune.core.types.SubscriptionName;
  */
 public interface StreamRuneMetrics {
 
+  /** A metrics sink that records nothing. */
   StreamRuneMetrics NOOP = new StreamRuneMetrics() {};
 
   /** Records a command dispatch. */
@@ -952,6 +953,8 @@ public interface StreamRuneMetrics {
    * Records the number of distinct non-null aggregates with an unresolved {@code FAILED} outbox
    * entry (gauge semantics, latest sample wins). See {@link
    * org.streamrune.core.metrics.MetricNames#OUTBOX_BLOCKED_AGGREGATES}.
+   *
+   * @param failedAggregates the number of aggregates with an unresolved {@code FAILED} entry
    */
   default void recordOutboxBlockedAggregates(long failedAggregates) {}
 
@@ -959,6 +962,8 @@ public interface StreamRuneMetrics {
    * Records the age in seconds of the oldest unresolved {@code FAILED} outbox entry, {@code 0} when
    * none (gauge semantics). See {@link
    * org.streamrune.core.metrics.MetricNames#OUTBOX_BLOCKAGE_AGE_SECONDS}.
+   *
+   * @param seconds the age of the oldest unresolved entry, in seconds
    */
   default void recordOutboxBlockageAge(long seconds) {}
 
@@ -971,6 +976,8 @@ public interface StreamRuneMetrics {
   /**
    * Records {@code SKIPPED} outbox rows swept by the retention job. See {@link
    * org.streamrune.core.metrics.MetricNames#OUTBOX_SKIPPED_SWEPT}.
+   *
+   * @param rows the number of rows swept
    */
   default void recordOutboxSkippedSwept(long rows) {}
 

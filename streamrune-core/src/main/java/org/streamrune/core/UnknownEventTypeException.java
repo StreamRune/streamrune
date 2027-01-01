@@ -18,7 +18,10 @@ import org.streamrune.core.types.LogSanitizer;
  */
 public class UnknownEventTypeException extends EventStoreException {
 
+  /** The persisted type name that could not be resolved. */
   private final String typeName;
+
+  /** The type names registered for the failed lookup, sorted. */
   private final List<String> registeredTypes;
 
   /**
@@ -45,12 +48,20 @@ public class UnknownEventTypeException extends EventStoreException {
             registeredTypes.stream().sorted().toList());
   }
 
-  /** The persisted type name that could not be resolved. */
+  /**
+   * The persisted type name that could not be resolved.
+   *
+   * @return the persisted type name that could not be resolved
+   */
   public String typeName() {
     return typeName;
   }
 
-  /** The type names registered for the failed lookup kind, sorted; immutable. */
+  /**
+   * The type names registered for the failed lookup kind, sorted; immutable.
+   *
+   * @return the registered type names, sorted and unmodifiable
+   */
   public List<String> registeredTypes() {
     return registeredTypes;
   }

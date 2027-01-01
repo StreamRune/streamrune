@@ -489,6 +489,8 @@ public final class OutboxPoller implements AutoCloseable {
    * stores a batch and then fails still counts as one more failure in a row; a cycle that the stop
    * ends before its claim clears nothing. A non-zero value means the relay is degraded — still
    * running, retrying with backoff.
+   *
+   * @return the number of poll cycles that failed in a row
    */
   public int consecutiveFailures() {
     return loop.pollLoop().consecutiveFailures();
@@ -1469,6 +1471,8 @@ public final class OutboxPoller implements AutoCloseable {
    * {@link #isAlive()} this distinguishes a relay that was never started (or was cleanly closed)
    * from one whose poll thread <em>died</em> — {@code isStarted() && !isAlive()} is the dead-relay
    * signal the health check reports DOWN.
+   *
+   * @return {@code true} if the relay was started and has not been closed
    */
   public boolean isStarted() {
     return loop.isStarted();
@@ -1483,6 +1487,8 @@ public final class OutboxPoller implements AutoCloseable {
    * Returns whether the relay's poll thread is currently alive. A started relay whose thread is not
    * alive died unexpectedly (e.g. an {@link Error} escaped the poll loop) — see {@link
    * #isStarted()}.
+   *
+   * @return {@code true} if the poll thread is alive
    */
   public boolean isAlive() {
     return loop.isAlive();
@@ -1900,6 +1906,11 @@ public final class OutboxPoller implements AutoCloseable {
     return stopTimeout;
   }
 
+  /**
+   * Returns a new builder for the relay.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }
@@ -1924,6 +1935,15 @@ public final class OutboxPoller implements AutoCloseable {
     private StreamRuneTracing tracing = StreamRuneTracing.NOOP;
     private AppendSignal appendSignal = AppendSignal.NOOP;
 
+    /** Creates an empty builder. */
+    public Builder() {}
+
+    /**
+     * Sets the outbox store.
+     *
+     * @param store the outbox store
+     * @return this builder
+     */
     public Builder outboxStore(OutboxStore store) {
       this.store = store;
       return this;
@@ -1933,12 +1953,21 @@ public final class OutboxPoller implements AutoCloseable {
      * Sets the metrics collector. Optional; defaults to {@link StreamRuneMetrics#NOOP}. It emits
      * {@link StreamRuneMetrics#recordOutboxDeliveryFailed()} when an entry reaches terminal {@code
      * FAILED}.
+     *
+     * @param metrics the metrics collector
+     * @return this builder
      */
     public Builder metrics(StreamRuneMetrics metrics) {
       this.metrics = Objects.requireNonNull(metrics, "metrics is required");
       return this;
     }
 
+    /**
+     * Sets the publisher the entries are sent with.
+     *
+     * @param publisher the publisher
+     * @return this builder
+     */
     public Builder publisher(OutboxPublisher publisher) {
       this.publisher = publisher;
       return this;
@@ -1978,16 +2007,34 @@ public final class OutboxPoller implements AutoCloseable {
       return this;
     }
 
+    /**
+     * Sets the retry policy of a failed delivery.
+     *
+     * @param retryPolicy the retry policy
+     * @return this builder
+     */
     public Builder retryPolicy(RetryPolicy retryPolicy) {
       this.retryPolicy = retryPolicy;
       return this;
     }
 
+    /**
+     * Sets the number of entries claimed per batch.
+     *
+     * @param batchSize the number of entries per batch
+     * @return this builder
+     */
     public Builder batchSize(int batchSize) {
       this.batchSize = batchSize;
       return this;
     }
 
+    /**
+     * Sets the interval between two polls.
+     *
+     * @param pollInterval the interval between two polls
+     * @return this builder
+     */
     public Builder pollInterval(Duration pollInterval) {
       this.pollInterval = pollInterval;
       return this;
@@ -2032,6 +2079,11 @@ public final class OutboxPoller implements AutoCloseable {
       return this;
     }
 
+    /**
+     * Builds the relay.
+     *
+     * @return the relay
+     */
     public OutboxPoller build() {
       if (store == null) {
         throw new IllegalStateException("outboxStore is required");

@@ -120,6 +120,25 @@ import org.streamrune.core.types.EventId;
  * null} on a row a store returns.
  *
  * @param <S> the saga state type
+ * @param state the domain state of the saga
+ * @param status the lifecycle status from the store row
+ * @param version the row version, the compare-and-set token for {@link SagaStore#update}
+ * @param updatedAt when the row was last written
+ * @param episodeVersion the row version at which the compensation episode began, or {@code null}
+ *     for a row that never entered one
+ * @param episodeClaimedAt when the compensation episode was claimed, or {@code null} for a row that
+ *     never entered one
+ * @param episodeCauseEventId the ID of the event that opened the compensation episode, or {@code
+ *     null} if there is no episode or no event opened it
+ * @param genesisApplied whether the forward step of the start event has been applied
+ * @param preFaultStatus the status a {@code FAULTED} row had before the fault; {@code null} for a
+ *     row that is not {@code FAULTED}, and for a forward fault before the start was applied
+ * @param deadLetterPending whether a dead-letter entry for the saga is pending
+ * @param lastAppliedOffset the highest global offset applied to the saga, or {@code null} before
+ *     any
+ * @param lastReplayedOffset the offset of the last event applied by a dead-letter replay, or {@code
+ *     null} if there is none
+ * @param deadlineFrom the instant the forward deadline is measured from
  */
 public record LoadedSaga<S extends SagaState>(
     S state,
@@ -141,6 +160,8 @@ public record LoadedSaga<S extends SagaState>(
    * status itself otherwise. {@code null} only for a genesis-pending FORWARD fault (nothing to
    * resume — a replayed start entry re-evolves from {@code initialState}); a claimed {@code
    * COMPENSATING} episode is recorded whatever {@link #genesisApplied()} says.
+   *
+   * @return the status the step resumes from, or {@code null} if there is nothing to resume
    */
   public SagaStatus effectiveStatus() {
     return status == SagaStatus.FAULTED ? preFaultStatus : status;

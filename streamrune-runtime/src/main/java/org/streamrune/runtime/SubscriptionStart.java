@@ -113,6 +113,9 @@ public final class SubscriptionStart {
       new ReadPoisonStreak(UNREADABLE_FIRST_EVENT_BOUND);
 
   /**
+   * Creates the start of a subscription, from its name, its stated position and the stores it
+   * reads.
+   *
    * @param subscriptionName the subscription's name, the key of its checkpoint
    * @param stated the position its builder states, or {@code null} for none
    * @param mustBeStated whether a subscription that states none is refused when it has no
@@ -270,7 +273,11 @@ public final class SubscriptionStart {
     return this;
   }
 
-  /** Whether {@link #decideBeforeLease()} has a decision to make. */
+  /**
+   * Whether {@link #decideBeforeLease()} has a decision to make.
+   *
+   * @return {@code true} if a decision is still to be made
+   */
   public boolean pendingBeforeLease() {
     return stated != null && !settled;
   }
@@ -481,6 +488,9 @@ public final class SubscriptionStart {
    * Whether {@code listener} is what {@link SagaRunner#asEventListener()} returns, so that its
    * subscription begins as one built with {@code sagaRunner(...)} does. A listener that wraps it is
    * not recognised.
+   *
+   * @param listener the listener to check
+   * @return {@code true} if the listener is a saga listener
    */
   public static boolean isSagaListener(EventListener listener) {
     return listener instanceof SagaRunner.PageListener;

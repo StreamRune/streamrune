@@ -45,6 +45,16 @@ public class StreamRuneStartupLogger {
   private final Config config;
   private final BeanManager beanManager;
 
+  /**
+   * Creates the logger with the configuration and the instances it reports.
+   *
+   * @param properties the StreamRune configuration
+   * @param eventStore the event store
+   * @param cryptoEngine the crypto engine, if one exists
+   * @param projections the projections of the application
+   * @param config the configuration of the application
+   * @param beanManager the CDI bean manager
+   */
   @jakarta.inject.Inject
   public StreamRuneStartupLogger(
       StreamRuneQuarkusProperties properties,
@@ -74,6 +84,11 @@ public class StreamRuneStartupLogger {
     this.beanManager = null;
   }
 
+  /**
+   * Logs the StreamRune banner when the application starts, unless the startup log is off.
+   *
+   * @param event the startup event
+   */
   // public: the observer invoker Arc generates may live in another classloader (see the
   // client-proxy constructor's rationale).
   public void onStart(@Observes StartupEvent event) {

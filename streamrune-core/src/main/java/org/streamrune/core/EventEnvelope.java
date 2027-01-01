@@ -30,6 +30,7 @@ public record EventEnvelope(
     DomainEvent event,
     EventMetadata metadata) {
 
+  /** Checks that every component is present and that the event type is not blank. */
   public EventEnvelope {
     if (globalOffset == null) {
       throw new IllegalArgumentException("globalOffset is required");
@@ -51,12 +52,20 @@ public record EventEnvelope(
     }
   }
 
-  /** The aggregate type of the stream this event belongs to. */
+  /**
+   * The aggregate type of the stream this event belongs to.
+   *
+   * @return the aggregate type of the stream this event belongs to
+   */
   public AggregateType aggregateType() {
     return streamId.aggregateType();
   }
 
-  /** The aggregate id of the stream this event belongs to. */
+  /**
+   * The aggregate id of the stream this event belongs to.
+   *
+   * @return the aggregate ID of the stream this event belongs to
+   */
   public AggregateId aggregateId() {
     return streamId.aggregateId();
   }

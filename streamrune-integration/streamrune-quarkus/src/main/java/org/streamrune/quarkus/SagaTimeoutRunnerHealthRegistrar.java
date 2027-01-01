@@ -36,6 +36,12 @@ public class SagaTimeoutRunnerHealthRegistrar {
   private final List<SagaTimeoutRunner<?>> sagaTimeoutRunners;
   private final Instance<BackgroundRelayHealthContributor> relayHealthInstance;
 
+  /**
+   * Creates the registrar with the saga timeout runners and the relay health instance.
+   *
+   * @param sagaTimeoutRunners the saga timeout runners of the application
+   * @param relayHealthInstance the relay health contributor, if one exists
+   */
   @jakarta.inject.Inject
   public SagaTimeoutRunnerHealthRegistrar(
       @All List<SagaTimeoutRunner<?>> sagaTimeoutRunners,
@@ -53,6 +59,11 @@ public class SagaTimeoutRunnerHealthRegistrar {
     this.relayHealthInstance = null;
   }
 
+  /**
+   * Registers the health of every saga timeout runner when the application starts.
+   *
+   * @param event the startup event
+   */
   // public: the observer invoker Arc generates may live in another classloader (see the
   // client-proxy constructor's rationale).
   public void onStart(@Observes StartupEvent event) {

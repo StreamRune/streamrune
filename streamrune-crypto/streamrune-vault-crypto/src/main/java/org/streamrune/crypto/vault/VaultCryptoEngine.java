@@ -201,6 +201,11 @@ public final class VaultCryptoEngine implements CryptoEngine {
         || host.equals("[::1]");
   }
 
+  /**
+   * Returns a new builder for the engine.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }
@@ -1491,6 +1496,10 @@ public final class VaultCryptoEngine implements CryptoEngine {
     return value.asText();
   }
 
+  /**
+   * Builds a {@link VaultCryptoEngine}. The HTTP client, the token and the tombstone store are
+   * required.
+   */
   public static final class Builder {
     private HttpClient httpClient;
     private String vaultAddress = "http://localhost:8200";
@@ -1505,6 +1514,15 @@ public final class VaultCryptoEngine implements CryptoEngine {
     private ForgottenSubjectStore forgottenSubjects;
     private Duration revivalIdentityMargin = DEFAULT_REVIVAL_IDENTITY_MARGIN;
 
+    /** Creates a builder with the default settings. */
+    public Builder() {}
+
+    /**
+     * Sets the HTTP client that sends the requests to Vault. Required.
+     *
+     * @param client the HTTP client
+     * @return this builder
+     */
     public Builder httpClient(HttpClient client) {
       this.httpClient = client;
       return this;
@@ -1516,6 +1534,9 @@ public final class VaultCryptoEngine implements CryptoEngine {
      * every plaintext sent to the transit engine cross the network unencrypted; {@link #build()}
      * logs a WARN for an {@code http://} address of another host. A path is kept ({@code
      * https://proxy.example/vault}), and trailing slashes are ignored.
+     *
+     * @param address the Vault server address, such as {@code https://vault.example:8200}
+     * @return this builder
      */
     public Builder vaultAddress(String address) {
       this.vaultAddress = address;
@@ -1529,6 +1550,10 @@ public final class VaultCryptoEngine implements CryptoEngine {
      *
      * <p>For a token that is replaced while the application runs (a short-lived token, Vault
      * Agent), use {@link #tokenSupplier(Supplier)}.
+     *
+     * @param token the Vault token; a blank or {@code null} value leaves the token unset, and
+     *     {@link #build()} then fails
+     * @return this builder
      */
     public Builder token(String token) {
       this.token = token == null || token.isBlank() ? null : () -> token;
@@ -1551,18 +1576,35 @@ public final class VaultCryptoEngine implements CryptoEngine {
       return this;
     }
 
+    /**
+     * Sets the mount path of the transit secrets engine. The default is {@code transit}.
+     *
+     * @param mount the mount path of the transit engine
+     * @return this builder
+     */
     public Builder engineMount(String mount) {
       this.engineMount = mount;
       return this;
     }
 
-    /** Per-request timeout. Default 10s. */
+    /**
+     * Sets the timeout of each request. The default is 10 seconds.
+     *
+     * @param timeout the timeout of one request
+     * @return this builder
+     */
     public Builder requestTimeout(Duration timeout) {
       this.requestTimeout = timeout;
       return this;
     }
 
-    /** Retries after the first attempt for connection errors and HTTP 429/5xx. Default 2. */
+    /**
+     * Sets the number of retries after the first attempt, for connection errors and HTTP 429 and
+     * 5xx responses. The default is 2.
+     *
+     * @param maxRetries the number of retries, at least 0
+     * @return this builder
+     */
     public Builder maxRetries(int maxRetries) {
       this.maxRetries = maxRetries;
       return this;
@@ -1571,6 +1613,9 @@ public final class VaultCryptoEngine implements CryptoEngine {
     /**
      * Initial backoff between attempts; doubles per retry up to a 30s ceiling. A delay above the
      * ceiling is used as configured for every retry. Default 200ms.
+     *
+     * @param retryDelay the initial backoff between attempts
+     * @return this builder
      */
     public Builder retryDelay(Duration retryDelay) {
       this.retryDelay = retryDelay;
@@ -1588,6 +1633,7 @@ public final class VaultCryptoEngine implements CryptoEngine {
      * / single-process ephemeral use.
      *
      * @param forgottenSubjects the tombstone store; must not be null
+     * @return this builder
      */
     public Builder forgottenSubjectStore(ForgottenSubjectStore forgottenSubjects) {
       if (forgottenSubjects == null) {
@@ -1613,12 +1659,18 @@ public final class VaultCryptoEngine implements CryptoEngine {
      * creation-time resolution is provably fine, e.g. in tests.
      *
      * @param margin a positive duration
+     * @return this builder
      */
     public Builder revivalIdentityMargin(Duration margin) {
       this.revivalIdentityMargin = margin;
       return this;
     }
 
+    /**
+     * Returns a new engine. Fails when a required setting is missing or a value is out of range.
+     *
+     * @return the configured engine
+     */
     public VaultCryptoEngine build() {
       if (httpClient == null) {
         throw new IllegalStateException("httpClient is required");

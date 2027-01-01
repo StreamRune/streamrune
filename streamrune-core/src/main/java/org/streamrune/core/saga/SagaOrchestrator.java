@@ -116,7 +116,11 @@ public interface SagaOrchestrator<S extends SagaState> {
    */
   SagaType sagaType();
 
-  /** Java type of the saga state; required for deserialization from storage. */
+  /**
+   * Java type of the saga state; required for deserialization from storage.
+   *
+   * @return the Java class of the saga state
+   */
   Class<S> stateType();
 
   /**
@@ -124,10 +128,18 @@ public interface SagaOrchestrator<S extends SagaState> {
    *
    * <p>Any exception thrown here is treated as a poison event: see the class-level failure
    * contract.
+   *
+   * @param sagaId the ID of the new saga instance
+   * @return the initial state
    */
   S initialState(SagaId sagaId);
 
-  /** Returns {@code true} if this event should trigger the creation of a new saga instance. */
+  /**
+   * Returns {@code true} if this event should trigger the creation of a new saga instance.
+   *
+   * @param event the event to test
+   * @return {@code true} if the event starts a new saga instance
+   */
   boolean isStartEvent(EventEnvelope event);
 
   /**
@@ -151,6 +163,9 @@ public interface SagaOrchestrator<S extends SagaState> {
    * exception per the class-level failure contract: the event is quarantined as a
    * <em>null-saga</em> dead-letter entry and processing continues with the next event. Fix the
    * router (or the producer) and replay the entry.
+   *
+   * @param event the event whose saga ID is extracted
+   * @return the ID of the saga the event belongs to
    */
   SagaId extractSagaId(EventEnvelope event);
 
@@ -217,6 +232,10 @@ public interface SagaOrchestrator<S extends SagaState> {
    *
    * <p>Any exception thrown here is treated as a poison event: see the class-level failure
    * contract.
+   *
+   * @param state the current state of the saga
+   * @param event the event to apply
+   * @return the new state
    */
   S evolve(S state, EventEnvelope event);
 
@@ -232,6 +251,10 @@ public interface SagaOrchestrator<S extends SagaState> {
    *
    * <p>Any exception thrown here is treated as a poison event: see the class-level failure
    * contract.
+   *
+   * @param state the current state of the saga
+   * @param event the event that triggered the call
+   * @return the commands to dispatch, or an empty list to dispatch none
    */
   List<SagaCommand> handle(S state, EventEnvelope event);
 
@@ -305,6 +328,7 @@ public interface SagaOrchestrator<S extends SagaState> {
    *     the implementation
    * @param failedCommand the command that failed, or {@code null} when a crashed compensation
    *     episode is resumed or an operator compensates a forward-faulted saga
+   * @return the compensation commands, or an empty list to skip compensation
    */
   List<SagaCommand> compensate(S state, Throwable failure, SagaCommand failedCommand);
 }

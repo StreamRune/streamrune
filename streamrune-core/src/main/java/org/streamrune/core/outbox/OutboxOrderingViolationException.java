@@ -13,9 +13,18 @@ import org.streamrune.core.types.LogSanitizer;
  */
 public final class OutboxOrderingViolationException extends IllegalArgumentException {
 
+  /** The ID of the refused entry. */
   private final OutboxEntryId entryId;
+
+  /** The payload type of the refused entry. */
   private final String payloadType;
 
+  /**
+   * Creates an exception for an entry with no stream ID on a strict channel.
+   *
+   * @param entryId the ID of the refused entry
+   * @param payloadType the payload type of the refused entry
+   */
   public OutboxOrderingViolationException(OutboxEntryId entryId, String payloadType) {
     super(
         "Outbox entry "
@@ -33,10 +42,20 @@ public final class OutboxOrderingViolationException extends IllegalArgumentExcep
     this.payloadType = payloadType;
   }
 
+  /**
+   * The ID of the refused entry.
+   *
+   * @return the ID of the refused entry
+   */
   public OutboxEntryId entryId() {
     return entryId;
   }
 
+  /**
+   * The payload type of the refused entry.
+   *
+   * @return the payload type of the refused entry
+   */
   public String payloadType() {
     return payloadType;
   }

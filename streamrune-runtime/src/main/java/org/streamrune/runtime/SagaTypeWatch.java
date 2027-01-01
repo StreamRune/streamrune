@@ -80,6 +80,8 @@ public final class SagaTypeWatch {
   /**
    * The saga types reported stranded, in name order: two reads in a row found their sagas that are
    * not over, or their saga dead letters, waiting while nothing drives them. Empty until then.
+   *
+   * @return the saga types reported stranded, in name order
    */
   public Set<String> stranded() {
     return stranded;
@@ -88,6 +90,8 @@ public final class SagaTypeWatch {
   /**
    * The reads that failed in a row, or did not answer in time; {@code 0} after a read that
    * succeeded, also when its answer came late.
+   *
+   * @return the number of reads that failed in a row
    */
   public int consecutiveFailures() {
     return consecutiveFailures;

@@ -37,12 +37,23 @@ public class StreamRuneRequestContextHolder {
 
   private StreamRuneContext.RequestContext context;
 
-  /** Returns the request context for the current HTTP request, or {@code null} outside one. */
+  /** Creates the holder. Quarkus creates one per request. */
+  public StreamRuneRequestContextHolder() {}
+
+  /**
+   * Returns the request context for the current HTTP request, or {@code null} outside one.
+   *
+   * @return the request context, or {@code null} outside an HTTP request
+   */
   public StreamRuneContext.RequestContext context() {
     return context;
   }
 
-  /** Sets the request context. Called by {@link StreamRuneRequestFilter}. */
+  /**
+   * Sets the request context. Called by {@link StreamRuneRequestFilter}.
+   *
+   * @param context the request context to hold
+   */
   public void set(StreamRuneContext.RequestContext context) {
     this.context = context;
   }

@@ -195,7 +195,12 @@ public final class SubscriptionHealthContributor {
     this.nanoTime = System::nanoTime;
   }
 
-  /** A contributor with the {@link #DEFAULT_LAG_THRESHOLD} and no metrics. */
+  /**
+   * A contributor with the {@link #DEFAULT_LAG_THRESHOLD} and no metrics.
+   *
+   * @param eventStore the event store to read the head from
+   * @param offsetStore the offset store that holds the checkpoints
+   */
   public SubscriptionHealthContributor(EventStore eventStore, OffsetStore offsetStore) {
     this(eventStore, offsetStore, DEFAULT_LAG_THRESHOLD, StreamRuneMetrics.NOOP);
   }
@@ -205,25 +210,40 @@ public final class SubscriptionHealthContributor {
    * integrations can wire the auto-configured {@link StreamRuneMetrics} bean (and {@code
    * streamrune.subscriptions.lag} is emitted). With {@link StreamRuneMetrics#NOOP} the behaviour is
    * identical to {@link #SubscriptionHealthContributor(EventStore, OffsetStore)}.
+   *
+   * @param eventStore the event store to read the head from
+   * @param offsetStore the offset store that holds the checkpoints
+   * @param metrics the collector that receives the lag gauge
    */
   public SubscriptionHealthContributor(
       EventStore eventStore, OffsetStore offsetStore, StreamRuneMetrics metrics) {
     this(eventStore, offsetStore, DEFAULT_LAG_THRESHOLD, metrics);
   }
 
-  /** A contributor with the given {@link #lagThreshold()} and no metrics. */
+  /**
+   * A contributor with the given {@link #lagThreshold()} and no metrics.
+   *
+   * @param eventStore the event store to read the head from
+   * @param offsetStore the offset store that holds the checkpoints
+   * @param lagThreshold the lag, in events, at which a running subscription is reported {@code
+   *     DEGRADED}
+   */
   public SubscriptionHealthContributor(
       EventStore eventStore, OffsetStore offsetStore, long lagThreshold) {
     this(eventStore, offsetStore, lagThreshold, StreamRuneMetrics.NOOP);
   }
 
   /**
+   * Creates a contributor with the given lag threshold and metrics collector.
+   *
    * @param lagThreshold the lag, in events, at which a running subscription is reported {@code
    *     DEGRADED} — see {@link #lagThreshold()}; at least 1
    * @param metrics the collector that receives the lag gauge; {@link StreamRuneMetrics#NOOP} for
    *     none, not {@code null}
    * @throws IllegalArgumentException if {@code lagThreshold} is below 1
    * @throws NullPointerException if {@code metrics} is {@code null}
+   * @param eventStore the event store to read the head from
+   * @param offsetStore the offset store that holds the checkpoints
    */
   public SubscriptionHealthContributor(
       EventStore eventStore,
@@ -259,6 +279,8 @@ public final class SubscriptionHealthContributor {
   /**
    * The lag, in events between the global head and a subscription's checkpoint, at or above which a
    * running subscription is reported {@code DEGRADED}. Lag alone never reports {@code DOWN}.
+   *
+   * @return the lag, in events, at which a running subscription is reported {@code DEGRADED}
    */
   public long lagThreshold() {
     return lagThreshold;
@@ -393,6 +415,9 @@ public final class SubscriptionHealthContributor {
    * java.util.concurrent.atomic.AtomicBoolean}/{@link java.util.concurrent.atomic.AtomicInteger}
    * instances, not copied values. The runner does not call this after {@link #markTerminalError} in
    * practice, but the method stays total and correct either way.
+   *
+   * @param name the name of the subscription
+   * @param subscription the lifecycle view that replaces the current one
    */
   public void replaceLifecycle(SubscriptionName name, SubscriptionLifecycle subscription) {
     if (this == NOOP) {
@@ -437,6 +462,9 @@ public final class SubscriptionHealthContributor {
    * <p>An {@link UnsupportedOperationException} from the store is not a failure but a permanent
    * capability gap (the store cannot report its head at all): that path returns 0 without a WARN,
    * see {@link #computeLag(SubscriptionName)}.
+   *
+   * @param name the name of the subscription
+   * @return the current lag, in events
    */
   public long currentLag(SubscriptionName name) {
     if (this == NOOP) {
@@ -490,6 +518,8 @@ public final class SubscriptionHealthContributor {
    * <p>If the subscription is not currently registered (a projection that halted during catch-up,
    * before its live subscription was registered), a synthetic terminal-DOWN entry is created so the
    * halt is still visible in the health endpoint.
+   *
+   * @param name the name of the subscription that is halted
    */
   public void markTerminalError(SubscriptionName name) {
     if (this == NOOP) {
@@ -511,6 +541,11 @@ public final class SubscriptionHealthContributor {
         });
   }
 
+  /**
+   * Records a failed delivery of the subscription.
+   *
+   * @param name the name of the subscription
+   */
   public void recordError(SubscriptionName name) {
     var entry = subscriptions.get(name);
     if (entry != null) {
@@ -518,6 +553,11 @@ public final class SubscriptionHealthContributor {
     }
   }
 
+  /**
+   * Records a successful delivery of the subscription.
+   *
+   * @param name the name of the subscription
+   */
   public void recordSuccess(SubscriptionName name) {
     var entry = subscriptions.get(name);
     if (entry != null) {
@@ -529,6 +569,8 @@ public final class SubscriptionHealthContributor {
    * A sample of every registered subscription. It does not throw because a store or a component of
    * the application fails, and it waits for the stores for 4 seconds at most: see the class
    * documentation.
+   *
+   * @return a sample of every registered subscription
    */
   public List<SubscriptionHealth> health() {
     return report(null).subscriptions();
@@ -701,6 +743,8 @@ public final class SubscriptionHealthContributor {
    * The aggregate status of a fresh {@link #health()} sample. A health check that also reports the
    * individual subscriptions should use {@link #overallStatus(List)} on the sample it reports: each
    * call here samples every subscription again, so the two could disagree.
+   *
+   * @return the aggregate status of a fresh sample
    */
   public SubscriptionHealth.Status overallStatus() {
     return overallStatus(health());
@@ -710,6 +754,9 @@ public final class SubscriptionHealthContributor {
    * The aggregate status of one health sample: {@code DOWN} if any subscription is {@code DOWN},
    * otherwise {@code DEGRADED} if any is {@code DEGRADED}, otherwise {@code UP} (also for an empty
    * sample).
+   *
+   * @param healths the sample to aggregate
+   * @return the aggregate status of the sample
    */
   public static SubscriptionHealth.Status overallStatus(List<SubscriptionHealth> healths) {
     if (healths.isEmpty()) {

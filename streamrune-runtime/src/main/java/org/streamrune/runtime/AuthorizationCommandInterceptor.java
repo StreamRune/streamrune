@@ -65,12 +65,16 @@ public final class AuthorizationCommandInterceptor implements CommandInterceptor
    * (bound under {@link StreamRuneContext#SAGA_OWNED}) bypass the policy so a saga's compensation
    * is never killed by a fail-closed policy on an unauthenticated saga thread. The skip is logged.
    * Equivalent to {@code new AuthorizationCommandInterceptor(policy, true)}.
+   *
+   * @param policy the policy that decides each command
    */
   public AuthorizationCommandInterceptor(CommandAuthorizationPolicy policy) {
     this(policy, true);
   }
 
   /**
+   * Creates an interceptor for the policy, with the saga-system principal honored as the flag says.
+   *
    * @param policy the policy consulted for every non-system-principal command (required)
    * @param honorSagaSystemPrincipal when {@code true} (recommended), commands dispatched by a saga
    *     run as the trusted saga-system principal and the policy is not consulted; when {@code

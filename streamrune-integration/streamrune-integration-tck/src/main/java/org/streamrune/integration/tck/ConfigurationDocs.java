@@ -115,6 +115,9 @@ public final class ConfigurationDocs {
   /**
    * The pages {@link #OTHER_PAGES_LIST} lists in the repository at {@code root},
    * repository-relative, in the order it lists them.
+   *
+   * @param root the repository root
+   * @return the page paths, repository-relative
    */
   public static List<String> otherPages(Path root) {
     try {
@@ -130,6 +133,11 @@ public final class ConfigurationDocs {
   /**
    * The markdown files under {@code docs/guide} of the repository, the given repository-relative
    * files (an integration's README) and the {@link #otherPages}, read once.
+   *
+   * @param root the repository root
+   * @param moreFiles repository-relative files to read besides the guides, such as an integration's
+   *     README
+   * @return the documentation read from the repository
    */
   public static ConfigurationDocs read(Path root, String... moreFiles) {
     Map<String, List<String>> files = new LinkedHashMap<>();
@@ -173,6 +181,8 @@ public final class ConfigurationDocs {
   /**
    * The repository root: the nearest directory, from the working directory up, that holds a {@code
    * settings.gradle.kts}.
+   *
+   * @return the repository root directory
    */
   public static Path repositoryRoot() {
     Path dir = Path.of("").toAbsolutePath();
@@ -186,7 +196,11 @@ public final class ConfigurationDocs {
     return dir;
   }
 
-  /** The repository-relative names of the files read. */
+  /**
+   * The repository-relative names of the files read.
+   *
+   * @return the names, sorted
+   */
   public Set<String> fileNames() {
     return new TreeSet<>(files.keySet());
   }
@@ -194,6 +208,9 @@ public final class ConfigurationDocs {
   /**
    * The keys of {@code oracle} that no guide and no given README names, with no placeholder exempt;
    * a key named only on one of the {@link #otherPages} is not documented.
+   *
+   * @param oracle the configuration keys, with their default values
+   * @return the messages of the undocumented keys, one per key
    */
   public List<String> undocumented(Map<String, String> oracle) {
     Set<String> named = new TreeSet<>();
@@ -213,6 +230,9 @@ public final class ConfigurationDocs {
    * Every {@code streamrune.} name in the files that is neither a key of {@code oracle}, a meter, a
    * span attribute, nor a namespace of keys or meters (a name that a key or a meter continues after
    * a dot, or such a name followed by {@code .*}), as {@code file:line: name}.
+   *
+   * @param oracle the configuration keys, with their default values
+   * @return the problems found, one per unknown name
    */
   public List<String> unknown(Map<String, String> oracle) {
     Set<String> known = new TreeSet<>(oracle.keySet());
@@ -253,6 +273,9 @@ public final class ConfigurationDocs {
    * Every row of a table with a {@code Default} column whose default differs from the default of a
    * key of {@code oracle} the row names, as {@code file:line: key: the table says X, the code
    * default is Y}.
+   *
+   * @param oracle the configuration keys, with their default values
+   * @return the problems found, one per wrong row
    */
   public List<String> wrongDefaults(Map<String, String> oracle) {
     List<String> problems = new ArrayList<>();
@@ -275,7 +298,11 @@ public final class ConfigurationDocs {
     return problems;
   }
 
-  /** The number of table rows that state the default of a key: proof the tables were found. */
+  /**
+   * The number of table rows that state the default of a key: proof the tables were found.
+   *
+   * @return the number of rows that state a default
+   */
   public int defaultRowCount() {
     return defaultRows().size();
   }
@@ -284,6 +311,10 @@ public final class ConfigurationDocs {
    * The keys of {@code oracle} missing from {@code declared}, the keys of an integration's
    * configuration metadata; a key with a placeholder segment is exempt, since metadata cannot
    * declare it.
+   *
+   * @param declared the keys the metadata declares
+   * @param oracle the configuration keys, with their default values
+   * @return the messages of the missing keys, one per key
    */
   public static List<String> missingFrom(Set<String> declared, Map<String, String> oracle) {
     List<String> missing = new ArrayList<>();
@@ -303,6 +334,10 @@ public final class ConfigurationDocs {
    * know. The names {@code MisspelledPropertyNames.OTHER_NAMES} lists, which the integrations look
    * up only to refuse them, are not keys and are not reported. Comment lines (starting with {@code
    * //}, {@code /*} or {@code *}) are skipped.
+   *
+   * @param sourceRoot the {@code src/main/java} directory to scan
+   * @param oracle the configuration keys, with their default values
+   * @return the problems found, one per unknown name
    */
   public static List<String> unknownInJavaSources(Path sourceRoot, Map<String, String> oracle) {
     Set<String> known = new TreeSet<>(oracle.keySet());
@@ -338,6 +373,9 @@ public final class ConfigurationDocs {
    * The names of the top-level types declared in the Java sources under {@code sourceRoot}, a
    * {@code src/main/java} directory: what an integration's test loads, with their nested types, to
    * read the annotations its framework reads.
+   *
+   * @param sourceRoot the {@code src/main/java} directory to read
+   * @return the names of the top-level types
    */
   public static List<String> typesDeclaredIn(Path sourceRoot) {
     List<String> types = new ArrayList<>();
@@ -360,6 +398,9 @@ public final class ConfigurationDocs {
    * DefaultRendering} writes it: for a {@code java.time.Duration} key the value is read in the
    * short form ({@code 5s}, {@code 7d}, {@code 500ms}) or in ISO-8601 ({@code PT5M}); any other
    * value is its JSON text, and a key that states none has {@link DefaultRendering#NONE}.
+   *
+   * @param json the configuration metadata file, as a stream
+   * @return the declared keys, each with its stated default
    */
   public static Map<String, String> metadataDefaults(InputStream json) {
     Map<String, String> defaults = new TreeMap<>();
@@ -379,6 +420,11 @@ public final class ConfigurationDocs {
    * #metadataDefaults} reads it, that {@code oracle} does not know or whose stated default differs
    * from the oracle's, as {@code key: …}. The keys the metadata leaves out are {@link
    * #missingFrom}'s.
+   *
+   * @param metadata the declared keys and their stated defaults, as {@link #metadataDefaults} reads
+   *     them
+   * @param oracle the configuration keys, with their default values
+   * @return the problems found, one per key
    */
   public static List<String> wrongMetadata(
       Map<String, String> metadata, Map<String, String> oracle) {
@@ -609,7 +655,11 @@ public final class ConfigurationDocs {
     return root.relativize(file).toString().replace('\\', '/');
   }
 
-  /** The repository root the files were read from. */
+  /**
+   * The repository root the files were read from.
+   *
+   * @return the repository root
+   */
   public Path root() {
     return root;
   }

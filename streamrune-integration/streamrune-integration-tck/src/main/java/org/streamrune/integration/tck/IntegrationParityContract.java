@@ -71,6 +71,9 @@ public abstract class IntegrationParityContract {
 
   private static final String LEASE = "streamrune.subscription.single-active-consumer.enabled";
 
+  /** Creates the contract. A subclass supplies the hooks of its framework. */
+  public IntegrationParityContract() {}
+
   private static final Map<String, String> SWEEPING_FAST =
       Map.of("streamrune.saga.compensation-retry-interval", "20ms");
 
@@ -221,6 +224,8 @@ public abstract class IntegrationParityContract {
 
   /**
    * A key volume that is not mounted refuses the start of an application that requires its keys.
+   *
+   * @param keys a temporary directory for the key store
    */
   @Test
   public void aRequiredKeyStoreThatIsNotThereRefusesStart(@TempDir Path keys) {
@@ -231,7 +236,12 @@ public abstract class IntegrationParityContract {
     }
   }
 
-  /** The application starts on the key store it requires. */
+  /**
+   * The application starts on the key store it requires.
+   *
+   * @param keys a temporary directory for the key store
+   * @throws IOException if the directory cannot be created
+   */
   @Test
   public void aRequiredKeyStoreThatIsThereStarts(@TempDir Path keys) throws IOException {
     Files.createDirectory(keys.resolve("00"));
@@ -240,7 +250,11 @@ public abstract class IntegrationParityContract {
     }
   }
 
-  /** Unless the application requires a key store, it starts a new one. */
+  /**
+   * Unless the application requires a key store, it starts a new one.
+   *
+   * @param keys a temporary directory for the key store
+   */
   @Test
   public void aKeyStoreIsNotRequiredByDefault(@TempDir Path keys) {
     try (Application application = startWithKeys(keys.resolve("new"), null)) {
@@ -484,6 +498,8 @@ public abstract class IntegrationParityContract {
   /**
    * The integration gives its leases up after the sweepers that work under them have stopped: a
    * sweep under way at shutdown ends with its lease. On PostgreSQL's leadership, a real lease.
+   *
+   * @throws Exception if the observation or the start fails
    */
   @Test
   public void theLeadershipClosesAfterTheCompensationSweepers() throws Exception {
@@ -507,6 +523,8 @@ public abstract class IntegrationParityContract {
   /**
    * A start that fails at the second sweeper stops the first one, which runs by then. Without a
    * lease, which a sweeper needs a database for.
+   *
+   * @throws Exception if a start or a stop fails
    */
   @Test
   public void aStartRefusedAtTheSecondSweeperLeavesNoneRunning() throws Exception {

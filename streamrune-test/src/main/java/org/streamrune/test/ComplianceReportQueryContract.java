@@ -38,10 +38,21 @@ public abstract class ComplianceReportQueryContract {
   private static final UserId U1 = UserId.of("u1");
   private static final UserId U2 = UserId.of("u2");
 
-  /** The sink the entries are written through; it shares its storage with {@link #query()}. */
+  /** Creates the contract suite. A subclass supplies the sink and the query under test. */
+  public ComplianceReportQueryContract() {}
+
+  /**
+   * The sink the entries are written through; it shares its storage with {@link #query()}.
+   *
+   * @return the sink that shares its storage with {@link #query()}
+   */
   protected abstract AuditStore writer();
 
-  /** The query under test, over the storage {@link #writer()} writes. */
+  /**
+   * The query under test, over the storage {@link #writer()} writes.
+   *
+   * @return the query under test
+   */
   protected abstract ComplianceReportQuery query();
 
   private AuditStore writer;

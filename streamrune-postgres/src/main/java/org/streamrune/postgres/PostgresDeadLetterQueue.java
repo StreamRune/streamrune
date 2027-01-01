@@ -184,6 +184,7 @@ public final class PostgresDeadLetterQueue implements DeadLetterQueue {
    * {@link DeadLetterPublishRequest#commandPayload()} and is stored as given, so the queue needs no
    * {@code ObjectMapper}.
    *
+   * @param dataSource the data source of the queue
    * @throws IllegalArgumentException if {@code dataSource} is {@code null}
    */
   public PostgresDeadLetterQueue(DataSource dataSource) {

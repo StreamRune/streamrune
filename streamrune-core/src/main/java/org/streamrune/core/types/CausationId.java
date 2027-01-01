@@ -14,9 +14,12 @@ import com.fasterxml.jackson.annotation.JsonValue;
  * org.streamrune.core.StreamRuneContext#continuing(org.streamrune.core.EventEnvelope)}. No request
  * header, baggage entry or dead-letter row sets it, so a causation chain read from the event log is
  * the framework's own statement.
+ *
+ * @param value the identifier of the causing event
  */
 public record CausationId(@JsonValue String value) {
 
+  /** Checks that the value is not blank and has no unpaired surrogate. */
   @JsonCreator
   public CausationId {
     if (value == null || value.isBlank()) {
@@ -25,6 +28,11 @@ public record CausationId(@JsonValue String value) {
     IdConstraints.requirePairedSurrogates(value, "causationId");
   }
 
+  /**
+   * Creates a causation ID with the given value.
+   *
+   * @return the causation ID with the given value
+   */
   public static CausationId of(String value) {
     return new CausationId(value);
   }

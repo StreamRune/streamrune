@@ -46,10 +46,19 @@ public interface SagaDecider<S extends SagaState> {
    */
   SagaType sagaType();
 
-  /** Java type of the saga state; required for deserialization from storage. */
+  /**
+   * Java type of the saga state; required for deserialization from storage.
+   *
+   * @return the Java class of the saga state
+   */
   Class<S> stateType();
 
-  /** Creates the initial state for a new saga instance identified by {@code sagaId}. */
+  /**
+   * Creates the initial state for a new saga instance identified by {@code sagaId}.
+   *
+   * @param sagaId the ID of the new saga instance
+   * @return the initial state
+   */
   S initialState(SagaId sagaId);
 
   /**
@@ -61,6 +70,10 @@ public interface SagaDecider<S extends SagaState> {
    *
    * <p>Any exception thrown here is treated as a poison event: see the class-level failure
    * contract.
+   *
+   * @param state the current state of the saga
+   * @param event the event to apply
+   * @return the new state
    */
   S evolve(S state, EventEnvelope event);
 
@@ -76,6 +89,10 @@ public interface SagaDecider<S extends SagaState> {
    *
    * <p>Any exception thrown here is treated as a poison event: see the class-level failure
    * contract.
+   *
+   * @param state the current state of the saga
+   * @param event the event that triggered the call
+   * @return the commands to dispatch, or an empty list to dispatch none
    */
   List<SagaCommand> handle(S state, EventEnvelope event);
 
@@ -141,6 +158,7 @@ public interface SagaDecider<S extends SagaState> {
    * @param failedCommand the command that failed, or {@code null} when invoked from the timeout
    *     path, when a crashed compensation episode is resumed, or when an operator compensates a
    *     forward-faulted saga
+   * @return the commands that undo the prior steps, or an empty list to skip compensation
    */
   default List<SagaCommand> compensate(S state, Throwable failure, SagaCommand failedCommand) {
     return List.of();
@@ -165,6 +183,8 @@ public interface SagaDecider<S extends SagaState> {
    * SagaTimeoutRunner.Builder.build()} refuses a decider without one, so no runner exists for such
    * a saga; a stuck {@code COMPENSATING} row is then recovered by {@code
    * SagaCompensationRetrySweeper}.
+   *
+   * @return the timeout, or empty if the saga has none
    */
   default Optional<Duration> timeout() {
     return Optional.empty();

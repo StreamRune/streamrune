@@ -199,6 +199,7 @@ public abstract class EventStoreUpcastingContract {
 
   // ── Values no step touches ────────────────────────────────────────────────────────────────
 
+  /** A decimal amount reads back with every digit and its trailing zeros, through an upcaster. */
   @Test
   public void aDecimalKeepsEveryDigitAndTrailingZero() {
     for (String amount :
@@ -208,6 +209,7 @@ public abstract class EventStoreUpcastingContract {
     }
   }
 
+  /** A decimal in a list and in a map reads back with every digit and its trailing zero. */
   @Test
   public void aDecimalInAListAndInAMapKeepsEveryDigitAndTrailingZero() {
     readsTheSameThroughAnUpcaster(
@@ -220,6 +222,7 @@ public abstract class EventStoreUpcastingContract {
             "n"));
   }
 
+  /** A time and a duration keep their nanoseconds through an upcaster. */
   @Test
   public void aTimeAndADurationKeepTheirNanoseconds() {
     readsTheSameThroughAnUpcaster(
@@ -234,6 +237,7 @@ public abstract class EventStoreUpcastingContract {
         invoice(new BigDecimal("10.55"), Instant.parse("1903-04-05T06:07:08.000000001Z")));
   }
 
+  /** A number with an exponent reads the same through an upcaster as without one. */
   @Test
   public void aNumberWithAnExponentReadsAsItDoesWithoutAnUpcaster() {
     for (String amount : List.of("1E+30", "1.50E+20", "1E-30", "0E+5", "9.99E+900", "1E-900")) {
@@ -244,6 +248,7 @@ public abstract class EventStoreUpcastingContract {
     }
   }
 
+  /** A number of every type reads the same through an upcaster as without one. */
   @Test
   public void aNumberOfEveryTypeReadsAsItDoesWithoutAnUpcaster() {
     readsTheSameThroughAnUpcaster(
@@ -260,6 +265,7 @@ public abstract class EventStoreUpcastingContract {
             new BigInteger("-98765432109876543210")));
   }
 
+  /** A decimal read as a whole number reads the same through an upcaster as without one. */
   @Test
   public void aDecimalReadAsAWholeNumberReadsAsItDoesWithoutAnUpcaster() {
     for (String count : List.of("9223372036854775808.0", "9007199254740993.0", "-7.50")) {
@@ -274,6 +280,7 @@ public abstract class EventStoreUpcastingContract {
     }
   }
 
+  /** A component without a type of its own reads the same through an upcaster as without one. */
   @Test
   public void aComponentWithoutATypeOfItsOwnReadsAsItDoesWithoutAnUpcaster() {
     for (String number : List.of("10.50", "0.5", "12345678901234567.890", "1.5E+3", "7")) {
@@ -299,11 +306,13 @@ public abstract class EventStoreUpcastingContract {
     }
   }
 
+  /** A creator that takes any value receives the value it receives without an upcaster. */
   @Test
   public void aCreatorThatTakesAnyValueReceivesTheOneItReceivesWithoutAnUpcaster() {
     readsTheSameThroughAnUpcaster(WEIGHED, new Weighed(new Weight(0.5), new Weight(3.0)));
   }
 
+  /** Bytes pass through an upcaster unchanged. */
   @Test
   public void bytesAreUnchanged() {
     byte[] bytes = new byte[300];
@@ -317,6 +326,7 @@ public abstract class EventStoreUpcastingContract {
     assertArrayEquals(bytes, read.bytes());
   }
 
+  /** An encrypted text is decrypted for the upcaster, and the values beside it are unchanged. */
   @Test
   public void anEncryptedTextIsDecryptedAndTheValuesBesideItAreUnchanged() {
     var secret = new SecretInvoice("subject-1", "ada@example.com", LONG_AMOUNT, NANOSECONDS);
@@ -345,6 +355,9 @@ public abstract class EventStoreUpcastingContract {
 
   // ── What a step receives and returns ──────────────────────────────────────────────────────
 
+  /**
+   * A step receives a decimal as a {@link java.math.BigDecimal} and a whole number as an integer.
+   */
   @Test
   public void aStepReceivesADecimalAsABigDecimalAndAWholeNumberAsAnInteger() {
     append(
@@ -374,6 +387,7 @@ public abstract class EventStoreUpcastingContract {
     assertEquals(3, line.get("quantity"));
   }
 
+  /** A value that an upcaster step computes is bound to the event. */
   @Test
   public void aValueAStepComputesIsBound() {
     append(INVOICE, invoice(new BigDecimal("10.50"), NANOSECONDS));
@@ -394,6 +408,7 @@ public abstract class EventStoreUpcastingContract {
     assertEquals(NANOSECONDS, read.issuedAt());
   }
 
+  /** A whole number that an upcaster step computes keeps every digit. */
   @Test
   public void aWholeNumberAStepComputesIsBoundWithEveryDigit() {
     append(COUNTED, new CountedAsDecimal(new BigDecimal("1767323045.123456789")));
@@ -418,6 +433,7 @@ public abstract class EventStoreUpcastingContract {
     assertEquals(1_767_323_045_123_456_789L, read.count());
   }
 
+  /** A whole number that an upcaster step computes and that does not fit is refused. */
   @Test
   public void aWholeNumberAStepComputesThatDoesNotFitIsRefused() {
     append(COUNTED, new CountedAsDecimal(new BigDecimal("0.5")));
@@ -438,6 +454,7 @@ public abstract class EventStoreUpcastingContract {
     assertThrows(EventDeserializationException.class, () -> only(upcasting));
   }
 
+  /** A step may mutate its input after a step that returned an immutable map. */
   @Test
   public void aStepMayMutateItsInputAfterAStepThatReturnedAnImmutableMap() {
     append(INVOICE, invoice(new BigDecimal("10.50"), NANOSECONDS));
@@ -460,6 +477,7 @@ public abstract class EventStoreUpcastingContract {
     assertEquals("from step 2", read.note());
   }
 
+  /** A step that returns null fails the read, and the failure names the event type. */
   @Test
   public void aStepThatReturnsNullFailsTheReadAndIsNamed() {
     append(INVOICE, invoice(new BigDecimal("10.50"), NANOSECONDS));
@@ -476,6 +494,7 @@ public abstract class EventStoreUpcastingContract {
 
   // ── Upcasters a store is not built with ───────────────────────────────────────────────────
 
+  /** An upcaster for a name that the registry does not know is refused. */
   @Test
   public void anUpcasterForANameTheRegistryDoesNotKnowIsRefused() {
     var typo = new EventType("ContractInvoiceIsued");
@@ -486,6 +505,7 @@ public abstract class EventStoreUpcastingContract {
     assertTrue(refused.getMessage().contains(typo.value()), refused.getMessage());
   }
 
+  /** An upcaster for an alias of a registered type is accepted. */
   @Test
   public void anUpcasterForAnAliasIsAccepted() {
     var formerName = new EventType("ContractInvoiceSent");
@@ -514,6 +534,7 @@ public abstract class EventStoreUpcastingContract {
     assertEquals("upcast", ((InvoiceIssued) only(upcasting)).note());
   }
 
+  /** An upcaster whose current version is below one is refused. */
   @Test
   public void anUpcasterWhoseCurrentVersionIsBelowOneIsRefused() {
     var refused =

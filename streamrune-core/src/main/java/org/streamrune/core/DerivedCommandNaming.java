@@ -69,6 +69,7 @@ public final class DerivedCommandNaming {
    *     otherwise {@code null}
    */
   public record Origin(Source source, Class<?> namingRoot) {
+    /** Checks that a naming root is given exactly for the NAMING source. */
     public Origin {
       Objects.requireNonNull(source, "source is required");
       if ((source == Source.NAMING) != (namingRoot != null)) {
@@ -79,6 +80,8 @@ public final class DerivedCommandNaming {
     /**
      * How the bus's start-up line marks the name: {@code default rule}, {@code CommandNames.name}
      * or {@code naming(<root>)}.
+     *
+     * @return the marker text of this origin
      */
     public String describe() {
       return switch (source) {
@@ -107,6 +110,7 @@ public final class DerivedCommandNaming {
       SimpleCommandTypeRegistry registry,
       Map<Class<?>, Origin> originByClass,
       List<Class<?>> unenumerable) {
+    /** Checks the registry and copies the map and the list. */
     public Derived {
       Objects.requireNonNull(registry, "registry is required");
       originByClass = Collections.unmodifiableMap(new LinkedHashMap<>(originByClass));

@@ -677,6 +677,8 @@ public final class PollingEventSubscription
   /**
    * Why this subscription ended itself before its first event: it has no start position and needs
    * one, or {@link StartPosition#HEAD} cannot be recorded. Empty when it did not.
+   *
+   * @return the refusal, or empty when the subscription did not end that way
    */
   public Optional<SubscriptionStartRefusedException> startRefusal() {
     return Optional.ofNullable(startRefusal.get());
@@ -842,6 +844,8 @@ public final class PollingEventSubscription
   /**
    * Number of consecutive poll-cycle failures; {@code 0} when the last cycle succeeded. A non-zero
    * value means the subscription is degraded — still RUNNING, retrying with backoff.
+   *
+   * @return the number of poll cycles that failed in a row
    */
   public int consecutiveFailures() {
     return pollLoop.consecutiveFailures();
@@ -924,10 +928,16 @@ public final class PollingEventSubscription
   }
 
   // Builder
+  /**
+   * Returns a new builder for the subscription.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }
 
+  /** Collects the settings of a polling subscription. */
   public static final class Builder {
     private SubscriptionName subscriptionName;
     private EventStore eventStore;
@@ -947,13 +957,26 @@ public final class PollingEventSubscription
     private StartPosition startAt;
     private boolean startMustBeStated;
 
-    /** Sets the unique subscription name (required). */
+    /** Creates an empty builder. */
+    public Builder() {}
+
+    /**
+     * Sets the unique subscription name (required).
+     *
+     * @param name the unique subscription name
+     * @return this builder
+     */
     public Builder subscriptionName(SubscriptionName name) {
       this.subscriptionName = name;
       return this;
     }
 
-    /** Sets the event store to poll (required). */
+    /**
+     * Sets the event store to poll (required).
+     *
+     * @param store the event store to poll
+     * @return this builder
+     */
     public Builder eventStore(EventStore store) {
       this.eventStore = store;
       return this;
@@ -964,25 +987,43 @@ public final class PollingEventSubscription
      * ContinuousProjectionRunner.SubscriptionFactory}, pass the {@code checkpoints} the factory is
      * handed — the run's checkpoints, which the runner commits every batch through — never an
      * offset store the factory captured.
+     *
+     * @param store the offset store that holds the checkpoint
+     * @return this builder
      */
     public Builder offsetStore(OffsetStore store) {
       this.offsetStore = store;
       return this;
     }
 
-    /** Sets the event listener callback (required). */
+    /**
+     * Sets the event listener callback (required).
+     *
+     * @param listener the listener that receives the events
+     * @return this builder
+     */
     public Builder listener(EventListener listener) {
       this.listener = listener;
       return this;
     }
 
-    /** Sets the polling configuration (default: {@link SubscriptionConfig#DEFAULT}). */
+    /**
+     * Sets the polling configuration (default: {@link SubscriptionConfig#DEFAULT}).
+     *
+     * @param config the polling configuration
+     * @return this builder
+     */
     public Builder config(SubscriptionConfig config) {
       this.config = config;
       return this;
     }
 
-    /** Sets the maximum number of events per poll cycle (default: 100). */
+    /**
+     * Sets the maximum number of events per poll cycle (default: 100).
+     *
+     * @param size the most events per poll cycle
+     * @return this builder
+     */
     public Builder fetchSize(int size) {
       this.fetchSize = size;
       return this;
@@ -1013,6 +1054,10 @@ public final class PollingEventSubscription
      * subscription, a saga's above all: an event no replica can read stops each replica that takes
      * the lease in turn, the health of every replica then reads {@code DOWN}, and no replica holds
      * the lease, so none claims the saga type's deadlines.
+     *
+     * @param bound the number of consecutive poison reads that stops the subscription. {@code 0}
+     *     disables the bound
+     * @return this builder
      */
     public Builder readPoisonBound(int bound) {
       this.readPoisonBound = bound;
@@ -1024,6 +1069,9 @@ public final class PollingEventSubscription
      * anchors it ({@link SubscriptionLease#anchor()}) from {@link #start()} to its close. Optional;
      * without a lease, a leadership or a saga runner the subscription delivers on every replica
      * that runs it. Not together with {@link #leadership} or {@link #sagaRunner}.
+     *
+     * @param lease the lease to deliver under
+     * @return this builder
      */
     public Builder lease(SubscriptionLease lease) {
       this.lease = lease;
@@ -1057,6 +1105,9 @@ public final class PollingEventSubscription
      * listener(runner.asEventListener())} a runner that carries a lease is never anchored, and its
      * timeout runner and sweeper act nowhere. Not together with {@link #listener}, {@link #lease}
      * or {@link #leadership}.
+     *
+     * @param sagaRunner the saga runner that receives the events
+     * @return this builder
      */
     public Builder sagaRunner(SagaRunner<?> sagaRunner) {
       this.sagaRunner = sagaRunner;
@@ -1075,6 +1126,9 @@ public final class PollingEventSubscription
      * itself, so do not wrap it again: a listener that is already a {@code
      * HealthTrackingEventListener} for this contributor and name is left as it is and counted once,
      * but one wrapped inside another decorator would count twice.
+     *
+     * @param contributor the contributor that reports the subscription
+     * @return this builder
      */
     public Builder healthContributor(SubscriptionHealthContributor contributor) {
       this.healthContributor = Objects.requireNonNull(contributor, "healthContributor is required");
@@ -1157,6 +1211,8 @@ public final class PollingEventSubscription
      * wraps this one and hands it the saga runner's listener.
      *
      * @hidden
+     * @param mustBeStated whether a start that is not stated is refused
+     * @return this builder
      */
     @Internal
     public Builder startMustBeStated(boolean mustBeStated) {
@@ -1173,6 +1229,7 @@ public final class PollingEventSubscription
      * @throws IllegalArgumentException when two of the settings name one thing: {@code sagaRunner}
      *     with {@code listener}, {@code lease} or {@code leadership}; {@code lease} with {@code
      *     leadership}
+     * @return the subscription
      */
     public PollingEventSubscription build() {
       refuseTwoSources("PollingEventSubscription.Builder");

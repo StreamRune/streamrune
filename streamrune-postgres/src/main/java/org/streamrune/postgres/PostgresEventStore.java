@@ -1502,13 +1502,26 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
     private AppendMode appendMode = AppendMode.SINGLE_FLIGHT;
     private ObjectMapper objectMapper;
 
-    /** Sets the JDBC data source (required). */
+    /** Creates a builder with the default settings. */
+    public Builder() {}
+
+    /**
+     * Sets the JDBC data source (required).
+     *
+     * @param ds the JDBC data source
+     * @return this builder
+     */
     public Builder dataSource(DataSource ds) {
       this.dataSource = ds;
       return this;
     }
 
-    /** Sets the event/state type registry (required). */
+    /**
+     * Sets the event/state type registry (required).
+     *
+     * @param registry the event and state type registry
+     * @return this builder
+     */
     public Builder typeRegistry(EventTypeRegistry registry) {
       this.typeRegistry = registry;
       return this;
@@ -1517,6 +1530,9 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
     /**
      * Sets the crypto engine for field-level encryption. Optional only when no registered event or
      * state type carries {@code @Encrypted}; {@link #build()} refuses such a type without one.
+     *
+     * @param engine the crypto engine for encrypted fields
+     * @return this builder
      */
     public Builder cryptoEngine(CryptoEngine engine) {
       this.cryptoEngine = engine;
@@ -1543,13 +1559,19 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
      * {@code fromVersion}; {@code toVersion > fromVersion}).
      *
      * @param migrations the migration steps, in any order (may be {@code null} or empty)
+     * @return this builder
      */
     public Builder migrations(List<SnapshotMigration> migrations) {
       this.migrations = migrations;
       return this;
     }
 
-    /** Sets the event audit store for same-transaction audit writes (optional). */
+    /**
+     * Sets the event audit store for same-transaction audit writes (optional).
+     *
+     * @param store the event audit store for same-transaction writes
+     * @return this builder
+     */
     public Builder eventAuditStore(PostgresEventAuditStore store) {
       this.eventAuditStore = store;
       return this;
@@ -1561,6 +1583,9 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
      * throw {@link IllegalStateException}. To write only the entries passed to {@link
      * PostgresEventStore#append(StreamId, List, Version, List)}, set a mapper that returns no
      * entries ({@code event -> List.of()}).
+     *
+     * @param outboxStore the outbox store for same-transaction writes
+     * @return this builder
      */
     public Builder outboxStore(PostgresOutboxStore outboxStore) {
       this.outboxStore = outboxStore;
@@ -1571,13 +1596,21 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
      * Sets the mapper that derives outbox entries from appended events (optional). Must be set
      * together with {@link #outboxStore}; providing only one of the two causes {@link #build()} to
      * throw {@link IllegalStateException}.
+     *
+     * @param outboxEventMapper the mapper that derives the outbox entries from appended events
+     * @return this builder
      */
     public Builder outboxEventMapper(OutboxEventMapper outboxEventMapper) {
       this.outboxEventMapper = outboxEventMapper;
       return this;
     }
 
-    /** Sets the command inbox for idempotent appends via {@code appendWithKey} (optional). */
+    /**
+     * Sets the command inbox for idempotent appends via {@code appendWithKey} (optional).
+     *
+     * @param commandInbox the command inbox for idempotent appends
+     * @return this builder
+     */
     public Builder commandInbox(PostgresCommandInbox commandInbox) {
       this.commandInbox = commandInbox;
       return this;
@@ -1691,13 +1724,16 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
      * encryption. See {@link PostgresEventStore#create(DataSource, EventTypeRegistry, CryptoEngine,
      * List, StreamRuneMetrics)}.
      *
+     * @return the event store
      * @throws IllegalStateException if exactly one of {@code outboxStore} / {@code
      *     outboxEventMapper} is set, if no crypto engine is set and a registered event or state
      *     type carries {@code @Encrypted}, or if two upcasters are for one event type, one is for a
      *     type the registry does not know or one reports a current version below 1, or if the
      *     outbox store, the command inbox or the event audit store is over another database or
      *     schema than this store, which writes their tables inside its append transaction
-     * @throws IllegalArgumentException if {@code typeRegistry} or {@code dataSource} is missing
+     * @throws IllegalArgumentException if {@code typeRegistry} or {@code dataSource} is missing, or
+     *     the snapshot migrations hold a {@code null} element, two steps from one version or a step
+     *     whose {@code toVersion} is not above its {@code fromVersion}
      * @throws UnsupportedOperationException if no crypto engine is set and the registry does not
      *     implement {@link EventTypeRegistry#registeredTypes()}
      */

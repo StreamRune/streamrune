@@ -12,6 +12,7 @@ import java.util.List;
  */
 public class ValidationException extends DomainException {
 
+  /** The validation errors of the command. */
   private final List<ValidationError> errors;
 
   /**
@@ -34,7 +35,11 @@ public class ValidationException extends DomainException {
     this("Command validation failed", errors);
   }
 
-  /** Returns the list of validation errors. Never null, may be empty. */
+  /**
+   * Returns the list of validation errors. Never null, may be empty.
+   *
+   * @return the validation errors, never {@code null}
+   */
   public List<ValidationError> errors() {
     return errors;
   }

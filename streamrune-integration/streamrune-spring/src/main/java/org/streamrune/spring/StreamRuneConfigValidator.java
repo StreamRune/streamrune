@@ -13,6 +13,13 @@ public class StreamRuneConfigValidator implements SmartInitializingSingleton {
   private final ApplicationContext ctx;
   private final Environment env;
 
+  /**
+   * Creates the validator that checks the configuration at startup.
+   *
+   * @param properties the StreamRune settings
+   * @param ctx the application context
+   * @param env the Spring environment
+   */
   public StreamRuneConfigValidator(
       StreamRuneProperties properties, ApplicationContext ctx, Environment env) {
     this.properties = properties;

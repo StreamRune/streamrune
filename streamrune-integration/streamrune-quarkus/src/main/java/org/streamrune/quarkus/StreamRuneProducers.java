@@ -130,6 +130,9 @@ public class StreamRuneProducers {
   static final String FRAMEWORK_DEAD_LETTER_RETENTION_SWEEPER =
       "streamRuneDeadLetterRetentionSweeper";
 
+  /** Creates the producers. Quarkus needs a no-argument constructor for the client proxy. */
+  public StreamRuneProducers() {}
+
   /**
    * The storage backend {@code streamrune.backend} names, through {@link BackendSelection}: {@link
    * PostgresBackend} unless it is set. Choosing a backend builds nothing and touches no database;
@@ -188,6 +191,13 @@ public class StreamRuneProducers {
    *
    * @throws IllegalStateException if multiple CryptoEngine beans exist — silently skipping
    *     encryption would persist {@code @Encrypted} fields as PLAINTEXT
+   * @param backend the storage backend
+   * @param cryptoEngineInstance the crypto engine, if one exists
+   * @param dataSource the application's data source
+   * @param metricsInstance the metrics collector, if one exists
+   * @param properties the StreamRune configuration
+   * @param tracing the tracing that starts the spans
+   * @return the stores of the backend
    */
   @Produces
   @Singleton
@@ -323,6 +333,17 @@ public class StreamRuneProducers {
    * @throws IllegalStateException if {@code streamrune.event-store.statement-timeout}, {@code
    *     streamrune.event-store.max-concurrent-appends} or {@code
    *     streamrune.event-store.append-mode} is a value the backend cannot honour
+   * @param stores the backend's stores
+   * @param typeRegistryInstance the event type registry, if one exists
+   * @param properties the StreamRune configuration
+   * @param upcasters the event upcasters of the application
+   * @param commandInboxInstance the command inbox, if one exists
+   * @param config the configuration of the application
+   * @param eventAuditStoreInstance the event audit store, if one exists
+   * @param outboxEventMapperInstance the outbox event mapper, if one exists
+   * @param outboxStoreInstance the outbox store, if one exists
+   * @param snapshotMigrations the snapshot migrations of the application
+   * @return the event-store factory of the backend
    */
   @Produces
   @Singleton
@@ -431,7 +452,12 @@ public class StreamRuneProducers {
     return value.getRawValue() != null && value.getSourceOrdinal() > 0 ? value.getRawValue() : null;
   }
 
-  /** Creates an EventStore from the factory. */
+  /**
+   * Creates an EventStore from the factory.
+   *
+   * @param factory the event-store factory to create the store with
+   * @return the event store
+   */
   @Produces
   @Singleton
   @DefaultBean
@@ -443,6 +469,11 @@ public class StreamRuneProducers {
    * Creates a default LocalStripedLocker with configured stripe count, tracing its acquisitions
    * through the {@link StreamRuneTracing} bean; a failure of that tracing counts in the {@link
    * org.streamrune.core.StreamRuneMetrics} bean.
+   *
+   * @param properties the StreamRune configuration
+   * @param tracing the tracing that starts the spans
+   * @param metricsInstance the metrics collector, if one exists
+   * @return the aggregate locker
    */
   @Produces
   @Singleton
@@ -514,6 +545,9 @@ public class StreamRuneProducers {
    *     Postgres server version cannot be read (no usable database)
    * @throws org.streamrune.postgres.UnsupportedServerVersionException if the server is older than
    *     StreamRune supports
+   * @param dataSource the application's data source
+   * @param stores the backend's stores
+   * @return the default read-model store
    */
   @Produces
   @Singleton
@@ -625,6 +659,8 @@ public class StreamRuneProducers {
    *
    * @throws IllegalStateException when the stores are invalid, or none is named after the backend
    * @hidden
+   * @param stores the read-model stores of the application
+   * @return the repository of the store named after the backend
    */
   @Produces
   @Singleton
@@ -655,6 +691,9 @@ public class StreamRuneProducers {
    *
    * <p>No {@code DataSource} is looked up here: both halves of the pair come from the offset store,
    * so the processor commits where the offset store reads.
+   *
+   * @param offsetStore the offset store of the event store
+   * @return the subscription checkpoint target
    */
   @Produces
   @Singleton
@@ -668,6 +707,9 @@ public class StreamRuneProducers {
 
   /**
    * Produces the backend's {@link BackendStores#offsetStore()} as the default {@link OffsetStore}.
+   *
+   * @param stores the backend's stores
+   * @return the offset store
    */
   @Produces
   @Singleton
@@ -697,6 +739,9 @@ public class StreamRuneProducers {
    * Spring's {@code @ConditionalOnMissingBean(value = QueryBus.class, ignored =
    * {SimpleQueryBus.class, ...})} ignore list — on each framework the building blocks must not
    * themselves satisfy plain {@code QueryBus} resolution.
+   *
+   * @param metrics the metrics collector, if one exists
+   * @return the simple query bus
    */
   @Produces
   @Singleton
@@ -753,6 +798,8 @@ public class StreamRuneProducers {
    * Creates the {@link SseEventPublisher} the Server-Sent Events endpoint subscribes its clients
    * to. When the endpoint is enabled, {@link SseEventFeedLifecycle} publishes the stored events to
    * it.
+   *
+   * @return the publisher of the SSE endpoint
    */
   @Produces
   @Singleton
@@ -769,6 +816,8 @@ public class StreamRuneProducers {
    * queue of up to 256 decrypted {@code EventEnvelope}s, survives every context teardown (dev-mode
    * live reload, a {@code @QuarkusTest} suite standing up several contexts) — accumulating one such
    * fleet per cycle.
+   *
+   * @param publisher the publisher to close
    */
   public void closeSsePublisher(@Disposes SseEventPublisher publisher) {
     publisher.close();
@@ -780,6 +829,11 @@ public class StreamRuneProducers {
    * exists and no validation provider (e.g. Hibernate Validator) can be bootstrapped. In that last
    * case {@link CommandValidationStartupCheck} refuses the start when a registered command declares
    * constraints nothing would check, and lets it go on otherwise.
+   *
+   * @param properties the StreamRune configuration
+   * @param validatorInstance the Bean Validation validator, if one exists
+   * @return the interceptor, or {@code null} when validation is disabled, or there is no {@code
+   *     Validator} bean and no default validator can be built
    */
   @Produces
   @DefaultBean
@@ -826,6 +880,11 @@ public class StreamRuneProducers {
    * #subscriptionLeadership}. The declared type is the {@code StreamRuneMetrics} interface so the
    * NOOP constant is a valid product; {@code @DefaultBean} is kept, so an application-supplied
    * {@code StreamRuneMetrics} bean still wins every injection point.
+   *
+   * @param properties the StreamRune configuration
+   * @param registry the Micrometer registry, if one exists
+   * @return the Micrometer metrics, or {@code StreamRuneMetrics.NOOP} when metrics are disabled or
+   *     no {@code MeterRegistry} bean exists
    */
   @Produces
   @Singleton
@@ -842,7 +901,12 @@ public class StreamRuneProducers {
         .build();
   }
 
-  /** Produces a circuit breaker interceptor with configured failure threshold and cooldown. */
+  /**
+   * Produces a circuit breaker interceptor with configured failure threshold and cooldown.
+   *
+   * @param properties the StreamRune configuration
+   * @return the circuit breaker interceptor
+   */
   @Produces
   @Singleton
   @DefaultBean
@@ -868,6 +932,12 @@ public class StreamRuneProducers {
    * <p>The global OpenTelemetry is read once, here: OpenTelemetry fixes it on its first read, so an
    * SDK the application registers globally is registered before the application starts, or is an
    * {@code OpenTelemetry} bean.
+   *
+   * @param openTelemetry the OpenTelemetry instance, if one exists
+   * @param properties the StreamRune configuration
+   * @param config the configuration of the application
+   * @param metricsInstance the metrics collector, if one exists
+   * @return the tracing
    */
   @Produces
   @Singleton
@@ -983,6 +1053,12 @@ public class StreamRuneProducers {
    * a running subscription reads {@code DEGRADED} is {@code
    * streamrune.subscription.health.lag-threshold} (default 1000 events); lag never reads {@code
    * DOWN}, so it never takes the instance out of {@code /q/health/ready}.
+   *
+   * @param eventStore the event store
+   * @param offsetStoreInstance the offset store, if one exists
+   * @param metricsInstance the metrics collector, if one exists
+   * @param properties the StreamRune configuration
+   * @return the subscription health contributor
    */
   @Produces
   @Singleton
@@ -1031,6 +1107,9 @@ public class StreamRuneProducers {
   /**
    * Produces an {@link AuthorizationCommandInterceptor} when a {@link CommandAuthorizationPolicy}
    * bean is available. Dependent-scoped optional bean.
+   *
+   * @param policy the command authorization policy, if one exists
+   * @return the interceptor, or {@code null} when no policy exists
    */
   @Produces
   @DefaultBean
@@ -1045,6 +1124,9 @@ public class StreamRuneProducers {
   /**
    * Produces a {@link QuarkusSecurityUserRoleResolver} when Quarkus Security is available.
    * Dependent-scoped optional bean.
+   *
+   * @param identity the Quarkus security identity, if one exists
+   * @return the resolver, or {@code null} when Quarkus Security is not available
    */
   @Produces
   @DefaultBean
@@ -1061,6 +1143,9 @@ public class StreamRuneProducers {
    * when Quarkus Security is available, so the request filter can bind the authorization identity
    * from the authenticated principal rather than the client-supplied {@code X-User-Id} header.
    * Dependent-scoped optional bean.
+   *
+   * @param identity the Quarkus security identity, if one exists
+   * @return the resolver, or {@code null} when Quarkus Security is not available
    */
   @Produces
   @DefaultBean
@@ -1092,6 +1177,9 @@ public class StreamRuneProducers {
    * the same configuration.
    *
    * @throws IllegalStateException if more than one {@link AuthenticatedUserResolver} bean exists
+   * @param properties the StreamRune configuration
+   * @param authenticatedUserResolver the authenticated user resolver, if one exists
+   * @return the request identity policy
    */
   @Produces
   @Singleton
@@ -1120,6 +1208,8 @@ public class StreamRuneProducers {
    * every stream, so enabling SSE never exposes an aggregate's events without an explicit access
    * decision. Applications override it by producing their own {@link SseAuthorizer} bean (this is a
    * {@link DefaultBean}).
+   *
+   * @return the authorizer that denies every stream
    */
   @Produces
   @DefaultBean
@@ -1140,6 +1230,9 @@ public class StreamRuneProducers {
    * principal's authorities to a different caller presenting the same user ID. Applications whose
    * resolver is a pure function of the user ID (e.g. a database lookup) can opt in explicitly by
    * producing a {@code CachingUserRoleResolver} bean wrapping their resolver.
+   *
+   * @param resolver the user role resolver, if one exists
+   * @return the interceptor, or {@code null} when there is no resolver
    */
   @Produces
   @DefaultBean
@@ -1152,6 +1245,10 @@ public class StreamRuneProducers {
   /**
    * Produces the backend's {@link BackendStores#eventAuditStore()} when event audit is enabled
    * ({@code streamrune.event-audit-enabled=true}). Dependent-scoped optional bean.
+   *
+   * @param stores the backend's stores
+   * @param properties the StreamRune configuration
+   * @return the event audit store, or {@code null} when event audit is disabled
    */
   @Produces
   @DefaultBean
@@ -1166,6 +1263,10 @@ public class StreamRuneProducers {
   /**
    * Produces the backend's {@link BackendStores#eventAuditQuery()} when event audit is enabled.
    * Dependent-scoped optional bean.
+   *
+   * @param stores the backend's stores
+   * @param properties the StreamRune configuration
+   * @return the event audit query, or {@code null} when event audit is disabled
    */
   @Produces
   @DefaultBean
@@ -1180,6 +1281,10 @@ public class StreamRuneProducers {
   /**
    * Produces the backend's {@link BackendStores#projectionDeadLetterStore()} when projection DLQ is
    * enabled ({@code streamrune.projection-dlq-enabled=true}). Dependent-scoped optional bean.
+   *
+   * @param stores the backend's stores
+   * @param properties the StreamRune configuration
+   * @return the projection dead-letter store, or {@code null} when the projection DLQ is disabled
    */
   @Produces
   @DefaultBean
@@ -1213,6 +1318,9 @@ public class StreamRuneProducers {
    *
    * @throws IllegalStateException if multiple CryptoEngine beans exist — silently skipping
    *     encryption would persist {@code @Encrypted} saga-state fields as PLAINTEXT
+   * @param stores the backend's stores
+   * @param properties the StreamRune configuration
+   * @return the saga store, or {@code null} when sagas are disabled
    */
   @Produces
   @DefaultBean
@@ -1232,6 +1340,10 @@ public class StreamRuneProducers {
    * #sagaDeadLetterRetentionSweeper} therefore takes the framework's store from the bundle itself,
    * not through this bean, and {@code @DefaultBean} lets an application's {@code
    * SagaDeadLetterStore} win every injection point.
+   *
+   * @param stores the backend's stores
+   * @param properties the StreamRune configuration
+   * @return the saga dead-letter store, or {@code null} when sagas are disabled
    */
   @Produces
   @DefaultBean
@@ -1259,6 +1371,9 @@ public class StreamRuneProducers {
    * {@code CommandInbox} bean, so a custom inbox that is not the backend's own type fails startup
    * when the event store factory is built — unless the application also supplies its own {@code
    * EventStoreFactory}/{@code EventStore} whose {@code appendWithKey} claims the key atomically.
+   *
+   * @param stores the backend's stores
+   * @return the command inbox
    */
   @Produces
   @DefaultBean
@@ -1268,6 +1383,9 @@ public class StreamRuneProducers {
 
   /**
    * Produces the backend's {@link BackendStores#auditStore()} as the default {@link AuditStore}.
+   *
+   * @param stores the backend's stores
+   * @return the audit store
    */
   @Produces
   @Singleton
@@ -1279,6 +1397,9 @@ public class StreamRuneProducers {
   /**
    * Produces the backend's {@link BackendStores#complianceReportQuery()} as the default {@link
    * ComplianceReportQuery}.
+   *
+   * @param stores the backend's stores
+   * @return the compliance report query
    */
   @Produces
   @Singleton
@@ -1290,6 +1411,9 @@ public class StreamRuneProducers {
   /**
    * Produces the backend's {@link BackendStores#commandAuditQuery()} as the default {@link
    * org.streamrune.core.audit.CommandAuditQuery}.
+   *
+   * @param stores the backend's stores
+   * @return the command audit query
    */
   @Produces
   @Singleton
@@ -1301,6 +1425,9 @@ public class StreamRuneProducers {
   /**
    * Produces an {@link AuditCommandInterceptor} when an {@link AuditStore} bean is available.
    * Dependent-scoped optional bean: returns {@code null} when no audit store exists.
+   *
+   * @param store the audit store, if one exists
+   * @return the interceptor, or {@code null} when no audit store exists
    */
   @Produces
   @DefaultBean
@@ -1338,6 +1465,14 @@ public class StreamRuneProducers {
    * org.streamrune.integration.SnapshotPurgeSetting#withoutSnapshotPurge}); {@link
    * StreamRuneConfigValidator} resolves this bean on the startup event, so that is a startup
    * failure, not a failure of the first request that injects the service.
+   *
+   * @param cryptoEngine the crypto engine, if one exists
+   * @param auditStore the audit store, if one exists
+   * @param purgers the subject data purgers of the application
+   * @param metricsInstance the metrics collector, if one exists
+   * @param queryCache the caching query bus, if one exists
+   * @param properties the StreamRune configuration
+   * @return the forget service, or {@code null} when no crypto engine exists
    */
   @Produces
   @DefaultBean
@@ -1385,6 +1520,10 @@ public class StreamRuneProducers {
    * collection being non-empty, so the service is always constructed; if no collectors are
    * registered, {@link ExportSubjectDataService#export(org.streamrune.core.types.SubjectId,
    * org.streamrune.core.types.UserId) export} throws {@link IllegalStateException} at call time.
+   *
+   * @param collectors the subject data collectors of the application
+   * @param auditStore the audit store, if one exists
+   * @return the export service
    */
   @Produces
   @Singleton
@@ -1422,6 +1561,11 @@ public class StreamRuneProducers {
    * loud, not silently build the caching bus with no authorizer and serve every cache hit
    * unauthorized. Fails closed the same way this module's {@code SagaStateCryptoValidator} already
    * does for an ambiguous {@code CryptoEngine}.
+   *
+   * @param delegate the simple query bus the cache decorates
+   * @param metrics the metrics collector, if one exists
+   * @param authorizer the query authorizer, if one exists
+   * @return the caching query bus
    */
   @Produces
   @Singleton
@@ -1449,6 +1593,9 @@ public class StreamRuneProducers {
   /**
    * Produces the {@link CacheInvalidator} backed by the auto-configured {@link CachingQueryBus}.
    * Exists only when {@code streamrune.query-cache.enabled=true}, alongside the bus itself.
+   *
+   * @param bus the caching query bus
+   * @return the cache invalidator
    */
   @Produces
   @Singleton
@@ -1472,6 +1619,11 @@ public class StreamRuneProducers {
    * org.streamrune.core.StreamRuneContext#CURRENT} unbound while the method runs. A query
    * dispatched there runs under the holder's context, so the audit row and the handler see the
    * request's caller; a query with no request current is dispatched without a context.
+   *
+   * @param simpleBus the simple query bus
+   * @param cachingBus the caching query bus, if one exists
+   * @param auditStore the audit store, if one exists
+   * @return the primary query bus
    */
   @Produces
   @Singleton
@@ -1561,6 +1713,22 @@ public class StreamRuneProducers {
    *     messages of {@code CommandNamesWiring}), or the bus refuses the names; if multiple
    *     CryptoEngine beans exist (none resolvable); or if a registered command type has an
    *     {@code @Encrypted} field with no CryptoEngine configured
+   * @param eventStore the event store
+   * @param eventTypeRegistryInstance the event type registry, if one exists
+   * @param locker the aggregate locker
+   * @param properties the StreamRune configuration
+   * @param snapshotPolicyInstance the snapshot policy, if one exists
+   * @param beanManager the CDI bean manager
+   * @param interceptorBeans the command interceptor beans
+   * @param registrations the decider registrations of the application
+   * @param cryptoEngineInstance the crypto engine, if one exists
+   * @param commandInboxInstance the command inbox, if one exists
+   * @param deadLetterQueueInstance the dead-letter queue, if one exists
+   * @param metricsInstance the metrics collector, if one exists
+   * @param tracing the tracing that starts the spans
+   * @param commandNamesInstance the command names of the application, if any
+   * @param commandTypeRegistryInstance the command type registry of the application, if any
+   * @return the command bus
    */
   @Produces
   @Singleton
@@ -1731,6 +1899,17 @@ public class StreamRuneProducers {
    *
    * @throws IllegalStateException if multiple CryptoEngine beans exist — silently skipping
    *     encryption would persist {@code @Encrypted} DLQ payloads as PLAINTEXT
+   * @param dlq the dead-letter queue, if one exists
+   * @param commandBus the command bus, if one exists
+   * @param cryptoEngineInstance the crypto engine, if one exists
+   * @param leadershipInstance the single-active-consumer leadership, if one exists
+   * @param metricsInstance the metrics collector, if one exists
+   * @param relayHealthInstance the relay health contributor, if one exists
+   * @param commandBuses the command buses of the application
+   * @param commandTypeRegistries the command type registries of the application
+   * @param properties the StreamRune configuration
+   * @return the dead-letter retry runner, or {@code null} when the retry is disabled or there is no
+   *     {@code DeadLetterQueue} or no {@code CommandBus} bean
    */
   public DeadLetterRetryRunner deadLetterRetryRunner(
       Instance<org.streamrune.core.DeadLetterQueue> dlq,
@@ -1842,6 +2021,8 @@ public class StreamRuneProducers {
    * Aggregates outbox-relay and DLQ-retry-runner liveness for the readiness health check. The
    * runners are registered into it when built, so {@code /q/health/ready} reports DOWN when a
    * started relay's poll thread has died instead of silently reporting UP.
+   *
+   * @return the relay health contributor
    */
   @Produces
   @jakarta.inject.Singleton
@@ -1857,6 +2038,16 @@ public class StreamRuneProducers {
    * are available. Returns {@code null} (opt-in) when outbox is disabled or dependencies are
    * absent. Its bean is {@link FrameworkRunners#outboxPoller}, started and stopped by {@link
    * StreamRuneLifecycle}.
+   *
+   * @param store the outbox store, if one exists
+   * @param publisher the outbox publisher, if one exists
+   * @param properties the StreamRune configuration
+   * @param metrics the metrics collector, if one exists
+   * @param relayHealthInstance the relay health contributor, if one exists
+   * @param tracing the tracing that starts the spans
+   * @param appendSignal the signal that wakes the relay after an append, if one exists
+   * @return the outbox poller, or {@code null} when the outbox is not enabled or the {@code
+   *     OutboxStore} or {@code OutboxPublisher} bean is missing
    */
   public OutboxPoller outboxPoller(
       Instance<org.streamrune.core.outbox.OutboxStore> store,
@@ -1923,6 +2114,13 @@ public class StreamRuneProducers {
    * The {@link org.streamrune.core.StreamRuneMetrics} bean is wired in when present so {@code
    * streamrune.outbox.swept_rows} and {@code streamrune.outbox.skipped_swept} are recorded; falls
    * back to {@link org.streamrune.core.StreamRuneMetrics#NOOP} when no metrics bean exists.
+   *
+   * @param store the outbox store, if one exists
+   * @param properties the StreamRune configuration
+   * @param metrics the metrics collector, if one exists
+   * @param relayHealthInstance the relay health contributor, if one exists
+   * @return the retention sweeper, or {@code null} when the outbox is not enabled or there is no
+   *     {@code OutboxStore} bean
    */
   public OutboxRetentionSweeper outboxRetentionSweeper(
       Instance<org.streamrune.core.outbox.OutboxStore> store,
@@ -1957,6 +2155,12 @@ public class StreamRuneProducers {
    * org.streamrune.core.StreamRuneMetrics} bean is wired in when present so {@code
    * streamrune.outbox.replayed} and {@code streamrune.outbox.skipped} are recorded; falls back to
    * {@link org.streamrune.core.StreamRuneMetrics#NOOP} when no metrics bean exists.
+   *
+   * @param store the outbox store, if one exists
+   * @param properties the StreamRune configuration
+   * @param metrics the metrics collector, if one exists
+   * @return the failed-entry replayer, or {@code null} when the outbox is not enabled or there is
+   *     no {@code OutboxStore} bean
    */
   @Produces
   @DefaultBean
@@ -2107,6 +2311,11 @@ public class StreamRuneProducers {
    * runners (which stops the heartbeat and resigns held leases); {@code NOOP.close()} is a no-op.
    * The bundle memoizes the leadership and closes it once more, idempotently, when it is closed
    * itself ({@link #closeBackendStores}); no consumer closes it on its own.
+   *
+   * @param stores the backends' stores
+   * @param properties the StreamRune configuration
+   * @return the subscription leadership, or {@code SubscriptionLeadership.NOOP} when
+   *     single-active-consumer is off or there are no backend stores
    */
   @Produces
   @Singleton
@@ -2135,6 +2344,13 @@ public class StreamRuneProducers {
    * StreamRuneLifecycle}. The {@link org.streamrune.core.StreamRuneMetrics} bean is wired in when
    * present so {@code streamrune.inbox.swept_rows} is recorded; falls back to {@link
    * org.streamrune.core.StreamRuneMetrics#NOOP} when no metrics bean exists.
+   *
+   * @param applicationInboxInstance the application's command inbox, if one exists
+   * @param storesInstance the backend's stores, if one exists
+   * @param properties the StreamRune configuration
+   * @param metrics the metrics collector, if one exists
+   * @param relayHealthInstance the relay health contributor, if one exists
+   * @return the inbox retention sweeper, or {@code null} when there is no command inbox to prune
    */
   public InboxRetentionSweeper inboxRetentionSweeper(
       Instance<org.streamrune.postgres.PostgresCommandInbox> applicationInboxInstance,
@@ -2181,6 +2397,14 @@ public class StreamRuneProducers {
    * framework's store is taken from the bundle, and an application that supplied its own {@link
    * SagaDeadLetterStore} owns that store's retention. Without a bundle (no {@code DataSource}) this
    * logs a WARN before returning {@code null}, so a missing sweeper is never silent.
+   *
+   * @param applicationStoreInstance the application's saga dead-letter store, if one exists
+   * @param storesInstance the backend's stores, if one exists
+   * @param properties the StreamRune configuration
+   * @param metrics the metrics collector, if one exists
+   * @param relayHealthInstance the relay health contributor, if one exists
+   * @return the saga dead-letter retention sweeper, or {@code null} when sagas are disabled or
+   *     there is no store to prune
    */
   public org.streamrune.runtime.SagaDeadLetterRetentionSweeper sagaDeadLetterRetentionSweeper(
       Instance<org.streamrune.postgres.PostgresSagaDeadLetterStore> applicationStoreInstance,
@@ -2240,6 +2464,13 @@ public class StreamRuneProducers {
    * {@link StreamRuneLifecycle}. The {@link org.streamrune.core.StreamRuneMetrics} bean is wired in
    * when present so {@code streamrune.dlq.swept_rows} is recorded; falls back to {@link
    * org.streamrune.core.StreamRuneMetrics#NOOP} when no metrics bean exists.
+   *
+   * @param dlqInstance the dead-letter queue, if one exists
+   * @param properties the StreamRune configuration
+   * @param metrics the metrics collector, if one exists
+   * @param relayHealthInstance the relay health contributor, if one exists
+   * @return the dead-letter retention sweeper, or {@code null} when there is no {@code
+   *     DeadLetterQueue} bean
    */
   public org.streamrune.runtime.DeadLetterRetentionSweeper deadLetterRetentionSweeper(
       Instance<org.streamrune.core.DeadLetterQueue> dlqInstance,

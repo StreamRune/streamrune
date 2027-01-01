@@ -164,6 +164,11 @@ public final class ForgetSubjectService {
     this.queryCache = queryCache;
   }
 
+  /**
+   * Returns a new builder for the service.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }
@@ -696,13 +701,23 @@ public final class ForgetSubjectService {
 
     private Builder() {}
 
-    /** Required. */
+    /**
+     * Required.
+     *
+     * @param cryptoEngine the crypto engine that deletes the subject's key
+     * @return this builder
+     */
     public Builder cryptoEngine(CryptoEngine cryptoEngine) {
       this.cryptoEngine = cryptoEngine;
       return this;
     }
 
-    /** Optional. {@code null} disables audit writes. */
+    /**
+     * Optional. {@code null} disables audit writes.
+     *
+     * @param auditStore the audit store, or {@code null} to disable audit writes
+     * @return this builder
+     */
     public Builder auditStore(AuditStore auditStore) {
       this.auditStore = auditStore;
       return this;
@@ -716,6 +731,7 @@ public final class ForgetSubjectService {
      * #withoutSnapshotPurge()} is stated.
      *
      * @param purgers the purgers to invoke; must not be {@code null} (use an empty list to disable)
+     * @return this builder
      */
     public Builder purgers(List<SubjectDataPurger> purgers) {
       this.purgers = Objects.requireNonNull(purgers, "purgers must not be null");
@@ -756,6 +772,7 @@ public final class ForgetSubjectService {
      * answers until their TTL runs out (see the GDPR guide).
      *
      * @param queryCache the caching query bus to evict, or {@code null} for none
+     * @return this builder
      */
     public Builder queryCache(CachingQueryBus queryCache) {
       this.queryCache = queryCache;
@@ -787,6 +804,7 @@ public final class ForgetSubjectService {
      *     in for a missing one included; the message names each shared name and the classes sharing
      *     it
      * @throws Error an {@link Error} from a purger's {@code name()}, unchanged
+     * @return the service
      */
     public ForgetSubjectService build() {
       Objects.requireNonNull(cryptoEngine, "cryptoEngine is required");

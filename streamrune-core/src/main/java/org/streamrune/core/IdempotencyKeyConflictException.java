@@ -39,11 +39,22 @@ public final class IdempotencyKeyConflictException extends IllegalArgumentExcept
     UNSTAMPED
   }
 
+  /** The key presented twice. */
   private final IdempotencyKey key;
+
+  /** The command type the inbox row records, as stored. */
   private final String recordedCommandType;
+
+  /** The stream the inbox row records. */
   private final StreamId recordedStreamId;
+
+  /** The command type that presents the key. */
   private final String presentedCommandType;
+
+  /** The stream the presenting command targets. */
   private final StreamId presentedStreamId;
+
+  /** What the command bus found the recorded command type to be. */
   private final RecordedName recordedName;
 
   /**
@@ -164,32 +175,56 @@ public final class IdempotencyKeyConflictException extends IllegalArgumentExcept
     };
   }
 
-  /** The key presented twice. */
+  /**
+   * The key presented twice.
+   *
+   * @return the key presented twice
+   */
   public IdempotencyKey key() {
     return key;
   }
 
-  /** The command type the inbox row records, as stored. */
+  /**
+   * The command type the inbox row records, as stored.
+   *
+   * @return the command type the inbox row records, as stored
+   */
   public String recordedCommandType() {
     return recordedCommandType;
   }
 
-  /** The stream the inbox row records. */
+  /**
+   * The stream the inbox row records.
+   *
+   * @return the stream the inbox row records
+   */
   public StreamId recordedStreamId() {
     return recordedStreamId;
   }
 
-  /** The command type that presents the key. */
+  /**
+   * The command type that presents the key.
+   *
+   * @return the command type that presents the key
+   */
   public String presentedCommandType() {
     return presentedCommandType;
   }
 
-  /** The stream the presenting command targets. */
+  /**
+   * The stream the presenting command targets.
+   *
+   * @return the stream the presenting command targets
+   */
   public StreamId presentedStreamId() {
     return presentedStreamId;
   }
 
-  /** True when the presenting command targets the stream the inbox row records. */
+  /**
+   * True when the presenting command targets the stream the inbox row records.
+   *
+   * @return {@code true} if both streams are the same
+   */
   public boolean sameStream() {
     return recordedStreamId.equals(presentedStreamId);
   }
@@ -197,6 +232,8 @@ public final class IdempotencyKeyConflictException extends IllegalArgumentExcept
   /**
    * What the command bus found the recorded command type to be; {@link RecordedName#UNSTAMPED} when
    * no bus examined it.
+   *
+   * @return what the command bus found the recorded command type to be
    */
   public RecordedName recordedName() {
     return recordedName;

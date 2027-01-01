@@ -49,7 +49,14 @@ import org.streamrune.core.types.SagaType;
  */
 public abstract class SagaStoreContract {
 
-  /** A fresh, empty store for each test. */
+  /** Creates the contract suite. A subclass supplies the store under test. */
+  public SagaStoreContract() {}
+
+  /**
+   * A fresh, empty store for each test.
+   *
+   * @return a store over empty storage
+   */
   protected abstract SagaStore newStore();
 
   /**
@@ -78,7 +85,14 @@ public abstract class SagaStoreContract {
     throw new UnsupportedOperationException("the suite cannot fail the storage of the store");
   }
 
+  /**
+   * The state of the contract's saga, with its status and a marker.
+   *
+   * @param status the status of the saga
+   * @param marker the marker of the state
+   */
   public record ContractState(SagaStatus status, String marker) implements SagaState {
+    /** Creates the state from the JSON form of its status and marker. */
     @JsonCreator
     public ContractState(
         @JsonProperty("status") SagaStatus status, @JsonProperty("marker") String marker) {
@@ -87,11 +101,19 @@ public abstract class SagaStoreContract {
     }
   }
 
+  /** The type of the contract's saga. */
   protected static final SagaType TYPE = SagaType.of("contract-saga");
+
+  /** The id of the contract's saga. */
   protected static final SagaId ID = SagaId.of("contract-saga-1");
+
+  /** The initial state of the saga, with status STARTED. */
   protected static final ContractState INITIAL = new ContractState(SagaStatus.STARTED, "initial");
+
+  /** An evolved state of the saga, with status RUNNING. */
   protected static final ContractState EVOLVED = new ContractState(SagaStatus.RUNNING, "evolved");
 
+  /** The store under test, built before each case. */
   protected SagaStore store;
 
   @BeforeEach
@@ -99,6 +121,11 @@ public abstract class SagaStoreContract {
     store = newStore();
   }
 
+  /**
+   * Returns the row of the contract's saga.
+   *
+   * @return the row
+   */
   protected LoadedSaga<ContractState> row() {
     return store.load(ID, TYPE, ContractState.class).orElseThrow();
   }
@@ -163,6 +190,7 @@ public abstract class SagaStoreContract {
     assertFalse(classifier.isConnectionFailure(new IllegalStateException("x")));
   }
 
+  /** A create makes a complete row, with genesis applied, no fault, no shield and no offsets. */
   @Test
   public void create_isACompleteRow_genesisApplied_noFault_noShield_noOffsets() {
     store.create(ID, TYPE, EVOLVED, SagaStatus.RUNNING);
@@ -176,6 +204,7 @@ public abstract class SagaStoreContract {
     assertEquals(SagaStatus.RUNNING, row.effectiveStatus());
   }
 
+  /** A saga type and id of the longest length are stored and read back. */
   @Test
   public void aSagaTypeAndIdOfTheLongestLength_areStoredAndReadBack() {
     SagaId longestId = SagaId.of("i".repeat(SagaId.MAX_LENGTH));
@@ -232,6 +261,7 @@ public abstract class SagaStoreContract {
     assertThrows(IllegalArgumentException.class, () -> store.loadRowFacts(ID, null));
   }
 
+  /** A genesis-pending create is at version one, with genesis not applied. */
   @Test
   public void createGenesisPending_isVersion1_withGenesisNotApplied() {
     store.createGenesisPending(ID, TYPE, EVOLVED, SagaStatus.RUNNING, false);
@@ -260,6 +290,7 @@ public abstract class SagaStoreContract {
     assertEquals(1L, row.version());
   }
 
+  /** A create with the shield is born shielded, and complete. */
   @Test
   public void create_withTheShield_isBornShielded_andComplete() {
     store.create(ID, TYPE, EVOLVED, SagaStatus.COMPLETED, true);
@@ -270,6 +301,7 @@ public abstract class SagaStoreContract {
     assertEquals(1L, row.version());
   }
 
+  /** A faulted create is at version one, genesis pending, shielded, with no pre-fault status. */
   @Test
   public void createFaulted_isFaultedAtVersion1_genesisPending_shielded_noPreFault() {
     store.createFaulted(ID, TYPE, INITIAL);
@@ -284,6 +316,7 @@ public abstract class SagaStoreContract {
     assertThrows(OptimisticLockException.class, () -> store.createFaulted(ID, TYPE, INITIAL));
   }
 
+  /** A start-path apply sets genesis applied and the last applied offset. */
   @Test
   public void applyEvent_startPath_setsGenesisApplied_andLastAppliedOffset() {
     store.createGenesisPending(ID, TYPE, EVOLVED, SagaStatus.RUNNING, false);
@@ -296,6 +329,7 @@ public abstract class SagaStoreContract {
     assertNull(row.lastReplayedOffset());
   }
 
+  /** A live offset is a maximum, and a replay offset is exact. */
   @Test
   public void applyEvent_liveOffsetIsAMaximum_replayOffsetIsExact() {
     store.create(ID, TYPE, EVOLVED, SagaStatus.RUNNING);
@@ -315,6 +349,7 @@ public abstract class SagaStoreContract {
     assertEquals(12L, row().lastAppliedOffset());
   }
 
+  /** An apply clears the fault and records the new status. */
   @Test
   public void applyEvent_clearsTheFault_andRecordsTheNewStatus() {
     store.create(ID, TYPE, EVOLVED, SagaStatus.RUNNING);
@@ -327,6 +362,7 @@ public abstract class SagaStoreContract {
     assertEquals(3L, row.version());
   }
 
+  /** An update clears the pre-fault status, and keeps the genesis flag and the offsets. */
   @Test
   public void update_clearsPreFault_keepsGenesisAndOffsets() {
     store.createGenesisPending(ID, TYPE, EVOLVED, SagaStatus.RUNNING, false);
@@ -341,6 +377,10 @@ public abstract class SagaStoreContract {
     assertEquals(5L, row.lastAppliedOffset());
   }
 
+  /**
+   * Claiming compensation clears the pre-fault status, stamps the episode, and keeps the genesis
+   * flag.
+   */
   @Test
   public void claimCompensating_clearsPreFault_stampsEpisode_keepsGenesisFlag() {
     store.createGenesisPending(ID, TYPE, EVOLVED, SagaStatus.RUNNING, false);
@@ -354,6 +394,7 @@ public abstract class SagaStoreContract {
     assertNotNull(row.episodeClaimedAt());
   }
 
+  /** Marking a fault records the pre-fault status, bumps the version and returns true. */
   @Test
   public void markFaulted_recordsThePreFaultStatus_bumpsVersion_returnsTrue() {
     store.create(ID, TYPE, EVOLVED, SagaStatus.RUNNING);
@@ -367,6 +408,7 @@ public abstract class SagaStoreContract {
     assertEquals("evolved", row.state().marker(), "markFaulted writes no state");
   }
 
+  /** Marking a fault on a genesis-pending row records no pre-fault status. */
   @Test
   public void markFaulted_onAGenesisPendingRow_recordsNoPreFaultStatus() {
     store.createGenesisPending(ID, TYPE, EVOLVED, SagaStatus.RUNNING, false);
@@ -378,6 +420,7 @@ public abstract class SagaStoreContract {
     assertFalse(row.genesisApplied());
   }
 
+  /** Marking a fault on a compensating genesis-pending row records compensating. */
   @Test
   public void markFaulted_onACompensatingGenesisPendingRow_recordsCompensating() {
     store.createGenesisPending(ID, TYPE, EVOLVED, SagaStatus.RUNNING, false);
@@ -394,6 +437,10 @@ public abstract class SagaStoreContract {
     assertEquals(SagaStatus.COMPENSATING, row().preFaultStatus());
   }
 
+  /**
+   * Marking a fault on a faulted row keeps the pre-fault status, bumps the version and returns
+   * false.
+   */
   @Test
   public void markFaulted_onAFaultedRow_keepsPreFault_bumpsVersion_returnsFalse() {
     store.create(ID, TYPE, EVOLVED, SagaStatus.RUNNING);
@@ -404,6 +451,9 @@ public abstract class SagaStoreContract {
     assertEquals(3L, row.version());
   }
 
+  /**
+   * Marking a fault with a stale version, or on a terminal row, throws an OptimisticLockException.
+   */
   @Test
   public void markFaulted_staleVersionOrTerminalRow_throwsOptimisticLock() {
     store.create(ID, TYPE, EVOLVED, SagaStatus.RUNNING);
@@ -415,6 +465,10 @@ public abstract class SagaStoreContract {
         () -> store.markFaulted(SagaId.of("no-such-saga"), TYPE, 1L));
   }
 
+  /**
+   * A compare-and-set write with a stale version, a terminal row, an absent row or a foreign type
+   * throws an OptimisticLockException.
+   */
   @Test
   public void casWrites_staleVersion_terminalRow_absentRow_orForeignType_throwOptimisticLock() {
     // Every CAS write (update, applyEvent, claimCompensating) shares the same four refusal
@@ -493,6 +547,10 @@ public abstract class SagaStoreContract {
         OptimisticLockException.class, () -> store.claimCompensating(ID, TYPE, EVOLVED, 2L));
   }
 
+  /**
+   * Setting the dead-letter flag is a flag write with no version bump, and an absent row is a
+   * no-op.
+   */
   @Test
   public void setDeadLetterPending_isAFlagWrite_noVersionBump_absentRowIsANoop() {
     store.setDeadLetterPending(ID, TYPE, true); // absent: no-op, no exception
@@ -507,6 +565,7 @@ public abstract class SagaStoreContract {
     assertFalse(row().deadLetterPending(), "type-scoped: a foreign type never flips the flag");
   }
 
+  /** A load is scoped to the type of the saga. */
   @Test
   public void load_isTypeScoped_forTheRecordedFacts() {
     store.createFaulted(ID, TYPE, INITIAL);
@@ -798,6 +857,7 @@ public abstract class SagaStoreContract {
   // a stamp; no write ever re-stamps. The runtime derives the compensation idempotency keys and the
   // key-age anchors from these two columns with NO fallback (see SagaStore.claimCompensating).
 
+  /** A create that is born compensating is stamped at the insert. */
   @Test
   public void create_withCompensating_isBornStamped() {
     store.create(ID, TYPE, EVOLVED, SagaStatus.COMPENSATING);
@@ -807,6 +867,7 @@ public abstract class SagaStoreContract {
     assertNotNull(row.episodeClaimedAt(), "episode_claimed_at = the insert's instant");
   }
 
+  /** A genesis-pending create that is born compensating is stamped in the insert. */
   @Test
   public void createGenesisPending_withCompensating_isBornStamped_inTheInsert() {
     // The start event's evolve yielded COMPENSATING: the executor's create-first write carries the
@@ -820,6 +881,7 @@ public abstract class SagaStoreContract {
     assertNotNull(row.episodeClaimedAt());
   }
 
+  /** An apply that lands compensating stamps the episode at the version it lands at. */
   @Test
   public void applyEvent_landingCompensating_stampsTheEpisode_atTheVersionItLandsAt() {
     store.createGenesisPending(ID, TYPE, EVOLVED, SagaStatus.RUNNING, false); // v1, no episode
@@ -839,6 +901,7 @@ public abstract class SagaStoreContract {
     assertTrue(row.genesisApplied());
   }
 
+  /** An update that lands compensating stamps the episode at the version it lands at. */
   @Test
   public void update_landingCompensating_stampsTheEpisode() {
     store.create(ID, TYPE, EVOLVED, SagaStatus.RUNNING); // v1
@@ -848,6 +911,7 @@ public abstract class SagaStoreContract {
     assertNotNull(row.episodeClaimedAt());
   }
 
+  /** A stamped episode is never re-stamped by any write. */
   @Test
   public void aStampedEpisode_isNeverReStamped_byAnyWrite() {
     store.create(ID, TYPE, EVOLVED, SagaStatus.RUNNING); // v1
@@ -883,6 +947,7 @@ public abstract class SagaStoreContract {
     assertEquals(claimedAt, row().episodeClaimedAt());
   }
 
+  /** Writes that land any other status never stamp an episode. */
   @Test
   public void writesThatLandAnyOtherStatus_neverStamp() {
     store.create(ID, TYPE, EVOLVED, SagaStatus.RUNNING); // v1
@@ -912,6 +977,7 @@ public abstract class SagaStoreContract {
 
   private static final EventId OPENING_EVENT = EventId.of("evt-7");
 
+  /** Claiming compensation with an event records the event as the episode cause. */
   @Test
   public void claimCompensating_withAnEvent_recordsItAsTheEpisodeCause() {
     store.create(ID, TYPE, EVOLVED, SagaStatus.RUNNING); // v1
@@ -943,6 +1009,7 @@ public abstract class SagaStoreContract {
     }
   }
 
+  /** Claiming compensation without an event records no cause. */
   @Test
   public void claimCompensating_withoutAnEvent_recordsNoCause() {
     store.create(ID, TYPE, EVOLVED, SagaStatus.RUNNING); // v1
@@ -954,6 +1021,7 @@ public abstract class SagaStoreContract {
     assertNull(row.episodeCauseEventId());
   }
 
+  /** An apply that lands compensating records the applied event as the cause. */
   @Test
   public void applyEvent_landingCompensating_recordsTheAppliedEventAsTheCause() {
     store.create(ID, TYPE, EVOLVED, SagaStatus.RUNNING); // v1
@@ -970,6 +1038,7 @@ public abstract class SagaStoreContract {
     assertEquals(11L, row.lastAppliedOffset(), "the applied-event facts ride in the same write");
   }
 
+  /** An apply that lands another status records no cause. */
   @Test
   public void applyEvent_landingAnotherStatus_recordsNoCause() {
     store.create(ID, TYPE, EVOLVED, SagaStatus.RUNNING); // v1
@@ -993,6 +1062,7 @@ public abstract class SagaStoreContract {
     assertNull(row().episodeCauseEventId(), "nor does a terminal one");
   }
 
+  /** An apply without an event id stamps the episode with no cause. */
   @Test
   public void applyEvent_withoutAnEventId_stampsWithNoCause() {
     store.create(ID, TYPE, EVOLVED, SagaStatus.RUNNING); // v1
@@ -1004,6 +1074,7 @@ public abstract class SagaStoreContract {
     assertNull(row.episodeCauseEventId());
   }
 
+  /** A genesis-pending create born compensating records the cause. */
   @Test
   public void createGenesisPending_bornCompensating_recordsTheCause() {
     store.createGenesisPending(ID, TYPE, EVOLVED, SagaStatus.COMPENSATING, false, OPENING_EVENT);
@@ -1015,6 +1086,7 @@ public abstract class SagaStoreContract {
     assertEquals(OPENING_EVENT, row.episodeCauseEventId());
   }
 
+  /** A genesis-pending create born running records no cause. */
   @Test
   public void createGenesisPending_bornRunning_recordsNoCause() {
     store.createGenesisPending(ID, TYPE, EVOLVED, SagaStatus.RUNNING, false, OPENING_EVENT);
@@ -1025,6 +1097,7 @@ public abstract class SagaStoreContract {
     assertNull(row.episodeCauseEventId(), "the start event opened no episode");
   }
 
+  /** A genesis-pending create without an event, born compensating, records no cause. */
   @Test
   public void createGenesisPending_withoutAnEvent_bornCompensating_recordsNoCause() {
     store.createGenesisPending(ID, TYPE, EVOLVED, SagaStatus.COMPENSATING, false);
@@ -1033,6 +1106,7 @@ public abstract class SagaStoreContract {
     assertNull(row.episodeCauseEventId());
   }
 
+  /** A create or an update that lands compensating records no cause. */
   @Test
   public void createAndUpdate_landingCompensating_recordNoCause() {
     store.create(ID, TYPE, EVOLVED, SagaStatus.COMPENSATING);
@@ -1045,6 +1119,7 @@ public abstract class SagaStoreContract {
     assertNull(updated.episodeCauseEventId(), "update is given no event");
   }
 
+  /** A stamped episode keeps its cause through every later write. */
   @Test
   public void aStampedEpisode_keepsItsCauseThroughEveryLaterWrite() {
     store.create(ID, TYPE, EVOLVED, SagaStatus.RUNNING); // v1
@@ -1084,6 +1159,7 @@ public abstract class SagaStoreContract {
     assertEquals(OPENING_EVENT, row.episodeCauseEventId(), "a terminal write keeps the cause");
   }
 
+  /** A stamped episode keeps its cause through a terminal apply. */
   @Test
   public void aStampedEpisode_keepsItsCauseThroughATerminalApplyEvent() {
     store.create(ID, TYPE, EVOLVED, SagaStatus.RUNNING); // v1
@@ -1101,6 +1177,7 @@ public abstract class SagaStoreContract {
     assertEquals(OPENING_EVENT, row.episodeCauseEventId(), "the applied event is not the cause");
   }
 
+  /** A stamped episode opened without a cause is not given one by a later write. */
   @Test
   public void aStampedEpisodeWithoutACause_isNotGivenOneByALaterWrite() {
     store.create(ID, TYPE, EVOLVED, SagaStatus.RUNNING); // v1
@@ -1138,6 +1215,7 @@ public abstract class SagaStoreContract {
     }
   }
 
+  /** A compensating backlog larger than the batch cannot starve a forward timeout. */
   @Test
   public void findTimedOut_aCompensatingBacklogLargerThanTheBatch_cannotStarveAForwardTimeout() {
     // Episodes whose re-drives keep failing transiently write nothing, so their last-write instant
@@ -1160,6 +1238,7 @@ public abstract class SagaStoreContract {
     assertEquals(4, batch.size(), "slots the forward population leaves unused go to the backlog");
   }
 
+  /** A forward backlog larger than the batch cannot starve a compensation repick. */
   @Test
   public void findTimedOut_aForwardBacklogLargerThanTheBatch_cannotStarveACompensationRepick() {
     for (int i = 0; i < 4; i++) {
@@ -1179,6 +1258,7 @@ public abstract class SagaStoreContract {
     assertEquals(4, batch.size(), "slots the compensation population leaves unused go forward");
   }
 
+  /** When both populations are saturated, the timeouts interleave by rank, forward first. */
   @Test
   public void findTimedOut_bothPopulationsSaturated_interleavesThemByRank_forwardFirst() {
     List<SagaId> episodes = List.of(SagaId.of("c0"), SagaId.of("c1"), SagaId.of("c2"));
@@ -1207,6 +1287,7 @@ public abstract class SagaStoreContract {
         "an odd slot goes to the forward population");
   }
 
+  /** Forward timeouts are served in deadline order, not in last-write order. */
   @Test
   public void findTimedOut_forwardTimeoutsAreServedInDeadlineOrder_notLastWriteOrder() {
     SagaId startedFirst = SagaId.of("started-first");
@@ -1224,6 +1305,7 @@ public abstract class SagaStoreContract {
         "the saga whose deadline passed first is served first");
   }
 
+  /** Compensation repicks are served in last-write order. */
   @Test
   public void findTimedOut_compensationRepicksAreServedInLastWriteOrder() {
     SagaId claimedFirst = SagaId.of("claimed-first");
@@ -1246,6 +1328,7 @@ public abstract class SagaStoreContract {
   // ===== deadlineFrom: the instant the forward deadline runs from. Set by every create, reset by
   // the write that takes a row from FAULTED back to STARTED or RUNNING, left by every other write.
 
+  /** Every kind of create sets {@code deadlineFrom}. */
   @Test
   public void deadlineFrom_isSetByEveryCreate() {
     store.create(SagaId.of("created"), TYPE, EVOLVED, SagaStatus.RUNNING);
@@ -1260,6 +1343,7 @@ public abstract class SagaStoreContract {
     }
   }
 
+  /** Only the write that takes a row out of FAULTED resets {@code deadlineFrom}. */
   @Test
   public void deadlineFrom_isResetByTheUnfaultWriteOnly() {
     store.create(ID, TYPE, EVOLVED, SagaStatus.RUNNING);
@@ -1299,6 +1383,7 @@ public abstract class SagaStoreContract {
         "an update that un-faults restarts it as well");
   }
 
+  /** A faulted row that enters its compensation episode keeps its {@code deadlineFrom}. */
   @Test
   public void deadlineFrom_isLeftByAFaultedRowEnteringItsCompensationEpisode() {
     store.create(ID, TYPE, EVOLVED, SagaStatus.RUNNING);
@@ -1312,6 +1397,7 @@ public abstract class SagaStoreContract {
     assertEquals(created, row().deadlineFrom(), "nor is a terminal one");
   }
 
+  /** The forward deadline is measured from the unfault. */
   @Test
   public void findTimedOut_measuresTheForwardDeadlineFromTheUnfault() {
     SagaId replayed = SagaId.of("replayed-after-a-quarantine");
@@ -1369,6 +1455,8 @@ public abstract class SagaStoreContract {
    * Concurrent claims of one version are one compare-and-swap each: exactly one lands, every other
    * sees a stale view ({@link OptimisticLockException}), and the row holds the one winner's episode
    * at version 2.
+   *
+   * @throws Exception if a thread or a store call fails
    */
   @Test
   @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
@@ -1416,6 +1504,8 @@ public abstract class SagaStoreContract {
   /**
    * Concurrent creates of one saga insert it once: exactly one lands and every other is refused
    * with {@link OptimisticLockException}, the stale view of a row that already exists.
+   *
+   * @throws Exception if a thread or a store call fails
    */
   @Test
   @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)

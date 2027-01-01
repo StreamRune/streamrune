@@ -58,6 +58,7 @@ public record AuditEntry(
     int eventCount,
     CorrelationId correlationId) {
 
+  /** Checks the required components and the event count of each outcome. */
   public AuditEntry {
     Objects.requireNonNull(commandType, "commandType is required");
     Objects.requireNonNull(occurredAt, "occurredAt is required");

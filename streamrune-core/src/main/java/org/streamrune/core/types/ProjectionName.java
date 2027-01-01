@@ -8,6 +8,8 @@ import com.fasterxml.jackson.annotation.JsonValue;
  *
  * <p>Replaces loose String parameters for projection name keys. Serializes as a plain JSON string,
  * like the other identifier value types.
+ *
+ * @param value the projection name
  */
 public record ProjectionName(@JsonValue String value) {
 

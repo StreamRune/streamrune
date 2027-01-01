@@ -113,6 +113,11 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
       Function<C, AggregateId> idExtractor,
       Decider<C, S, E> decider) {
 
+    /**
+     * Rejects a registration with a missing component.
+     *
+     * @throws IllegalArgumentException if any component is {@code null}
+     */
     public DeciderRegistration {
       if (aggregateType == null) {
         throw new IllegalArgumentException("aggregateType is required");
@@ -168,7 +173,11 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
     return commandTypes;
   }
 
-  /** Creates a new builder for {@link InMemoryCommandBus}. */
+  /**
+   * Creates a new builder for {@link InMemoryCommandBus}.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }
@@ -585,7 +594,12 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
 
     private Builder() {}
 
-    /** Sets the event store. Required. */
+    /**
+     * Sets the event store. Required.
+     *
+     * @param eventStore the event store the bus appends to
+     * @return this builder
+     */
     public Builder eventStore(EventStore eventStore) {
       this.eventStore = eventStore;
       return this;
@@ -662,6 +676,8 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
      *
      * @throws IllegalStateException if the command names derived from the registrations and the
      *     {@link #commandNames} refuse them (see {@code DerivedCommandTypes})
+     * @return the bus
+     * @throws IllegalArgumentException if no event store is set
      */
     @SuppressWarnings("unchecked")
     public InMemoryCommandBus build() {

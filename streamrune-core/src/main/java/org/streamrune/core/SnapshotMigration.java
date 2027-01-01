@@ -45,10 +45,18 @@ package org.streamrune.core;
  */
 public interface SnapshotMigration {
 
-  /** The snapshot schema version this migration reads from. */
+  /**
+   * The snapshot schema version this migration reads from.
+   *
+   * @return the snapshot schema version this migration reads from
+   */
   int fromVersion();
 
-  /** The snapshot schema version this migration produces. */
+  /**
+   * The snapshot schema version this migration produces.
+   *
+   * @return the snapshot schema version this migration produces
+   */
   int toVersion();
 
   /**

@@ -49,6 +49,7 @@ public class ProjectionCommitFencedException extends OptimisticLockException {
     MONOTONIC
   }
 
+  /** The commit-boundary guard that rejected the commit. */
   private final Guard guard;
 
   /**

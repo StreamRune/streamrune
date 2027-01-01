@@ -59,6 +59,12 @@ public final class PostgresProjectionDeadLetterStore implements ProjectionDeadLe
 
   private final DataSource dataSource;
 
+  /**
+   * Creates a store on the data source.
+   *
+   * @param dataSource the data source of the store
+   * @throws IllegalArgumentException if {@code dataSource} is {@code null}
+   */
   public PostgresProjectionDeadLetterStore(DataSource dataSource) {
     if (dataSource == null) {
       throw new IllegalArgumentException("dataSource is required");

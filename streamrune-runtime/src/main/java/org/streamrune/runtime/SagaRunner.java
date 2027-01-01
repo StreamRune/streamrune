@@ -487,6 +487,8 @@ public final class SagaRunner<S extends SagaState> {
    * leadership ({@link Builder#leadership}). A subscription built with {@code sagaRunner(runner)}
    * anchors it; the {@link SagaTimeoutRunner} and the {@link SagaCompensationRetrySweeper} built
    * from this runner follow it.
+   *
+   * @return the lease of the saga type
    */
   public SubscriptionLease lease() {
     return lease;
@@ -916,6 +918,8 @@ public final class SagaRunner<S extends SagaState> {
    * not recognise the listener's thread and waits for the poll thread, which waits for the page —
    * up to the subscription's close timeout (30 s for {@link PollingEventSubscription}), after which
    * it returns with its WARN.
+   *
+   * @return an event listener that delivers the pages to this runner
    */
   public EventListener asEventListener() {
     return new PageListener(this);
@@ -2338,11 +2342,21 @@ public final class SagaRunner<S extends SagaState> {
         conversionFailed);
   }
 
+  /**
+   * Returns a new builder for a saga runner.
+   *
+   * @param <S> the type of the saga state
+   * @return a new builder
+   */
   public static <S extends SagaState> Builder<S> builder() {
     return new Builder<>();
   }
 
-  /** Builder for {@link SagaRunner}. */
+  /**
+   * Builder for {@link SagaRunner}.
+   *
+   * @param <S> the type of the saga state
+   */
   public static final class Builder<S extends SagaState> {
     private SagaOrchestrator<S> orchestrator;
     private SagaStore sagaStore;
@@ -2372,31 +2386,70 @@ public final class SagaRunner<S extends SagaState> {
     /** {@code null}: the page's virtual worker threads; a test seam. */
     private KeyedPageExecutor.WorkerThreads workerThreads;
 
+    /** Creates an empty builder. */
+    public Builder() {}
+
+    /**
+     * Sets the orchestrator of the saga type.
+     *
+     * @param orchestrator the orchestrator
+     * @return this builder
+     */
     public Builder<S> orchestrator(SagaOrchestrator<S> orchestrator) {
       this.orchestrator = orchestrator;
       return this;
     }
 
+    /**
+     * Sets the saga store that holds the state of each saga.
+     *
+     * @param sagaStore the saga store
+     * @return this builder
+     */
     public Builder<S> sagaStore(SagaStore sagaStore) {
       this.sagaStore = sagaStore;
       return this;
     }
 
+    /**
+     * Sets the command bus that the saga's commands go through.
+     *
+     * @param commandBus the command bus
+     * @return this builder
+     */
     public Builder<S> commandBus(CommandBus commandBus) {
       this.commandBus = commandBus;
       return this;
     }
 
+    /**
+     * Sets the decider of the saga type.
+     *
+     * @param decider the decider
+     * @return this builder
+     */
     public Builder<S> decider(SagaDecider<S> decider) {
       this.decider = decider;
       return this;
     }
 
+    /**
+     * Sets the predicate that picks the events that start a saga.
+     *
+     * @param startPredicate the predicate that picks the starting events
+     * @return this builder
+     */
     public Builder<S> startWhen(Predicate<EventEnvelope> startPredicate) {
       this.startPredicate = startPredicate;
       return this;
     }
 
+    /**
+     * Sets the function that reads the saga id from an event.
+     *
+     * @param idExtractor the function that reads the saga id
+     * @return this builder
+     */
     public Builder<S> extractSagaId(Function<EventEnvelope, SagaId> idExtractor) {
       this.idExtractor = idExtractor;
       return this;
@@ -2421,6 +2474,7 @@ public final class SagaRunner<S extends SagaState> {
      *
      * @param eventDataRouter the routing function; must not be {@code null} and must not return
      *     {@code null}
+     * @return this builder
      */
     public Builder<S> correlateByEventData(
         BiFunction<StreamId, DomainEvent, Optional<SagaId>> eventDataRouter) {
@@ -2428,6 +2482,12 @@ public final class SagaRunner<S extends SagaState> {
       return this;
     }
 
+    /**
+     * Sets the store that quarantines the events of failing sagas.
+     *
+     * @param sagaDeadLetterStore the saga dead-letter store
+     * @return this builder
+     */
     public Builder<S> sagaDeadLetterStore(SagaDeadLetterStore sagaDeadLetterStore) {
       this.sagaDeadLetterStore = sagaDeadLetterStore;
       return this;
@@ -2436,6 +2496,9 @@ public final class SagaRunner<S extends SagaState> {
     /**
      * Sets the metrics collector. Optional; defaults to {@link StreamRuneMetrics#NOOP}. Records
      * saga quarantines, faults, compensation outcomes, and CAS conflicts.
+     *
+     * @param metrics the metrics collector
+     * @return this builder
      */
     public Builder<S> metrics(StreamRuneMetrics metrics) {
       this.metrics = Objects.requireNonNull(metrics, "metrics is required");
@@ -2496,13 +2559,21 @@ public final class SagaRunner<S extends SagaState> {
      * leadership gate, so it runs on every replica and is the likeliest of the four to fire — which
      * is exactly why the auto-configurations arm it from the same property rather than leaving it
      * to each application.
+     *
+     * @param inboxRetentionMaxAge the command-inbox retention window
+     * @return this builder
      */
     public Builder<S> inboxRetentionMaxAge(Duration inboxRetentionMaxAge) {
       this.inboxRetentionMaxAge = inboxRetentionMaxAge;
       return this;
     }
 
-    /** Clock for the {@link #inboxRetentionMaxAge} key-age bound. Defaults to system UTC. */
+    /**
+     * Clock for the {@link #inboxRetentionMaxAge} key-age bound. Defaults to system UTC.
+     *
+     * @param clock the clock for the key-age bound
+     * @return this builder
+     */
     public Builder<S> clock(Clock clock) {
       this.clock = Objects.requireNonNull(clock, "clock is required");
       return this;
@@ -2517,6 +2588,9 @@ public final class SagaRunner<S extends SagaState> {
      * <p>Pass an instance only to arrange the sharing yourself, with the same instance on {@link
      * SagaTimeoutRunner.Builder#stepLock}. The lock works between the pieces that hold the same
      * instance and between no others, and within one process only ({@link SagaStepLock}).
+     *
+     * @param stepLock the step lock of this runner's sagas
+     * @return this builder
      */
     public Builder<S> stepLock(SagaStepLock stepLock) {
       this.stepLock = Objects.requireNonNull(stepLock, "stepLock is required");
@@ -2578,6 +2652,9 @@ public final class SagaRunner<S extends SagaState> {
      * SagaForwardFenceDefault}, from the property {@code streamrune.saga.forward-fence}) does not
      * change it. A runner that names nothing is fenced from its build and takes that default at
      * startup.
+     *
+     * @param enabled {@code true} to fence the forward commands. The default is {@code true}
+     * @return this builder
      */
     public Builder<S> forwardFence(boolean enabled) {
       this.forwardFence = enabled;
@@ -2635,6 +2712,11 @@ public final class SagaRunner<S extends SagaState> {
       return this;
     }
 
+    /**
+     * Builds the runner.
+     *
+     * @return the runner
+     */
     public SagaRunner<S> build() {
       if (orchestrator == null && decider != null) {
         Objects.requireNonNull(startPredicate, "startWhen is required when using decider");

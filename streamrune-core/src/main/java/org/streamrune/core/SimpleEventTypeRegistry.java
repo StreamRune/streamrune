@@ -45,7 +45,11 @@ public final class SimpleEventTypeRegistry implements EventTypeRegistry {
     this.stateNamesByClass = Collections.unmodifiableMap(new LinkedHashMap<>(builder.stateNames));
   }
 
-  /** Creates a new builder for constructing a {@link SimpleEventTypeRegistry}. */
+  /**
+   * Creates a new builder for constructing a {@link SimpleEventTypeRegistry}.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }
@@ -133,6 +137,8 @@ public final class SimpleEventTypeRegistry implements EventTypeRegistry {
      * canonical name. Two classes with the same simple name collide here; register one of them
      * under an explicit name with {@link #registerEvent(String, Class)}.
      *
+     * @param type the event class
+     * @return this builder
      * @throws IllegalArgumentException if {@code type} has no simple name (an anonymous class)
      * @throws IllegalStateException if the simple name is already registered, or {@code type}
      *     already has a canonical name
@@ -145,6 +151,9 @@ public final class SimpleEventTypeRegistry implements EventTypeRegistry {
      * Registers {@code name} as the canonical name of the event class {@code type}: events of that
      * class are stored under it, and stored rows carrying it are read as that class.
      *
+     * @param name the canonical name
+     * @param type the event class
+     * @return this builder
      * @throws IllegalArgumentException if {@code name} is blank, longer than {@value
      *     EventType#MAX_LENGTH} characters, or contains a control character
      * @throws IllegalStateException if {@code name} is already registered, or {@code type} already
@@ -158,6 +167,9 @@ public final class SimpleEventTypeRegistry implements EventTypeRegistry {
      * Registers {@code eventType} as the canonical name of the event class {@code type}, as {@link
      * #registerEvent(String, Class)} does.
      *
+     * @param eventType the canonical name
+     * @param type the event class
+     * @return this builder
      * @throws IllegalArgumentException if the name contains a control character
      * @throws IllegalStateException if the name is already registered, or {@code type} already has
      *     a canonical name
@@ -183,6 +195,9 @@ public final class SimpleEventTypeRegistry implements EventTypeRegistry {
      * class has one under its canonical name, register one with the same steps and the same current
      * version under {@code formerName} too.
      *
+     * @param formerName the former name, which is read but never written
+     * @param type the event class
+     * @return this builder
      * @throws IllegalArgumentException if {@code formerName} is blank, longer than {@value
      *     EventType#MAX_LENGTH} characters, or contains a control character
      * @throws IllegalStateException if {@code formerName} is already registered
@@ -206,6 +221,8 @@ public final class SimpleEventTypeRegistry implements EventTypeRegistry {
      * <p>Two hierarchies whose leaves share simple names (two nested {@code Created} records)
      * collide; give each a naming function with {@link #registerSealed(Class, Function)}.
      *
+     * @param sealedRoot a sealed class or interface
+     * @return this builder
      * @throws IllegalArgumentException if {@code sealedRoot} is not sealed, or a leaf is an
      *     interface or an abstract class, whose implementations cannot be listed
      * @throws IllegalStateException if a leaf's name is already registered, or a leaf already has a
@@ -225,6 +242,7 @@ public final class SimpleEventTypeRegistry implements EventTypeRegistry {
      * @param sealedRoot a sealed class or interface
      * @param naming the canonical name of each leaf, for example {@code leaf -> "order." +
      *     leaf.getSimpleName()}
+     * @return this builder
      * @throws IllegalArgumentException if {@code sealedRoot} is not sealed, a leaf is an interface
      *     or an abstract class, or {@code naming} returns for a leaf {@code null} or a name that
      *     breaks the rules of {@link #registerEvent(String, Class)}: blank, too long or with a
@@ -293,6 +311,8 @@ public final class SimpleEventTypeRegistry implements EventTypeRegistry {
      * Registers a state class under its simple name ({@link Class#getSimpleName()}) as its
      * canonical name.
      *
+     * @param type the state class
+     * @return this builder
      * @throws IllegalArgumentException if {@code type} has no simple name (an anonymous class)
      * @throws IllegalStateException if the simple name is already registered, or {@code type}
      *     already has a canonical name
@@ -306,6 +326,9 @@ public final class SimpleEventTypeRegistry implements EventTypeRegistry {
      * snapshots of that class are stored under it, and stored snapshots carrying it are read as
      * that class.
      *
+     * @param name the canonical name of the state type
+     * @param type the state class
+     * @return this builder
      * @throws IllegalArgumentException if {@code name} is blank, longer than {@value
      *     EventStore#MAX_STATE_TYPE_LENGTH} characters ({@link EventStore#requireStateType}): a
      *     snapshot could not be stored under it, or contains a control character
@@ -342,6 +365,7 @@ public final class SimpleEventTypeRegistry implements EventTypeRegistry {
     /**
      * Builds an immutable {@link SimpleEventTypeRegistry}.
      *
+     * @return the immutable registry
      * @throws IllegalStateException if an alias points at a class that has no canonical name
      */
     public SimpleEventTypeRegistry build() {

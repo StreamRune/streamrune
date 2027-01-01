@@ -158,8 +158,16 @@ public final class CryptoShreddingModule extends SimpleModule {
    */
   static final int DEFAULT_SYSTEMIC_REDACTION_THRESHOLD = 25;
 
+  /** The engine that encrypts and decrypts the annotated fields. */
   private final CryptoEngine cryptoEngine;
+
+  /** Reports the redaction fallbacks to the metrics collector. */
   private final CryptoMetricsGuard metrics;
+
+  /**
+   * The number of distinct redacted subjects, with no successful decrypt in between, that raises
+   * the systemic key-store alarm.
+   */
   private final int systemicRedactionThreshold;
 
   /**
@@ -169,8 +177,18 @@ public final class CryptoShreddingModule extends SimpleModule {
    */
   private final Set<String> distinctRedactedSinceSuccess = ConcurrentHashMap.newKeySet();
 
+  /**
+   * Set while the systemic key-store alarm is raised, so that one run of redactions raises it once.
+   * A successful decrypt clears it.
+   */
   private final AtomicBoolean systemicAlarmRaised = new AtomicBoolean(false);
 
+  /**
+   * Creates a module that reports to no metrics collector.
+   *
+   * @param cryptoEngine the engine that encrypts and decrypts {@code @Encrypted} fields; must not
+   *     be null
+   */
   public CryptoShreddingModule(CryptoEngine cryptoEngine) {
     this(cryptoEngine, StreamRuneMetrics.NOOP);
   }

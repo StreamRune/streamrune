@@ -21,6 +21,12 @@ public class SagaStateCryptoValidator implements SmartInitializingSingleton {
   private final ObjectProvider<SagaRunner<?>> sagaRunnerProvider;
   private final ObjectProvider<CryptoEngine> cryptoEngineProvider;
 
+  /**
+   * Creates the validator, which checks the encryption of the saga state at startup.
+   *
+   * @param sagaRunnerProvider the saga runners, if any are registered
+   * @param cryptoEngineProvider the crypto engine, if one is registered
+   */
   public SagaStateCryptoValidator(
       ObjectProvider<SagaRunner<?>> sagaRunnerProvider,
       ObjectProvider<CryptoEngine> cryptoEngineProvider) {

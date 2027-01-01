@@ -26,5 +26,11 @@ import org.streamrune.core.EventEnvelope;
  */
 @FunctionalInterface
 public interface OutboxEventMapper {
+  /**
+   * Maps an event to the outbox entries to store with it.
+   *
+   * @param event the event to map
+   * @return the entries to store with the event
+   */
   List<OutboxEntry> toOutbox(EventEnvelope event);
 }

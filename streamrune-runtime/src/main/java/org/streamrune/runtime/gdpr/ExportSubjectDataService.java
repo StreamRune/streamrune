@@ -66,6 +66,11 @@ public final class ExportSubjectDataService {
     this.auditWriter = new GdprAuditWriter(auditStore);
   }
 
+  /**
+   * Returns a new builder for the service.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }
@@ -199,13 +204,21 @@ public final class ExportSubjectDataService {
      * Required. May be empty (in which case {@link #export(SubjectId, UserId)} throws lazily). The
      * list is defensively copied when the service is built. Each collector needs a name of its own
      * (see {@link #build()}).
+     *
+     * @param collectors the collectors to export from
+     * @return this builder
      */
     public Builder collectors(List<SubjectDataCollector> collectors) {
       this.collectors = collectors;
       return this;
     }
 
-    /** Optional. {@code null} disables audit writes. */
+    /**
+     * Optional. {@code null} disables audit writes.
+     *
+     * @param auditStore the audit store, or {@code null} to disable audit writes
+     * @return this builder
+     */
     public Builder auditStore(AuditStore auditStore) {
       this.auditStore = auditStore;
       return this;
@@ -220,6 +233,7 @@ public final class ExportSubjectDataService {
      *     standing in for a missing one included; the message names each shared name and the
      *     classes sharing it
      * @throws Error an {@link Error} from a collector's {@code name()}, unchanged
+     * @return the service
      */
     public ExportSubjectDataService build() {
       Objects.requireNonNull(collectors, "collectors is required (may be empty)");

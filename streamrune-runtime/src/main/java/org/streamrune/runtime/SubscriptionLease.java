@@ -69,6 +69,11 @@ public final class SubscriptionLease {
   /**
    * A lease named {@code name} over {@code leadership}; ungated when {@code leadership} is {@code
    * NOOP}.
+   *
+   * @param leadership the leadership the lease is held in, {@link SubscriptionLeadership#NOOP} for
+   *     none
+   * @param name the consumer name the lease is held under
+   * @return the lease
    */
   public static SubscriptionLease of(SubscriptionLeadership leadership, SubscriptionName name) {
     return of(leadership, name, System::nanoTime);
@@ -86,12 +91,20 @@ public final class SubscriptionLease {
         leadership, name, Objects.requireNonNull(nanoTime, "nanoTime is required"));
   }
 
-  /** The lease of a subscription that takes none: it delivers on every replica. */
+  /**
+   * The lease of a subscription that takes none: it delivers on every replica.
+   *
+   * @return an ungated lease
+   */
   public static SubscriptionLease ungated() {
     return UNGATED;
   }
 
-  /** The consumer name the lease is held under. */
+  /**
+   * The consumer name the lease is held under.
+   *
+   * @return the consumer name the lease is held under
+   */
   public SubscriptionName name() {
     return name;
   }
@@ -99,6 +112,8 @@ public final class SubscriptionLease {
   /**
    * Whether this lease takes a real leadership: {@code false} over {@link
    * SubscriptionLeadership#NOOP}.
+   *
+   * @return {@code true} if the lease takes a real leadership
    */
   public boolean isGated() {
     return gated;
@@ -108,6 +123,7 @@ public final class SubscriptionLease {
    * Opens the one anchor of this lease in this process.
    *
    * @throws IllegalStateException when the lease is ungated, or while another anchor of it is open
+   * @return the anchor of this lease, which the caller closes when done
    */
   public Anchor anchor() {
     if (!gated) {
@@ -138,6 +154,8 @@ public final class SubscriptionLease {
   /**
    * Whether this process leads: always for an ungated lease; for a gated one, while an anchor is
    * open and the leadership reports the lease held. A local read: no statement.
+   *
+   * @return {@code true} if this process leads now
    */
   public boolean isLeadingHere() {
     if (!gated) {
@@ -168,6 +186,8 @@ public final class SubscriptionLease {
   /**
    * {@link LeaseRole#UNGATED}, or {@link LeaseRole#LEADING} while {@link #isLeadingHere()}, else
    * {@link LeaseRole#STANDBY}.
+   *
+   * @return the role of this process for the lease
    */
   public LeaseRole role() {
     if (!gated) {
@@ -176,7 +196,11 @@ public final class SubscriptionLease {
     return isLeadingHere() ? LeaseRole.LEADING : LeaseRole.STANDBY;
   }
 
-  /** Whether an anchor of this lease has been opened in this process since the lease was built. */
+  /**
+   * Whether an anchor of this lease has been opened in this process since the lease was built.
+   *
+   * @return {@code true} if an anchor of this lease has been opened in this process
+   */
   public boolean everAnchored() {
     return everAnchored;
   }
@@ -203,6 +227,9 @@ public final class SubscriptionLease {
      * false} with no statement; {@code false} too, and no attempt, while an anchor before this one
      * gives the lease back. A grant that arrives after {@link #close()} ran is given back. {@code
      * false} after {@link #close()}.
+     *
+     * @param minAttemptInterval the shortest time between two acquisition attempts of this anchor
+     * @return {@code true} if this process leads now
      */
     public boolean lead(Duration minAttemptInterval) {
       Objects.requireNonNull(minAttemptInterval, "minAttemptInterval is required");
@@ -243,7 +270,11 @@ public final class SubscriptionLease {
       return false;
     }
 
-    /** Whether this anchor is open and the lease is still held; a local read, no statement. */
+    /**
+     * Whether this anchor is open and the lease is still held; a local read, no statement.
+     *
+     * @return {@code true} if this anchor is open and the lease is still held
+     */
     public boolean stillLeads() {
       if (closed) {
         return false;

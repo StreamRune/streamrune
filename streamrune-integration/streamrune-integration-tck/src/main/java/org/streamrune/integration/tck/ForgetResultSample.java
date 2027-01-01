@@ -24,7 +24,11 @@ public final class ForgetResultSample {
 
   private ForgetResultSample() {}
 
-  /** A partial erasure: one purger failed and the query cache was not evicted. */
+  /**
+   * A partial erasure: one purger failed and the query cache was not evicted.
+   *
+   * @return the partial erasure
+   */
   public static ForgetResult partial() {
     return new ForgetResult(
         SubjectId.of("customer-42"),
@@ -35,7 +39,11 @@ public final class ForgetResultSample {
         false);
   }
 
-  /** A complete erasure of an application without purgers. */
+  /**
+   * A complete erasure of an application without purgers.
+   *
+   * @return the complete erasure
+   */
   public static ForgetResult withoutPurgers() {
     return new ForgetResult(SubjectId.of("customer-42"), true, List.of(), true);
   }

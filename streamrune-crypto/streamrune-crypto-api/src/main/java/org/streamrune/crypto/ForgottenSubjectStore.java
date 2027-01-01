@@ -36,6 +36,7 @@ public interface ForgottenSubjectStore {
    * Records a durable tombstone for {@code subjectId}. Idempotent.
    *
    * @throws IllegalArgumentException if {@code subjectId} is null
+   * @param subjectId the subject to tombstone
    */
   void forget(SubjectId subjectId);
 
@@ -100,6 +101,8 @@ public interface ForgottenSubjectStore {
    * Returns {@code true} if {@code subjectId} has been tombstoned (crypto-shredded).
    *
    * @throws IllegalArgumentException if {@code subjectId} is null
+   * @param subjectId the subject to check
+   * @return {@code true} when the subject is tombstoned
    */
   boolean isForgotten(SubjectId subjectId);
 
@@ -107,6 +110,7 @@ public interface ForgottenSubjectStore {
    * Removes the tombstone for {@code subjectId}, re-enabling encryption. Idempotent.
    *
    * @throws IllegalArgumentException if {@code subjectId} is null
+   * @param subjectId the subject to reinstate
    */
   void reinstate(SubjectId subjectId);
 
@@ -148,6 +152,8 @@ public interface ForgottenSubjectStore {
    * requiredCryptoTables()} so the event-store factory can auto-provision and validate it. The
    * default is {@code false} (an in-memory store needs no schema); the JDBC-backed store overrides
    * it to {@code true}.
+   *
+   * @return {@code true} when the store needs the {@code forgotten_subjects} table
    */
   default boolean requiresDatabaseSchema() {
     return false;

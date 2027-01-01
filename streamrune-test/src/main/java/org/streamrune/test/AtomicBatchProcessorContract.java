@@ -445,7 +445,11 @@ public abstract class AtomicBatchProcessorContract {
     assertEquals("after-commit", ran.get());
   }
 
-  /** A replay does not start while a batch of the same projection is open. */
+  /**
+   * A replay does not start while a batch of the same projection is open.
+   *
+   * @throws InterruptedException if the test thread is interrupted while it waits
+   */
   @Test
   public void replayWaitsForAnOpenBatchOfTheSameProjection() throws InterruptedException {
     var name = freshName();
@@ -457,7 +461,11 @@ public abstract class AtomicBatchProcessorContract {
         updater -> processor().executeReplay(name, batch(1, 1), updater));
   }
 
-  /** A batch does not start while a replay of the same projection is open. */
+  /**
+   * A batch does not start while a replay of the same projection is open.
+   *
+   * @throws InterruptedException if the test thread is interrupted while it waits
+   */
   @Test
   public void batchWaitsForAnOpenReplayOfTheSameProjection() throws InterruptedException {
     var name = freshName();
@@ -469,7 +477,11 @@ public abstract class AtomicBatchProcessorContract {
                     name, batch(1, 1), GlobalOffset.of(1), 0L, updater, offsetStore()));
   }
 
-  /** A replay of one projection does not wait for an open batch of another. */
+  /**
+   * A replay of one projection does not wait for an open batch of another.
+   *
+   * @throws InterruptedException if the test thread is interrupted while it waits
+   */
   @Test
   public void replayDoesNotWaitForAnOpenBatchOfAnotherProjection() throws InterruptedException {
     Assumptions.assumeTrue(locksPerProjection(), "the store's write lock spans every projection");

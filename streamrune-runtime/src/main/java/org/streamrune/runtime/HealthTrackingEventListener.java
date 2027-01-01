@@ -23,6 +23,13 @@ public final class HealthTrackingEventListener implements EventListener {
   private final SubscriptionHealthContributor healthContributor;
   private final SubscriptionName subscriptionName;
 
+  /**
+   * Creates a listener that records the health of a subscription for each page.
+   *
+   * @param delegate the listener that handles the pages
+   * @param healthContributor the contributor that records the health
+   * @param subscriptionName the name of the subscription
+   */
   public HealthTrackingEventListener(
       EventListener delegate,
       SubscriptionHealthContributor healthContributor,
@@ -62,6 +69,11 @@ public final class HealthTrackingEventListener implements EventListener {
    * application that wrapped its listener itself is not counted twice. Only the outermost listener
    * is inspected: a tracking listener wrapped inside another decorator is not found, and would
    * count each failure twice.
+   *
+   * @param listener the listener to wrap
+   * @param healthContributor the contributor that records the health
+   * @param subscriptionName the name of the subscription
+   * @return the listener that records the health, or {@code listener} itself
    */
   public static EventListener tracking(
       EventListener listener,

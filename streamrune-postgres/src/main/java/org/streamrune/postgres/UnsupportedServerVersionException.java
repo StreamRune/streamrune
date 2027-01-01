@@ -10,7 +10,10 @@ package org.streamrune.postgres;
  */
 public final class UnsupportedServerVersionException extends RuntimeException {
 
+  /** The server version, as the driver reported it. */
   private final String serverVersion;
+
+  /** The lowest major version the store supports. */
   private final int minimumMajorVersion;
 
   UnsupportedServerVersionException(String message, String serverVersion, int minimumMajorVersion) {

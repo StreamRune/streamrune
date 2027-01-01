@@ -13,10 +13,21 @@ package org.streamrune.core;
  */
 public class LockException extends RuntimeException {
 
+  /**
+   * Creates an exception with the given message.
+   *
+   * @param message the detail message
+   */
   public LockException(String message) {
     super(message);
   }
 
+  /**
+   * Creates an exception with the given message and cause.
+   *
+   * @param message the detail message
+   * @param cause the cause of the failure
+   */
   public LockException(String message, Throwable cause) {
     super(message, cause);
   }

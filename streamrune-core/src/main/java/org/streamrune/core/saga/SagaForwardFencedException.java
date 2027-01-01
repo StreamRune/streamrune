@@ -28,6 +28,8 @@ public final class SagaForwardFencedException extends RuntimeException {
   private final transient SagaId sagaId;
 
   /**
+   * Creates the refusal of a forward command whose saga has left its forward phase.
+   *
    * @param forwardOf the saga whose forward command is refused
    * @throws NullPointerException if {@code forwardOf} is {@code null}
    */
@@ -46,12 +48,20 @@ public final class SagaForwardFencedException extends RuntimeException {
         + " is terminal, or its row is gone)";
   }
 
-  /** The type of the saga whose forward command was refused. */
+  /**
+   * The type of the saga whose forward command was refused.
+   *
+   * @return the type of the saga whose forward command was refused
+   */
   public SagaType sagaType() {
     return sagaType;
   }
 
-  /** The saga whose forward command was refused (raw, unsanitized). */
+  /**
+   * The saga whose forward command was refused (raw, unsanitized).
+   *
+   * @return the ID of the saga whose forward command was refused
+   */
   public SagaId sagaId() {
     return sagaId;
   }

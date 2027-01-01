@@ -18,4 +18,8 @@ import org.streamrune.core.crypto.CryptoEngine;
 @Configuration
 @ConditionalOnClass(CryptoEngine.class)
 @EnableConfigurationProperties(StreamRuneCryptoProperties.class)
-public class CryptoPropertiesConfiguration {}
+public class CryptoPropertiesConfiguration {
+
+  /** Creates the configuration. */
+  public CryptoPropertiesConfiguration() {}
+}

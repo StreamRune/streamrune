@@ -23,6 +23,10 @@ import java.lang.annotation.Target;
 @Retention(RetentionPolicy.RUNTIME)
 @Documented
 public @interface ValidationGroups {
-  /** The validation groups to apply. */
+  /**
+   * The validation groups to apply.
+   *
+   * @return the validation groups to apply
+   */
   Class<?>[] value();
 }

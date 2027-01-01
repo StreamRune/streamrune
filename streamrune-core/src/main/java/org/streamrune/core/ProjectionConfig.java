@@ -19,19 +19,33 @@ import org.streamrune.core.projection.ProjectionErrorStrategy;
 @Target(ElementType.TYPE)
 public @interface ProjectionConfig {
 
-  /** Projection name. Required. Used as offset-store key + ops handle. */
+  /**
+   * Projection name. Required. Used as offset-store key + ops handle.
+   *
+   * @return the projection name
+   */
   String name();
 
-  /** Execution mode. Default {@link Mode#CONTINUOUS}. */
+  /**
+   * Execution mode. Default {@link Mode#CONTINUOUS}.
+   *
+   * @return the execution mode
+   */
   Mode mode() default Mode.CONTINUOUS;
 
   /**
    * Cron expression in Spring 6-field format ("sec min hr dom mon dow"), read in UTC whatever the
    * time zone of the JVM. Required iff {@code mode == SCHEDULED}; ignored otherwise.
+   *
+   * @return the cron expression, or an empty string
    */
   String cron() default "";
 
-  /** Error strategy. Default {@link ProjectionErrorStrategy#HALT}. */
+  /**
+   * Error strategy. Default {@link ProjectionErrorStrategy#HALT}.
+   *
+   * @return the error strategy
+   */
   ProjectionErrorStrategy errorStrategy() default ProjectionErrorStrategy.HALT;
 
   /**
@@ -41,6 +55,8 @@ public @interface ProjectionConfig {
    * catches up, a batch holds at most the fetch size: a batch size above a given fetch size refuses
    * the start. An {@link Mode#INLINE} projection has no such size, its batch is the events of one
    * command: a value given there is not read, and the start logs one WARN.
+   *
+   * @return the batch size, or {@code -1} for the default
    */
   int batchSize() default -1;
 
@@ -49,6 +65,8 @@ public @interface ProjectionConfig {
    * and on each page of a {@link Mode#SCHEDULED} one, at least 1. {@code -1}, the default, stands
    * for the runner's 100, or for {@link #batchSize()} when that is larger. Not read for an {@link
    * Mode#INLINE} projection, as {@link #batchSize()}.
+   *
+   * @return the fetch size, or {@code -1} for the default
    */
   int fetchSize() default -1;
 
@@ -160,6 +178,7 @@ public @interface ProjectionConfig {
     HEAD
   }
 
+  /** When and where a projection runs. */
   enum Mode {
     /** Continuous polling — runs on {@code MultiProjectionRunner}. */
     CONTINUOUS,

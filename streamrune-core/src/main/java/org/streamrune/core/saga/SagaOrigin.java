@@ -27,6 +27,7 @@ import org.streamrune.core.types.SagaType;
  */
 public record SagaOrigin(SagaType sagaType, SagaId sagaId, int hop) {
 
+  /** Checks that the saga type and ID are present and that the hop is not negative. */
   public SagaOrigin {
     if (sagaType == null) {
       throw new IllegalArgumentException("sagaType is required");

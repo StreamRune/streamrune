@@ -22,6 +22,8 @@ public interface EventTypeRegistry {
   /**
    * Resolves the Java class for the given event type.
    *
+   * @param eventType the event type to resolve
+   * @return the class registered under the event type
    * @throws UnknownEventTypeException if no class is registered under {@code eventType}
    */
   Class<?> resolveEventType(EventType eventType);
@@ -29,6 +31,8 @@ public interface EventTypeRegistry {
   /**
    * Resolves the Java class for the given state type name.
    *
+   * @param stateType the state type name to resolve
+   * @return the class registered under the state type name
    * @throws UnknownEventTypeException if no class is registered under {@code stateType}
    */
   Class<?> resolveStateType(String stateType);

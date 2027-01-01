@@ -22,6 +22,12 @@ public final class PostgresOffsetStore implements OffsetStore {
 
   private final DataSource dataSource;
 
+  /**
+   * Creates a store on the data source.
+   *
+   * @param dataSource the data source of the store
+   * @throws IllegalArgumentException if {@code dataSource} is {@code null}
+   */
   public PostgresOffsetStore(DataSource dataSource) {
     if (dataSource == null) {
       throw new IllegalArgumentException("dataSource is required");

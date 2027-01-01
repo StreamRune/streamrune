@@ -184,6 +184,11 @@ public final class PostgresCryptoEngine implements CryptoEngine {
     return tableName.toLowerCase(Locale.ROOT);
   }
 
+  /**
+   * Returns a new builder for the engine.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }
@@ -423,12 +428,22 @@ public final class PostgresCryptoEngine implements CryptoEngine {
     raceHook = hook;
   }
 
+  /** Builds a {@link PostgresCryptoEngine}. The data source is required. */
   public static final class Builder {
     private DataSource dataSource;
     private String tableName = DEFAULT_TABLE_NAME;
     private StreamRuneMetrics metrics = StreamRuneMetrics.NOOP;
     private VerifiedCipher.CipherFactory cipherFactory = VerifiedCipher.FRESH_CIPHERS;
 
+    /** Creates a builder with the default settings. */
+    public Builder() {}
+
+    /**
+     * Sets the data source of the key store. Required.
+     *
+     * @param ds the data source of the database that holds the key table
+     * @return this builder
+     */
     public Builder dataSource(DataSource ds) {
       this.dataSource = ds;
       return this;
@@ -472,12 +487,21 @@ public final class PostgresCryptoEngine implements CryptoEngine {
      * SchemaValidator} fails the boot with the exact {@code ALTER TABLE} to run; {@code
      * forgotten_subjects} and {@code erased_key_generations} keep their fixed names and are created
      * by the series as usual.
+     *
+     * @param tableName the name of the key table; a blank or {@code null} value keeps the default
+     * @return this builder
      */
     public Builder tableName(String tableName) {
       this.tableName = tableName;
       return this;
     }
 
+    /**
+     * Returns a new engine. Fails when no data source is set.
+     *
+     * @return the configured engine
+     * @throws IllegalArgumentException if the table name is not a plain SQL identifier
+     */
     public PostgresCryptoEngine build() {
       if (dataSource == null) {
         throw new IllegalStateException("dataSource is required");

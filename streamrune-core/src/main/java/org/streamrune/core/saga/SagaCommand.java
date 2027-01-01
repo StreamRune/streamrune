@@ -16,11 +16,19 @@ import org.streamrune.core.types.AggregateId;
  */
 public record SagaCommand(Command command, AggregateId aggregateId) {
 
+  /** Checks that the command and the aggregate ID are not null. */
   public SagaCommand {
     Objects.requireNonNull(command, "command must not be null");
     Objects.requireNonNull(aggregateId, "aggregateId must not be null");
   }
 
+  /**
+   * Creates a saga command for the aggregate.
+   *
+   * @param command the command to dispatch
+   * @param aggregateId the aggregate ID that the command targets
+   * @return the saga command
+   */
   public static SagaCommand of(Command command, AggregateId aggregateId) {
     return new SagaCommand(command, aggregateId);
   }

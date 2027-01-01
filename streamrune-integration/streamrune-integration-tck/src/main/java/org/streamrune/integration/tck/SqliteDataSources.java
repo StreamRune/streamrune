@@ -22,12 +22,21 @@ public final class SqliteDataSources {
   /**
    * A data source on {@code file}, with WAL, synchronous=FULL, foreign keys, IMMEDIATE and
    * secure_delete=ON.
+   *
+   * @param file the database file
+   * @return the data source
    */
   public static SQLiteDataSource file(Path file) {
     return file(file, 5000);
   }
 
-  /** {@link #file(Path)} with the given busy_timeout. */
+  /**
+   * {@link #file(Path)} with the given busy_timeout.
+   *
+   * @param file the database file
+   * @param busyTimeoutMillis the busy timeout in milliseconds
+   * @return the data source
+   */
   public static SQLiteDataSource file(Path file, int busyTimeoutMillis) {
     var config = new SQLiteConfig();
     config.setJournalMode(SQLiteConfig.JournalMode.WAL);
@@ -44,6 +53,9 @@ public final class SqliteDataSources {
   /**
    * A data source on {@code file} with the driver's defaults: rollback journal, not WAL, so the
    * backend's setup check refuses it.
+   *
+   * @param file the database file
+   * @return the data source with the driver defaults
    */
   public static SQLiteDataSource wrongSetup(Path file) {
     var dataSource = new SQLiteDataSource();
@@ -54,6 +66,10 @@ public final class SqliteDataSources {
   /**
    * {@link #file} counting the connections borrowed and not yet closed in {@code open}: a shutdown
    * test reads it when the backend's stores are closed.
+   *
+   * @param file the database file
+   * @param open the counter of the connections borrowed and not yet closed
+   * @return the data source that counts its connections
    */
   public static DataSource counting(Path file, AtomicInteger open) {
     DataSource real = file(file);

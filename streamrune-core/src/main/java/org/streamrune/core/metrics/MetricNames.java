@@ -840,7 +840,13 @@ public final class MetricNames {
   // Tag values must be bounded (class names, configured names). Unbounded values such as
   // aggregate ids create one time series per value and will blow up the metrics backend.
 
+  /** The command type, the command's name in the command type registry. */
   public static final String TAG_COMMAND_TYPE = "command.type";
+
+  /**
+   * The event type, as passed to {@code StreamRuneMetrics.recordEventAppended(String)}. The value
+   * must be bounded.
+   */
   public static final String TAG_EVENT_TYPE = "event.type";
 
   /**
@@ -849,12 +855,16 @@ public final class MetricNames {
    */
   public static final String TAG_STREAM_ID = "stream.id";
 
+  /** The projection name, as configured. */
   public static final String TAG_PROJECTION_NAME = "projection.name";
 
   /** The declared {@code ProjectionDeliveryMode} of a projection registration. */
   public static final String TAG_DELIVERY_MODE = "delivery.mode";
 
+  /** The subscription name, as configured. */
   public static final String TAG_SUBSCRIPTION_NAME = "subscription.name";
+
+  /** The query type, the simple class name of the query. */
   public static final String TAG_QUERY_TYPE = "query.type";
 
   /**

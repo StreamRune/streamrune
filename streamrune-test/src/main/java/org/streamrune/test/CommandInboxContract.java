@@ -78,6 +78,9 @@ import org.streamrune.test.EventStoreContract.CrashPoint;
  */
 public abstract class CommandInboxContract {
 
+  /** Creates the contract suite. A subclass supplies the pair of inbox and store under test. */
+  public CommandInboxContract() {}
+
   /**
    * An inbox and the event store that writes its rows.
    *
@@ -85,6 +88,7 @@ public abstract class CommandInboxContract {
    * @param inbox the inbox under test
    */
   public record Inboxed(EventStore store, CommandInbox inbox) {
+    /** Rejects a null store or inbox. */
     public Inboxed {
       Objects.requireNonNull(store, "store is required");
       Objects.requireNonNull(inbox, "inbox is required");
@@ -96,6 +100,8 @@ public abstract class CommandInboxContract {
    * {@link EventStore#appendWithKey} records each processed command into that inbox, in the same
    * atomic step as the command's events, as the store's production wiring does. The suite calls it
    * once before each test.
+   *
+   * @return the inbox and the event store, over empty storage
    */
   protected abstract Inboxed newStore();
 
@@ -133,6 +139,10 @@ public abstract class CommandInboxContract {
    * instants any timestamp column stores exactly. It is the only way the suite ages a row; a store
    * reaches it through whatever its storage offers (an {@code UPDATE} of the timestamp column, a
    * test-only method of an in-memory inbox), never through the inbox's public API.
+   *
+   * @param inboxed the pair whose inbox holds the row
+   * @param key the key of the row
+   * @param processedAt the processed time to set
    */
   protected abstract void setProcessedAt(Inboxed inboxed, IdempotencyKey key, Instant processedAt);
 
@@ -141,6 +151,8 @@ public abstract class CommandInboxContract {
    * more than this, so the delete needs a second batch. The default is 1000, the batch size of
    * every store the framework ships; a store with another batch size, or a test that lowers it to
    * keep the seeding cheap, overrides it.
+   *
+   * @return the batch size, 1000 by default
    */
   protected int retentionDeleteBatchSize() {
     return 1000;
@@ -151,6 +163,8 @@ public abstract class CommandInboxContract {
    * #crashAt(Inboxed, CrashPoint)}; {@code false} by default, as on {@link
    * EventStoreContract#supportsCrashInjection()}. A pair that returns {@code true} implements
    * {@link #reopen(Inboxed)} too.
+   *
+   * @return {@code false} by default
    */
   protected boolean supportsCrashInjection() {
     return false;
@@ -163,6 +177,9 @@ public abstract class CommandInboxContract {
    * #supportsCrashInjection()}, with {@link CrashPoint#AFTER_KEY_CLAIM}, {@link
    * CrashPoint#AFTER_OFFSET_RESERVATION}, {@link CrashPoint#AFTER_FIRST_EVENT_WRITE} or {@link
    * CrashPoint#AFTER_COMMIT}.
+   *
+   * @param inboxed the pair to arm
+   * @param point the point at which the next keyed append dies
    */
   protected void crashAt(Inboxed inboxed, CrashPoint point) {
     throw new UnsupportedOperationException("the suite cannot crash a write of the store");
@@ -172,13 +189,21 @@ public abstract class CommandInboxContract {
    * A new pair over the same data as {@code inboxed}, as a restarted process opens it: it reads
    * every row and event {@code inboxed} stored, and {@code inboxed} is not used again. Called only
    * when {@link #supportsCrashInjection()}.
+   *
+   * @param inboxed the pair whose data the new pair reads
+   * @return the new pair over the same data
    */
   protected Inboxed reopen(Inboxed inboxed) {
     throw new UnsupportedOperationException("the pair cannot be reopened");
   }
 
-  /** The event the contract's commands append. */
+  /**
+   * The event the contract's commands append.
+   *
+   * @param value the value of the event
+   */
   public record InboxEvent(String value) implements DomainEvent {
+    /** Creates the event from the value that its JSON names. */
     @JsonCreator
     public InboxEvent(@JsonProperty("value") String value) {
       this.value = value;
@@ -188,13 +213,17 @@ public abstract class CommandInboxContract {
   /** The event type name the contract's events are stored under. */
   public static final EventType EVENT_TYPE = new EventType("InboxEvent");
 
+  /** The aggregate type of the products of the cases. */
   protected static final AggregateType PRODUCT = AggregateType.of("inbox_product");
+
+  /** The stream of the product of the cases. */
   protected static final StreamId STREAM = StreamId.of(PRODUCT, AggregateId.of("p-1"));
 
   /** The same id value as {@link #STREAM}, under another aggregate type: a different stream. */
   protected static final StreamId STREAM_OTHER_TYPE =
       StreamId.of(AggregateType.of("inbox_inventory"), AggregateId.of("p-1"));
 
+  /** The command type of the create-product command. */
   protected static final String COMMAND_TYPE = "CreateProduct";
 
   /** A fixed processed time the retention cases age rows to and cut off around. */
@@ -208,16 +237,32 @@ public abstract class CommandInboxContract {
     inboxed = newStore();
   }
 
-  /** The inbox under test. */
+  /**
+   * The inbox under test.
+   *
+   * @return the inbox under test
+   */
   protected final CommandInbox inbox() {
     return inboxed.inbox();
   }
 
-  /** The event store that writes the rows of {@link #inbox()}. */
+  /**
+   * The event store that writes the rows of {@link #inbox()}.
+   *
+   * @return the event store that writes the rows of the inbox
+   */
   protected final EventStore eventStore() {
     return inboxed.store();
   }
 
+  /**
+   * Creates count events at consecutive versions, from fromVersion.
+   *
+   * @param streamId the stream of the events
+   * @param fromVersion the version of the first event
+   * @param count the number of events
+   * @return the events
+   */
   protected static List<EventEnvelope> events(StreamId streamId, long fromVersion, int count) {
     return LongStream.range(fromVersion, fromVersion + count)
         .mapToObj(
@@ -227,7 +272,15 @@ public abstract class CommandInboxContract {
         .toList();
   }
 
-  /** A keyed append of {@code count} events at the head of a stream that is {@code head} long. */
+  /**
+   * A keyed append of {@code count} events at the head of a stream that is {@code head} long.
+   *
+   * @param key the idempotency key of the append
+   * @param streamId the stream to append to
+   * @param head the version the stream is at
+   * @param count the number of events to append
+   * @return the result of the append
+   */
   protected IdempotentAppendResult process(
       IdempotencyKey key, StreamId streamId, long head, int count) {
     return eventStore()
@@ -235,11 +288,13 @@ public abstract class CommandInboxContract {
             streamId, events(streamId, head + 1, count), new Version(head), key, COMMAND_TYPE);
   }
 
+  /** A key that was never processed is not found. */
   @Test
   public void aKeyNeverProcessedIsNotFound() {
     assertTrue(inbox().find(IdempotencyKey.of("never-processed")).isEmpty());
   }
 
+  /** A processed command is found with the result it recorded. */
   @Test
   public void aProcessedCommandIsFoundWithTheResultItRecorded() {
     IdempotencyKey key = IdempotencyKey.of("inbox-recorded");
@@ -258,6 +313,7 @@ public abstract class CommandInboxContract {
     assertNotNull(row.processedAt());
   }
 
+  /** A command type of exactly the column width is found as recorded. */
   @Test
   public void aCommandTypeOfExactlyTheColumnWidthIsFoundAsRecorded() {
     IdempotencyKey ascii = IdempotencyKey.of("inbox-long-command-ascii");
@@ -278,6 +334,7 @@ public abstract class CommandInboxContract {
     assertEquals(supplementaryType, inbox().find(supplementary).orElseThrow().commandType());
   }
 
+  /** A command type over the column width is refused, and leaves no row. */
   @Test
   public void aCommandTypeOverTheColumnWidthIsRefusedAndLeavesNoRow() {
     IdempotencyKey key = IdempotencyKey.of("inbox-too-long-command");
@@ -293,6 +350,9 @@ public abstract class CommandInboxContract {
     assertTrue(eventStore().readStream(STREAM, Version.initial(), 10).isEmpty());
   }
 
+  /**
+   * A found row is bound to its own stream, and refuses the same id under another aggregate type.
+   */
   @Test
   public void aFoundRowIsBoundToItsOwnStreamAndNotToTheSameIdUnderAnotherType() {
     IdempotencyKey key = IdempotencyKey.of("inbox-bound");
@@ -305,6 +365,10 @@ public abstract class CommandInboxContract {
         IllegalArgumentException.class, () -> row.requireBoundTo(COMMAND_TYPE, STREAM_OTHER_TYPE));
   }
 
+  /**
+   * A command with no events is recorded with no offsets, and its expected version as the final
+   * version.
+   */
   @Test
   public void aZeroEventCommandIsRecordedWithNoOffsets() {
     process(IdempotencyKey.of("inbox-before-zero-events"), STREAM, 0, 2);
@@ -319,6 +383,7 @@ public abstract class CommandInboxContract {
     assertEquals(STREAM, row.streamId());
   }
 
+  /** A keyed append that fails records no row. */
   @Test
   public void aKeyedAppendThatFailsRecordsNothing() {
     process(IdempotencyKey.of("inbox-first"), STREAM, 0, 1);
@@ -329,21 +394,25 @@ public abstract class CommandInboxContract {
     assertTrue(inbox().find(key).isEmpty(), "the failed command left no row");
   }
 
+  /** A keyed append killed after claiming its key records no row. */
   @Test
   public void aKeyedAppendKilledAfterClaimingItsKeyRecordsNothing() {
     assertAKeyedAppendKilledBeforeItIsDurableRecordsNothing(CrashPoint.AFTER_KEY_CLAIM);
   }
 
+  /** A keyed append killed after taking its offsets records no row. */
   @Test
   public void aKeyedAppendKilledAfterTakingItsOffsetsRecordsNothing() {
     assertAKeyedAppendKilledBeforeItIsDurableRecordsNothing(CrashPoint.AFTER_OFFSET_RESERVATION);
   }
 
+  /** A keyed append killed after its first event records no row. */
   @Test
   public void aKeyedAppendKilledAfterItsFirstEventRecordsNothing() {
     assertAKeyedAppendKilledBeforeItIsDurableRecordsNothing(CrashPoint.AFTER_FIRST_EVENT_WRITE);
   }
 
+  /** A keyed append killed after it is durable is recorded with its events. */
   @Test
   public void aKeyedAppendKilledAfterItIsDurableIsRecordedWithItsEvents() {
     assumeTrue(supportsCrashInjection(), "the suite cannot crash a write of the store");
@@ -387,6 +456,7 @@ public abstract class CommandInboxContract {
     inboxed = reopen(inboxed);
   }
 
+  /** A replay leaves the recorded row as it was. */
   @Test
   public void aReplayLeavesTheRecordedRowAsItWas() {
     IdempotencyKey key = IdempotencyKey.of("inbox-replayed");
@@ -399,6 +469,7 @@ public abstract class CommandInboxContract {
     assertEquals(recorded, inbox().find(key).orElseThrow());
   }
 
+  /** A row is found with the processed time it was aged to. */
   @Test
   public void aRowIsFoundWithTheProcessedTimeItWasAgedTo() {
     IdempotencyKey key = IdempotencyKey.of("inbox-aged");
@@ -421,6 +492,7 @@ public abstract class CommandInboxContract {
         "only the processed time changed");
   }
 
+  /** Deleting the rows processed before the cutoff deletes every one of them. */
   @Test
   public void deleteProcessedBeforeDeletesEveryRowProcessedBeforeTheCutoff() {
     IdempotencyKey first = IdempotencyKey.of("inbox-old-1");
@@ -437,6 +509,7 @@ public abstract class CommandInboxContract {
     assertTrue(inbox().find(IdempotencyKey.of("inbox-old-2")).isEmpty());
   }
 
+  /** A key deleted by retention is processed again. */
   @Test
   public void aKeyDeletedByRetentionIsProcessedAgain() {
     IdempotencyKey key = IdempotencyKey.of("inbox-expired");
@@ -457,6 +530,7 @@ public abstract class CommandInboxContract {
     assertEquals(new Version(2), row.finalVersion());
   }
 
+  /** Deleting the rows processed before the cutoff keeps a row processed at the cutoff. */
   @Test
   public void deleteProcessedBeforeKeepsARowProcessedAtTheCutoff() {
     IdempotencyKey key = IdempotencyKey.of("inbox-at-cutoff");
@@ -469,6 +543,7 @@ public abstract class CommandInboxContract {
     assertTrue(inbox().find(key).isPresent());
   }
 
+  /** Deleting the rows processed before the cutoff keeps the rows processed after it. */
   @Test
   public void deleteProcessedBeforeKeepsRowsProcessedAfterTheCutoff() {
     IdempotencyKey older = IdempotencyKey.of("inbox-older");
@@ -502,6 +577,7 @@ public abstract class CommandInboxContract {
     }
   }
 
+  /** A delete starts no batch when the stop is already requested. */
   @Test
   public void deleteProcessedBeforeStartsNoBatchWhenTheStopIsAlreadyRequested() {
     process(IdempotencyKey.of("inbox-stop-1"), STREAM, 0, 1);
@@ -513,6 +589,7 @@ public abstract class CommandInboxContract {
     assertTrue(inbox().find(IdempotencyKey.of("inbox-stop-1")).isPresent());
   }
 
+  /** A delete stops after the batch in flight, and the next call deletes the rest. */
   @Test
   public void deleteProcessedBeforeStopsAfterTheBatchInFlight_andTheNextCallDeletesTheRest() {
     int batch = retentionDeleteBatchSize();
@@ -526,6 +603,7 @@ public abstract class CommandInboxContract {
     assertEquals(1, inbox().deleteProcessedBefore(cutoff, StopSignal.NEVER), "the rest");
   }
 
+  /** A delete rejects a null cutoff before it consults the stop signal. */
   @Test
   public void deleteProcessedBeforeRejectsANullCutoff_beforeConsultingTheStop() {
     process(IdempotencyKey.of("inbox-null-cutoff"), STREAM, 0, 1);
@@ -534,6 +612,7 @@ public abstract class CommandInboxContract {
     assertTrue(inbox().find(IdempotencyKey.of("inbox-null-cutoff")).isPresent());
   }
 
+  /** A delete rejects a null stop signal. */
   @Test
   public void deleteProcessedBeforeRejectsANullStopSignal() {
     process(IdempotencyKey.of("inbox-null-stop"), STREAM, 0, 1);
@@ -544,6 +623,7 @@ public abstract class CommandInboxContract {
     assertTrue(inbox().find(IdempotencyKey.of("inbox-null-stop")).isPresent());
   }
 
+  /** A delete of an empty inbox deletes nothing. */
   @Test
   public void deleteProcessedBeforeOfAnEmptyInboxDeletesNothing() {
     assertEquals(

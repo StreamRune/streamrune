@@ -27,6 +27,11 @@ package org.streamrune.core;
  */
 public class CommandBusClosedException extends IllegalStateException {
 
+  /**
+   * Creates an exception with the given message.
+   *
+   * @param message the detail message
+   */
   public CommandBusClosedException(String message) {
     super(message);
   }

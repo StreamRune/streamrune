@@ -19,6 +19,9 @@ import java.time.Duration;
 public record SubscriptionConfig(
     boolean listenNotifyEnabled, Duration pollingInterval, Duration pollingJitter) {
 
+  /**
+   * Checks that the polling interval is at least 1 ms and that the jitter is zero or at least 1 ms.
+   */
   public SubscriptionConfig {
     if (pollingInterval == null) {
       throw new IllegalArgumentException("pollingInterval is required");

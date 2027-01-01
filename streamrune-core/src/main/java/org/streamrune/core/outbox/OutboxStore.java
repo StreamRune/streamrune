@@ -63,6 +63,7 @@ public interface OutboxStore {
    * delivery time and no skip record, whatever the given entry says. A database store sets the
    * creation time itself.
    *
+   * @param entry the entry to save
    * @throws OutboxOrderingViolationException if this store is {@link
    *     OutboxOrderingMode#STRICT_PER_AGGREGATE} and the entry's {@code streamId} is {@code null} —
    *     thrown before any write, unwrapped
@@ -103,6 +104,8 @@ public interface OutboxStore {
    * freely in both modes.
    *
    * @param limit maximum number of entries to return; must be positive
+   * @return the claimed entries, at most {@code limit} of them, each {@code IN_PROGRESS}, or an
+   *     empty list if none is deliverable
    */
   List<OutboxEntry> loadPending(int limit);
 
@@ -112,6 +115,8 @@ public interface OutboxStore {
    * on {@code claimed_by = }{@code claimedBy()} so a relay whose lease was stolen cannot overwrite
    * the outcome recorded by the relay that actually holds the claim. Each store instance (i.e. each
    * relay process) has its own stable identity for its lifetime.
+   *
+   * @return the identity of this store instance
    */
   String claimedBy();
 
@@ -298,6 +303,9 @@ public interface OutboxStore {
   /**
    * Read-only lookup of one entry by id, for operator tooling ({@code OutboxFailedReplayer} reads
    * the stream for its log line and distinguishes NOT_FOUND from NOT_FAILED with it). Never claims.
+   *
+   * @param id the entry identifier
+   * @return the entry, or empty if there is none with that ID
    */
   Optional<OutboxEntry> findById(OutboxEntryId id);
 
@@ -315,6 +323,9 @@ public interface OutboxStore {
    *
    * @return {@code true} if a {@code FAILED} entry became {@code SKIPPED}; {@code false} if the
    *     entry is absent or not {@code FAILED} (already replayed, already skipped, never failed)
+   * @param id the entry to skip
+   * @param skippedBy the operator who skips the entry
+   * @param reason the reason for skipping the entry
    */
   boolean skipFailed(OutboxEntryId id, String skippedBy, String reason);
 
@@ -327,6 +338,8 @@ public interface OutboxStore {
    * series, so it covers rows with no stream too), and the number of {@code FAILED} rows with no
    * stream (legacy availability-first data on a strict channel). The default throws — the poller
    * then logs one WARN and disables the blockage gauges.
+   *
+   * @return the counts and the oldest failure time for the blockage gauges
    */
   default BlockageSample sampleBlockage() {
     throw new UnsupportedOperationException(
@@ -334,7 +347,15 @@ public interface OutboxStore {
             + " blockage gauges (streamrune.outbox.blocked_aggregates, blockage_age_seconds).");
   }
 
-  /** See {@link #sampleBlockage()}. */
+  /**
+   * See {@link #sampleBlockage()}.
+   *
+   * @param failedAggregates the number of distinct non-null streams with an unresolved {@code
+   *     FAILED} row
+   * @param oldestFailedAt the processed time of the oldest {@code FAILED} row of any stream, or
+   *     {@code null} if there is none
+   * @param nullAggregateFailed the number of {@code FAILED} rows with no stream
+   */
   record BlockageSample(long failedAggregates, Instant oldestFailedAt, long nullAggregateFailed) {}
 
   /**
@@ -446,6 +467,7 @@ public interface OutboxStore {
    * delete of a blocking head would release its aggregate with no record. An absent id is a no-op.
    * No framework code calls this.
    *
+   * @param id the entry to delete
    * @throws IllegalStateException if the entry is currently {@code FAILED}
    */
   void delete(OutboxEntryId id);

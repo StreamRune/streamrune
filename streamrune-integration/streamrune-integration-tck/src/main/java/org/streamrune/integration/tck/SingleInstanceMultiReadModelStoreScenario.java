@@ -106,6 +106,9 @@ public abstract class SingleInstanceMultiReadModelStoreScenario {
   /** The name of {@code p3}, routed to the subscription checkpoint. */
   static final String UNROUTED = UnroutedProjection.NAME;
 
+  /** Creates the scenario. */
+  public SingleInstanceMultiReadModelStoreScenario() {}
+
   /**
    * The application's configuration: the SQLite backend, whose single-active-consumer lease is off
    * by default, and runners that poll every 50 ms.
@@ -468,6 +471,9 @@ public abstract class SingleInstanceMultiReadModelStoreScenario {
 
   /** The application's second read-model store, {@code secondary}, on file B. */
   public static final class SecondaryFileStoreBean implements Supplier<ReadModelStore> {
+    /** Creates the bean of the secondary store. */
+    public SecondaryFileStoreBean() {}
+
     @Override
     public ReadModelStore get() {
       return SecondaryFile.store();
