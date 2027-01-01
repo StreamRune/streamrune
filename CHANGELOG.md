@@ -25,6 +25,25 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   answered too late, or after a resign of its name, is given back. Checks in the database keep
   a second instance from applying the same work twice, in `1.1.0` too: the epoch of a projection's
   checkpoint, the compare-and-swap of a saga and the command inbox.
+- **A late answer to one renew does not end the lease that another renew has extended.** The
+  heartbeat and a runner renew the same lease, side by side. When the answer to one of them takes
+  longer than the lease lives, the lease is given back only if this instance neither holds it nor has
+  another renew of it under way. Otherwise another instance could take over while this one reads as
+  the leader. A renew that has waited for the row in PostgreSQL does not shorten the lease either.
+- **A continuous projection does not apply a page it read under an earlier lease.** When a read or a
+  custom subscription outlasts the close that follows a lost lease, its page can arrive once the same
+  runner leads again. In `1.1.0` the runner takes it for a batch of the new lease: if it fails, `SKIP`
+  and `DLQ` move the checkpoint past events that the new lease has not tried, and `HALT` stops the
+  projection. The page is abandoned, and its events are read again from the checkpoint.
+- **A dead-lettered command without an idempotency key is replayed whatever the characters of its
+  id.** A command id may have 255 characters, and the key of its replay is the id with a prefix. With
+  more than 250 characters outside the Basic Multilingual Plane (emoji, for example) the key is too
+  long in `1.1.0`, and each replay fails before the command runs, an operator's too. Such a key is
+  shortened and carries the SHA-256 of the id; every key that fits stays as it is.
+- **A page that a subscription has read when it is closed is not delivered.** A read can
+  outlast the `close()` of a `PollingEventSubscription` or a `PostgresNotificationSubscription`. In
+  `1.1.0` its page still goes to the listener, and the offset is saved, while another reader may have
+  gone on from the same checkpoint. A paused `PollingEventSubscription` delivers it after the resume.
 - **Closing a leased subscription does not end the lease of the one that replaces it in the same
   process.** In `1.1.0` the old one can give the lease back after the new one has taken it: another
   instance then takes over at once, while this one still reads as the leader until the next renew.

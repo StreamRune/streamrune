@@ -1131,7 +1131,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
           // to the error strategy (SKIP or DLQ would then move past it). close() waits for it.
           runHeldFromClose(
               () -> {
-                processBatch(projectionName, projection, mode, chunk);
+                processBatch(projectionName, projection, mode, chunk, null);
                 return null;
               });
           failures = BatchFailures.NONE;
@@ -1657,18 +1657,52 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     }
   }
 
+  /**
+   * One live phase: from the lease it began under to the end of its subscription. The listener
+   * belongs to it: a subscription that delivers after its close, with a page it read before, must
+   * not do so under the lease of a later phase.
+   */
+  private static final class LivePhase {
+    final AtomicReference<BatchFailures> failures = new AtomicReference<>(BatchFailures.NONE);
+    volatile boolean over;
+  }
+
+  /** The lease a batch may commit under; empty for one of a live phase that is over. */
+  private Optional<SubscriptionLeadership.Lease> leaseOf(
+      ProjectionName projectionName, LivePhase phase) {
+    // The phase after the lease: it ends before the next lease is asked for, so a late batch cannot
+    // find the new lease and its own phase still going on.
+    Optional<SubscriptionLeadership.Lease> lease = leadership.current(consumerName(projectionName));
+    return phase != null && phase.over ? Optional.empty() : lease;
+  }
+
+  /** Ends a batch of a live phase that is over: it counts for nothing and gives nothing up. */
+  private void abandonIfOver(ProjectionName projectionName, LivePhase phase) {
+    if (phase.over) {
+      logger.info(
+          "Projection '{}' abandons a batch that outlasted its lease; its events are read again"
+              + " from the checkpoint",
+          LogSanitizer.sanitizeForLog(projectionName.value()));
+      throw new LeadershipLostException(projectionName.value());
+    }
+  }
+
+  /**
+   * @param phase the live phase the batch was delivered in; {@code null} in a catch-up
+   */
   private void processBatch(
       ProjectionName projectionName,
       Projection projection,
       ProjectionDeliveryMode mode,
-      List<EventEnvelope> batch) {
+      List<EventEnvelope> batch,
+      LivePhase phase) {
     // Pre-commit leadership re-check: the atomic commit below advances the offset, so if leadership
     // was lost since we started the batch we must NOT commit — a stale leader regressing (or
     // racing) the checkpoint is exactly the split-brain this guards against. Abandon without
     // committing; the outer loop drops to STANDBY and the next leader re-reads from the last
     // committed checkpoint. NOOP is always leader (epoch 0, unfenced), so single-instance behavior
     // is unchanged.
-    Optional<SubscriptionLeadership.Lease> lease = leadership.current(consumerName(projectionName));
+    Optional<SubscriptionLeadership.Lease> lease = leaseOf(projectionName, phase);
     if (lease.isEmpty()) {
       throw new LeadershipLostException(projectionName.value());
     }
@@ -1750,9 +1784,9 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     // past events that were never applied. processLiveBatch records the error BEFORE the
     // strategy runs and a success only for a genuinely clean batch, exactly like
     // ScheduledProjectionRunner.
-    var liveFailures = new AtomicReference<>(BatchFailures.NONE);
+    var phase = new LivePhase();
     EventListener liveListener =
-        events -> processLiveBatch(projectionName, projection, mode, events, liveFailures);
+        events -> processLiveBatch(projectionName, projection, mode, events, phase);
 
     if (subscriptionFactory != null) {
       // Use factory if provided (for HybridEventSubscription). It receives the runner's wrapped
@@ -1873,6 +1907,11 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
             subscription.close();
             return null;
           });
+      if (isRunning()) {
+        // The lease was lost: this phase ends before the next one is asked for. A stopped run asks
+        // for none, and a batch of it may still complete.
+        phase.over = true;
+      }
       liveReadsOfOwnView = null;
       if (state.get() != ProjectionState.ERROR) {
         // Again, for a subscription that unregisters its name when it closes.
@@ -2208,10 +2247,10 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       Projection projection,
       ProjectionDeliveryMode mode,
       List<EventEnvelope> events,
-      AtomicReference<BatchFailures> liveFailures) {
+      LivePhase phase) {
     try {
-      processBatch(projectionName, projection, mode, events);
-      liveFailures.set(BatchFailures.NONE);
+      processBatch(projectionName, projection, mode, events, phase);
+      phase.failures.set(BatchFailures.NONE);
       recordHealthSuccess(projectionName);
     } catch (LeadershipLostException lost) {
       // Leadership lost at the pre-commit re-check: rethrow so the subscription does NOT advance
@@ -2219,6 +2258,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       // by. Not a processing error — never dead-lettered or backed off.
       throw lost;
     } catch (ProjectionCommitFencedException fenced) {
+      abandonIfOver(projectionName, phase);
       // Live path: the atomic commit was rejected (epoch fence / overlap / monotonic
       // guard) — a leadership/CAS signal, NOT a projection error. Do NOT route it to the error
       // strategy: SKIP would return normally and let PollingEventSubscription advance the
@@ -2264,7 +2304,8 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
           String.valueOf(saveFailed.getCause()));
       throw saveFailed;
     } catch (RuntimeException e) {
-      BatchFailures failures = liveFailures.updateAndGet(before -> before.and(e));
+      abandonIfOver(projectionName, phase);
+      BatchFailures failures = phase.failures.updateAndGet(before -> before.and(e));
       int errors = failures.inARow();
       if (errorHandler != null) {
         errorHandler.accept(e);
@@ -2289,8 +2330,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
           // (stand by, no advance); on success the checkpoint is at this batch's end, so the
           // subscription's own saveOffset to the same offset is a monotonic no-op. NOOP is always
           // leader at epoch 0 (unfenced), so single-instance behavior is unchanged.
-          Optional<SubscriptionLeadership.Lease> skipLease =
-              leadership.current(consumerName(projectionName));
+          Optional<SubscriptionLeadership.Lease> skipLease = leaseOf(projectionName, phase);
           if (skipLease.isEmpty()) {
             logger.info(
                 "Projection '{}' lost leadership before a SKIP checkpoint advance in live mode;"
@@ -2314,7 +2354,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
               e);
           advanceLiveCheckpointFenced(projectionName, events, skipLease.get().epoch());
           runnerMetrics.recordSkipped(projectionName);
-          liveFailures.set(BatchFailures.NONE);
+          phase.failures.set(BatchFailures.NONE);
         }
         case DLQ -> {
           // Poison-vs-transient, mirroring the catch-up path. A TRANSIENT infra blip under
@@ -2327,8 +2367,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
           // Re-check leadership first: advancing the checkpoint is a forward move the monotonic
           // guard cannot reject, so a stale leader must NOT advance. Capture the held
           // lease so the advance below can be epoch-fenced.
-          Optional<SubscriptionLeadership.Lease> dlqLease =
-              leadership.current(consumerName(projectionName));
+          Optional<SubscriptionLeadership.Lease> dlqLease = leaseOf(projectionName, phase);
           if (dlqLease.isEmpty()) {
             logger.info(
                 "Projection '{}' lost leadership before a DLQ checkpoint advance in live mode; not"
@@ -2375,7 +2414,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
           advanceLiveCheckpointFenced(projectionName, events, dlqLease.get().epoch());
           runnerMetrics.recordDeadLettered(projectionName);
           runnerMetrics.sampleDeadLetterBacklogAfterWrite();
-          liveFailures.set(BatchFailures.NONE);
+          phase.failures.set(BatchFailures.NONE);
         }
         case HALT -> {
           if (errors >= maxConsecutiveErrors) {

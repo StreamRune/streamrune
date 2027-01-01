@@ -1608,4 +1608,52 @@ class PostgresNotificationSubscriptionTest {
       sub.close();
     }
   }
+
+  /** The read ignores the interrupt of {@code close()} and returns a page while it waits. */
+  @Test
+  void aPageWhoseReadTheCloseOvertook_isNotDelivered() throws Exception {
+    StreamId s = TestStreams.stream("cart-close-read");
+    store.append(s, List.of(envelope(s, 1)), Version.initial());
+    var reading = new java.util.concurrent.CountDownLatch(1);
+    var release = new java.util.concurrent.atomic.AtomicBoolean();
+    var received = new CopyOnWriteArrayList<EventEnvelope>();
+    var offsetStore = new InMemoryOffsetStore();
+    var sub =
+        PostgresNotificationSubscription.builder(SubscriptionName.of("close-read"))
+            .listenDataSource(PostgresNotificationSubscription.createListenPool(eventDataSource))
+            .eventStore(
+                new org.streamrune.test.FaultInjectingEventStore(store) {
+                  @Override
+                  public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
+                    var page = super.readGlobalStream(after, limit);
+                    if (!page.isEmpty()) {
+                      reading.countDown();
+                      while (!release.get()) {
+                        Thread.onSpinWait();
+                      }
+                    }
+                    return page;
+                  }
+                })
+            .offsetStore(offsetStore)
+            .listener(received::addAll)
+            .config(FAST_CONFIG)
+            .fetchSize(10)
+            .build();
+    sub.start();
+    assertTrue(reading.await(10, TimeUnit.SECONDS), "the read must be in flight");
+
+    Thread closer = Thread.ofVirtual().start(sub::close);
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (sub.isRunning() && System.nanoTime() < deadline) {
+      Thread.sleep(10);
+    }
+    release.set(true);
+    closer.join(TimeUnit.SECONDS.toMillis(20));
+
+    assertFalse(closer.isAlive(), "close() must return");
+    assertEquals(List.of(), received);
+    assertEquals(
+        GlobalOffset.initial(), offsetStore.getLastOffset(ProjectionName.of("close-read")));
+  }
 }

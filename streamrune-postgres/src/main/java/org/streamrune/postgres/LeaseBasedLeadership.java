@@ -12,6 +12,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
@@ -144,10 +145,13 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
       RETURNING epoch
       """;
 
+  // clock_timestamp(): now() is the start of the renew, which may then wait for the row while a
+  // later
+  // renew of the same lease passes it, and would take time from the lease.
   private static final String RENEW_SQL =
       """
       UPDATE subscription_leases
-         SET lease_until = now() + (? * interval '1 millisecond')
+         SET lease_until = clock_timestamp() + (? * interval '1 millisecond')
        WHERE consumer_name = ? AND holder_id = ? AND epoch = ? AND lease_until > clock_timestamp()
       RETURNING epoch
       """;
@@ -179,6 +183,9 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
   private final String holderId = UUID.randomUUID().toString();
   private final ConcurrentHashMap<SubscriptionName, HeldLease> held = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<SubscriptionName, Resigns> resigns = new ConcurrentHashMap<>();
+  // Counted up, and down by an answer, inside held.compute… of the name: whoever finds no entry and
+  // no renew in flight there knows that none can follow.
+  private final ConcurrentHashMap<HeldEpoch, Integer> renewalsInFlight = new ConcurrentHashMap<>();
   private final AtomicBoolean closed = new AtomicBoolean(false);
   private final Thread heartbeat;
 
@@ -188,6 +195,21 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
    * reading drives the fail-closed check — see {@link #isStale(HeldLease)}.
    */
   private record HeldLease(long epoch, long lastSuccessfulRenewNanos) {}
+
+  /** One lease: its name and epoch. Every renew of it has both in common. */
+  private record HeldEpoch(SubscriptionName consumerName, long epoch) {}
+
+  /**
+   * One renew of a lease held here.
+   *
+   * @param askedNanos the reading of the monotonic clock before it was sent
+   * @param before the resigns of the name when the lease was asked for
+   */
+  private record Renewal(HeldEpoch of, long askedNanos, Resigns before) {
+    HeldLease granted() {
+      return new HeldLease(of.epoch(), askedNanos);
+    }
+  }
 
   /** How many resigns of a name have begun, and how many of them are still in the database. */
   private record Resigns(long begun, int running) {
@@ -268,22 +290,14 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
       Optional<Long> acquired =
           PostgresTransactions.commitIfManual(conn, "lease acquire", c -> acquire(c, consumerName));
       if (acquired.isPresent()) {
-        return hold(conn, consumerName, new HeldLease(acquired.get(), asked), before);
+        return hold(conn, consumerName, new HeldLease(acquired.get(), asked), before, false);
       }
       // No row: the ON CONFLICT guard (lease_until < now()) did not fire, so a live lease exists.
       // It may be OURS (a re-acquire of a lease we already hold) — confirm with a renew.
-      HeldLease own = held.get(consumerName);
-      if (own != null) {
-        long askedToRenew = nanoTime.getAsLong();
-        Optional<Long> renewed =
-            PostgresTransactions.commitIfManual(
-                conn, "lease renew", c -> renew(c, consumerName, own.epoch()));
-        if (renewed.isPresent()) {
-          // Successful renew refreshes the last-successful-renew reading.
-          return hold(conn, consumerName, new HeldLease(renewed.get(), askedToRenew), before);
-        }
-        // Renew matched no row: another holder took over. Drop it and stand by (fail-closed).
-        held.remove(consumerName, own);
+      // A renew that matches no row drops it: another holder took over (fail-closed).
+      Optional<Renewal> renewal = beginRenewal(consumerName, before);
+      if (renewal.isPresent() && renew(conn, renewal.get())) {
+        return hold(conn, consumerName, renewal.get().granted(), before, true);
       }
       return Optional.empty();
     } catch (SQLException | RuntimeException e) {
@@ -401,44 +415,119 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
   }
 
   /**
+   * Begins a renew of the lease held on {@code consumerName}: until its answer, or its failure, no
+   * other answer ends that lease in the database. Empty when none is held.
+   */
+  private Optional<Renewal> beginRenewal(SubscriptionName consumerName, Resigns before) {
+    var begun = new AtomicReference<Renewal>();
+    held.computeIfPresent(
+        consumerName,
+        (_, own) -> {
+          var of = new HeldEpoch(consumerName, own.epoch());
+          renewalsInFlight.merge(of, 1, Integer::sum);
+          begun.set(new Renewal(of, nanoTime.getAsLong(), before));
+          return own;
+        });
+    return Optional.ofNullable(begun.get());
+  }
+
+  private void endRenewal(HeldEpoch of) {
+    renewalsInFlight.computeIfPresent(of, (_, running) -> running == 1 ? null : running - 1);
+  }
+
+  /**
+   * Sends {@code renewal}. One that matches no row, or fails, ends here; the answer to one that
+   * matches is for {@link #hold}. After a failure the lease stays as it is: held here, or left to
+   * its TTL when a late answer has dropped it meanwhile.
+   *
+   * @return {@code false} when the lease is over: it has expired, and another holder may have it
+   */
+  private boolean renew(Connection conn, Renewal renewal) throws SQLException {
+    HeldEpoch of = renewal.of();
+    Optional<Long> renewed;
+    try {
+      renewed =
+          PostgresTransactions.commitIfManual(
+              conn, "lease renew", c -> renew(c, of.consumerName(), of.epoch()));
+    } catch (SQLException | RuntimeException | Error e) {
+      // Error exemption (rethrown unchanged): the renew must not count as in flight for ever.
+      endRenewal(of);
+      throw e;
+    }
+    if (renewed.isPresent()) {
+      return true;
+    }
+    held.compute(
+        of.consumerName(),
+        (_, own) -> {
+          endRenewal(of);
+          return own != null && own.epoch() == of.epoch() ? null : own;
+        });
+    return false;
+  }
+
+  /**
    * Keeps the lease the database has granted or renewed, and answers with the one held then: {@code
    * granted}, or a newer one of this instance. Empty when the answer decides nothing any more: its
    * time is over, a resign of the name has begun since the caller asked, or {@link #close()} ran.
    * Then the granted lease is ended in the database, or its row would stay live for its TTL with no
    * heartbeat, and every other replica would wait for it.
    *
+   * <p>A lease is ended only when nothing here can lead under it any more. A late answer to a renew
+   * says nothing about another renew of the same lease, sent later: the two have the epoch in
+   * common, and the row does not tell which of them it was extended by. So while the lease is held,
+   * or another renew of it is in flight, it is left to them, and the last one ends it.
+   *
    * <p>Either {@code close()} or a resign finds the entry and ends it, or this call finds them.
    *
    * @param before the resigns of the name when the caller asked for the lease
+   * @param renewal whether {@code granted} answers a renew begun with {@link #beginRenewal}
    */
   private Optional<Lease> hold(
-      Connection conn, SubscriptionName consumerName, HeldLease granted, Resigns before)
+      Connection conn,
+      SubscriptionName consumerName,
+      HeldLease granted,
+      Resigns before,
+      boolean renewal)
       throws SQLException {
+    var over = new AtomicReference<HeldLease>();
     HeldLease kept =
         held.compute(
             consumerName,
             (_, own) -> {
-              if (own != null && own.epoch() > granted.epoch()) {
-                return own;
+              if (renewal) {
+                endRenewal(new HeldEpoch(consumerName, granted.epoch()));
               }
-              boolean over = isStale(granted) || resignsOf(consumerName).begun() != before.begun();
-              if (own == null || own.epoch() < granted.epoch()) {
-                return over ? null : granted;
+              boolean usable = resignsOf(consumerName).begun() == before.begun();
+              boolean ownIsNewer =
+                  own != null
+                      && (own.epoch() > granted.epoch()
+                          || own.epoch() == granted.epoch() && (!usable || !isLater(granted, own)));
+              HeldLease newest = ownIsNewer ? own : granted;
+              if ((ownIsNewer || usable) && !isStale(newest)) {
+                return newest;
               }
-              // The same lease: a heartbeat beside this call may have renewed it later.
-              boolean later =
-                  granted.lastSuccessfulRenewNanos() - own.lastSuccessfulRenewNanos() > 0;
-              return later ? granted : own;
+              if (!renewalsInFlight.containsKey(new HeldEpoch(consumerName, newest.epoch()))) {
+                over.set(newest);
+              }
+              return null;
             });
-    if (kept != null && !isStale(kept) && !closed.get()) {
+    if (kept != null && !closed.get()) {
       return Optional.of(new Lease(kept.epoch()));
     }
     if (kept != null) {
       held.remove(consumerName, kept);
+      over.set(kept);
     }
-    LOG.debug("lease '{}' was granted too late and is given back", consumerName);
-    expire(conn, consumerName, kept != null ? kept.epoch() : granted.epoch());
+    if (over.get() != null) {
+      LOG.debug("lease '{}' was granted too late and is given back", consumerName);
+      expire(conn, consumerName, over.get().epoch());
+    }
     return Optional.empty();
+  }
+
+  private static boolean isLater(HeldLease lease, HeldLease than) {
+    return lease.lastSuccessfulRenewNanos() - than.lastSuccessfulRenewNanos() > 0;
   }
 
   /** Ends this instance's lease on {@code consumerName} in the database. */
@@ -542,25 +631,21 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
       return;
     }
     try (Connection conn = dataSource.getConnection()) {
-      for (var entry : held.entrySet()) {
-        SubscriptionName consumerName = entry.getKey();
-        HeldLease current = entry.getValue();
-        var renewed = new HeldLease(current.epoch(), nanoTime.getAsLong());
+      for (SubscriptionName consumerName : held.keySet()) {
+        Resigns before = resignsOf(consumerName);
+        Optional<Renewal> renewal =
+            before.running() > 0 ? Optional.empty() : beginRenewal(consumerName, before);
+        if (renewal.isEmpty()) {
+          continue; // resigned or lost since the loop began
+        }
         try {
-          if (PostgresTransactions.commitIfManual(
-                  conn, "lease renew", c -> renew(c, consumerName, current.epoch()))
-              .isEmpty()) {
-            // Our lease was stolen or expired-and-taken → drop so current() reports standby.
-            held.remove(consumerName, current);
+          if (!renew(conn, renewal.get())) {
+            // Our lease was stolen or expired-and-taken → dropped, so current() reports standby.
             LOG.info("lease '{}' lost (renew matched no row); standing down", consumerName);
-          } else if (!isStale(renewed)) {
-            // Successful renew refreshes the last-successful-renew reading.
-            held.replace(consumerName, current, renewed);
-          } else if (held.remove(consumerName, current)) {
+          } else if (hold(conn, consumerName, renewal.get().granted(), before, true).isEmpty()) {
             LOG.info(
                 "lease '{}': the answer to a renew took longer than the TTL; standing down",
                 consumerName);
-            expire(conn, consumerName, current.epoch());
           }
         } catch (SQLException e) {
           LOG.warn("renew('{}') failed; retrying next heartbeat", consumerName, e);

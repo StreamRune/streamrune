@@ -331,4 +331,37 @@ class PollingEventSubscriptionDrainTest {
         .as("one page, then the empty read that ends the drain")
         .isEqualTo(2);
   }
+
+  /** Its read may outlast the wait of {@code close()}, and another reader go on from there. */
+  @Test
+  void aPageWhoseReadTheCloseOvertook_isNotDelivered() {
+    var store = new CountingEventStore();
+    seed(store, 1, 10);
+    var received = new CopyOnWriteArrayList<EventEnvelope>();
+    var offsetStore = new InMemoryOffsetStore();
+    var subRef = new PollingEventSubscription[1];
+    var sub =
+        PollingEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("drain-closed-read"))
+            .eventStore(
+                new org.streamrune.test.FaultInjectingEventStore(store) {
+                  @Override
+                  public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
+                    var page = super.readGlobalStream(after, limit);
+                    subRef[0].close();
+                    return page;
+                  }
+                })
+            .offsetStore(offsetStore)
+            .listener(received::addAll)
+            .config(CONFIG)
+            .fetchSize(50)
+            .build();
+    subRef[0] = sub;
+
+    assertThat(sub.pollOnce()).isZero();
+
+    assertThat(received).isEmpty();
+    assertThat(offsetStore.offsets).isEmpty();
+  }
 }
