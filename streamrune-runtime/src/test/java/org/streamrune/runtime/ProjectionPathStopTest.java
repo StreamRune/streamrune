@@ -455,7 +455,10 @@ class ProjectionPathStopTest {
       harness.scheduled(builder -> builder.leadership(lease));
       harness.onBatch(
           delivery -> {
-            failedOn.set(delivery.thread());
+            if (delivery.number() == 1) {
+              failedOn.set(
+                  delivery.thread()); // a live subscription may deliver again until its close
+            }
             throw new IllegalStateException("a bug");
           });
       harness.startWith(1);

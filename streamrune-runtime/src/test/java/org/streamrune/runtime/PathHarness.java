@@ -17,6 +17,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.SimpleEventTypeRegistry;
@@ -473,12 +474,25 @@ final class PathHarness implements AutoCloseable {
 
   /**
    * Stops the runner from another thread and returns once that thread waits for the runner: the
-   * stop has been asked for, and what is in flight has not ended.
+   * stop has been asked for, and what is in flight has not ended. On the live path the subscription
+   * applies the batches, so it waits until the runner has told that one to stop as well.
    */
   Thread stopWhileBusy() {
     Thread stopper = Thread.ofPlatform().daemon().name("stopper").start(this::stop);
     awaitThat("the stop waits", () -> stopper.getState() == Thread.State.TIMED_WAITING);
+    if (path == Path.LIVE) {
+      awaitThat("the close of the subscription waits", this::waitsInTheCloseOfTheSubscription);
+    }
     return stopper;
+  }
+
+  private boolean waitsInTheCloseOfTheSubscription() {
+    return Stream.of(run.getStackTrace())
+            .anyMatch(
+                frame ->
+                    frame.getMethodName().equals("close")
+                        && frame.getClassName().endsWith("Subscription"))
+        && run.getState() == Thread.State.TIMED_WAITING;
   }
 
   /**

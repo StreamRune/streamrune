@@ -407,12 +407,14 @@ class ProjectionPathFailedBatchTest {
           "the end is read",
           () -> harness.calls(Op.READ_PAGE).stream().anyMatch(call -> call.offset() == 4));
 
+      // A live subscription may have read once more from 0 before the events were there.
       assertThat(harness.calls(Op.READ_PAGE))
           .extracting(Call::offset)
+          .filteredOn(offset -> offset != 0)
           .startsWith(
               path == Path.LIVE
-                  ? new Long[] {0L, 2L, 2L, 4L} // a page is one batch
-                  : new Long[] {0L, 2L, 4L});
+                  ? new Long[] {2L, 2L, 4L} // a page is one batch
+                  : new Long[] {2L, 4L});
       assertThat(harness.applied()).isEqualTo(Map.of(1L, 1, 2L, 1, 3L, 1, 4L, 1));
     }
   }
