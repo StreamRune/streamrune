@@ -20,7 +20,11 @@ public interface EventSubscription extends AutoCloseable {
    */
   void start();
 
-  /** Returns {@code true} if this subscription is actively delivering events. */
+  /**
+   * Returns {@code true} if this subscription is actively delivering events.
+   *
+   * @return {@code true} if the subscription is delivering events
+   */
   boolean isRunning();
 
   /** Stops event delivery and releases resources. Idempotent. */

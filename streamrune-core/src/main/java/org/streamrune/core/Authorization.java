@@ -44,6 +44,8 @@ public final class Authorization {
   /**
    * Returns the current caller's {@link UserId} from {@link StreamRuneContext}, or {@code null} if
    * no context is bound or no user is set.
+   *
+   * @return the current caller's user ID, or {@code null} if no user is set
    */
   public static UserId currentUserId() {
     var ctx = StreamRuneContext.capture();

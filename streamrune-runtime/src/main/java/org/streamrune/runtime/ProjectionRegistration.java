@@ -36,13 +36,26 @@ public record ProjectionRegistration(
     CheckpointTarget target,
     ProjectionOptions options) {
 
-  /** Creates a registration with the default HALT error strategy on its runner's default pair. */
+  /**
+   * Creates a registration with the default HALT error strategy on its runner's default pair.
+   *
+   * @param name the name of the projection
+   * @param projection the projection to run
+   * @param mode how the projection is delivered
+   */
   public ProjectionRegistration(
       ProjectionName name, Projection projection, ProjectionDeliveryMode mode) {
     this(name, projection, ProjectionErrorStrategy.HALT, mode);
   }
 
-  /** Creates a registration on its runner's default pair. */
+  /**
+   * Creates a registration on its runner's default pair.
+   *
+   * @param name the name of the projection
+   * @param projection the projection to run
+   * @param strategy what the runner does when the projection fails
+   * @param mode how the projection is delivered
+   */
   public ProjectionRegistration(
       ProjectionName name,
       Projection projection,

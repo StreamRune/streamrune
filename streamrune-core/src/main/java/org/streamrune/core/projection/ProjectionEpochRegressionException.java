@@ -41,8 +41,13 @@ import org.streamrune.core.types.ProjectionName;
  */
 public class ProjectionEpochRegressionException extends RuntimeException {
 
+  /** The projection whose fence was refused. */
   private final transient ProjectionName projectionName;
+
+  /** The epoch the caller tried to arm the fence at. */
   private final long acquiredEpoch;
+
+  /** The epoch stored on the checkpoint row. */
   private final long storedEpoch;
 
   /**

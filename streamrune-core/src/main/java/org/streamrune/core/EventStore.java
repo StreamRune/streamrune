@@ -182,6 +182,10 @@ public interface EventStore {
    * only the events recorded after that snapshot. The snapshot is used or discarded as {@link
    * #load(StreamId, int)} with {@code 0} describes, and each event is read as Read path in the
    * class javadoc describes.
+   *
+   * @param streamId the stream to load
+   * @return the history of the stream: its snapshot state, or {@code null} if there is none, and
+   *     the events after it
    */
   AggregateHistory load(StreamId streamId);
 
@@ -284,6 +288,9 @@ public interface EventStore {
    * {@code 1}, of a stream whose snapshot was never purged. Calls {@link #saveSnapshot(StreamId,
    * Version, AggregateState, int)} with {@code 1}.
    *
+   * @param streamId the stream to save the snapshot of
+   * @param version the version the snapshot was taken at
+   * @param state the aggregate state to store
    * @throws IllegalStateException if the stream's snapshot was purged (see {@link
    *     #saveSnapshot(StreamId, Version, AggregateState, int, long)})
    */
@@ -569,6 +576,7 @@ public interface EventStore {
    */
   record AppendResult(List<GlobalOffset> globalOffsets, Version finalVersion) {
 
+    /** Checks the offsets and the final version, and copies the offsets. */
     public AppendResult {
       if (globalOffsets == null) {
         throw new IllegalArgumentException("globalOffsets is required");
@@ -619,6 +627,13 @@ public interface EventStore {
    * CommandInbox#requireCommandType} before they write anything, so a longer one claims no key and
    * stores no event.
    *
+   * @param streamId the stream to append to
+   * @param events the events to append
+   * @param expectedVersion the expected current version of the stream
+   * @param idempotencyKey the key that identifies the command
+   * @param commandType the command type the key is recorded under
+   * @return the offsets and the final version; {@code alreadyApplied()} is {@code true} if the key
+   *     was already claimed
    * @throws NullPointerException if {@code streamId}, {@code events}, {@code expectedVersion},
    *     {@code idempotencyKey} or {@code commandType} is {@code null}, checked in that order and
    *     also for an empty {@code events} list, before anything is written or the key is claimed
@@ -665,6 +680,13 @@ public interface EventStore {
    *
    * @param forwardOf the saga whose forward command this append stores, or {@code null} for an
    *     unfenced append
+   * @param streamId the stream to append to
+   * @param events the events to append
+   * @param expectedVersion the expected current version of the stream
+   * @param idempotencyKey the key that identifies the command
+   * @param commandType the command type the key is recorded under
+   * @return the offsets and the final version; {@code alreadyApplied()} is {@code true} if the key
+   *     was already claimed
    * @throws SagaForwardFencedException if the saga has left its forward phase
    * @throws UnsupportedOperationException if {@code forwardOf} is given and the store cannot fence
    */
@@ -694,6 +716,9 @@ public interface EventStore {
    *
    * <p>Defaults to {@code null}. A decorator forwards it to the store it wraps (see the class
    * javadoc).
+   *
+   * @return the identity of the saga rows this store fences against, or {@code null} if it cannot
+   *     fence
    */
   default Object sagaFenceStorageIdentity() {
     return null;
@@ -702,9 +727,16 @@ public interface EventStore {
   /**
    * Result of {@link #appendWithKey}: the events' offsets + final version, and whether the key was
    * already present (so no new events were appended).
+   *
+   * @param globalOffsets the global offsets of the appended events in append order; when {@code
+   *     alreadyApplied}, the offsets recorded by the earlier call
+   * @param finalVersion the version of the stream after the append; when {@code alreadyApplied},
+   *     the version recorded by the earlier call
+   * @param alreadyApplied {@code true} if the key was already claimed and nothing was appended
    */
   record IdempotentAppendResult(
       List<GlobalOffset> globalOffsets, Version finalVersion, boolean alreadyApplied) {
+    /** Checks the offsets and the final version, and copies the offsets. */
     public IdempotentAppendResult {
       if (globalOffsets == null) {
         throw new IllegalArgumentException("globalOffsets is required");

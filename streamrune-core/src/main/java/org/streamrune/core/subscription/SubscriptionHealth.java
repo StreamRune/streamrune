@@ -37,8 +37,11 @@ public record SubscriptionHealth(
 
   /** Subscription health status. */
   public enum Status {
+    /** The health check found nothing to report. */
     UP,
+    /** The subscription is stopped, or halted for good. */
     DOWN,
+    /** The subscription is not down but has something to report, which the reason names. */
     DEGRADED
   }
 
@@ -108,6 +111,10 @@ public record SubscriptionHealth(
     this(name, state, lag, errorCount, status, role, store, startOffset, null);
   }
 
+  /**
+   * Checks that the name, state, status and role are present, and that the lag and error count are
+   * not negative.
+   */
   public SubscriptionHealth {
     Objects.requireNonNull(name, "name");
     Objects.requireNonNull(state, "state");

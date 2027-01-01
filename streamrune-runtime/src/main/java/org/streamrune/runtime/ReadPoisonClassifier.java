@@ -83,6 +83,9 @@ public final class ReadPoisonClassifier {
   /**
    * Returns {@code true} if {@code readError} is a deterministic read/deserialization poison that a
    * retry can never clear, {@code false} if it is (or may be) a transient infrastructure failure.
+   *
+   * @param readError the error that the read failed with
+   * @return {@code true} if the error is a deterministic read poison
    */
   public static boolean isDeterministicReadPoison(Throwable readError) {
     boolean sawDeterministic = false;

@@ -25,6 +25,7 @@ public final class DeciderRegistrations {
    */
   public record Registration(
       AggregateType aggregateType, Class<? extends Command> commandType, Decider<?, ?, ?> decider) {
+    /** Checks that every component is given. */
     public Registration {
       Objects.requireNonNull(aggregateType, "aggregateType is required");
       Objects.requireNonNull(commandType, "commandType is required");

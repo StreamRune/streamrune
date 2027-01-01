@@ -111,6 +111,8 @@ public interface DeadLetterQueue {
     /**
      * The aggregate id of {@link #streamId()}, or {@code null} when there is no stream. The record
      * stores the id once, inside the stream.
+     *
+     * @return the aggregate ID of the stream, or {@code null} if there is no stream
      */
     public AggregateId aggregateId() {
       return streamId == null ? null : streamId.aggregateId();
@@ -256,6 +258,8 @@ public interface DeadLetterQueue {
     /**
      * The aggregate id of {@link #streamId()}, or {@code null} when there is no stream. The record
      * stores the id once, inside the stream.
+     *
+     * @return the aggregate ID of the stream, or {@code null} if there is no stream
      */
     public AggregateId aggregateId() {
       return streamId == null ? null : streamId.aggregateId();

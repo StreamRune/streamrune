@@ -39,6 +39,8 @@ public final class SagaTypeCollisionException extends IllegalStateException {
   private final transient SagaType attemptedType;
 
   /**
+   * Creates an exception for a saga ID claimed by two different saga types.
+   *
    * @param sagaId the colliding saga id
    * @param existingType the saga type that already owns {@code sagaId}
    * @param attemptedType the saga type that tried to claim the same {@code sagaId}
@@ -59,17 +61,29 @@ public final class SagaTypeCollisionException extends IllegalStateException {
     this.attemptedType = attemptedType;
   }
 
-  /** The colliding saga id. */
+  /**
+   * The colliding saga id.
+   *
+   * @return the colliding saga ID
+   */
   public SagaId sagaId() {
     return sagaId;
   }
 
-  /** The saga type that already owns {@link #sagaId()}. */
+  /**
+   * The saga type that already owns {@link #sagaId()}.
+   *
+   * @return the saga type that already owns the saga ID
+   */
   public SagaType existingType() {
     return existingType;
   }
 
-  /** The saga type that attempted to claim the same {@link #sagaId()}. */
+  /**
+   * The saga type that attempted to claim the same {@link #sagaId()}.
+   *
+   * @return the saga type that tried to claim the saga ID
+   */
   public SagaType attemptedType() {
     return attemptedType;
   }

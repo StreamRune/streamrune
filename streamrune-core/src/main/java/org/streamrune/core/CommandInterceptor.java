@@ -95,6 +95,8 @@ public interface CommandInterceptor {
     /**
      * The stream the command targets — {@code aggregateType():aggregateId()} — or {@code null} when
      * either part is {@code null}.
+     *
+     * @return the stream the command targets, or {@code null} if either part is missing
      */
     public StreamId streamId() {
       return aggregateType == null || aggregateId == null
@@ -159,6 +161,10 @@ public interface CommandInterceptor {
    * throws is handled the same way, so the other member still releases what its {@code before()}
    * opened; when one member throws an {@code Error} and the other an exception, the {@code Error}
    * is the one that propagates, with the exception suppressed on it.
+   *
+   * @param first the interceptor whose {@code before()} runs first
+   * @param second the interceptor whose {@code before()} runs second
+   * @return the composed interceptor
    */
   static CommandInterceptor compose(CommandInterceptor first, CommandInterceptor second) {
     return new CommandInterceptor() {
@@ -241,7 +247,11 @@ public interface CommandInterceptor {
     throw (T) thrown;
   }
 
-  /** Returns a no-op interceptor that does nothing. */
+  /**
+   * Returns a no-op interceptor that does nothing.
+   *
+   * @return an interceptor that does nothing
+   */
   static CommandInterceptor noop() {
     return new CommandInterceptor() {};
   }

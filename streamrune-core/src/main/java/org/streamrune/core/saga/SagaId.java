@@ -7,6 +7,8 @@ import org.streamrune.core.types.IdConstraints;
 /**
  * Identifies a single saga instance. Typically derived from business identifiers (e.g., {@code
  * "order-saga-" + orderId}).
+ *
+ * @param value the saga ID value
  */
 public record SagaId(@JsonValue String value) {
 
@@ -19,6 +21,10 @@ public record SagaId(@JsonValue String value) {
    */
   public static final int MAX_LENGTH = 255;
 
+  /**
+   * Checks that the value is not blank, has no unpaired surrogate and is at most {@value
+   * #MAX_LENGTH} characters long.
+   */
   public SagaId {
     if (value == null || value.isBlank()) {
       throw new IllegalArgumentException("SagaId value must not be null or blank");
@@ -34,6 +40,12 @@ public record SagaId(@JsonValue String value) {
     }
   }
 
+  /**
+   * Creates a saga ID with the given value.
+   *
+   * @param value the saga ID value
+   * @return the saga ID
+   */
   @JsonCreator
   public static SagaId of(String value) {
     return new SagaId(value);

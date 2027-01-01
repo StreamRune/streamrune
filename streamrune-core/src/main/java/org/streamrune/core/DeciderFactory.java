@@ -19,6 +19,10 @@ public final class DeciderFactory {
    * @param decide function that produces events from command and state; must honor the {@link
    *     Decider#decide(Command, AggregateState)} contract and never return {@code null}
    * @param evolve function that evolves state given an event
+   * @param <C> the command type
+   * @param <S> the state type
+   * @param <E> the event type
+   * @return a decider that uses the given functions
    * @throws NullPointerException if any argument is {@code null}
    */
   public static <C extends Command, S extends AggregateState, E extends DomainEvent>
@@ -39,6 +43,10 @@ public final class DeciderFactory {
    *     Decider#decide(Command, AggregateState)} contract and never return {@code null}
    * @param evolve function that evolves state given an event
    * @param guard authorization check invoked with the command and the loaded state
+   * @param <C> the command type
+   * @param <S> the state type
+   * @param <E> the event type
+   * @return a decider that uses the given functions
    * @throws NullPointerException if any argument is {@code null}
    */
   public static <C extends Command, S extends AggregateState, E extends DomainEvent>

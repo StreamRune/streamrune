@@ -75,19 +75,35 @@ import org.streamrune.core.types.Version;
  */
 public abstract class CommandBusProvenanceContract {
 
+  /** Creates the contract suite. A subclass supplies the bus under test. */
+  public CommandBusProvenanceContract() {}
+
   private static final EventTypeRegistry TYPES =
       SimpleEventTypeRegistry.builder()
           .registerEvent(Marked.class)
           .registerState("Marks", Marks.class)
           .build();
 
-  /** The contract's command: stores two {@link Marked} events on the aggregate it names. */
+  /**
+   * The contract's command: stores two {@link Marked} events on the aggregate it names.
+   *
+   * @param aggregateId the aggregate the command marks
+   */
   public record Mark(String aggregateId) implements Command {}
 
-  /** The contract's event. */
+  /**
+   * The contract's event.
+   *
+   * @param aggregateId the aggregate the event belongs to
+   * @param ordinal the position of the event among the marks
+   */
   public record Marked(String aggregateId, int ordinal) implements DomainEvent {}
 
-  /** The contract's aggregate state. */
+  /**
+   * The contract's aggregate state.
+   *
+   * @param count the number of marks
+   */
   public record Marks(int count) implements AggregateState {}
 
   /** The aggregate type the contract's decider is registered under. */
@@ -145,6 +161,12 @@ public abstract class CommandBusProvenanceContract {
   protected static final SagaOrigin ORIGIN =
       SagaEnvelopes.metadataCausedBy(SagaType.of("contract-saga"), SAGA_ID).sagaOrigin();
 
+  /**
+   * With no cause bound, no stored event carries an origin or a causation id, and a command under a
+   * reserved correlation id is refused with nothing stored.
+   *
+   * @return the dynamic tests of the cases
+   */
   @TestFactory
   public Stream<DynamicTest> withNoCauseBound_noEventCarriesAnOriginOrACausationId() {
     // An id of the caller's own, the bare id of a saga, and three in the reserved form: the one
@@ -226,6 +248,11 @@ public abstract class CommandBusProvenanceContract {
     return tests.stream();
   }
 
+  /**
+   * With a cause bound, every stored event carries its origin and its causation id.
+   *
+   * @return the dynamic tests of the cases
+   */
   @TestFactory
   public Stream<DynamicTest> withACauseBound_everyEventCarriesItsOriginAndItsCausationId() {
     CausationId causingEvent = CausationId.of("evt-1");
@@ -265,6 +292,8 @@ public abstract class CommandBusProvenanceContract {
    * With a saga origin bound, the correlation id of every stored event is the origin's, in the
    * reserved form — derived from the origin, not copied from the bound request context, which here
    * holds the origin's id, an ordinary id of its own, or is absent.
+   *
+   * @return the dynamic tests of the cases
    */
   @TestFactory
   public Stream<DynamicTest> withAnOriginBound_theCorrelationIdIsDerivedFromIt() {
@@ -310,6 +339,8 @@ public abstract class CommandBusProvenanceContract {
    * origin's own id, so this was bound by hand. The command is refused before the bus stores
    * anything; executed, its events would carry one saga's origin under a context, and a command
    * audit row, that name another.
+   *
+   * @return the dynamic tests of the cases
    */
   @TestFactory
   public Stream<DynamicTest>
@@ -354,6 +385,8 @@ public abstract class CommandBusProvenanceContract {
    * cause together ({@link StreamRuneContext#wrap(Runnable)}), so the command it executes there is
    * the saga's work like one executed on the dispatching thread: not refused, and its events carry
    * the origin and the origin's correlation id.
+   *
+   * @throws Exception if the command or the store fails
    */
   @Test
   public void aTaskWrappedInsideASagaDispatch_executesItsCommandAsTheSagasWork() throws Exception {
@@ -425,6 +458,8 @@ public abstract class CommandBusProvenanceContract {
    * request supplied, or a correlation id copied by hand from a saga-caused event. The command is
    * refused before the bus stores anything, whatever else is bound — the saga flag, a cause that
    * names a causing event and no origin.
+   *
+   * @return the dynamic tests of the cases
    */
   @TestFactory
   public Stream<DynamicTest>
@@ -504,6 +539,8 @@ public abstract class CommandBusProvenanceContract {
    * StreamRuneContext#continuing(EventEnvelope)} of an event the previous one stored. Run once with
    * nothing else bound and once on a thread that holds a user's request context and the saga flag,
    * which a continuation must not pass on.
+   *
+   * @return the dynamic tests of the cases
    */
   @TestFactory
   public Stream<DynamicTest> continuing_storesOriginHopAndCausation() {

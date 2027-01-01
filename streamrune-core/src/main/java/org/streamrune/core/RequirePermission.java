@@ -26,6 +26,10 @@ import java.lang.annotation.Target;
 @Target(ElementType.TYPE)
 @Retention(RetentionPolicy.RUNTIME)
 public @interface RequirePermission {
-  /** One or more permission names. The caller must have at least one (OR logic). */
+  /**
+   * One or more permission names. The caller must have at least one (OR logic).
+   *
+   * @return the permission names, of which the caller needs at least one
+   */
   String[] value();
 }

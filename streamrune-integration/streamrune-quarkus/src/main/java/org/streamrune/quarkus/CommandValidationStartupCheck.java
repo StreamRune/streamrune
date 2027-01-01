@@ -55,6 +55,8 @@ public class CommandValidationStartupCheck {
   private final Instance<BeanValidationInterceptor> interceptors;
 
   /**
+   * Creates the check over the command buses, the validators and the interceptors.
+   *
    * @param commandBuses every command bus of the application, whatever its qualifiers
    * @param properties the StreamRune configuration
    * @param validators the application's {@code Validator} bean, if any: the one the producer's

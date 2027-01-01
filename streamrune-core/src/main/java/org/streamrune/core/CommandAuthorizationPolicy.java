@@ -24,7 +24,11 @@ public interface CommandAuthorizationPolicy {
    */
   void authorize(UserId userId, Command command);
 
-  /** Returns a policy that permits every command unconditionally. Useful in tests. */
+  /**
+   * Returns a policy that permits every command unconditionally. Useful in tests.
+   *
+   * @return a policy that permits every command
+   */
   static CommandAuthorizationPolicy allowAll() {
     return (userId, command) -> {};
   }
@@ -33,6 +37,7 @@ public interface CommandAuthorizationPolicy {
    * Returns a policy that denies every command with the given message.
    *
    * @param message the detail message included in {@link AuthorizationException}
+   * @return a policy that denies every command with the given message
    */
   static CommandAuthorizationPolicy denyAll(String message) {
     Objects.requireNonNull(message, "message must not be null");

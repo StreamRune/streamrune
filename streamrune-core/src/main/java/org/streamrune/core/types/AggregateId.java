@@ -52,9 +52,12 @@ import com.fasterxml.jackson.annotation.JsonValue;
  * the framework owns: {@link LogSanitizer#sanitizeForLog} in every log record it writes, {@link
  * LogSanitizer#sanitizeFreeText} in every error text it persists. The id columns themselves store
  * it verbatim — it is the identity.
+ *
+ * @param value the aggregate identifier
  */
 public record AggregateId(@JsonValue String value) {
 
+  /** Checks that the value is not blank and has no unpaired surrogate. */
   @JsonCreator
   public AggregateId {
     if (value == null || value.isBlank()) {

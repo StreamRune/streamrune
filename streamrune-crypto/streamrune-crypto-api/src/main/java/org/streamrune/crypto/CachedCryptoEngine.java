@@ -234,6 +234,11 @@ public final class CachedCryptoEngine implements CryptoEngine, AutoCloseable {
     this.forgetSignal.subscribe(this::evictForgotten, this::evictAllOnListening);
   }
 
+  /**
+   * Returns a new builder for the cached engine.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }
@@ -630,6 +635,7 @@ public final class CachedCryptoEngine implements CryptoEngine, AutoCloseable {
     return sha256Hex(subjectId.value().getBytes(StandardCharsets.UTF_8));
   }
 
+  /** Builds a {@link CachedCryptoEngine}. The delegate is required. */
   public static final class Builder {
     private CryptoEngine delegate;
     private int maximumSize = 10_000;
@@ -639,6 +645,15 @@ public final class CachedCryptoEngine implements CryptoEngine, AutoCloseable {
     private RemovalListener<Object, Object> removalListener;
     private CryptoForgetSignal forgetSignal = CryptoForgetSignal.NOOP;
 
+    /** Creates a builder with the default settings. */
+    public Builder() {}
+
+    /**
+     * Sets the engine whose results are cached. Required.
+     *
+     * @param delegate the engine to decrypt with on a cache miss
+     * @return this builder
+     */
     public Builder delegate(CryptoEngine delegate) {
       this.delegate = delegate;
       return this;
@@ -650,6 +665,10 @@ public final class CachedCryptoEngine implements CryptoEngine, AutoCloseable {
      * forgotten subject's cached plaintext on every peer subscribed to the same channel, rather
      * than leaving it readable until the write-TTL ceiling elapses. Defaults to {@link
      * CryptoForgetSignal#NOOP} (no transport available — peers converge via the TTL ceiling only).
+     *
+     * @param forgetSignal the channel that evicts a forgotten subject on every replica; {@code
+     *     null} selects {@link CryptoForgetSignal#NOOP}
+     * @return this builder
      */
     public Builder forgetSignal(CryptoForgetSignal forgetSignal) {
       this.forgetSignal = forgetSignal == null ? CryptoForgetSignal.NOOP : forgetSignal;
@@ -677,21 +696,46 @@ public final class CachedCryptoEngine implements CryptoEngine, AutoCloseable {
       return this;
     }
 
+    /**
+     * Sets the maximum number of cached entries. The default is 10,000.
+     *
+     * @param maximumSize the maximum number of entries, at least 0
+     * @return this builder
+     */
     public Builder maximumSize(int maximumSize) {
       this.maximumSize = maximumSize;
       return this;
     }
 
+    /**
+     * Sets the write expiry of the cached entries. When it is not set, a fixed ceiling applies.
+     *
+     * @param duration the time after a write when an entry expires
+     * @return this builder
+     */
     public Builder expireAfterWrite(Duration duration) {
       this.expireAfterWrite = duration;
       return this;
     }
 
+    /**
+     * Sets the access expiry of the cached entries. It only evicts sooner than the write expiry.
+     *
+     * @param duration the time after the last read or write when an entry expires
+     * @return this builder
+     */
     public Builder expireAfterAccess(Duration duration) {
       this.expireAfterAccess = duration;
       return this;
     }
 
+    /**
+     * Returns a new cached engine.
+     *
+     * @return the configured engine
+     * @throws IllegalStateException if no delegate is set
+     * @throws IllegalArgumentException if the maximum size or a duration is negative
+     */
     public CachedCryptoEngine build() {
       if (delegate == null) {
         throw new IllegalStateException("delegate is required");

@@ -89,6 +89,8 @@ public @interface Cacheable {
   /**
    * Time-to-live in seconds. Cache entries for this query type are evicted after this many seconds
    * from insertion, regardless of access pattern. Must be {@literal >} 0. Default: 60.
+   *
+   * @return the time to live in seconds
    */
   long ttlSeconds() default 60;
 
@@ -97,6 +99,8 @@ public @interface Cacheable {
    * cache evicts the entries it judges least likely to be used again: Caffeine's size-based
    * eviction weighs access frequency as well as recency, so it is not strict LRU. Must be {@literal
    * >} 0. Default: 1000.
+   *
+   * @return the maximum number of entries
    */
   long maxEntries() default 1000;
 
@@ -106,6 +110,8 @@ public @interface Cacheable {
    * eviction apply when both are configured; the entry is evicted on whichever trigger fires first.
    *
    * <p>Empty array (default) means TTL-only invalidation — no event-driven eviction is registered.
+   *
+   * @return the event types whose events evict the cached results, subtypes included
    */
   Class<?>[] invalidateOn() default {};
 
@@ -113,6 +119,8 @@ public @interface Cacheable {
    * Whether cached results are per-user or shared. Defaults to {@link Scope#USER} so that
    * user-scoped query results are never served to a different user; use {@link Scope#GLOBAL} for
    * read models that are identical for every caller.
+   *
+   * @return the scope of the cached results
    */
   Scope scope() default Scope.USER;
 }

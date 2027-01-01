@@ -44,24 +44,45 @@ import org.streamrune.core.types.Version;
 public abstract class SagaForwardFenceContract {
 
   /**
+   * Creates the contract suite. A subclass supplies the event store and the saga store under test.
+   */
+  public SagaForwardFenceContract() {}
+
+  /**
    * The event store under test, with a command inbox, fencing against {@link #sagaStore()}'s rows.
    * The same instance throughout one test, a fresh one (with empty storage) for each test.
+   *
+   * @return the event store under test
    */
   protected abstract EventStore eventStore();
 
-  /** The saga store whose rows {@link #eventStore()} fences against; fresh for each test. */
+  /**
+   * The saga store whose rows {@link #eventStore()} fences against; fresh for each test.
+   *
+   * @return the saga store whose rows the event store fences against
+   */
   protected abstract SagaStore sagaStore();
 
-  /** The state the contract's saga rows carry. */
+  /**
+   * The state the contract's saga rows carry.
+   *
+   * @param status the status of the saga
+   */
   public record FenceState(SagaStatus status) implements SagaState {
+    /** Creates the state from the JSON form of its status. */
     @JsonCreator
     public FenceState(@JsonProperty("status") SagaStatus status) {
       this.status = status;
     }
   }
 
-  /** The event the contract's commands append. */
+  /**
+   * The event the contract's commands append.
+   *
+   * @param value the value of the event
+   */
   public record FenceEvent(String value) implements DomainEvent {
+    /** Creates the event from the JSON form of its value. */
     @JsonCreator
     public FenceEvent(@JsonProperty("value") String value) {
       this.value = value;
@@ -74,17 +95,36 @@ public abstract class SagaForwardFenceContract {
   /** The saga type of the contract's saga. */
   public static final SagaType TYPE = SagaType.of("fence-saga");
 
+  /** The id of the contract's saga. */
   protected static final SagaId ID = SagaId.of("fence-saga-1");
+
+  /** The origin of a forward command of the contract's saga. */
   protected static final SagaOrigin FORWARD_OF = forwardOf(ID);
+
+  /** The stream that the commands append to. */
   protected static final StreamId TARGET =
       StreamId.of(AggregateType.of("fence_target"), AggregateId.of("target-1"));
+
+  /** The command type of the commands of the cases. */
   protected static final String COMMAND_TYPE = "FenceCommand";
 
-  /** The origin of a forward command of the contract's saga {@code sagaId}. */
+  /**
+   * The origin of a forward command of the contract's saga {@code sagaId}.
+   *
+   * @param sagaId the id of the saga
+   * @return the origin of a forward command of the saga
+   */
   protected static SagaOrigin forwardOf(SagaId sagaId) {
     return SagaEnvelopes.metadataCausedBy(TYPE, sagaId).sagaOrigin();
   }
 
+  /**
+   * Creates an event of the stream at the version.
+   *
+   * @param streamId the stream of the event
+   * @param version the version of the event
+   * @return the event envelope
+   */
   protected static EventEnvelope event(StreamId streamId, long version) {
     return EventStoreFixture.event(
         streamId, new Version(version), EVENT_TYPE, new FenceEvent("v" + version));
@@ -92,6 +132,11 @@ public abstract class SagaForwardFenceContract {
 
   /**
    * A one-event keyed append of the next event of {@code streamId}, fenced by {@code forwardOf}.
+   *
+   * @param streamId the stream to append to
+   * @param key the idempotency key of the append
+   * @param forwardOf the origin of a forward command, or {@code null} for none
+   * @return the result of the append
    */
   protected IdempotentAppendResult append(
       StreamId streamId, IdempotencyKey key, SagaOrigin forwardOf) {
@@ -106,15 +151,30 @@ public abstract class SagaForwardFenceContract {
             forwardOf);
   }
 
+  /**
+   * Reads back the stored events of the stream, up to 100.
+   *
+   * @param streamId the stream to read
+   * @return the events of the stream
+   */
   protected List<EventEnvelope> stored(StreamId streamId) {
     return eventStore().readStream(streamId, Version.initial(), 100);
   }
 
+  /**
+   * Creates a running row of the saga, with no episode.
+   *
+   * @param sagaId the id of the saga
+   */
   protected void forwardRow(SagaId sagaId) {
     sagaStore().create(sagaId, TYPE, new FenceState(SagaStatus.RUNNING), SagaStatus.RUNNING);
   }
 
-  /** A row in its compensation episode: created RUNNING at version 1, then claimed. */
+  /**
+   * A row in its compensation episode: created RUNNING at version 1, then claimed.
+   *
+   * @param sagaId the id of the saga
+   */
   protected void stampedRow(SagaId sagaId) {
     forwardRow(sagaId);
     sagaStore().claimCompensating(sagaId, TYPE, new FenceState(SagaStatus.COMPENSATING), 1L);
@@ -126,6 +186,7 @@ public abstract class SagaForwardFenceContract {
     assertEquals(forwardOf.sagaType(), refusal.sagaType());
   }
 
+  /** A forward row accepts the command. */
   @Test
   public void aForwardRowAcceptsTheCommand() {
     forwardRow(ID);
@@ -137,6 +198,10 @@ public abstract class SagaForwardFenceContract {
     assertEquals(1, stored(TARGET).size());
   }
 
+  /**
+   * A row in its compensation episode refuses the command, stores nothing, and leaves the key
+   * unclaimed.
+   */
   @Test
   public void aRowInItsEpisodeRefusesTheCommandStoresNothingAndLeavesTheKeyUnclaimed() {
     stampedRow(ID);
@@ -150,6 +215,7 @@ public abstract class SagaForwardFenceContract {
     assertEquals(1, stored(TARGET).size());
   }
 
+  /** A terminal row refuses the command. */
   @Test
   public void aTerminalRowRefusesTheCommand() {
     for (SagaStatus terminal :
@@ -167,6 +233,7 @@ public abstract class SagaForwardFenceContract {
     }
   }
 
+  /** A faulted row without a stamp accepts the command. */
   @Test
   public void aFaultedRowWithoutAStampAcceptsTheCommand() {
     forwardRow(ID);
@@ -178,6 +245,7 @@ public abstract class SagaForwardFenceContract {
     assertEquals(1, stored(TARGET).size());
   }
 
+  /** A saga without a row refuses the command. */
   @Test
   public void noRowRefusesTheCommand() {
     assertRefused(FORWARD_OF, () -> append(TARGET, IdempotencyKey.of("fwd-no-row"), FORWARD_OF));
@@ -185,6 +253,7 @@ public abstract class SagaForwardFenceContract {
     assertTrue(stored(TARGET).isEmpty());
   }
 
+  /** A row of another saga type refuses the command. */
   @Test
   public void aRowOfAnotherSagaTypeRefusesTheCommand() {
     SagaType other = SagaType.of("fence.another-saga");
@@ -196,6 +265,7 @@ public abstract class SagaForwardFenceContract {
     assertTrue(stored(TARGET).isEmpty());
   }
 
+  /** A command without a forward origin is not fenced. */
   @Test
   public void aCommandWithoutAForwardOriginIsNotFenced() {
     stampedRow(ID);
@@ -206,6 +276,7 @@ public abstract class SagaForwardFenceContract {
     assertEquals(1, stored(TARGET).size());
   }
 
+  /** A key claimed before the stamp is answered from the inbox. */
   @Test
   public void aKeyClaimedBeforeTheStampIsAnsweredFromTheInbox() {
     forwardRow(ID);
@@ -229,6 +300,7 @@ public abstract class SagaForwardFenceContract {
     assertEquals(1, stored(TARGET).size());
   }
 
+  /** A forward command with no events is fenced too. */
   @Test
   public void aZeroEventForwardCommandIsFencedToo() {
     stampedRow(ID);
@@ -246,6 +318,7 @@ public abstract class SagaForwardFenceContract {
     assertFalse(later.alreadyApplied(), "the refused zero-event command left its key unclaimed");
   }
 
+  /** The store reports the identity of the saga rows that it fences against. */
   @Test
   public void theStoreFencesAgainstTheSagaStoresRows() {
     Object identity = eventStore().sagaFenceStorageIdentity();

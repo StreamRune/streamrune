@@ -41,6 +41,11 @@ public final class ConfigurationOracle {
     /**
      * The full key of {@code element}, a record component or an interface method named {@code
      * javaName}, inside the group whose key is {@code parentKey}.
+     *
+     * @param parentKey the key of the group the element is in
+     * @param element the record component or the interface method
+     * @param javaName the Java name of the element
+     * @return the full key of the element
      */
     String key(String parentKey, AnnotatedElement element, String javaName);
 
@@ -53,12 +58,19 @@ public final class ConfigurationOracle {
    * injected property, or a lookup in code. {@code impliedDefault} is the default the reading
    * implies (a condition that matches a missing property implies {@code true}), or {@code null}
    * when it implies none; {@code where} names the reading for a failure message.
+   *
+   * @param key the full key that is read
+   * @param impliedDefault the default the reading implies, or {@code null} when it implies none
+   * @param where the reading, for a failure message
    */
   public record ReadElsewhere(String key, String impliedDefault, String where) {}
 
   /**
    * The keys of the properties types and the keys read elsewhere, as one map, and every
    * disagreement between two readings of one key.
+   *
+   * @param keys the keys and their defaults
+   * @param conflicts the disagreements, one message each
    */
   public record Merged(Map<String, String> keys, List<String> conflicts) {}
 
@@ -70,6 +82,10 @@ public final class ConfigurationOracle {
    * default is a conflict; a key only read takes the default its readings imply ({@link
    * DefaultRendering#NONE} when none does), and two readings that imply different defaults are a
    * conflict.
+   *
+   * @param bound the keys of the properties types and their defaults
+   * @param reads the keys read outside the properties types
+   * @return the merged keys and the conflicts
    */
   public static Merged merge(Map<String, String> bound, List<ReadElsewhere> reads) {
     Map<String, String> keys = new TreeMap<>(bound);
@@ -113,12 +129,26 @@ public final class ConfigurationOracle {
     return new Merged(keys, conflicts);
   }
 
-  /** The keys and defaults of a record tree, named in {@link KeyNaming#KEBAB kebab case}. */
+  /**
+   * The keys and defaults of a record tree, named in {@link KeyNaming#KEBAB kebab case}.
+   *
+   * @param instance the record to walk
+   * @param prefix the key of the record itself
+   * @return the keys and their default values, sorted by key
+   */
   public static Map<String, String> ofRecord(Object instance, String prefix) {
     return ofRecord(instance, prefix, KeyNaming.KEBAB);
   }
 
-  /** The keys and defaults of a record tree, named by {@code naming}. */
+  /**
+   * The keys and defaults of a record tree, named by {@code naming}.
+   *
+   * @param instance the record to walk
+   * @param prefix the key of the record itself
+   * @param naming how a component becomes a key
+   * @return the keys and their default values, sorted by key
+   * @throws IllegalArgumentException if the instance is not a record
+   */
   public static Map<String, String> ofRecord(Object instance, String prefix, KeyNaming naming) {
     if (!instance.getClass().isRecord()) {
       throw new IllegalArgumentException(instance.getClass().getName() + " is not a record");
@@ -131,6 +161,12 @@ public final class ConfigurationOracle {
   /**
    * The keys and defaults of {@code mapping}, an instance of the {@code @ConfigMapping} interface
    * {@code type} built by SmallRye Config, named by {@code naming}.
+   *
+   * @param mapping the instance built by SmallRye Config
+   * @param type the interface the instance implements
+   * @param prefix the key of the mapping itself
+   * @param naming how a method becomes a key
+   * @return the keys and their default values, sorted by key
    */
   public static Map<String, String> ofConfigMapping(
       Object mapping, Class<?> type, String prefix, KeyNaming naming) {
@@ -147,6 +183,9 @@ public final class ConfigurationOracle {
    * Spring's canonical dashed form of a Java name, which is also SmallRye's kebab case: a dash
    * before every upper-case letter that starts a word, everything in lower case ({@code
    * snapshotEveryNEvents} becomes {@code snapshot-every-n-events}).
+   *
+   * @param javaName the Java name, such as {@code snapshotEveryNEvents}
+   * @return the name in kebab case
    */
   public static String kebab(String javaName) {
     return javaName

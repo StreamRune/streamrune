@@ -74,7 +74,11 @@ public final class SubjectExportSample {
 
   private SubjectExportSample() {}
 
-  /** The export an application's endpoint returns. */
+  /**
+   * The export an application's endpoint returns.
+   *
+   * @return the export of the subject's data
+   */
   public static SubjectExport export() {
     return ExportSubjectDataService.builder()
         .collectors(

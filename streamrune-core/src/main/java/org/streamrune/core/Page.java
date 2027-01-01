@@ -10,9 +10,17 @@ import java.util.Objects;
  * matching the query across all pages.
  *
  * @param <T> the element type
+ * @param content the elements of this page
+ * @param totalElements the number of elements across all pages
+ * @param page the zero-based page index
+ * @param size the maximum number of elements on a page
  */
 public record Page<T>(List<T> content, long totalElements, int page, int size) {
 
+  /**
+   * Checks the page fields and copies the content, which may not hold more than one page of
+   * elements.
+   */
   public Page {
     Objects.requireNonNull(content, "content");
     if (totalElements < 0) {
@@ -34,6 +42,8 @@ public record Page<T>(List<T> content, long totalElements, int page, int size) {
   /**
    * Returns the total number of pages, or {@link Integer#MAX_VALUE} when there are more (the page
    * index is an {@code int}, so no request reaches a page past it).
+   *
+   * @return the number of pages
    */
   public int totalPages() {
     long pages = totalElements / size + (totalElements % size == 0 ? 0 : 1);
@@ -44,17 +54,27 @@ public record Page<T>(List<T> content, long totalElements, int page, int size) {
    * Returns {@code true} if there is at least one more element after this page: computed in {@code
    * long}, so it is {@code false} on a page beyond the last, also at {@code page ==
    * Integer.MAX_VALUE}.
+   *
+   * @return {@code true} if there is at least one element after this page
    */
   public boolean hasNext() {
     return ((long) page + 1) * size < totalElements;
   }
 
-  /** Returns {@code true} if this is not the first page. */
+  /**
+   * Returns {@code true} if this is not the first page.
+   *
+   * @return {@code true} if this is not the first page
+   */
   public boolean hasPrevious() {
     return page > 0;
   }
 
-  /** Returns {@code true} if this page contains no elements. */
+  /**
+   * Returns {@code true} if this page contains no elements.
+   *
+   * @return {@code true} if this page has no elements
+   */
   public boolean isEmpty() {
     return content.isEmpty();
   }

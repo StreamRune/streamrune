@@ -17,6 +17,9 @@ import org.streamrune.core.types.SubjectId;
  */
 public final class InMemoryForgottenSubjectStore implements ForgottenSubjectStore {
 
+  /** Creates an empty in-memory store. */
+  public InMemoryForgottenSubjectStore() {}
+
   /**
    * Tombstoned subject → the instant of its FIRST {@code forget} (first-write-wins, mirroring the
    * durable store's {@code forgotten_at DEFAULT NOW()} + conflict-DO-NOTHING semantics), so {@link

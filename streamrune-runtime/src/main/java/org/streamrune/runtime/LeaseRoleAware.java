@@ -9,6 +9,10 @@ import org.streamrune.core.subscription.LeaseRole;
  */
 public interface LeaseRoleAware {
 
-  /** {@link LeaseRole#UNGATED}, {@link LeaseRole#LEADING} or {@link LeaseRole#STANDBY}. */
+  /**
+   * {@link LeaseRole#UNGATED}, {@link LeaseRole#LEADING} or {@link LeaseRole#STANDBY}.
+   *
+   * @return the lease role of the subscription
+   */
   LeaseRole leaseRole();
 }

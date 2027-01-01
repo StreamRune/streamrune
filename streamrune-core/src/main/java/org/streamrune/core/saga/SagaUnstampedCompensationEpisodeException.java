@@ -40,6 +40,8 @@ public final class SagaUnstampedCompensationEpisodeException extends IllegalStat
   private final transient SagaId sagaId;
 
   /**
+   * Creates an exception for a compensation episode with no durable episode stamp.
+   *
    * @param sagaId the saga whose compensation episode is unstamped
    * @param detail what the row carries, e.g. {@code "episode_version=null,
    *     episode_claimed_at=null"}
@@ -63,6 +65,9 @@ public final class SagaUnstampedCompensationEpisodeException extends IllegalStat
    * For a loaded row: names both halves of the stamp as the row carries them.
    *
    * @hidden
+   * @param sagaId the ID of the saga whose episode is unstamped
+   * @param row the row as the store returned it
+   * @return the exception for that row
    */
   @Internal
   public static SagaUnstampedCompensationEpisodeException ofRow(SagaId sagaId, LoadedSaga<?> row) {
@@ -79,6 +84,8 @@ public final class SagaUnstampedCompensationEpisodeException extends IllegalStat
    * enumeration surfaces only {@code episode_claimed_at}).
    *
    * @hidden
+   * @param sagaId the ID of the saga whose episode is unstamped
+   * @return the exception for that saga
    */
   @Internal
   public static SagaUnstampedCompensationEpisodeException ofEnumeration(SagaId sagaId) {
@@ -86,7 +93,11 @@ public final class SagaUnstampedCompensationEpisodeException extends IllegalStat
         sagaId, "episode_claimed_at=null, as surfaced by SagaStore.findCompensating");
   }
 
-  /** The saga whose compensation episode is unstamped (raw, unsanitized). */
+  /**
+   * The saga whose compensation episode is unstamped (raw, unsanitized).
+   *
+   * @return the saga ID, as it is stored
+   */
   public SagaId sagaId() {
     return sagaId;
   }

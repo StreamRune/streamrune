@@ -102,6 +102,9 @@ public final class CommandInterceptorOrdering {
    * recognized framework interceptor, else a user-declared order read from a standard ordering
    * annotation ({@code @jakarta.annotation.Priority} / Spring or Micronaut {@code @Order}), else
    * {@link #ORDER_USER_DEFAULT} (innermost).
+   *
+   * @param interceptor the interceptor to order
+   * @return the order value of the interceptor
    */
   public static int orderOf(CommandInterceptor interceptor) {
     Integer framework = ORDERS.get(frameworkLookupClass(interceptor.getClass()));
@@ -171,6 +174,9 @@ public final class CommandInterceptorOrdering {
    * Returns a new list containing {@code interceptors} sorted into the canonical execution order.
    * The sort is stable, so interceptors sharing an order value (e.g. two user interceptors) keep
    * their input (container) order. The input list is not modified.
+   *
+   * @param interceptors the interceptors to sort
+   * @return a new list in execution order
    */
   public static List<CommandInterceptor> sorted(List<CommandInterceptor> interceptors) {
     List<CommandInterceptor> copy = new ArrayList<>(interceptors);

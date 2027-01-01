@@ -189,10 +189,23 @@ public final class PgNotificationListener implements AutoCloseable {
    */
   private volatile long notListeningSinceNanos = System.nanoTime();
 
+  /**
+   * Creates a listener on the default channel, which reconnects without limit.
+   *
+   * @param dataSource the data source of the LISTEN connection
+   * @param onNotification the callback run when notifications arrive
+   */
   public PgNotificationListener(DataSource dataSource, Runnable onNotification) {
     this(dataSource, onNotification, DEFAULT_CHANNEL);
   }
 
+  /**
+   * Creates a listener on the given channel, which reconnects without limit.
+   *
+   * @param dataSource the data source of the LISTEN connection
+   * @param onNotification the callback run when notifications arrive
+   * @param channel the channel to listen on
+   */
   public PgNotificationListener(DataSource dataSource, Runnable onNotification, String channel) {
     this(dataSource, onNotification, channel, UNBOUNDED_RECONNECTS, StreamRuneMetrics.NOOP);
   }
@@ -200,10 +213,14 @@ public final class PgNotificationListener implements AutoCloseable {
   /**
    * Full constructor.
    *
-   * @param maxReconnectAttempts consecutive reconnect failures tolerated before the listener stops,
-   *     or {@link #UNBOUNDED_RECONNECTS} (the default) to reconnect forever
+   * @param maxReconnectAttempts the number of consecutive connection failures at which the listener
+   *     stops ({@code 0} and {@code 1} both stop it at the first one), or {@link
+   *     #UNBOUNDED_RECONNECTS} to reconnect forever
    * @param metrics collector for the reconnect meter; {@link StreamRuneMetrics#NOOP} for none, not
    *     {@code null}
+   * @param dataSource the data source of the LISTEN connection
+   * @param onNotification the callback run when notifications arrive
+   * @param channel the channel to listen on
    */
   public PgNotificationListener(
       DataSource dataSource,
@@ -297,6 +314,10 @@ public final class PgNotificationListener implements AutoCloseable {
             "PgNotificationListener[" + channel + "]");
   }
 
+  /**
+   * Starts the listener thread. Throws {@link IllegalStateException} if the listener was started
+   * already or is closed.
+   */
   public void start() {
     if (state.get() == State.NEW) {
       // The reconnect grace runs from the start, not from construction.
@@ -316,6 +337,11 @@ public final class PgNotificationListener implements AutoCloseable {
     }
   }
 
+  /**
+   * Returns {@code true} while the listener is running.
+   *
+   * @return {@code true} while the listener is running
+   */
   public boolean isRunning() {
     return state.get() == State.RUNNING;
   }
@@ -325,6 +351,8 @@ public final class PgNotificationListener implements AutoCloseable {
    * registered and that has not failed since — not while it is connecting, reconnecting, or closed.
    * A connection whose server vanished silently counts as held until its liveness probe fails, at
    * most about 15 s after the last sign of life.
+   *
+   * @return {@code true} if the listener holds a LISTEN connection
    */
   public boolean isListening() {
     return state.get() == State.RUNNING && listening;
@@ -737,10 +765,16 @@ public final class PgNotificationListener implements AutoCloseable {
   }
 
   // Builder
+  /**
+   * Returns a new builder for a listener.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }
 
+  /** Collects the settings of a PgNotificationListener. */
   public static final class Builder {
     private DataSource dataSource;
     private Runnable onNotification;
@@ -756,25 +790,51 @@ public final class PgNotificationListener implements AutoCloseable {
     private long closeJoinTimeoutMs = DEFAULT_CLOSE_JOIN_TIMEOUT_MS;
     private Runnable onListening = () -> {};
 
+    /** Creates a builder with the default settings. */
+    public Builder() {}
+
+    /**
+     * Sets the data source of the LISTEN connection.
+     *
+     * @param ds the data source of the LISTEN connection
+     * @return this builder
+     */
     public Builder dataSource(DataSource ds) {
       this.dataSource = ds;
       return this;
     }
 
+    /**
+     * Sets the callback run when notifications arrive.
+     *
+     * @param r the callback run when notifications arrive
+     * @return this builder
+     */
     public Builder onNotification(Runnable r) {
       this.onNotification = r;
       return this;
     }
 
+    /**
+     * Sets the channel to listen on.
+     *
+     * @param channel the channel to listen on
+     * @return this builder
+     */
     public Builder channel(String channel) {
       this.channel = channel;
       return this;
     }
 
     /**
-     * Consecutive reconnect failures tolerated before the listener stops. Defaults to {@link
+     * Sets the consecutive connection failures at which the listener stops. Defaults to {@link
      * #UNBOUNDED_RECONNECTS} — reconnect forever so a transient outage never kills the push path
      * permanently. Set a finite positive value for fail-fast/testing behavior.
+     *
+     * @param maxReconnectAttempts the number of consecutive connection failures at which the
+     *     listener stops ({@code 0} and {@code 1} both stop it at the first one), or {@link
+     *     #UNBOUNDED_RECONNECTS}
+     * @return this builder
      */
     public Builder maxReconnectAttempts(int maxReconnectAttempts) {
       this.maxReconnectAttempts = maxReconnectAttempts;
@@ -845,6 +905,14 @@ public final class PgNotificationListener implements AutoCloseable {
       return this;
     }
 
+    /**
+     * Builds the listener. It is not started.
+     *
+     * @return the listener, not yet started
+     * @throws IllegalArgumentException if the data source or the callback is missing, the channel
+     *     is not a plain identifier, or {@code maxReconnectAttempts} is negative and not {@link
+     *     #UNBOUNDED_RECONNECTS}
+     */
     public PgNotificationListener build() {
       return new PgNotificationListener(
           dataSource,

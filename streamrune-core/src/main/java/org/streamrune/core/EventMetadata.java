@@ -51,6 +51,7 @@ public record EventMetadata(
     SagaOrigin sagaOrigin,
     @JsonInclude(JsonInclude.Include.NON_EMPTY) SpanLink spanContext) {
 
+  /** Checks the required components and fills in the defaults for baggage and span context. */
   public EventMetadata {
     if (eventId == null) {
       throw new IllegalArgumentException("eventId is required");
@@ -71,6 +72,16 @@ public record EventMetadata(
   /**
    * Convenience constructor for metadata of an event no traced command span appended ({@code
    * spanContext} is {@link SpanLink#NONE}).
+   *
+   * @param eventId the event identifier
+   * @param commandId the command that caused the event
+   * @param traceId the trace identifier, or {@code null}
+   * @param correlationId the identifier of the business process
+   * @param causationId the identifier of the direct predecessor event, or {@code null}
+   * @param userId the user who triggered the action, or {@code null}
+   * @param timestamp when the event was created
+   * @param baggage the baggage pairs, or {@code null} for none
+   * @param sagaOrigin the saga dispatch that caused the event, or {@code null}
    */
   public EventMetadata(
       EventId eventId,
@@ -95,7 +106,18 @@ public record EventMetadata(
         SpanLink.NONE);
   }
 
-  /** Convenience constructor for metadata of an event no saga dispatch caused. */
+  /**
+   * Convenience constructor for metadata of an event no saga dispatch caused.
+   *
+   * @param eventId the event identifier
+   * @param commandId the command that caused the event
+   * @param traceId the trace identifier, or {@code null}
+   * @param correlationId the identifier of the business process
+   * @param causationId the identifier of the direct predecessor event, or {@code null}
+   * @param userId the user who triggered the action, or {@code null}
+   * @param timestamp when the event was created
+   * @param baggage the baggage pairs, or {@code null} for none
+   */
   public EventMetadata(
       EventId eventId,
       CommandId commandId,
@@ -111,6 +133,14 @@ public record EventMetadata(
   /**
    * Convenience constructor for metadata without baggage (baggage is an empty map) of an event no
    * saga dispatch caused.
+   *
+   * @param eventId the event identifier
+   * @param commandId the command that caused the event
+   * @param traceId the trace identifier, or {@code null}
+   * @param correlationId the identifier of the business process
+   * @param causationId the identifier of the direct predecessor event, or {@code null}
+   * @param userId the user who triggered the action, or {@code null}
+   * @param timestamp when the event was created
    */
   public EventMetadata(
       EventId eventId,

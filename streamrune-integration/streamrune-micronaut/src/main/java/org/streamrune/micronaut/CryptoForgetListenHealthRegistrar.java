@@ -27,6 +27,12 @@ public class CryptoForgetListenHealthRegistrar implements ApplicationEventListen
   private final List<CryptoEngine> cryptoEngines;
   private final BackgroundRelayHealthContributor relayHealth;
 
+  /**
+   * Creates the registrar with the crypto engines and the relay health contributor.
+   *
+   * @param cryptoEngines the crypto engines of the application
+   * @param relayHealth the relay health contributor the components are registered with
+   */
   public CryptoForgetListenHealthRegistrar(
       List<CryptoEngine> cryptoEngines, BackgroundRelayHealthContributor relayHealth) {
     this.cryptoEngines = cryptoEngines;

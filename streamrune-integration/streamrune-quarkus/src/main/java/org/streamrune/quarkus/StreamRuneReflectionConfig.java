@@ -194,4 +194,8 @@ import org.streamrune.runtime.gdpr.ForgetResult;
       EventStoreOptions.class,
       OutboxOptions.class,
     })
-public final class StreamRuneReflectionConfig {}
+public final class StreamRuneReflectionConfig {
+
+  /** Creates the holder of the reflection registrations. It has nothing to configure. */
+  public StreamRuneReflectionConfig() {}
+}

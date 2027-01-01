@@ -40,6 +40,7 @@ public record EventAuditEntry(
     UserId userId,
     Instant occurredAt) {
 
+  /** Checks that the required components are present. */
   public EventAuditEntry {
     Objects.requireNonNull(eventId, "eventId is required");
     Objects.requireNonNull(eventType, "eventType is required");

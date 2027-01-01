@@ -58,6 +58,7 @@ public record AwaitedStart(Status status, Optional<GlobalOffset> offset) {
   private static final AwaitedStart NOT_YET = new AwaitedStart(Status.NOT_YET, Optional.empty());
   private static final AwaitedStart ENDED = new AwaitedStart(Status.ENDED, Optional.empty());
 
+  /** Checks that an offset is given for {@link Status#BEGUN}, and for no other status. */
   public AwaitedStart {
     Objects.requireNonNull(status, "status is required");
     Objects.requireNonNull(offset, "offset is required");

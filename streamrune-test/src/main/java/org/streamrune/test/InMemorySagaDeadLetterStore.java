@@ -531,6 +531,9 @@ public final class InMemorySagaDeadLetterStore implements SagaDeadLetterStore {
   /**
    * Returns all stored entries by event offset, those at one offset by saga type and then by saga
    * id, a null-saga entry first. For test assertions.
+   *
+   * @return all entries, sorted by event offset, then by saga type, then by saga id with a null
+   *     saga id first
    */
   public List<SagaDeadLetterEntry> all() {
     return store.values().stream().sorted(BY_OFFSET).toList();

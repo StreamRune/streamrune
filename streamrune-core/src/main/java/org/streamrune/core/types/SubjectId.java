@@ -16,9 +16,12 @@ import java.util.HexFormat;
  * IdConstraints#requirePairedSurrogates}). The key stores name a subject's key by a hash of the
  * id's UTF-8 bytes, and UTF-8 writes every such half as {@code ?}: two such subjects would share
  * one key, and forgetting one would erase the other.
+ *
+ * @param value the subject identifier
  */
 public record SubjectId(@JsonValue String value) {
 
+  /** Checks that the value is not blank and has no unpaired surrogate. */
   @JsonCreator
   public SubjectId {
     if (value == null || value.isBlank()) {
@@ -27,6 +30,11 @@ public record SubjectId(@JsonValue String value) {
     IdConstraints.requirePairedSurrogates(value, "subjectId");
   }
 
+  /**
+   * Creates a subject ID with the given value.
+   *
+   * @return the subject ID with the given value
+   */
   public static SubjectId of(String value) {
     return new SubjectId(value);
   }
@@ -47,6 +55,8 @@ public record SubjectId(@JsonValue String value) {
    * <p>{@link #toString()} is intentionally left returning the raw value: internal key derivation
    * and existing callers depend on it. Redaction is applied only at the sites that persist or log,
    * not on the type itself.
+   *
+   * @return a hash of the subject ID, for logs and persisted text
    */
   public String redacted() {
     try {

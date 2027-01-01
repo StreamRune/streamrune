@@ -71,10 +71,21 @@ package org.streamrune.core;
  */
 public class EventStoreException extends RuntimeException {
 
+  /**
+   * Creates an exception with the given message.
+   *
+   * @param message the detail message
+   */
   public EventStoreException(String message) {
     super(message);
   }
 
+  /**
+   * Creates an exception with the given message and cause.
+   *
+   * @param message the detail message
+   * @param cause the cause of the failure
+   */
   public EventStoreException(String message, Throwable cause) {
     super(message, cause);
   }

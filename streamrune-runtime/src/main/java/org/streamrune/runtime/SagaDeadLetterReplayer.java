@@ -1648,6 +1648,8 @@ public final class SagaDeadLetterReplayer {
   /**
    * The saga type this replayer replays the dead letters of: the name its runner's saga declares,
    * as every saga driver reports it ({@link SagaRunner#sagaType()}).
+   *
+   * @return the saga type this replayer replays
    */
   public SagaType sagaType() {
     return sagaRunner.sagaType();
@@ -1672,6 +1674,11 @@ public final class SagaDeadLetterReplayer {
     metrics.recordSagaReplayDeferred(sagaType().value());
   }
 
+  /**
+   * Returns a new builder for the replayer.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }
@@ -1686,27 +1693,59 @@ public final class SagaDeadLetterReplayer {
     private Duration inboxRetentionMaxAge;
     private Clock clock = Clock.systemUTC();
 
+    /** Creates an empty builder. */
+    public Builder() {}
+
+    /**
+     * Sets the saga dead-letter store to replay from.
+     *
+     * @param sagaDeadLetterStore the saga dead-letter store
+     * @return this builder
+     */
     public Builder sagaDeadLetterStore(SagaDeadLetterStore sagaDeadLetterStore) {
       this.sagaDeadLetterStore = sagaDeadLetterStore;
       return this;
     }
 
+    /**
+     * Sets the saga store.
+     *
+     * @param sagaStore the saga store
+     * @return this builder
+     */
     public Builder sagaStore(SagaStore sagaStore) {
       this.sagaStore = sagaStore;
       return this;
     }
 
+    /**
+     * Sets the event store.
+     *
+     * @param eventStore the event store
+     * @return this builder
+     */
     public Builder eventStore(EventStore eventStore) {
       this.eventStore = eventStore;
       return this;
     }
 
+    /**
+     * Sets the runner of the saga type.
+     *
+     * @param sagaRunner the saga runner
+     * @return this builder
+     */
     public Builder sagaRunner(SagaRunner<?> sagaRunner) {
       this.sagaRunner = sagaRunner;
       return this;
     }
 
-    /** Sets the metrics collector. Optional; defaults to {@link StreamRuneMetrics#NOOP}. */
+    /**
+     * Sets the metrics collector. Optional; defaults to {@link StreamRuneMetrics#NOOP}.
+     *
+     * @param metrics the metrics collector
+     * @return this builder
+     */
     public Builder metrics(StreamRuneMetrics metrics) {
       this.metrics = Objects.requireNonNull(metrics, "metrics is required");
       return this;
@@ -1737,6 +1776,9 @@ public final class SagaDeadLetterReplayer {
      * ({@code SagaCompensationRetrySweeper}, {@code SagaTimeoutRunner}, {@code
      * InboxRetentionSweeper}, {@code SagaRetentionValidator}): pass your deployment's raw {@code
      * streamrune.inbox.retention-max-age} value verbatim, disabled-pruning included.
+     *
+     * @param inboxRetentionMaxAge the command-inbox retention window
+     * @return this builder
      */
     public Builder inboxRetentionMaxAge(Duration inboxRetentionMaxAge) {
       this.inboxRetentionMaxAge = inboxRetentionMaxAge;
@@ -1747,6 +1789,9 @@ public final class SagaDeadLetterReplayer {
      * Clock for the key-age refusals (a replay's two and {@link #resumeFaulted}'s {@link
      * ResumeOutcome#STALE_COMPENSATION_BLOCKED}) and for stamping an entry's first-replay anchor.
      * Optional; defaults to {@link Clock#systemUTC}.
+     *
+     * @param clock the clock for the key-age refusals
+     * @return this builder
      */
     public Builder clock(Clock clock) {
       this.clock = clock != null ? clock : Clock.systemUTC();
@@ -1759,6 +1804,7 @@ public final class SagaDeadLetterReplayer {
      * @throws NullPointerException if a required dependency is missing
      * @throws IllegalArgumentException if {@link #sagaStore} does not keep the rows of the runner's
      *     saga store: the entries would be fed to one store and read back from the other
+     * @return the replayer
      */
     public SagaDeadLetterReplayer build() {
       Objects.requireNonNull(sagaDeadLetterStore, "sagaDeadLetterStore is required");

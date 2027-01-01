@@ -631,6 +631,9 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * #isAlive()} this distinguishes a runner that was never started (or was cleanly stopped) from
    * one whose poll thread <em>died</em> — {@code isStarted() && !isAlive()} is the dead-driver
    * signal the saga health check reports DOWN. Mirrors the outbox/DLQ relay liveness surface.
+   *
+   * @return {@code true} if the runner was started and has not been closed, also when its poll
+   *     thread has died
    */
   public boolean isStarted() {
     return loop.isStarted();
@@ -645,6 +648,8 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * Whether the runner's poll thread is alive, also after a {@link #close()} that gave up waiting
    * for it. A started runner whose thread is not alive died unexpectedly: an {@link Error} escaped
    * the poll loop, or something other than close() interrupted it — see {@link #isStarted()}.
+   *
+   * @return {@code true} if the poll thread is alive
    */
   public boolean isAlive() {
     return loop.isAlive();
@@ -654,6 +659,8 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * Consecutive poll-cycle failures; {@code 0} when the last cycle succeeded, rising while {@code
    * findTimedOut}/processing keeps throwing. A nonzero value means the runner is DEGRADED but still
    * alive. Mirrors {@code OutboxPoller.consecutiveFailures()}.
+   *
+   * @return the number of poll cycles that failed in a row
    */
   public int consecutiveFailures() {
     return loop.pollLoop().consecutiveFailures();
@@ -669,6 +676,9 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * claim is not made underneath it, and it is made by the first poll that finds the step ended — a
    * restart of the process ends such a step and frees its lock. The health check reports the runner
    * {@code DEGRADED} while this is nonzero.
+   *
+   * @return the number of sagas past their deadline that the latest poll waited for and still did
+   *     not claim
    */
   public int claimsDeferredPastTheWait() {
     return claimsDeferredPastTheWait;
@@ -688,6 +698,8 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * SagaType#value() value} is the value the saga store persists in {@code saga_type}, keys the
    * runner's health component ({@code saga-timeout:<saga type>}) and is the {@code saga.type} tag
    * of its metrics.
+   *
+   * @return the saga type this runner polls
    */
   public SagaType sagaType() {
     return sagaType;
@@ -768,6 +780,9 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * Whether this runner follows a saga runner's lease that no subscription of this process has
    * anchored since its start, past the anchor grace: it claims no deadline here, and the health
    * check reports it {@code DEGRADED}.
+   *
+   * @return {@code true} if the runner follows a lease that no subscription of this process has
+   *     anchored, past the anchor grace
    */
   public boolean leaseUnanchored() {
     return follower.unanchoredPastGrace();
@@ -1760,12 +1775,21 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     }
   }
 
-  /** Returns a new builder for {@link SagaTimeoutRunner}. */
+  /**
+   * Returns a new builder for {@link SagaTimeoutRunner}.
+   *
+   * @param <S> the type of the saga state
+   * @return a new builder
+   */
   public static <S extends SagaState> Builder<S> builder() {
     return new Builder<>();
   }
 
-  /** Builder for {@link SagaTimeoutRunner}. */
+  /**
+   * Builder for {@link SagaTimeoutRunner}.
+   *
+   * @param <S> the type of the saga state
+   */
   public static final class Builder<S extends SagaState> {
     private SagaDecider<S> decider;
     private SagaStore sagaStore;
@@ -1785,16 +1809,37 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     private boolean stopTimeoutNamed;
     private LongSupplier drainTicker = System::nanoTime;
 
+    /** Creates an empty builder. */
+    public Builder() {}
+
+    /**
+     * Sets the decider of the saga type.
+     *
+     * @param decider the decider of the saga type
+     * @return this builder
+     */
     public Builder<S> decider(SagaDecider<S> decider) {
       this.decider = decider;
       return this;
     }
 
+    /**
+     * Sets the saga store to poll.
+     *
+     * @param sagaStore the saga store
+     * @return this builder
+     */
     public Builder<S> sagaStore(SagaStore sagaStore) {
       this.sagaStore = sagaStore;
       return this;
     }
 
+    /**
+     * Sets the command bus the runner dispatches its commands through.
+     *
+     * @param commandBus the command bus
+     * @return this builder
+     */
     public Builder<S> commandBus(CommandBus commandBus) {
       this.commandBus = commandBus;
       return this;
@@ -1807,6 +1852,9 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
      * jittered and capped at one minute (or at this interval when it is longer), so an outage never
      * turns the runner into a tight loop; {@link SagaTimeoutRunner#consecutiveFailures()} reports
      * how many polls in a row have failed.
+     *
+     * @param pollInterval the pause between two polls
+     * @return this builder
      */
     public Builder<S> pollInterval(Duration pollInterval) {
       this.pollInterval = pollInterval;
@@ -1818,6 +1866,9 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
      * back full. Optional; defaults to 50. {@link SagaStore#findTimedOut} splits the batch between
      * forward timeouts and {@code COMPENSATING} re-picks (half each when both are backlogged), so
      * keep it at 2 or more for both to be served in every batch. Must be positive.
+     *
+     * @param batchSize the most sagas one batch handles
+     * @return this builder
      */
     public Builder<S> batchSize(int batchSize) {
       this.batchSize = batchSize;
@@ -1828,6 +1879,9 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
      * Sets the clock the runner reads "now" from when computing the timeout cutoff in its poll
      * loop. Defaults to {@link Clock#systemUTC()}; inject a fixed clock to assert the cutoff
      * deterministically. Mirrors {@code DeadLetterRetryRunner.Builder.clock}.
+     *
+     * @param clock the clock that reads the current time
+     * @return this builder
      */
     public Builder<S> clock(Clock clock) {
       this.clock = clock;
@@ -1852,6 +1906,9 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     /**
      * Sets the metrics collector. Optional; defaults to {@link StreamRuneMetrics#NOOP}. Records
      * saga faults, compensation outcomes, and CAS conflicts encountered during timeout processing.
+     *
+     * @param metrics the metrics collector
+     * @return this builder
      */
     public Builder<S> metrics(StreamRuneMetrics metrics) {
       this.metrics = Objects.requireNonNull(metrics, "metrics is required");
@@ -1873,6 +1930,9 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
      * double refund). Optional; defaults to unset (no independent bound — the sweeper's give-up
      * horizon is the only bound, which is why operators who disable the sweeper should set this).
      * Must be positive when present, and should stay strictly below the inbox retention window.
+     *
+     * @param maxCompensatingDwell the longest a compensating saga may stay before it is faulted
+     * @return this builder
      */
     public Builder<S> maxCompensatingDwell(Duration maxCompensatingDwell) {
       this.maxCompensatingDwell = maxCompensatingDwell;
@@ -1898,6 +1958,9 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
      * timeout runners are application-declared (never framework-built), operators must wire their
      * deployment's {@code streamrune.inbox.retention-max-age} here themselves — the same way {@code
      * maxCompensatingDwell} is an application responsibility.
+     *
+     * @param inboxRetentionMaxAge the command-inbox retention window
+     * @return this builder
      */
     public Builder<S> inboxRetentionMaxAge(Duration inboxRetentionMaxAge) {
       this.inboxRetentionMaxAge = inboxRetentionMaxAge;
@@ -1939,6 +2002,9 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
      * with {@code sagaRunner(runner)} leads; in a process that runs no such subscription it claims
      * nothing. A process meant to claim deadlines without the saga's subscription builds the
      * timeout runner with {@code stepLock(new SagaStepLock())} instead.
+     *
+     * @param sagaRunner the saga runner that delivers the events of this saga type in this process
+     * @return this builder
      */
     public Builder<S> sagaRunner(SagaRunner<?> sagaRunner) {
       this.sagaRunner = Objects.requireNonNull(sagaRunner, "sagaRunner is required");
@@ -1958,6 +2024,9 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
      * timeout runner on another node does. The delivery's next forward command is refused when its
      * {@code SagaRunner} fences its forward commands ({@link SagaRunner.Builder#forwardFence}), and
      * is stored after the compensation when it does not.
+     *
+     * @param stepLock the step lock that the claims take
+     * @return this builder
      */
     public Builder<S> stepLock(SagaStepLock stepLock) {
       this.stepLock = Objects.requireNonNull(stepLock, "stepLock is required");
@@ -1988,7 +2057,6 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
       return this;
     }
 
-    /** Builds the {@link SagaTimeoutRunner}. All required fields must be set. */
     /**
      * How long {@link SagaTimeoutRunner#close()} waits for the claims and compensations in progress
      * before it gives up with a WARN. It counts from the first close(); a later one waits for what
@@ -2008,6 +2076,13 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
       return this;
     }
 
+    /**
+     * Builds the runner. All required fields must be set.
+     *
+     * @return the runner
+     * @throws NullPointerException if a required dependency is missing
+     * @throws IllegalArgumentException if a setting is out of its range
+     */
     public SagaTimeoutRunner<S> build() {
       Objects.requireNonNull(decider, "decider is required");
       Objects.requireNonNull(sagaStore, "sagaStore is required");

@@ -29,6 +29,8 @@ import org.streamrune.core.types.UserId;
  * (fail-closed).
  */
 public class SpringSecurityUserRoleResolver implements UserRoleResolver {
+  /** Creates the resolver. */
+  public SpringSecurityUserRoleResolver() {}
 
   private static final Logger logger =
       LoggerFactory.getLogger(SpringSecurityUserRoleResolver.class);

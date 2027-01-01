@@ -14,6 +14,7 @@ public record GlobalOffset(@JsonValue long value) {
 
   private static final GlobalOffset INITIAL = new GlobalOffset(0);
 
+  /** Checks that the offset is not negative. */
   @JsonCreator
   public GlobalOffset {
     if (value < 0) {
@@ -21,17 +22,29 @@ public record GlobalOffset(@JsonValue long value) {
     }
   }
 
-  /** Creates a GlobalOffset from a long value. */
+  /**
+   * Creates a GlobalOffset from a long value.
+   *
+   * @return the global offset with the given value
+   */
   public static GlobalOffset of(long value) {
     return new GlobalOffset(value);
   }
 
-  /** Returns the initial global offset (0). */
+  /**
+   * Returns the initial global offset (0).
+   *
+   * @return the global offset 0
+   */
   public static GlobalOffset initial() {
     return INITIAL;
   }
 
-  /** Returns the next global offset. */
+  /**
+   * Returns the next global offset.
+   *
+   * @return the offset after this one
+   */
   public GlobalOffset next() {
     return new GlobalOffset(value + 1);
   }

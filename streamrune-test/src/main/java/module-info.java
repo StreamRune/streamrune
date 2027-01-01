@@ -1,3 +1,4 @@
+/** Test fixtures, in-memory doubles and contract suites for the StreamRune SPIs. */
 open module org.streamrune.test {
   // Transitive: the exported fixtures and doubles implement and return core, runtime and crypto
   // types and name JUnit's and Jackson's, so a test module that requires this one reads them too.

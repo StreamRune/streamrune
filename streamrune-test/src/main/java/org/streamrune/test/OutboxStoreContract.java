@@ -46,12 +46,24 @@ import org.streamrune.core.types.TraceId;
  */
 public abstract class OutboxStoreContract {
 
-  /** A fresh, empty store enforcing {@code mode}. */
+  /** Creates the contract suite. A subclass supplies the store under test. */
+  public OutboxStoreContract() {}
+
+  /**
+   * A fresh, empty store enforcing {@code mode}.
+   *
+   * @param mode the ordering mode of the store
+   * @return a new store enforcing the mode
+   */
   protected abstract OutboxStore newStore(OutboxOrderingMode mode);
 
   /**
    * A second relay over the SAME data as {@code store}, enforcing {@code mode} — the operational
    * event of restarting a channel with a different mode over one table.
+   *
+   * @param store the store whose data the new store reads
+   * @param mode the ordering mode of the new store
+   * @return a store over the same data, enforcing the mode
    */
   protected abstract OutboxStore sameDataWithMode(OutboxStore store, OutboxOrderingMode mode);
 
@@ -86,35 +98,71 @@ public abstract class OutboxStoreContract {
    * more than this, so the delete needs a second batch. The default is 1000, the batch size of
    * every store the framework ships; a store with another batch size, or a test that lowers it to
    * keep the seeding cheap, overrides it.
+   *
+   * @return the batch size, 1000 by default
    */
   protected int retentionDeleteBatchSize() {
     return 1000;
   }
 
+  /** The first aggregate of the cases. */
   protected static final StreamId A = StreamId.of(AggregateType.of("agg"), AggregateId.of("agg-A"));
+
+  /** The second aggregate of the cases. */
   protected static final StreamId B = StreamId.of(AggregateType.of("agg"), AggregateId.of("agg-B"));
 
   /** The same id value as {@link #A}, under another aggregate type: a different stream. */
   protected static final StreamId A_OTHER_TYPE =
       StreamId.of(AggregateType.of("other"), AggregateId.of("agg-A"));
 
+  /**
+   * An entry that is pending, in the given stream.
+   *
+   * @param id the id of the entry
+   * @param stream the stream of the entry
+   * @return the pending entry
+   */
   protected static OutboxEntry pending(String id, StreamId stream) {
     return OutboxEntry.pending(OutboxEntryId.of(id), "{\"k\":1}", "Event", stream);
   }
 
+  /**
+   * An entry that is pending, with no aggregate.
+   *
+   * @param id the id of the entry
+   * @return the pending entry with no stream
+   */
   protected static OutboxEntry pendingFree(String id) {
     return OutboxEntry.pending(OutboxEntryId.of(id), "{\"k\":1}", "Event");
   }
 
+  /**
+   * Claims up to 100 pending entries and returns their ids.
+   *
+   * @param store the store to read
+   * @return the ids of the claimed entries, in the order they are loaded
+   */
   protected static List<String> claimIds(OutboxStore store) {
     return store.loadPending(100).stream().map(e -> e.id().value()).toList();
   }
 
+  /**
+   * Returns the status of the entry with the given id.
+   *
+   * @param store the store to read
+   * @param id the id of the entry
+   * @return the status of the entry
+   */
   protected static OutboxStatus statusOf(OutboxStore store, String id) {
     return store.findById(OutboxEntryId.of(id)).orElseThrow().status();
   }
 
-  /** Claims {@code id} (it must be the only claimable row) and marks it terminal FAILED. */
+  /**
+   * Claims {@code id} (it must be the only claimable row) and marks it terminal FAILED.
+   *
+   * @param store the store to fail the row in
+   * @param id the id of the row to fail
+   */
   protected static void failHead(OutboxStore store, String id) {
     assertEquals(List.of(id), claimIds(store), "the head must be the only claimable row");
     assertTrue(store.markFailed(OutboxEntryId.of(id), 10, "poison", store.claimedBy()));
@@ -149,6 +197,7 @@ public abstract class OutboxStoreContract {
 
   // ── Head-only claim, per mode ──────────────────────────────────────────────────────────
 
+  /** Under strict ordering, a claim returns only the lowest-sequence head of each aggregate. */
   @Test
   public void claimReturnsOnlyTheLowestSeqHeadOfEachAggregate_strict() {
     var store = newStore(OutboxOrderingMode.STRICT_PER_AGGREGATE);
@@ -161,6 +210,10 @@ public abstract class OutboxStoreContract {
     assertEquals(List.of("a2"), claimIds(store));
   }
 
+  /**
+   * Under availability-first ordering, a claim returns the lowest-sequence head of each aggregate
+   * and every row with no aggregate.
+   */
   @Test
   public void claimReturnsOnlyTheLowestSeqHeadOfEachAggregate_availabilityFirst_freeNullRows() {
     var store = newStore(OutboxOrderingMode.AVAILABILITY_FIRST);
@@ -172,6 +225,7 @@ public abstract class OutboxStoreContract {
     assertEquals(List.of("a1", "n1", "n2"), claimIds(store));
   }
 
+  /** A transient failure on the head holds the whole aggregate, in both modes. */
   @Test
   public void transientFailureOnTheHeadHoldsTheWholeAggregate_bothModes() {
     for (var mode : OutboxOrderingMode.values()) {
@@ -186,6 +240,7 @@ public abstract class OutboxStoreContract {
     }
   }
 
+  /** Once the head is eligible again, it is claimed before its successor, in both modes. */
   @Test
   public void onceTheHeadIsEligibleAgain_itIsClaimedBeforeItsSuccessor_bothModes() {
     for (var mode : OutboxOrderingMode.values()) {
@@ -203,6 +258,7 @@ public abstract class OutboxStoreContract {
 
   // ── The FAILED head: blocks in strict mode, is skipped past in availability-first mode ────
 
+  /** Under strict ordering, a failed head blocks its successors until it is resolved. */
   @Test
   public void failedHead_blocksSuccessors_untilResolved_strict() {
     var store = newStore(OutboxOrderingMode.STRICT_PER_AGGREGATE);
@@ -220,6 +276,7 @@ public abstract class OutboxStoreContract {
     assertEquals(OutboxStatus.PENDING, statusOf(store, "n2"));
   }
 
+  /** Two streams that share an id value have independent heads under strict ordering. */
   @Test
   public void twoStreamsSharingAnIdValue_haveIndependentHeads_strict() {
     var store = newStore(OutboxOrderingMode.STRICT_PER_AGGREGATE);
@@ -235,6 +292,7 @@ public abstract class OutboxStoreContract {
     assertEquals(1, sample.failedAggregates());
   }
 
+  /** The blockage sample counts two aggregate types that share an id value as two streams. */
   @Test
   public void sampleBlockage_countsTwoTypesSharingAnIdValueAsTwoStreams() {
     var store = newStore(OutboxOrderingMode.STRICT_PER_AGGREGATE);
@@ -246,6 +304,10 @@ public abstract class OutboxStoreContract {
     assertEquals(2, store.sampleBlockage().failedAggregates());
   }
 
+  /**
+   * Under availability-first ordering, a failed head does not gate its successors, and its replay
+   * is delivered after them.
+   */
   @Test
   public void failedHead_doesNotGateSuccessors_availabilityFirst_gapAndReorderUntilReplay() {
     // Today's Postgres pin terminalFailedHeadDoesNotGateSuccessors_gapAndReorderUntilReplay, now
@@ -262,6 +324,10 @@ public abstract class OutboxStoreContract {
 
   // ── Replay preserves position ───────────────────────────────────────────────────────────
 
+  /**
+   * Under strict ordering, a replay returns the head to pending at its original position, before
+   * its successors.
+   */
   @Test
   public void replay_returnsHeadToPending_atOriginalPosition_deliveredBeforeSuccessors_strict() {
     var store = newStore(OutboxOrderingMode.STRICT_PER_AGGREGATE);
@@ -279,6 +345,7 @@ public abstract class OutboxStoreContract {
     assertEquals(List.of("n1"), claimIds(store), "then its successor");
   }
 
+  /** A replay of a row that is not failed returns false, in both modes. */
   @Test
   public void replay_onNonFailed_returnsFalse_bothModes() {
     for (var mode : OutboxOrderingMode.values()) {
@@ -292,6 +359,7 @@ public abstract class OutboxStoreContract {
 
   // ── The audited skip and the delete guard ──────────────────────────────────────
 
+  /** Under strict ordering, a skip releases the successors and records an audit row. */
   @Test
   public void skip_releasesSuccessors_andRecordsAudit_strict() {
     var store = newStore(OutboxOrderingMode.STRICT_PER_AGGREGATE);
@@ -314,6 +382,7 @@ public abstract class OutboxStoreContract {
     assertEquals(List.of("n1"), claimIds(store), "the successor is claimable after the skip");
   }
 
+  /** Ids and payload types of the longest length are stored and read back. */
   @Test
   public void idsAndPayloadTypesOfTheLongestLength_areStoredAndReadBack() {
     var store = newStore(OutboxOrderingMode.AVAILABILITY_FIRST);
@@ -335,6 +404,7 @@ public abstract class OutboxStoreContract {
     assertEquals(OutboxStatus.DELIVERED, statusOf(store, wideId));
   }
 
+  /** A skip records an operator of the longest length and refuses a longer one. */
   @Test
   public void skip_recordsAnOperatorOfTheLongestLength_andRefusesALongerOne() {
     var store = newStore(OutboxOrderingMode.STRICT_PER_AGGREGATE);
@@ -359,6 +429,7 @@ public abstract class OutboxStoreContract {
     assertEquals(wide, store.findById(OutboxEntryId.of("m0")).orElseThrow().skip().skippedBy());
   }
 
+  /** Under availability-first ordering, a skip records an audit row and releases nothing. */
   @Test
   public void skip_recordsAudit_releasesNothing_availabilityFirst() {
     var store = newStore(OutboxOrderingMode.AVAILABILITY_FIRST);
@@ -372,6 +443,10 @@ public abstract class OutboxStoreContract {
     assertTrue(claimIds(store).isEmpty(), "the skip records the decision; nothing to release");
   }
 
+  /**
+   * A skip of a failed row that is not the head marks it skipped and releases nothing, on legacy
+   * availability-first data.
+   */
   @Test
   public void skip_onNonHeadFailedRow_recordsAudit_releasesNothing_legacyAvailabilityFirstData() {
     // Only AVAILABILITY_FIRST can produce "a PENDING head backing off BELOW a FAILED row": n0
@@ -394,6 +469,7 @@ public abstract class OutboxStoreContract {
     assertTrue(claimIds(store).isEmpty(), "n0 is still the (backing-off) head; nothing released");
   }
 
+  /** A skip of a row that is not failed returns false, in both modes. */
   @Test
   public void skip_onNonFailed_returnsFalse_bothModes() {
     for (var mode : OutboxOrderingMode.values()) {
@@ -408,6 +484,9 @@ public abstract class OutboxStoreContract {
     }
   }
 
+  /**
+   * A skip then a replay, or a replay then a skip, leaves exactly one resolution, in both modes.
+   */
   @Test
   public void skipThenReplay_andReplayThenSkip_exactlyOneResolutionStands_bothModes() {
     for (var mode : OutboxOrderingMode.values()) {
@@ -426,6 +505,7 @@ public abstract class OutboxStoreContract {
     }
   }
 
+  /** A delete refuses a failed row and names skip and replay as the ways out, in both modes. */
   @Test
   public void delete_refusesFailedRow_namesSkipAndReplay_bothModes() {
     for (var mode : OutboxOrderingMode.values()) {
@@ -447,6 +527,7 @@ public abstract class OutboxStoreContract {
     }
   }
 
+  /** A delete removes a row that is not failed, and an absent id is a no-op, in both modes. */
   @Test
   public void delete_nonFailedRow_removesIt_andAbsentId_isNoop_bothModes() {
     for (var mode : OutboxOrderingMode.values()) {
@@ -461,6 +542,9 @@ public abstract class OutboxStoreContract {
 
   // ── The strict channel rejects a null aggregate at save time ───────────────────────────
 
+  /**
+   * Under strict ordering, saving a row with no aggregate id is rejected, and nothing is inserted.
+   */
   @Test
   public void save_nullAggregateId_isRejected_strict_nothingInserted() {
     var store = newStore(OutboxOrderingMode.STRICT_PER_AGGREGATE);
@@ -473,6 +557,7 @@ public abstract class OutboxStoreContract {
     assertEquals(0, store.countByStatus(OutboxStatus.PENDING));
   }
 
+  /** Under availability-first ordering, saving a row with no aggregate id is accepted. */
   @Test
   public void save_nullAggregateId_isAccepted_availabilityFirst() {
     var store = newStore(OutboxOrderingMode.AVAILABILITY_FIRST);
@@ -482,6 +567,7 @@ public abstract class OutboxStoreContract {
 
   // ── Legacy rows after a mode switch over the same data ─────────────────────────────────
 
+  /** Rows with no aggregate id still drain after a switch to strict ordering. */
   @Test
   public void nullAggregateLegacyRows_stillDrain_afterSwitchToStrict() {
     var af = newStore(OutboxOrderingMode.AVAILABILITY_FIRST);
@@ -492,6 +578,10 @@ public abstract class OutboxStoreContract {
     assertEquals(List.of("legacy-1", "a1"), claimIds(strict), "null_agg still drains in strict");
   }
 
+  /**
+   * A failed row below a pending row blocks after a switch to strict ordering, and a skip releases
+   * it.
+   */
   @Test
   public void failedRowBelowAPendingRow_blocksAfterSwitchToStrict_andIsReleasedBySkip() {
     var af = newStore(OutboxOrderingMode.AVAILABILITY_FIRST);
@@ -509,6 +599,10 @@ public abstract class OutboxStoreContract {
 
   // ── Blockage sample ───────────────────────────────────────────────────────────────────────────
 
+  /**
+   * The blockage sample counts the distinct failed aggregates that are not null, and its age covers
+   * every failed row.
+   */
   @Test
   public void sampleBlockage_countsDistinctNonNullFailedAggregates_ageCoversEveryFailedRow() {
     // Seed under AVAILABILITY_FIRST so a null-aggregate FAILED row can exist; sample under both.
@@ -541,6 +635,7 @@ public abstract class OutboxStoreContract {
 
   // ── Retention ──────────────────────────────────────────────────────────────────────────
 
+  /** Retention never deletes a failed row, and deletes only aged skipped rows, in both modes. */
   @Test
   public void retention_neverDeletesFailed_deletesAgedSkippedOnly_bothModes() {
     for (var mode : OutboxOrderingMode.values()) {
@@ -580,6 +675,7 @@ public abstract class OutboxStoreContract {
     return claimed;
   }
 
+  /** Retention starts no batch when the stop is already requested, for both deletes. */
   @Test
   public void retention_startsNoBatchWhenTheStopIsAlreadyRequested_bothDeletes() {
     var store = newStore(OutboxOrderingMode.AVAILABILITY_FIRST);
@@ -602,6 +698,7 @@ public abstract class OutboxStoreContract {
     assertEquals(OutboxStatus.SKIPPED, statusOf(store, "s1"));
   }
 
+  /** The delivered delete stops after the batch in flight, and the next call deletes the rest. */
   @Test
   public void deleteDelivered_stopsAfterTheBatchInFlight_andTheNextCallDeletesTheRest() {
     var store = newStore(OutboxOrderingMode.AVAILABILITY_FIRST);
@@ -619,6 +716,7 @@ public abstract class OutboxStoreContract {
     assertEquals(0, store.countByStatus(OutboxStatus.DELIVERED));
   }
 
+  /** The skipped delete stops after the batch in flight, and the next call deletes the rest. */
   @Test
   public void deleteSkipped_stopsAfterTheBatchInFlight_andTheNextCallDeletesTheRest() {
     var store = newStore(OutboxOrderingMode.AVAILABILITY_FIRST);
@@ -638,6 +736,7 @@ public abstract class OutboxStoreContract {
     assertEquals(0, store.countByStatus(OutboxStatus.SKIPPED));
   }
 
+  /** Retention rejects a null cutoff before it consults the stop, for both deletes. */
   @Test
   public void retention_rejectsANullCutoff_beforeConsultingTheStop_bothDeletes() {
     var store = newStore(OutboxOrderingMode.AVAILABILITY_FIRST);
@@ -646,6 +745,7 @@ public abstract class OutboxStoreContract {
     assertThrows(IllegalArgumentException.class, () -> store.deleteSkipped(null, () -> true));
   }
 
+  /** Retention rejects a null stop signal, for both deletes. */
   @Test
   public void retention_rejectsANullStopSignal_bothDeletes() {
     var store = newStore(OutboxOrderingMode.AVAILABILITY_FIRST);
@@ -657,6 +757,7 @@ public abstract class OutboxStoreContract {
 
   // ── Read-only lookups ─────────────────────────────────────────────────────────────────────────
 
+  /** Finding a row by id is read-only, in both modes. */
   @Test
   public void findById_readOnly_bothModes() {
     for (var mode : OutboxOrderingMode.values()) {
@@ -671,6 +772,7 @@ public abstract class OutboxStoreContract {
     }
   }
 
+  /** Finding by status enumerates the skipped rows, oldest first, in both modes. */
   @Test
   public void findByStatus_enumeratesSkipped_oldestFirst_bothModes() {
     for (var mode : OutboxOrderingMode.values()) {
@@ -695,6 +797,7 @@ public abstract class OutboxStoreContract {
   protected static final SpanLink TRACE_LINK =
       new SpanLink(TraceId.of("4bf92f3577b34da6a3ce929d0e0e4736"), SpanId.of("00f067aa0ba902b7"));
 
+  /** A trace link is read back by every lookup and kept by every transition, in both modes. */
   @Test
   public void traceLink_isReadBackByEveryLookup_andKeptByEveryTransition_bothModes() {
     for (var mode : OutboxOrderingMode.values()) {
@@ -733,6 +836,10 @@ public abstract class OutboxStoreContract {
     }
   }
 
+  /**
+   * A trace link with ids that are not W3C ids is not stored, and the entry is still delivered, in
+   * both modes.
+   */
   @Test
   public void
       traceLink_withIdsThatAreNotW3cIds_isNotStored_andTheEntryIsStillDelivered_bothModes() {

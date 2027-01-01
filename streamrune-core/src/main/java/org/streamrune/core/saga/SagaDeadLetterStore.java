@@ -201,6 +201,8 @@ public interface SagaDeadLetterStore {
      */
     record Kept(SagaDeadLetterEntry entry) implements HoldResult {
       /**
+       * Checks that the stored entry is present.
+       *
        * @throws NullPointerException if {@code entry} is null
        */
       public Kept {
@@ -717,6 +719,10 @@ public interface SagaDeadLetterStore {
       Instant firstReplayStartedAt,
       SagaId targetSagaId) {
 
+    /**
+     * Checks that the saga type, the event offset, the event type, the error type and the fault
+     * time are not null.
+     */
     public SagaDeadLetterEntry {
       Objects.requireNonNull(sagaType, "sagaType is required");
       Objects.requireNonNull(eventOffset, "eventOffset is required");
@@ -733,6 +739,15 @@ public interface SagaDeadLetterStore {
      * a stored anchor wins and a stored {@code null} takes the published one ({@link
      * SagaDeadLetterStore#publish}). Only {@link #setResolvedTarget} stamps the target of an
      * existing entry.
+     *
+     * @param sagaId the saga ID, or {@code null} if the entry has no saga
+     * @param sagaType the saga type
+     * @param eventOffset the global offset of the event that faulted
+     * @param eventType the type of the event that faulted
+     * @param errorType the type of the error
+     * @param errorMessage the error message
+     * @param faultedAt when the fault was recorded
+     * @param firstFaultedAt when the entry first faulted
      */
     public SagaDeadLetterEntry(
         SagaId sagaId,
@@ -761,6 +776,14 @@ public interface SagaDeadLetterStore {
      * firstFaultedAt} defaults to {@code faultedAt} — correct for a publish input, where this
      * quarantine attempt's own timestamp is the first-insert candidate (the stores preserve the
      * older stored value on an upsert conflict).
+     *
+     * @param sagaId the saga ID, or {@code null} if the entry has no saga
+     * @param sagaType the saga type
+     * @param eventOffset the global offset of the event that faulted
+     * @param eventType the type of the event that faulted
+     * @param errorType the type of the error
+     * @param errorMessage the error message
+     * @param faultedAt when the fault was recorded
      */
     public SagaDeadLetterEntry(
         SagaId sagaId,

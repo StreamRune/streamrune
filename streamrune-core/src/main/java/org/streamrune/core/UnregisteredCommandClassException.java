@@ -21,6 +21,7 @@ import java.util.Objects;
  */
 public class UnregisteredCommandClassException extends IllegalStateException {
 
+  /** The class that has no name under which it can be stored. */
   private final Class<?> type;
 
   /**
@@ -82,7 +83,11 @@ public class UnregisteredCommandClassException extends IllegalStateException {
             .formatted(commandClass.getName(), name, literal, name, literal));
   }
 
-  /** The class that has no name under which it can be stored. */
+  /**
+   * The class that has no name under which it can be stored.
+   *
+   * @return the class that has no name under which it can be stored
+   */
   public Class<?> type() {
     return type;
   }

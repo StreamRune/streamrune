@@ -262,6 +262,9 @@ import org.streamrune.core.upcasting.EventUpcaster;
  */
 public abstract class EventStoreContract {
 
+  /** Creates the contract suite. A subclass supplies the store under test. */
+  public EventStoreContract() {}
+
   /**
    * A new store over empty storage, built with {@code setup}; the suite calls it once before each
    * test with {@link Setup#defaults()} and may call it again with another setup.
@@ -278,6 +281,9 @@ public abstract class EventStoreContract {
    * snapshots loaded back through {@code setup.migrations()}, exactly as the store's production
    * configuration would. When {@link #supportsIdempotentAppend()} it has a command inbox, so {@code
    * appendWithKey} records its keys.
+   *
+   * @param setup the setup to build the store with
+   * @return the new store
    */
   protected abstract EventStore newStore(Setup setup);
 
@@ -297,15 +303,27 @@ public abstract class EventStoreContract {
    * {@code store} alongside the new store, as two processes of one deployment over one database:
    * the new store must then share no state with {@code store} but the storage, as a store built in
    * another process would not.
+   *
+   * @param store the store whose data the new store reads
+   * @param setup the setup of the new store
+   * @return the new store instance
    */
   protected abstract EventStore reopen(EventStore store, Setup setup);
 
-  /** Whether the store implements {@code appendWithKey}; {@code true} by default. */
+  /**
+   * Whether the store implements {@code appendWithKey}; {@code true} by default.
+   *
+   * @return {@code true} by default, which runs the idempotent-append cases
+   */
   protected boolean supportsIdempotentAppend() {
     return true;
   }
 
-  /** Whether the store keeps snapshots; {@code true} by default. */
+  /**
+   * Whether the store keeps snapshots; {@code true} by default.
+   *
+   * @return {@code true} by default, which runs the snapshot cases
+   */
   protected boolean supportsSnapshots() {
     return true;
   }
@@ -319,12 +337,18 @@ public abstract class EventStoreContract {
    * {@code load(StreamId)}, which returns the stored snapshot, and the javadoc of {@code
    * IGNORE_SNAPSHOT} requires such a store never to read it. Without the override {@code
    * loadIgnoringSnapshotsReadsEveryEvent} fails, as it should.
+   *
+   * @return {@code true} by default, which runs the snapshot schema version cases
    */
   protected boolean supportsSnapshotSchemaVersions() {
     return true;
   }
 
-  /** Whether the store reports {@code lastGlobalOffset()}; {@code true} by default. */
+  /**
+   * Whether the store reports {@code lastGlobalOffset()}; {@code true} by default.
+   *
+   * @return {@code true} by default, which runs the last global offset cases
+   */
   protected boolean supportsLastGlobalOffset() {
     return true;
   }
@@ -336,6 +360,8 @@ public abstract class EventStoreContract {
    * Setup)} and split the workers of each concurrency case between the two. A store whose storage
    * belongs to the instance that holds it, as an in-process store's does, returns {@code false},
    * and those cases are skipped: there is no second process to race.
+   *
+   * @return {@code true} by default, which runs the cases of a second instance
    */
   protected boolean supportsMultipleInstances() {
     return true;
@@ -347,6 +373,8 @@ public abstract class EventStoreContract {
    * and the suite cannot see the entries without {@link #outboxOf(EventStore)}. A store that
    * returns {@code true} is built by {@link #newStore(Setup)} and {@link #reopen(EventStore,
    * Setup)} with {@link #OUTBOX_MAPPER}, over empty outbox storage in the case of {@code newStore}.
+   *
+   * @return {@code false} by default, which skips the transactional outbox cases
    */
   protected boolean supportsTransactionalOutbox() {
     return false;
@@ -358,6 +386,8 @@ public abstract class EventStoreContract {
    * process dies takes a hook into the store's storage that only its own test can give. A store
    * that returns {@code true} provides Interrupted writes of the {@link EventStore} javadoc, and
    * the crash cases check it.
+   *
+   * @return {@code false} by default, which skips the crash injection cases
    */
   protected boolean supportsCrashInjection() {
     return false;
@@ -373,6 +403,9 @@ public abstract class EventStoreContract {
    * #supportsIdempotentAppend()}, with {@link CrashPoint#AFTER_FIRST_OUTBOX_WRITE} only when {@link
    * #supportsTransactionalOutbox()}, with the two snapshot points only when {@link
    * #supportsSnapshots()}.
+   *
+   * @param store the store to crash
+   * @param point the point at which the write is interrupted
    */
   protected void crashAt(EventStore store, CrashPoint point) {
     throw new UnsupportedOperationException("the suite cannot crash a write of the store");
@@ -430,6 +463,9 @@ public abstract class EventStoreContract {
    * The {@link OutboxStore} the relay reads the entries {@code store} writes through; called only
    * when {@link #supportsTransactionalOutbox()}. The suite reads it with {@link
    * OutboxStore#findByStatus}, which claims nothing.
+   *
+   * @param store the store whose entries the relay reads
+   * @return the outbox store of the relay
    */
   protected OutboxStore outboxOf(EventStore store) {
     throw new UnsupportedOperationException("the store writes no outbox entries");
@@ -441,6 +477,10 @@ public abstract class EventStoreContract {
    * store keeps no purge record, so the purge cases are skipped and the case of a store without a
    * purge record runs instead. The suite also calls it on a stream with no snapshot to learn which
    * of the two the store is.
+   *
+   * @param streamId the stream whose snapshot is purged
+   * @return {@code true} when the store keeps a purge record and raised the generation, {@code
+   *     false} by default
    */
   protected boolean purgeSnapshot(StreamId streamId) {
     return false;
@@ -467,6 +507,7 @@ public abstract class EventStoreContract {
             .registerState(ContractState.class.getSimpleName(), ContractState.class)
             .build();
 
+    /** Rejects a null registry, upcaster list or migration list, and copies the two lists. */
     public Setup {
       Objects.requireNonNull(registry, "registry is required");
       upcasters = List.copyOf(Objects.requireNonNull(upcasters, "upcasters is required"));
@@ -477,42 +518,74 @@ public abstract class EventStoreContract {
      * The setup of every case that names none: a registry naming {@link ContractEvent} {@link
      * #EVENT_TYPE} and {@link ContractState} by its simple class name, no crypto engine, no
      * upcasters and no migrations.
+     *
+     * @return the setup that names the contract registry and nothing else
      */
     public static Setup defaults() {
       return new Setup(CONTRACT_REGISTRY, null, List.of(), List.of());
     }
 
-    /** This setup with {@code registry} in place of its registry. */
+    /**
+     * This setup with {@code registry} in place of its registry.
+     *
+     * @param registry the registry to use
+     * @return a setup with the registry
+     */
     public Setup withRegistry(EventTypeRegistry registry) {
       return new Setup(registry, crypto, upcasters, migrations);
     }
 
-    /** This setup with {@code crypto} in place of its crypto engine; {@code null} for none. */
+    /**
+     * This setup with {@code crypto} in place of its crypto engine; {@code null} for none.
+     *
+     * @param crypto the crypto engine to use, or {@code null}
+     * @return a setup with the crypto engine
+     */
     public Setup withCrypto(CryptoEngine crypto) {
       return new Setup(registry, crypto, upcasters, migrations);
     }
 
-    /** This setup with {@code upcasters} in place of its upcasters. */
+    /**
+     * This setup with {@code upcasters} in place of its upcasters.
+     *
+     * @param upcasters the upcasters to apply on read
+     * @return a setup with the upcasters
+     */
     public Setup withUpcasters(List<EventUpcaster> upcasters) {
       return new Setup(registry, crypto, upcasters, migrations);
     }
 
-    /** This setup with {@code migrations} in place of its snapshot migrations. */
+    /**
+     * This setup with {@code migrations} in place of its snapshot migrations.
+     *
+     * @param migrations the snapshot migrations to apply on read
+     * @return a setup with the migrations
+     */
     public Setup withMigrations(List<SnapshotMigration> migrations) {
       return new Setup(registry, crypto, upcasters, migrations);
     }
   }
 
-  /** The event the contract appends. */
+  /**
+   * The event the contract appends.
+   *
+   * @param value the value of the event
+   */
   public record ContractEvent(String value) implements DomainEvent {
+    /** Creates the event from the value that its JSON names. */
     @JsonCreator
     public ContractEvent(@JsonProperty("value") String value) {
       this.value = value;
     }
   }
 
-  /** The snapshot state the contract saves. */
+  /**
+   * The snapshot state the contract saves.
+   *
+   * @param marker the marker of the state
+   */
   public record ContractState(String marker) implements AggregateState {
+    /** Creates the state from the marker that its JSON names. */
     @JsonCreator
     public ContractState(@JsonProperty("marker") String marker) {
       this.marker = marker;
@@ -535,17 +608,26 @@ public abstract class EventStoreContract {
   /** The event type name the contract's events are stored under. */
   public static final EventType EVENT_TYPE = new EventType("ContractEvent");
 
+  /** The aggregate type of the orders of the cases. */
   protected static final AggregateType ORDER = AggregateType.of("contract_order");
+
+  /** The stream of the first order of the cases. */
   protected static final StreamId A = StreamId.of(ORDER, AggregateId.of("order-A"));
+
+  /** The stream of the second order of the cases. */
   protected static final StreamId B = StreamId.of(ORDER, AggregateId.of("order-B"));
 
   /** The same id value as {@link #A}, under another aggregate type: a different stream. */
   protected static final StreamId A_OTHER_TYPE =
       StreamId.of(AggregateType.of("contract_invoice"), AggregateId.of("order-A"));
 
+  /** The command type of the place-order command. */
   protected static final String COMMAND_TYPE = "PlaceOrder";
+
+  /** The command type of the cancel-order command. */
   protected static final String OTHER_COMMAND_TYPE = "CancelOrder";
 
+  /** The store under test, built before each case. */
   protected EventStore store;
 
   /**
@@ -584,7 +666,13 @@ public abstract class EventStoreContract {
 
   // ── Helpers ─────────────────────────────────────────────────────────────────────────────────
 
-  /** The envelope of one contract event, its payload naming the stream and {@code version}. */
+  /**
+   * The envelope of one contract event, its payload naming the stream and {@code version}.
+   *
+   * @param streamId the stream of the event
+   * @param version the version the envelope carries
+   * @return the envelope of the event
+   */
   protected static EventEnvelope event(StreamId streamId, long version) {
     return EventStoreFixture.event(
         streamId,
@@ -593,21 +681,42 @@ public abstract class EventStoreContract {
         new ContractEvent(streamId.aggregateId().value() + "@" + version));
   }
 
-  /** The envelopes of {@code count} events carrying versions {@code from .. from + count - 1}. */
+  /**
+   * The envelopes of {@code count} events carrying versions {@code from .. from + count - 1}.
+   *
+   * @param streamId the stream of the events
+   * @param from the version of the first event
+   * @param count the number of events
+   * @return the events, at consecutive versions from {@code from}
+   */
   protected static List<EventEnvelope> events(StreamId streamId, long from, int count) {
     return LongStream.range(from, from + count).mapToObj(v -> event(streamId, v)).toList();
   }
 
+  /**
+   * Reads back every stored event of the stream, up to 10,000 events.
+   *
+   * @param streamId the stream to read
+   * @return the events of the stream, in version order
+   */
   protected List<EventEnvelope> stored(StreamId streamId) {
     return store.readStream(streamId, Version.initial(), 10_000);
   }
 
+  /**
+   * Reads back every stored event in global order, up to 10,000 events.
+   *
+   * @return every stored event, in global order
+   */
   protected List<EventEnvelope> global() {
     return store.readGlobalStream(GlobalOffset.initial(), 10_000);
   }
 
   /**
    * The ids of the pending outbox entries of {@code store}, in the order the store returns them.
+   *
+   * @param store the store whose outbox entries are read
+   * @return the ids of the outbox entries
    */
   protected List<String> outboxIds(EventStore store) {
     return outboxOf(store).findByStatus(OutboxStatus.PENDING, 10_000).stream()
@@ -615,19 +724,42 @@ public abstract class EventStoreContract {
         .toList();
   }
 
-  /** The ids of {@code events}, as their outbox entries carry them. */
+  /**
+   * The ids of {@code events}, as their outbox entries carry them.
+   *
+   * @param events the events whose ids are read
+   * @return the ids of the events, in order
+   */
   protected static List<String> entryIds(List<EventEnvelope> events) {
     return events.stream().map(e -> e.metadata().eventId().value()).toList();
   }
 
+  /**
+   * Returns the versions of the events, in order.
+   *
+   * @param events the events
+   * @return the versions, in order
+   */
   protected static List<Long> versions(List<EventEnvelope> events) {
     return events.stream().map(e -> e.version().value()).toList();
   }
 
+  /**
+   * Returns the global offsets of the events, in order.
+   *
+   * @param events the events
+   * @return the global offsets, in order
+   */
   protected static List<GlobalOffset> offsets(List<EventEnvelope> events) {
     return events.stream().map(EventEnvelope::globalOffset).toList();
   }
 
+  /**
+   * Returns the values of the events, in order.
+   *
+   * @param events the events
+   * @return the values, in order
+   */
   protected static List<String> values(List<EventEnvelope> events) {
     return events.stream().map(e -> ((ContractEvent) e.event()).value()).toList();
   }
@@ -636,6 +768,11 @@ public abstract class EventStoreContract {
     return events.stream().map(EventEnvelope::event).toList();
   }
 
+  /**
+   * Asserts that the global offsets strictly increase.
+   *
+   * @param offsets the global offsets to check
+   */
   protected static void assertStrictlyIncreasing(List<GlobalOffset> offsets) {
     for (int i = 1; i < offsets.size(); i++) {
       assertTrue(
@@ -644,6 +781,16 @@ public abstract class EventStoreContract {
     }
   }
 
+  /**
+   * Appends events under an idempotency key, at the version after the head.
+   *
+   * @param streamId the stream to append to
+   * @param head the version the stream is at
+   * @param count the number of events to append
+   * @param key the idempotency key of the append
+   * @param commandType the command type of the append
+   * @return the result of the append
+   */
   protected IdempotentAppendResult appendWithKey(
       StreamId streamId, long head, int count, IdempotencyKey key, String commandType) {
     return store.appendWithKey(
@@ -693,6 +840,7 @@ public abstract class EventStoreContract {
 
   // ── Version assignment ──────────────────────────────────────────────────────────────────────
 
+  /** A first append stores its events at versions 1, 2 and 3, in list order. */
   @Test
   public void aFirstAppendStoresVersionsFromOneInListOrder() {
     AppendResult result = store.append(A, events(A, 1, 3), Version.initial());
@@ -702,6 +850,7 @@ public abstract class EventStoreContract {
     assertEquals(List.of("order-A@1", "order-A@2", "order-A@3"), values(stored(A)));
   }
 
+  /** An append continues the versions from the expected version. */
   @Test
   public void versionsContinueFromTheExpectedVersion() {
     store.append(A, events(A, 1, 2), Version.initial());
@@ -712,6 +861,7 @@ public abstract class EventStoreContract {
     assertEquals(List.of(1L, 2L, 3L, 4L), versions(stored(A)));
   }
 
+  /** The versions that the envelopes carry are ignored, and the store numbers the events itself. */
   @Test
   public void theVersionsTheEnvelopesCarryAreNotConsulted() {
     var misnumbered = List.of(event(A, 7), event(A, 7), event(A, 42));
@@ -722,6 +872,7 @@ public abstract class EventStoreContract {
     assertEquals(List.of(1L, 2L, 3L), versions(stored(A)));
   }
 
+  /** An append returns one strictly increasing global offset per event, in order. */
   @Test
   public void anAppendReturnsOneGlobalOffsetPerEventInOrder() {
     AppendResult result = store.append(A, events(A, 1, 3), Version.initial());
@@ -732,6 +883,7 @@ public abstract class EventStoreContract {
     assertEquals(result.globalOffsets(), offsets(global()));
   }
 
+  /** Global offsets increase across streams, in append order. */
   @Test
   public void globalOffsetsIncreaseAcrossStreamsInAppendOrder() {
     AppendResult first = store.append(A, events(A, 1, 2), Version.initial());
@@ -742,6 +894,7 @@ public abstract class EventStoreContract {
         "a later append has greater offsets, whichever stream it writes");
   }
 
+  /** The offsets that an append returns are the offsets its events read back with. */
   @Test
   public void theOffsetsOfAnAppendAreTheOffsetsItsEventsReadBackWith() {
     AppendResult result = store.append(A, events(A, 1, 2), Version.initial());
@@ -753,6 +906,7 @@ public abstract class EventStoreContract {
 
   // ── Strict conflict detection ───────────────────────────────────────────────────────────────
 
+  /** A stale expected version is rejected, and nothing is stored. */
   @Test
   public void aStaleExpectedVersionIsRejectedAndStoresNothing() {
     store.append(A, events(A, 1, 2), Version.initial());
@@ -764,6 +918,7 @@ public abstract class EventStoreContract {
     assertEquals(2, global().size());
   }
 
+  /** A future expected version is rejected, and nothing is stored. */
   @Test
   public void aFutureExpectedVersionIsRejectedAndStoresNothing() {
     store.append(A, events(A, 1, 2), Version.initial());
@@ -775,6 +930,7 @@ public abstract class EventStoreContract {
     assertEquals(2, global().size());
   }
 
+  /** A future expected version on a new stream is rejected, and nothing is stored. */
   @Test
   public void aFutureExpectedVersionOnANewStreamIsRejected() {
     assertThrows(
@@ -784,6 +940,7 @@ public abstract class EventStoreContract {
     assertTrue(global().isEmpty());
   }
 
+  /** After a rejected append, the stream continues its versions without a gap. */
   @Test
   public void afterAConflictTheStreamContinuesWithoutAGap() {
     store.append(A, events(A, 1, 1), Version.initial());
@@ -797,6 +954,7 @@ public abstract class EventStoreContract {
 
   // ── Empty appends ───────────────────────────────────────────────────────────────────────────
 
+  /** An empty append stores nothing and returns the expected version. */
   @Test
   public void anEmptyAppendStoresNothingAndReturnsTheExpectedVersion() {
     AppendResult result = store.append(A, List.of(), new Version(5));
@@ -806,6 +964,7 @@ public abstract class EventStoreContract {
     assertTrue(global().isEmpty());
   }
 
+  /** An empty append to an existing stream stores nothing. */
   @Test
   public void anEmptyAppendToAnExistingStreamStoresNothing() {
     store.append(A, events(A, 1, 2), Version.initial());
@@ -818,6 +977,7 @@ public abstract class EventStoreContract {
 
   // ── Encrypted types without a crypto engine ─────────────────────────────────────────────────
 
+  /** A store built without a crypto engine refuses a registry that holds an encrypted type. */
   @Test
   public void anEncryptedTypeWithoutACryptoEngineIsRefusedWhenTheStoreIsBuilt() {
     IllegalStateException refused =
@@ -829,6 +989,7 @@ public abstract class EventStoreContract {
         "the refusal names the cause and the field: " + message);
   }
 
+  /** A store built with a crypto engine accepts a registry that holds an encrypted type. */
   @Test
   public void anEncryptedTypeWithACryptoEngineIsAccepted() {
     assertDoesNotThrow(() -> newStore(secretTypes(new UnavailableKeyStore())));
@@ -836,6 +997,7 @@ public abstract class EventStoreContract {
 
   // ── Atomicity ───────────────────────────────────────────────────────────────────────────────
 
+  /** A rejected multi-event append stores none of its events. */
   @Test
   public void aRejectedMultiEventAppendStoresNoneOfItsEvents() {
     store.append(A, events(A, 1, 1), Version.initial());
@@ -850,6 +1012,8 @@ public abstract class EventStoreContract {
   /**
    * {@link #multiEventAppendsRacingForOneVersionStoreExactlyOneWholeBatch()} with its workers split
    * over two instances of one store.
+   *
+   * @throws Exception if a racing append or a store call fails
    */
   @Test
   public void multiEventAppendsRacingForOneVersionStoreExactlyOneWholeBatchAcrossInstances()
@@ -858,6 +1022,11 @@ public abstract class EventStoreContract {
     multiEventAppendsRacingForOneVersionStoreExactlyOneWholeBatch();
   }
 
+  /**
+   * Racing multi-event appends for one version store exactly one whole batch.
+   *
+   * @throws Exception if a racing append or a store call fails
+   */
   @Test
   public void multiEventAppendsRacingForOneVersionStoreExactlyOneWholeBatch() throws Exception {
     int racers = 8;
@@ -915,6 +1084,8 @@ public abstract class EventStoreContract {
   /**
    * {@link #noReadReturnsPartOfAnAppendWhileMultiEventAppendsRun()} with its workers split over two
    * instances of one store.
+   *
+   * @throws Exception if a racing append or a read fails
    */
   @Test
   public void noReadReturnsPartOfAnAppendWhileMultiEventAppendsRunAcrossInstances()
@@ -930,6 +1101,8 @@ public abstract class EventStoreContract {
    * event of a batch without the other two. A read cut short by its {@code maxCount} is not judged,
    * and neither is a batch whose first event lies before where the read started; the verdict never
    * depends on timing, only how likely a store that publishes a batch piecemeal is to be caught.
+   *
+   * @throws Exception if a racing append or a read fails
    */
   @Test
   public void noReadReturnsPartOfAnAppendWhileMultiEventAppendsRun() throws Exception {
@@ -1045,6 +1218,8 @@ public abstract class EventStoreContract {
   /**
    * {@link #concurrentAppendsToDistinctStreamsStoreEveryEventOnceUnderItsOwnOffset()} with its
    * workers split over two instances of one store.
+   *
+   * @throws Exception if a racing append or a store call fails
    */
   @Test
   public void concurrentAppendsToDistinctStreamsStoreEveryEventOnceAcrossInstances()
@@ -1057,6 +1232,8 @@ public abstract class EventStoreContract {
    * Writers append to streams of their own at the same time. Every event is stored once, under an
    * offset no other event has, and each stream holds its events as versions {@code 1..n} in the
    * order its writer appended them, under the offsets its appends returned.
+   *
+   * @throws Exception if a racing append or a store call fails
    */
   @Test
   public void concurrentAppendsToDistinctStreamsStoreEveryEventOnceUnderItsOwnOffset()
@@ -1111,6 +1288,8 @@ public abstract class EventStoreContract {
   /**
    * {@link #theOffsetsOfAnAppendFollowTheOrderOfItsEventsWhileOthersAppend()} with its workers
    * split over two instances of one store.
+   *
+   * @throws Exception if a racing append or a store call fails
    */
   @Test
   public void theOffsetsOfAnAppendFollowTheOrderOfItsEventsAcrossInstances() throws Exception {
@@ -1123,6 +1302,8 @@ public abstract class EventStoreContract {
    * event read at each offset an append returned is the event given at that position. That the
    * offsets of one append are contiguous is not promised, so nothing is asserted about other
    * appends' offsets lying between them.
+   *
+   * @throws Exception if a racing append or a store call fails
    */
   @Test
   public void theOffsetsOfAnAppendFollowTheOrderOfItsEventsWhileOthersAppend() throws Exception {
@@ -1166,6 +1347,10 @@ public abstract class EventStoreContract {
 
   // ── No idempotence by default ───────────────────────────────────────────────────────────────
 
+  /**
+   * Appending the same envelope twice stores two events with the same event id at different
+   * offsets.
+   */
   @Test
   public void appendingTheSameEnvelopeTwiceStoresTwoEvents() {
     EventEnvelope envelope = event(A, 1);
@@ -1182,6 +1367,7 @@ public abstract class EventStoreContract {
 
   // ── Reads ───────────────────────────────────────────────────────────────────────────────────
 
+  /** Loading an unknown stream gives an empty history at the initial version. */
   @Test
   public void loadOfAnUnknownStreamIsEmpty() {
     AggregateHistory history = store.load(A);
@@ -1193,6 +1379,7 @@ public abstract class EventStoreContract {
     assertEquals(0, history.snapshotPurgeGeneration());
   }
 
+  /** Loading a stream returns every event, in version order. */
   @Test
   public void loadReturnsEveryEventInVersionOrder() {
     store.append(A, events(A, 1, 2), Version.initial());
@@ -1206,6 +1393,7 @@ public abstract class EventStoreContract {
     assertEquals(new Version(3), history.version());
   }
 
+  /** The same stream id under another aggregate type is another stream. */
   @Test
   public void theSameIdUnderAnotherAggregateTypeIsAnotherStream() {
     store.append(A, events(A, 1, 2), Version.initial());
@@ -1217,6 +1405,7 @@ public abstract class EventStoreContract {
     assertEquals(A_OTHER_TYPE, stored(A_OTHER_TYPE).getFirst().streamId());
   }
 
+  /** A read event carries its stream, its type, its payload and its metadata. */
   @Test
   public void aReadEventCarriesItsStreamTypePayloadAndMetadata() {
     EventEnvelope envelope = event(A, 1);
@@ -1232,6 +1421,7 @@ public abstract class EventStoreContract {
     assertEquals(envelope.metadata().correlationId(), read.metadata().correlationId());
   }
 
+  /** Reading a stream reads strictly after the given version. */
   @Test
   public void readStreamReadsStrictlyAfterTheGivenVersion() {
     store.append(A, events(A, 1, 5), Version.initial());
@@ -1240,6 +1430,7 @@ public abstract class EventStoreContract {
     assertTrue(store.readStream(A, new Version(5), 100).isEmpty());
   }
 
+  /** Reading a stream returns at most the given number of events. */
   @Test
   public void readStreamReturnsAtMostMaxCountEvents() {
     store.append(A, events(A, 1, 5), Version.initial());
@@ -1248,6 +1439,7 @@ public abstract class EventStoreContract {
     assertEquals(List.of(4L), versions(store.readStream(A, new Version(3), 1)));
   }
 
+  /** Reading a stream reads only that stream, and an unknown stream is empty. */
   @Test
   public void readStreamReadsOnlyTheGivenStream() {
     store.append(A, events(A, 1, 2), Version.initial());
@@ -1260,6 +1452,7 @@ public abstract class EventStoreContract {
             .isEmpty());
   }
 
+  /** Reading the global stream returns every stream's events in append order. */
   @Test
   public void readGlobalStreamReturnsEveryStreamInAppendOrder() {
     store.append(A, events(A, 1, 2), Version.initial());
@@ -1272,6 +1465,7 @@ public abstract class EventStoreContract {
     assertStrictlyIncreasing(offsets(all));
   }
 
+  /** Reading the global stream reads strictly after the given offset. */
   @Test
   public void readGlobalStreamReadsStrictlyAfterTheGivenOffset() {
     store.append(A, events(A, 1, 2), Version.initial());
@@ -1282,6 +1476,7 @@ public abstract class EventStoreContract {
         List.of("order-B@1", "order-B@2"), values(store.readGlobalStream(secondOffset, 100)));
   }
 
+  /** Reading the global stream returns at most the given number of events. */
   @Test
   public void readGlobalStreamReturnsAtMostMaxCountEvents() {
     store.append(A, events(A, 1, 5), Version.initial());
@@ -1291,6 +1486,7 @@ public abstract class EventStoreContract {
         values(store.readGlobalStream(GlobalOffset.initial(), 2)));
   }
 
+  /** Reading the global stream past its last event is empty. */
   @Test
   public void readGlobalStreamPastTheLastEventIsEmpty() {
     AppendResult result = store.append(A, events(A, 1, 2), Version.initial());
@@ -1298,11 +1494,13 @@ public abstract class EventStoreContract {
     assertTrue(store.readGlobalStream(result.globalOffsets().getLast(), 100).isEmpty());
   }
 
+  /** Reading the global stream of an empty store is empty. */
   @Test
   public void readGlobalStreamOfAnEmptyStoreIsEmpty() {
     assertTrue(global().isEmpty());
   }
 
+  /** Paging by checkpoint visits every event once, in order. */
   @Test
   public void pagingByCheckpointVisitsEveryEventOnceInOrder() {
     List<StreamId> streams = List.of(A, B, A_OTHER_TYPE);
@@ -1340,6 +1538,8 @@ public abstract class EventStoreContract {
   /**
    * {@link #aReaderPagingByCheckpointWhileWritersAppendReadsEveryEventOnce()} with its workers
    * split over two instances of one store.
+   *
+   * @throws Exception if a racing read or a store call fails
    */
   @Test
   public void aReaderPagingByCheckpointReadsEveryEventOnceAcrossInstances() throws Exception {
@@ -1351,6 +1551,8 @@ public abstract class EventStoreContract {
    * A reader pages through {@link EventStore#readGlobalStream} from its checkpoint, the offset of
    * the last event it read, in small pages while writers append, and drains to an empty read once
    * they are done: it reads every appended event exactly once, in increasing offset order.
+   *
+   * @throws Exception if a racing read or a store call fails
    */
   @Test
   public void aReaderPagingByCheckpointWhileWritersAppendReadsEveryEventOnce() throws Exception {
@@ -1398,6 +1600,7 @@ public abstract class EventStoreContract {
     assertEquals(offsets(global()), offsets(read));
   }
 
+  /** A stream of 1,100 events loads whole, and in order. */
   @Test
   public void aStreamOfElevenHundredEventsLoadsWholeAndInOrder() {
     int count = 1_100;
@@ -1425,6 +1628,7 @@ public abstract class EventStoreContract {
     assertEquals(expectedValues, values(paged));
   }
 
+  /** Every metadata field round-trips on every read path. */
   @Test
   public void everyMetadataFieldRoundTripsOnEveryReadPath() {
     SagaOrigin oneHopFromASaga =
@@ -1611,6 +1815,7 @@ public abstract class EventStoreContract {
 
   // ── Null arguments ─────────────────────────────────────────────────────────────────────────
 
+  /** An append refuses a null argument and stores nothing. */
   @Test
   public void appendRefusesANullArgumentAndStoresNothing() {
     assertThrows(
@@ -1621,6 +1826,7 @@ public abstract class EventStoreContract {
     assertTrue(global().isEmpty());
   }
 
+  /** An append refuses a null expected version, whatever the event list, and stores nothing. */
   @Test
   public void appendRefusesANullExpectedVersionWhateverTheEventListAndStoresNothing() {
     var refusedEmpty =
@@ -1633,6 +1839,7 @@ public abstract class EventStoreContract {
     assertTrue(global().isEmpty());
   }
 
+  /** An append checks the stream, the events and the expected version, in that order. */
   @Test
   public void appendChecksStreamEventsAndExpectedVersionInThatOrder() {
     var noStream = assertThrows(NullPointerException.class, () -> store.append(null, null, null));
@@ -1645,6 +1852,10 @@ public abstract class EventStoreContract {
     assertEquals("expectedVersion is required", noVersion.getMessage());
   }
 
+  /**
+   * An append with a key refuses a null expected version, whatever the event list, and claims no
+   * key.
+   */
   @Test
   public void appendWithKeyRefusesANullExpectedVersionWhateverTheEventListAndClaimsNothing() {
     assumeTrue(supportsIdempotentAppend(), "the store does not implement appendWithKey");
@@ -1665,6 +1876,7 @@ public abstract class EventStoreContract {
     assertFalse(appendWithKey(A, 0, 1, key, COMMAND_TYPE).alreadyApplied(), "the key is unclaimed");
   }
 
+  /** An append with a key checks the event arguments before the key and the command type. */
   @Test
   public void appendWithKeyChecksTheEventArgumentsBeforeTheKeyAndTheCommandType() {
     assumeTrue(supportsIdempotentAppend(), "the store does not implement appendWithKey");
@@ -1682,6 +1894,7 @@ public abstract class EventStoreContract {
     assertEquals("idempotencyKey is required", keyBeforeCommandType.getMessage());
   }
 
+  /** Loading refuses a null stream. */
   @Test
   public void loadRefusesANullStream() {
     assertThrows(NullPointerException.class, () -> store.load(null));
@@ -1689,6 +1902,7 @@ public abstract class EventStoreContract {
     assertThrows(NullPointerException.class, () -> store.load(null, EventStore.IGNORE_SNAPSHOT));
   }
 
+  /** Reading a stream refuses a null argument, on an empty store and on a filled one. */
   @Test
   public void readStreamRefusesANullArgumentOnAnEmptyAndAFilledStore() {
     assertThrows(NullPointerException.class, () -> store.readStream(null, Version.initial(), 10));
@@ -1699,6 +1913,7 @@ public abstract class EventStoreContract {
     assertThrows(NullPointerException.class, () -> store.readStream(A, null, 10));
   }
 
+  /** Reading the global stream refuses a null offset, on an empty store and on a filled one. */
   @Test
   public void readGlobalStreamRefusesANullOffsetOnAnEmptyAndAFilledStore() {
     assertThrows(NullPointerException.class, () -> store.readGlobalStream(null, 10));
@@ -1709,6 +1924,7 @@ public abstract class EventStoreContract {
 
   // ── The global head ─────────────────────────────────────────────────────────────────────────
 
+  /** A negative max count is refused, and a zero max count reads nothing. */
   @Test
   public void aNegativeMaxCountIsRefusedAndZeroReadsNothing() {
     store.append(A, events(A, 1, 2), Version.initial());
@@ -1729,6 +1945,7 @@ public abstract class EventStoreContract {
     assertTrue(store.readStream(A, Version.initial(), 0).isEmpty());
   }
 
+  /** The head of an empty store is the initial offset. */
   @Test
   public void theHeadOfAnEmptyStoreIsTheInitialOffset() {
     assumeTrue(supportsLastGlobalOffset(), "the store does not report its head");
@@ -1736,6 +1953,7 @@ public abstract class EventStoreContract {
     assertEquals(GlobalOffset.initial(), store.lastGlobalOffset());
   }
 
+  /** The head is the global offset of the last stored event. */
   @Test
   public void theHeadIsTheOffsetOfTheLastStoredEvent() {
     assumeTrue(supportsLastGlobalOffset(), "the store does not report its head");
@@ -1745,6 +1963,7 @@ public abstract class EventStoreContract {
     assertEquals(last.globalOffsets().getLast(), store.lastGlobalOffset());
   }
 
+  /** A rejected append does not move the head. */
   @Test
   public void aRejectedAppendDoesNotMoveTheHead() {
     assumeTrue(supportsLastGlobalOffset(), "the store does not report its head");
@@ -1757,6 +1976,7 @@ public abstract class EventStoreContract {
     assertEquals(head, store.lastGlobalOffset());
   }
 
+  /** Events stored after the head was read lie above it. */
   @Test
   public void eventsStoredAfterTheHeadWasReadLieAboveIt() {
     assumeTrue(supportsLastGlobalOffset(), "the store does not report its head");
@@ -1772,6 +1992,8 @@ public abstract class EventStoreContract {
   /**
    * {@link #nothingBecomesReadableAtOrBelowAHeadWhileAppendsRun()} with its workers split over two
    * instances of one store.
+   *
+   * @throws Exception if a racing append or a read fails
    */
   @Test
   public void nothingBecomesReadableAtOrBelowAHeadAcrossInstances() throws Exception {
@@ -1785,6 +2007,8 @@ public abstract class EventStoreContract {
    * reader saw must be exactly the ones it read right after: none became readable later. A store
    * fast enough to finish the appends before the first sample passes trivially; the case is
    * meaningful for a store whose appends take long enough to overlap the reads.
+   *
+   * @throws Exception if a racing append or a read fails
    */
   @Test
   public void nothingBecomesReadableAtOrBelowAHeadWhileAppendsRun() throws Exception {
@@ -1839,6 +2063,7 @@ public abstract class EventStoreContract {
     }
   }
 
+  /** A store without a head refuses to report one. */
   @Test
   public void aStoreWithoutAHeadRefusesToReportOne() {
     assumeFalse(supportsLastGlobalOffset(), "the store reports its head");
@@ -1848,6 +2073,7 @@ public abstract class EventStoreContract {
 
   // ── Snapshots ───────────────────────────────────────────────────────────────────────────────
 
+  /** A saved snapshot is loaded with only the events after it. */
   @Test
   public void aSavedSnapshotIsLoadedWithOnlyTheEventsAfterIt() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
@@ -1862,6 +2088,7 @@ public abstract class EventStoreContract {
     assertEquals(new Version(3), history.version());
   }
 
+  /** A snapshot at the head is loaded with no events. */
   @Test
   public void aSnapshotAtTheHeadIsLoadedWithNoEvents() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
@@ -1875,6 +2102,7 @@ public abstract class EventStoreContract {
     assertEquals(new Version(2), history.version());
   }
 
+  /** A later snapshot replaces the earlier one. */
   @Test
   public void aLaterSnapshotReplacesTheEarlierOne() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
@@ -1888,6 +2116,7 @@ public abstract class EventStoreContract {
     assertEquals(List.of(4L), versions(history.events()));
   }
 
+  /** A snapshot belongs to its stream only. */
   @Test
   public void aSnapshotBelongsToItsStreamOnly() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
@@ -1900,6 +2129,7 @@ public abstract class EventStoreContract {
     assertEquals(2, store.load(A_OTHER_TYPE).events().size());
   }
 
+  /** A save at purge generation 0 of a stream that was never purged is stored. */
   @Test
   public void aSaveAtGenerationZeroOfANeverPurgedStreamIsStored() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
@@ -1912,6 +2142,7 @@ public abstract class EventStoreContract {
     assertEquals(0, history.snapshotPurgeGeneration());
   }
 
+  /** A store without a purge record stores a save at any purge generation. */
   @Test
   public void aStoreWithoutAPurgeRecordStoresASaveAtAnyGeneration() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
@@ -1923,6 +2154,7 @@ public abstract class EventStoreContract {
     assertEquals(new ContractState("gen-7"), store.load(A).snapshotState());
   }
 
+  /** A snapshot schema version below one is rejected, and no snapshot is stored. */
   @Test
   public void aSnapshotSchemaVersionBelowOneIsRejected() {
     store.append(A, events(A, 1, 1), Version.initial());
@@ -1938,6 +2170,7 @@ public abstract class EventStoreContract {
     }
   }
 
+  /** A negative purge generation is rejected, and no snapshot is stored. */
   @Test
   public void aNegativePurgeGenerationIsRejected() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
@@ -1949,6 +2182,7 @@ public abstract class EventStoreContract {
     assertNull(store.load(A).snapshotState());
   }
 
+  /** A load with the schema version of the snapshot uses the snapshot. */
   @Test
   public void loadWithTheSnapshotsSchemaVersionUsesIt() {
     assumeTrue(supportsSnapshotSchemaVersions(), "the store has no snapshot schema versions");
@@ -1961,6 +2195,7 @@ public abstract class EventStoreContract {
     assertEquals(List.of(3L), versions(history.events()));
   }
 
+  /** A load with another schema version ignores the snapshot. */
   @Test
   public void loadWithAnotherSchemaVersionIgnoresTheSnapshot() {
     assumeTrue(supportsSnapshotSchemaVersions(), "the store has no snapshot schema versions");
@@ -1975,6 +2210,7 @@ public abstract class EventStoreContract {
     assertEquals(new Version(3), history.version());
   }
 
+  /** A load with schema version zero uses any snapshot. */
   @Test
   public void loadWithZeroUsesAnySnapshot() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
@@ -1987,6 +2223,7 @@ public abstract class EventStoreContract {
     assertEquals(List.of(3L), versions(history.events()));
   }
 
+  /** A load that ignores snapshots reads every event. */
   @Test
   public void loadIgnoringSnapshotsReadsEveryEvent() {
     store.append(A, events(A, 1, 3), Version.initial());
@@ -2002,6 +2239,7 @@ public abstract class EventStoreContract {
     assertEquals(new Version(3), history.version());
   }
 
+  /** A load with schema version zero reads the events on every store, with or without snapshots. */
   @Test
   public void loadWithZeroWorksOnEveryStore() {
     store.append(A, events(A, 1, 2), Version.initial());
@@ -2011,6 +2249,7 @@ public abstract class EventStoreContract {
     assertEquals(List.of(1L, 2L), versions(history.events()));
   }
 
+  /** A schema version below the ignore-snapshot marker is rejected. */
   @Test
   public void aSchemaVersionBelowIgnoreSnapshotIsRejected() {
     store.append(A, events(A, 1, 1), Version.initial());
@@ -2022,6 +2261,7 @@ public abstract class EventStoreContract {
         IllegalArgumentException.class, () -> store.load(A, EventStore.IGNORE_SNAPSHOT - 1));
   }
 
+  /** A store without snapshots refuses to save one. */
   @Test
   public void aStoreWithoutSnapshotsRefusesToSaveOne() {
     assumeFalse(supportsSnapshots(), "the store keeps snapshots");
@@ -2033,6 +2273,7 @@ public abstract class EventStoreContract {
     assertNull(store.load(A).snapshotState());
   }
 
+  /** A store without snapshot schema versions refuses a load with a schema version. */
   @Test
   public void aStoreWithoutSchemaVersionsRefusesToMatchOne() {
     assumeFalse(supportsSnapshotSchemaVersions(), "the store has snapshot schema versions");
@@ -2040,6 +2281,7 @@ public abstract class EventStoreContract {
     assertThrows(UnsupportedOperationException.class, () -> store.load(A, 1));
   }
 
+  /** A save without a schema version stores schema version one. */
   @Test
   public void theSaveWithoutASchemaVersionStoresSchemaVersionOne() {
     assumeTrue(supportsSnapshotSchemaVersions(), "the store has no snapshot schema versions");
@@ -2055,6 +2297,7 @@ public abstract class EventStoreContract {
     assertEquals(List.of(1L, 2L, 3L), versions(atTwo.events()));
   }
 
+  /** A save with a null state is rejected with an IllegalArgumentException, and stores nothing. */
   @Test
   public void aSaveWithANullStateIsRejectedWithAnIllegalArgumentException() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
@@ -2067,6 +2310,10 @@ public abstract class EventStoreContract {
     assertNull(store.load(A).snapshotState(), "nothing is stored");
   }
 
+  /**
+   * A save with a null stream or version is rejected with a NullPointerException, and stores
+   * nothing.
+   */
   @Test
   public void aSaveWithANullStreamOrVersionIsRejectedWithANullPointerException() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
@@ -2093,6 +2340,7 @@ public abstract class EventStoreContract {
     return beforePurge;
   }
 
+  /** A purge removes the snapshot and raises the stream's purge generation. */
   @Test
   public void aPurgeRemovesTheSnapshotAndRaisesTheGeneration() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
@@ -2107,6 +2355,7 @@ public abstract class EventStoreContract {
         "a purge raises the stream's generation");
   }
 
+  /** A save with the purge generation of a load from before the purge writes nothing. */
   @Test
   public void aSaveFromALoadBeforeThePurgeWritesNothing() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
@@ -2124,6 +2373,7 @@ public abstract class EventStoreContract {
     assertNull(store.load(A).snapshotState(), "the purged snapshot stays purged");
   }
 
+  /** A save with the purge generation of a load from after the purge is stored. */
   @Test
   public void aSaveFromALoadAfterThePurgeIsStored() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
@@ -2138,6 +2388,7 @@ public abstract class EventStoreContract {
     assertEquals(new ContractState("fresh"), store.load(A).snapshotState());
   }
 
+  /** A save without a purge generation is refused for a purged stream. */
   @Test
   public void theGenerationlessSaveOfAPurgedStreamIsRefused() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
@@ -2151,6 +2402,7 @@ public abstract class EventStoreContract {
 
   // ── Idempotent append ───────────────────────────────────────────────────────────────────────
 
+  /** A first keyed append stores its events and is not reported as a replay. */
   @Test
   public void aFirstKeyedAppendStoresItsEvents() {
     assumeTrue(supportsIdempotentAppend(), "the store has no command inbox");
@@ -2164,6 +2416,7 @@ public abstract class EventStoreContract {
     assertEquals(List.of(1L, 2L), versions(stored(A)));
   }
 
+  /** A replay with the same key returns the recorded result and stores nothing. */
   @Test
   public void aReplayReturnsTheRecordedResultAndStoresNothing() {
     assumeTrue(supportsIdempotentAppend(), "the store has no command inbox");
@@ -2179,6 +2432,7 @@ public abstract class EventStoreContract {
     assertEquals(2, global().size());
   }
 
+  /** A replay is answered from the record, whatever version and events it carries. */
   @Test
   public void aReplayIsAnsweredFromTheRecordWhateverItCarries() {
     assumeTrue(supportsIdempotentAppend(), "the store has no command inbox");
@@ -2194,6 +2448,7 @@ public abstract class EventStoreContract {
     assertEquals(3, stored(A).size());
   }
 
+  /** A command with no events records the expected version as its final version. */
   @Test
   public void aZeroEventCommandRecordsTheExpectedVersionAsItsFinalVersion() {
     assumeTrue(supportsIdempotentAppend(), "the store has no command inbox");
@@ -2210,6 +2465,9 @@ public abstract class EventStoreContract {
     assertEquals(2, stored(A).size());
   }
 
+  /**
+   * A command with no events does not consult the head, so it never fails with an optimistic lock.
+   */
   @Test
   public void aZeroEventCommandDoesNotConsultTheHead() {
     assumeTrue(supportsIdempotentAppend(), "the store has no command inbox");
@@ -2224,6 +2482,7 @@ public abstract class EventStoreContract {
     assertTrue(stored(A).isEmpty());
   }
 
+  /** A command with no events claims its key, and a redelivery is a replay. */
   @Test
   public void aZeroEventCommandClaimsItsKey() {
     assumeTrue(supportsIdempotentAppend(), "the store has no command inbox");
@@ -2240,6 +2499,7 @@ public abstract class EventStoreContract {
     assertTrue(global().isEmpty());
   }
 
+  /** A key recorded for another command type is refused. */
   @Test
   public void aKeyRecordedForAnotherCommandTypeIsRefused() {
     assumeTrue(supportsIdempotentAppend(), "the store has no command inbox");
@@ -2261,6 +2521,7 @@ public abstract class EventStoreContract {
     assertEquals(1, stored(A).size());
   }
 
+  /** A key recorded for another stream is refused, and stores nothing on that stream. */
   @Test
   public void aKeyRecordedForAnotherStreamIsRefused() {
     assumeTrue(supportsIdempotentAppend(), "the store has no command inbox");
@@ -2276,6 +2537,10 @@ public abstract class EventStoreContract {
     assertTrue(stored(B).isEmpty());
   }
 
+  /**
+   * A key recorded for the same id under another aggregate type is refused with an
+   * IllegalArgumentException.
+   */
   @Test
   public void aKeyRecordedForTheSameIdUnderAnotherAggregateTypeIsRefused() {
     assumeTrue(supportsIdempotentAppend(), "the store has no command inbox");
@@ -2288,6 +2553,7 @@ public abstract class EventStoreContract {
     assertTrue(stored(A_OTHER_TYPE).isEmpty());
   }
 
+  /** A keyed append refused for a stale version leaves its key unclaimed. */
   @Test
   public void aKeyedAppendRefusedForAStaleVersionLeavesTheKeyUnclaimed() {
     assumeTrue(supportsIdempotentAppend(), "the store has no command inbox");
@@ -2302,6 +2568,7 @@ public abstract class EventStoreContract {
     assertEquals(List.of(1L, 2L), versions(stored(A)));
   }
 
+  /** A keyed append with a future version is refused, and stores nothing. */
   @Test
   public void aKeyedAppendWithAFutureVersionIsRefused() {
     assumeTrue(supportsIdempotentAppend(), "the store has no command inbox");
@@ -2313,6 +2580,7 @@ public abstract class EventStoreContract {
     assertTrue(stored(A).isEmpty());
   }
 
+  /** Distinct keys append independently. */
   @Test
   public void distinctKeysAppendIndependently() {
     assumeTrue(supportsIdempotentAppend(), "the store has no command inbox");
@@ -2377,6 +2645,8 @@ public abstract class EventStoreContract {
   /**
    * {@link #concurrentKeyedAppendsOfOneKeyStoreOnceAndRefuseAnotherStream()} with its workers split
    * over two instances of one store.
+   *
+   * @throws Exception if a racing append or a store call fails
    */
   @Test
   public void concurrentKeyedAppendsOfOneKeyStoreOnceAndRefuseAnotherStreamAcrossInstances()
@@ -2389,6 +2659,8 @@ public abstract class EventStoreContract {
    * Concurrent executions of one key all miss a caller's look-up of the inbox, so the store alone
    * decides: exactly one stores its events; one presented on the winner's stream is answered with
    * the winner's result, one presented on another stream is refused, and nothing is stored twice.
+   *
+   * @throws Exception if a racing append or a store call fails
    */
   @Test
   public void concurrentKeyedAppendsOfOneKeyStoreOnceAndRefuseAnotherStream() throws Exception {
@@ -2427,6 +2699,8 @@ public abstract class EventStoreContract {
   /**
    * {@link #concurrentKeyedAppendsOfOneKeyOnOneStreamStoreOnce()} with its workers split over two
    * instances of one store.
+   *
+   * @throws Exception if a racing append or a store call fails
    */
   @Test
   public void concurrentKeyedAppendsOfOneKeyOnOneStreamStoreOnceAcrossInstances() throws Exception {
@@ -2434,6 +2708,11 @@ public abstract class EventStoreContract {
     concurrentKeyedAppendsOfOneKeyOnOneStreamStoreOnce();
   }
 
+  /**
+   * Concurrent keyed appends of one key on one stream store the events once.
+   *
+   * @throws Exception if a racing append or a store call fails
+   */
   @Test
   public void concurrentKeyedAppendsOfOneKeyOnOneStreamStoreOnce() throws Exception {
     assumeTrue(supportsIdempotentAppend(), "the store has no command inbox");
@@ -2454,6 +2733,7 @@ public abstract class EventStoreContract {
     assertEquals(2, global().size());
   }
 
+  /** Without a saga origin, the append with six arguments is the keyed append. */
   @Test
   public void withoutASagaOriginTheSixArgumentAppendIsTheKeyedAppend() {
     assumeTrue(supportsIdempotentAppend(), "the store has no command inbox");
@@ -2468,6 +2748,7 @@ public abstract class EventStoreContract {
     assertEquals(1, stored(A).size());
   }
 
+  /** A store that cannot fence refuses a fenced append. */
   @Test
   public void aStoreThatCannotFenceRefusesAFencedAppend() {
     assumeTrue(
@@ -2490,6 +2771,7 @@ public abstract class EventStoreContract {
     assertTrue(stored(A).isEmpty(), "a store that cannot fence must not append unfenced");
   }
 
+  /** A store without an inbox refuses a keyed append, and stores nothing. */
   @Test
   public void aStoreWithoutAnInboxRefusesAKeyedAppend() {
     assumeFalse(supportsIdempotentAppend(), "the store has a command inbox");
@@ -2503,40 +2785,59 @@ public abstract class EventStoreContract {
 
   // ── Interrupted writes ──────────────────────────────────────────────────────────────────────
 
+  /** An append killed after taking its offsets leaves nothing behind. */
   @Test
   public void anAppendKilledAfterTakingItsOffsetsLeavesNothing() {
     assertAnAppendKilledBeforeItIsDurableLeavesNothing(CrashPoint.AFTER_OFFSET_RESERVATION, null);
   }
 
+  /** An append killed after its first event leaves nothing behind. */
   @Test
   public void anAppendKilledAfterItsFirstEventLeavesNothing() {
     assertAnAppendKilledBeforeItIsDurableLeavesNothing(CrashPoint.AFTER_FIRST_EVENT_WRITE, null);
   }
 
+  /** An append killed after its first outbox entry leaves nothing behind. */
   @Test
   public void anAppendKilledAfterItsFirstOutboxEntryLeavesNothing() {
     assumeTrue(supportsTransactionalOutbox(), "the store writes no outbox entries");
     assertAnAppendKilledBeforeItIsDurableLeavesNothing(CrashPoint.AFTER_FIRST_OUTBOX_WRITE, null);
   }
 
+  /**
+   * A keyed append killed after claiming its key leaves nothing, and its retry stores the events
+   * once.
+   */
   @Test
   public void aKeyedAppendKilledAfterClaimingItsKeyLeavesNothingAndItsRetryStoresOnce() {
     assertAnAppendKilledBeforeItIsDurableLeavesNothing(
         CrashPoint.AFTER_KEY_CLAIM, IdempotencyKey.of("key-killed-claim"));
   }
 
+  /**
+   * A keyed append killed after taking its offsets leaves nothing, and its retry stores the events
+   * once.
+   */
   @Test
   public void aKeyedAppendKilledAfterTakingItsOffsetsLeavesNothingAndItsRetryStoresOnce() {
     assertAnAppendKilledBeforeItIsDurableLeavesNothing(
         CrashPoint.AFTER_OFFSET_RESERVATION, IdempotencyKey.of("key-killed-offsets"));
   }
 
+  /**
+   * A keyed append killed after its first event leaves nothing, and its retry stores the events
+   * once.
+   */
   @Test
   public void aKeyedAppendKilledAfterItsFirstEventLeavesNothingAndItsRetryStoresOnce() {
     assertAnAppendKilledBeforeItIsDurableLeavesNothing(
         CrashPoint.AFTER_FIRST_EVENT_WRITE, IdempotencyKey.of("key-killed-event"));
   }
 
+  /**
+   * A keyed append killed after its first outbox entry leaves nothing, and its retry stores the
+   * events once.
+   */
   @Test
   public void aKeyedAppendKilledAfterItsFirstOutboxEntryLeavesNothingAndItsRetryStoresOnce() {
     assumeTrue(supportsTransactionalOutbox(), "the store writes no outbox entries");
@@ -2544,6 +2845,7 @@ public abstract class EventStoreContract {
         CrashPoint.AFTER_FIRST_OUTBOX_WRITE, IdempotencyKey.of("key-killed-outbox"));
   }
 
+  /** An append killed after it is durable is stored whole. */
   @Test
   public void anAppendKilledAfterItIsDurableIsStoredWhole() {
     assumeTrue(supportsCrashInjection(), "the suite cannot crash a write of the store");
@@ -2554,6 +2856,7 @@ public abstract class EventStoreContract {
     assertStoredWhole();
   }
 
+  /** A keyed append killed after it is durable is stored whole, and its retry is a replay. */
   @Test
   public void aKeyedAppendKilledAfterItIsDurableIsStoredWholeAndItsRetryIsAReplay() {
     assumeTrue(supportsCrashInjection(), "the suite cannot crash a write of the store");
@@ -2574,6 +2877,7 @@ public abstract class EventStoreContract {
     assertStoredWhole();
   }
 
+  /** A snapshot save killed before it is durable keeps the earlier snapshot. */
   @Test
   public void aSnapshotSaveKilledBeforeItIsDurableKeepsTheEarlierSnapshot() {
     assumeTrue(supportsCrashInjection(), "the suite cannot crash a write of the store");
@@ -2593,6 +2897,7 @@ public abstract class EventStoreContract {
     assertTrue(store.load(A).events().isEmpty());
   }
 
+  /** A first snapshot save killed before it is durable leaves no snapshot. */
   @Test
   public void aFirstSnapshotSaveKilledBeforeItIsDurableLeavesNone() {
     assumeTrue(supportsCrashInjection(), "the suite cannot crash a write of the store");
@@ -2608,6 +2913,7 @@ public abstract class EventStoreContract {
     assertEquals(List.of(1L, 2L), versions(history.events()));
   }
 
+  /** A snapshot save killed after it is durable is used, and a second save works. */
   @Test
   public void aSnapshotSaveKilledAfterItIsDurableIsUsedAndSavesAgain() {
     assumeTrue(supportsCrashInjection(), "the suite cannot crash a write of the store");
@@ -2727,6 +3033,7 @@ public abstract class EventStoreContract {
 
   // ── Transactional outbox ────────────────────────────────────────────────────────────────────
 
+  /** An append stores one outbox entry for each of its events. */
   @Test
   public void anAppendStoresAnOutboxEntryForEachOfItsEvents() {
     assumeTrue(supportsTransactionalOutbox(), "the store writes no outbox entries");
@@ -2738,6 +3045,7 @@ public abstract class EventStoreContract {
     assertEquals(3, outboxIds(store).size());
   }
 
+  /** An append refused for its version stores no outbox entry. */
   @Test
   public void anAppendRefusedForItsVersionStoresNoOutboxEntry() {
     assumeTrue(supportsTransactionalOutbox(), "the store writes no outbox entries");
@@ -2749,6 +3057,7 @@ public abstract class EventStoreContract {
     assertEquals(entryIds(stored(A)), outboxIds(store));
   }
 
+  /** A replayed key stores no outbox entry. */
   @Test
   public void aReplayedKeyStoresNoOutboxEntry() {
     assumeTrue(supportsTransactionalOutbox(), "the store writes no outbox entries");
@@ -2764,6 +3073,7 @@ public abstract class EventStoreContract {
 
   // ── Reopening over the same data ────────────────────────────────────────────────────────────
 
+  /** A reopened store sees the stored events. */
   @Test
   public void aReopenedStoreSeesTheStoredEvents() {
     AppendResult first = store.append(A, events(A, 1, 2), Version.initial());
@@ -2785,6 +3095,7 @@ public abstract class EventStoreContract {
         offsets(all));
   }
 
+  /** A reopened store continues the stream and the global order. */
   @Test
   public void aReopenedStoreContinuesTheStreamAndTheGlobalOrder() {
     AppendResult before = store.append(A, events(A, 1, 2), Version.initial());
@@ -2803,6 +3114,7 @@ public abstract class EventStoreContract {
     assertEquals(List.of(1L, 2L, 3L), versions(reopened.load(A).events()));
   }
 
+  /** A reopened store sees the stored snapshot. */
   @Test
   public void aReopenedStoreSeesTheStoredSnapshot() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
@@ -2816,6 +3128,7 @@ public abstract class EventStoreContract {
     assertEquals(List.of(3L), versions(history.events()));
   }
 
+  /** A reopened store sees the keys recorded before the reopen. */
   @Test
   public void aReopenedStoreSeesTheRecordedKeys() {
     assumeTrue(supportsIdempotentAppend(), "the store has no command inbox");
@@ -2830,6 +3143,7 @@ public abstract class EventStoreContract {
     assertEquals(2, reopened.readStream(A, Version.initial(), 100).size());
   }
 
+  /** A reopened store keeps the purge record. */
   @Test
   public void aReopenedStoreKeepsThePurgeRecord() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
@@ -3174,6 +3488,7 @@ public abstract class EventStoreContract {
 
   // ── Read path: schema version and upcasting ────────────────────────────────────────────────
 
+  /** An event stored below the current version is upcast on every read path. */
   @Test
   public void anEventStoredBelowTheCurrentVersionIsUpcastOnEveryReadPath() {
     store.append(A, events(A, 1, 2), Version.initial());
@@ -3186,6 +3501,7 @@ public abstract class EventStoreContract {
     }
   }
 
+  /** An event is upcast one version at a time, up to the current version. */
   @Test
   public void anEventIsUpcastOneVersionAtATimeUpToTheCurrentVersion() {
     store.append(A, events(A, 1, 1), Version.initial());
@@ -3198,6 +3514,9 @@ public abstract class EventStoreContract {
     }
   }
 
+  /**
+   * An event appended before its upcaster existed is stored at version one, whatever its payload.
+   */
   @Test
   public void anEventAppendedBeforeItsUpcasterExistedIsStoredAtVersionOneWhateverItsPayload() {
     store.append(A, events(A, 1, 1), Version.initial());
@@ -3217,6 +3536,10 @@ public abstract class EventStoreContract {
     assertEquals(List.of(1), fromVersions, "the payload already binds, and is still upcast from 1");
   }
 
+  /**
+   * An event is stored at the version of the writer's upcaster, and a later reader upcasts it from
+   * there.
+   */
   @Test
   public void anEventIsStoredAtTheVersionOfTheWritersUpcaster() {
     store = newStore(Setup.defaults().withUpcasters(List.of(tagging(EVENT_TYPE, 2))));
@@ -3232,6 +3555,9 @@ public abstract class EventStoreContract {
     }
   }
 
+  /**
+   * An event stored above the version of a reader without an upcaster is refused as schema-ahead.
+   */
   @Test
   public void anEventStoredAboveAReaderWithoutAnUpcasterIsRefusedAsSchemaAhead() {
     store = newStore(Setup.defaults().withUpcasters(List.of(tagging(EVENT_TYPE, 2))));
@@ -3242,6 +3568,7 @@ public abstract class EventStoreContract {
     everyReadOfAFails(older, EventSchemaAheadException.class);
   }
 
+  /** An event stored above the version of the reader's upcaster is refused as schema-ahead. */
   @Test
   public void anEventStoredAboveTheReadersUpcasterIsRefusedAsSchemaAhead() {
     store = newStore(Setup.defaults().withUpcasters(List.of(tagging(EVENT_TYPE, 3))));
@@ -3253,6 +3580,7 @@ public abstract class EventStoreContract {
     everyReadOfAFails(older, EventSchemaAheadException.class);
   }
 
+  /** Upcasters for other types do not raise the version that a reader reaches for this type. */
   @Test
   public void upcastersForOtherTypesDoNotRaiseTheVersionAReaderReaches() {
     store = newStore(Setup.defaults().withUpcasters(List.of(tagging(EVENT_TYPE, 2))));
@@ -3271,6 +3599,7 @@ public abstract class EventStoreContract {
 
   // ── Read path: read failures ───────────────────────────────────────────────────────────────
 
+  /** An upcaster that throws fails the read with an EventDeserializationException. */
   @Test
   public void anUpcasterThatThrowsFailsTheReadWithAnEventDeserializationException() {
     store.append(A, events(A, 1, 1), Version.initial());
@@ -3287,6 +3616,10 @@ public abstract class EventStoreContract {
     everyReadOfAFails(upcasting, EventDeserializationException.class);
   }
 
+  /**
+   * An upcaster that returns data the class cannot bind fails the read with an
+   * EventDeserializationException.
+   */
   @Test
   public void anUpcasterReturningDataTheClassCannotBindFailsWithAnEventDeserializationException() {
     store.append(A, events(A, 1, 1), Version.initial());
@@ -3305,6 +3638,7 @@ public abstract class EventStoreContract {
     everyReadOfAFails(upcasting, EventDeserializationException.class);
   }
 
+  /** A key store outage on read is a plain EventStoreException. */
   @Test
   public void aKeyStoreOutageOnReadIsAPlainEventStoreException() {
     store = newStore(secretTypes(new InMemoryCryptoEngine()));
@@ -3316,6 +3650,10 @@ public abstract class EventStoreContract {
         .forEach(EventStoreContract::assertPlainEventStoreException);
   }
 
+  /**
+   * An erased subject's event that the class rejects fails the read with an
+   * EventDeserializationException.
+   */
   @Test
   public void anErasedSubjectsTombstoneTheClassRejectsIsAnEventDeserializationException() {
     var crypto = new InMemoryCryptoEngine();
@@ -3332,6 +3670,10 @@ public abstract class EventStoreContract {
     everyReadOfAFails(store, EventDeserializationException.class);
   }
 
+  /**
+   * An event of a type the registry does not resolve fails the read with an
+   * UnknownEventTypeException.
+   */
   @Test
   public void anEventOfATypeTheRegistryDoesNotResolveIsAnUnknownEventTypeException() {
     store = newStore(retiredTypes());
@@ -3346,6 +3688,7 @@ public abstract class EventStoreContract {
     everyReadOfAFails(later, UnknownEventTypeException.class);
   }
 
+  /** A read that cannot read one event fails as a whole, and skips nothing. */
   @Test
   public void aReadThatCannotReadAnEventFailsAsAWholeAndSkipsNothing() {
     store = newStore(retiredTypes());
@@ -3367,6 +3710,7 @@ public abstract class EventStoreContract {
 
   // ── Snapshot use, migration and discard ────────────────────────────────────────────────────
 
+  /** A snapshot of another version, with a complete migration chain, is migrated and used. */
   @Test
   public void aMismatchedSnapshotWithACompleteMigrationChainIsMigratedAndUsed() {
     assumeTrue(supportsSnapshotSchemaVersions(), "the store has no snapshot schema versions");
@@ -3377,6 +3721,7 @@ public abstract class EventStoreContract {
     assertUsed(migrating.load(A, 2), new ContractState("m>2"));
   }
 
+  /** A snapshot is migrated through every step of its migration chain. */
   @Test
   public void aSnapshotIsMigratedThroughEveryStepOfTheChain() {
     assumeTrue(supportsSnapshotSchemaVersions(), "the store has no snapshot schema versions");
@@ -3391,6 +3736,7 @@ public abstract class EventStoreContract {
     assertUsed(migrating.load(A, 3), new ContractState("m>2>3"));
   }
 
+  /** A snapshot with a gap in its migration chain is discarded. */
   @Test
   public void aSnapshotWithAGapInItsMigrationChainIsDiscarded() {
     assumeTrue(supportsSnapshotSchemaVersions(), "the store has no snapshot schema versions");
@@ -3402,6 +3748,7 @@ public abstract class EventStoreContract {
     assertDiscarded(migrating.load(A, 4));
   }
 
+  /** A snapshot whose migration step goes past the expected version is discarded. */
   @Test
   public void aSnapshotWhoseMigrationStepGoesPastTheExpectedVersionIsDiscarded() {
     assumeTrue(supportsSnapshotSchemaVersions(), "the store has no snapshot schema versions");
@@ -3412,6 +3759,7 @@ public abstract class EventStoreContract {
     assertDiscarded(migrating.load(A, 2));
   }
 
+  /** A snapshot stored above the expected version is discarded. */
   @Test
   public void aSnapshotStoredAboveTheExpectedVersionIsDiscarded() {
     assumeTrue(supportsSnapshotSchemaVersions(), "the store has no snapshot schema versions");
@@ -3424,6 +3772,7 @@ public abstract class EventStoreContract {
     assertDiscarded(migrating.load(A, 2));
   }
 
+  /** A mismatched snapshot is discarded when the store has no migrations. */
   @Test
   public void aMismatchedSnapshotOfAStoreWithoutMigrationsIsDiscarded() {
     assumeTrue(supportsSnapshotSchemaVersions(), "the store has no snapshot schema versions");
@@ -3434,6 +3783,7 @@ public abstract class EventStoreContract {
     assertDiscarded(withoutMigrations.load(A, 2));
   }
 
+  /** A snapshot whose migration step throws is discarded. */
   @Test
   public void aSnapshotWhoseMigrationStepThrowsIsDiscarded() {
     assumeTrue(supportsSnapshotSchemaVersions(), "the store has no snapshot schema versions");
@@ -3448,6 +3798,7 @@ public abstract class EventStoreContract {
     assertDiscarded(migrating.load(A, 2));
   }
 
+  /** A snapshot whose migration step returns null is discarded. */
   @Test
   public void aSnapshotWhoseMigrationStepReturnsNullIsDiscarded() {
     assumeTrue(supportsSnapshotSchemaVersions(), "the store has no snapshot schema versions");
@@ -3462,6 +3813,7 @@ public abstract class EventStoreContract {
     assertDiscarded(migrating.load(A, 3));
   }
 
+  /** A snapshot whose migration step returns another class than its target type is discarded. */
   @Test
   public void aSnapshotWhoseMigrationStepReturnsAnotherClassThanItsToTypeIsDiscarded() {
     assumeTrue(supportsSnapshotSchemaVersions(), "the store has no snapshot schema versions");
@@ -3476,6 +3828,7 @@ public abstract class EventStoreContract {
     assertDiscarded(migrating.load(A, 2));
   }
 
+  /** A snapshot whose state does not deserialize is discarded. */
   @Test
   public void aSnapshotWhoseStateDoesNotDeserializeIsDiscarded() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
@@ -3497,6 +3850,7 @@ public abstract class EventStoreContract {
     }
   }
 
+  /** A snapshot of a retired state type is discarded, even when a migration reaches it. */
   @Test
   public void aSnapshotOfARetiredStateTypeIsDiscarded() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
@@ -3515,6 +3869,10 @@ public abstract class EventStoreContract {
 
   // ── Snapshot crypto failures ───────────────────────────────────────────────────────────────
 
+  /**
+   * A key store outage while deserializing a usable snapshot fails the load with a plain
+   * EventStoreException.
+   */
   @Test
   public void aKeyStoreOutageWhileDeserializingAUsableSnapshotFailsTheLoadPlainly() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
@@ -3537,6 +3895,10 @@ public abstract class EventStoreContract {
     }
   }
 
+  /**
+   * An erased subject's snapshot that the class rejects fails the load with an
+   * EventDeserializationException.
+   */
   @Test
   public void anErasedSubjectsTombstoneAUsableSnapshotRejectsFailsTheLoad() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
@@ -3549,6 +3911,7 @@ public abstract class EventStoreContract {
     assertThrows(EventDeserializationException.class, () -> store.load(A));
   }
 
+  /** A key store outage in a migration step fails the load with a plain EventStoreException. */
   @Test
   public void aKeyStoreOutageInAMigrationStepFailsTheLoadPlainly() {
     assumeTrue(supportsSnapshotSchemaVersions(), "the store has no snapshot schema versions");
@@ -3564,6 +3927,7 @@ public abstract class EventStoreContract {
         assertThrows(EventStoreException.class, () -> migrating.load(A, 2)));
   }
 
+  /** A crypto mapping failure in a migration step is an EventDeserializationException. */
   @Test
   public void aCryptoMappingFailureInAMigrationStepIsAnEventDeserializationException() {
     assumeTrue(supportsSnapshotSchemaVersions(), "the store has no snapshot schema versions");
@@ -3576,6 +3940,7 @@ public abstract class EventStoreContract {
     assertThrows(EventDeserializationException.class, () -> migrating.load(A, 2));
   }
 
+  /** A snapshot discarded for its version is not deserialized. */
   @Test
   public void aSnapshotDiscardedForItsVersionIsNotDeserialized() {
     assumeTrue(supportsSnapshotSchemaVersions(), "the store has no snapshot schema versions");
@@ -3593,6 +3958,7 @@ public abstract class EventStoreContract {
     assertDiscarded(gapped.load(A, 3));
   }
 
+  /** A snapshot discarded for its type is not deserialized. */
   @Test
   public void aSnapshotDiscardedForItsTypeIsNotDeserialized() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
@@ -3629,6 +3995,7 @@ public abstract class EventStoreContract {
     return supportsLastGlobalOffset() ? store.lastGlobalOffset() : null;
   }
 
+  /** An append under a name that the registry does not know is refused and stores nothing. */
   @Test
   public void anAppendUnderANameTheRegistryDoesNotKnowIsRefusedAndStoresNothing() {
     store.append(B, events(B, 1, 1), Version.initial());
@@ -3644,6 +4011,10 @@ public abstract class EventStoreContract {
     assertEquals(head, headOrNull(), "the global head stays");
   }
 
+  /**
+   * An append under another class's name is refused with an UnregisteredEventClassException, and
+   * stores nothing.
+   */
   @Test
   public void anAppendUnderAnotherClassesNameIsRefusedAndStoresNothing() {
     store =
@@ -3667,6 +4038,7 @@ public abstract class EventStoreContract {
     assertTrue(stored(A).isEmpty(), "nothing is stored");
   }
 
+  /** An append with one unknown name is refused as a whole, and stores nothing. */
   @Test
   public void aRefusedNameRefusesTheWholeAppend() {
     List<EventEnvelope> batch =
@@ -3696,6 +4068,7 @@ public abstract class EventStoreContract {
     assertTrue(stored(A).isEmpty(), "nothing is stored");
   }
 
+  /** A keyed append under an unreadable name is refused, and claims no key. */
   @Test
   public void aKeyedAppendUnderAnUnreadableNameIsRefusedAndClaimsNoKey() {
     assumeTrue(supportsIdempotentAppend(), "the store has no idempotent append");
@@ -3719,6 +4092,7 @@ public abstract class EventStoreContract {
     assertEquals(List.of("order-A@1"), values(stored(A)));
   }
 
+  /** A keyed append under an unreadable name is refused even when its key is already recorded. */
   @Test
   public void aKeyedAppendUnderAnUnreadableNameIsRefusedAlsoWhenItsKeyIsRecorded() {
     assumeTrue(supportsIdempotentAppend(), "the store has no idempotent append");
@@ -3737,6 +4111,7 @@ public abstract class EventStoreContract {
     assertEquals(List.of("order-A@1"), values(stored(A)));
   }
 
+  /** An append under an alias of the event's class is stored under the alias. */
   @Test
   public void anAppendUnderAnAliasOfTheEventsClassIsStoredUnderTheAlias() {
     store =
@@ -3757,6 +4132,7 @@ public abstract class EventStoreContract {
     assertEquals(new ContractEvent("order-A@1"), read.getFirst().event());
   }
 
+  /** A renamed class reads its former name and writes its new one. */
   @Test
   public void aRenamedClassReadsItsFormerNameAndWritesItsNewOne() {
     store.append(A, events(A, 1, 1), Version.initial());
@@ -3787,6 +4163,7 @@ public abstract class EventStoreContract {
         payloads(later.load(A).events()));
   }
 
+  /** Two nested records with one simple name round-trip under their own names. */
   @Test
   public void twoNestedRecordsWithOneSimpleNameRoundTripUnderTheirOwnNames() {
     EventType nestedA = new EventType("nested-a.created");
@@ -3814,6 +4191,7 @@ public abstract class EventStoreContract {
     assertEquals(NestedB.Created.class, underTheOthersName.type());
   }
 
+  /** A snapshot is stored under the state's registered name. */
   @Test
   public void aSnapshotIsStoredUnderTheStatesRegisteredName() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
@@ -3874,6 +4252,7 @@ public abstract class EventStoreContract {
     assertEquals(head, headOrNull(), "the global head stays");
   }
 
+  /** A NUL character in an event is refused as invalid input, and nothing is stored. */
   @Test
   public void aNulInAnEventIsRefusedAsInvalidInputAndStoresNothing() {
     assertRefusedStoringNothing(
@@ -3884,6 +4263,7 @@ public abstract class EventStoreContract {
                 Version.initial()));
   }
 
+  /** A NUL character in the metadata of an event is refused, and nothing is stored. */
   @Test
   public void aNulInTheMetadataOfAnEventIsRefusedAndStoresNothing() {
     EventEnvelope event = event(A, 1);
@@ -3908,6 +4288,7 @@ public abstract class EventStoreContract {
     assertRefusedStoringNothing(() -> store.append(A, List.of(withNul), Version.initial()));
   }
 
+  /** A refused value refuses the whole append. */
   @Test
   public void aRefusedValueRefusesTheWholeAppend() {
     assertRefusedStoringNothing(
@@ -3970,6 +4351,7 @@ public abstract class EventStoreContract {
     assertFalse(crypto.isKeyAvailable(SubjectId.of(SUBJECT)), "no subject key is created");
   }
 
+  /** A keyed append with a refused value claims no key. */
   @Test
   public void aKeyedAppendWithARefusedValueClaimsNoKey() {
     assumeTrue(supportsIdempotentAppend(), "the store has no idempotent append");
@@ -4028,6 +4410,7 @@ public abstract class EventStoreContract {
         () -> store.append(A, List.of(amount(A, 1, "1E+1000")), Version.initial()));
   }
 
+  /** The six characters of an escape are stored as text. */
   @Test
   public void theSixCharactersOfAnEscapeAreStoredAsText() {
     store.append(
@@ -4038,6 +4421,7 @@ public abstract class EventStoreContract {
     assertEquals(List.of("literal \\u0000 text"), values(stored(A)));
   }
 
+  /** A snapshot with a refused value is refused, and the earlier snapshot is kept. */
   @Test
   public void aSnapshotWithARefusedValueIsRefusedAndTheEarlierOneKept() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
@@ -4053,6 +4437,9 @@ public abstract class EventStoreContract {
 
   // ── Snapshot state type ────────────────────────────────────────────────────────────────────
 
+  /**
+   * A snapshot of a state class that the registry does not name is refused, and nothing is stored.
+   */
   @Test
   public void aSnapshotOfAStateClassTheRegistryDoesNotNameIsRefused() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
@@ -4067,6 +4454,7 @@ public abstract class EventStoreContract {
     assertNull(store.load(A).snapshotState(), "nothing is stored");
   }
 
+  /** A snapshot of a class that shares the registered state's simple name is refused. */
   @Test
   public void aSnapshotOfAClassSharingTheRegisteredStatesSimpleNameIsRefused() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");

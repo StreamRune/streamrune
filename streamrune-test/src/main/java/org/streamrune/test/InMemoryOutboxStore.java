@@ -147,6 +147,8 @@ public final class InMemoryOutboxStore implements OutboxStore {
   /**
    * Creates a store reading time from the given clock (e.g. a {@link MutableClock}) with the
    * {@linkplain #DEFAULT_CLAIM_LEASE default claim lease}.
+   *
+   * @param clock the clock to read the time from
    */
   public InMemoryOutboxStore(Clock clock) {
     this(clock, DEFAULT_CLAIM_LEASE);
@@ -757,6 +759,8 @@ public final class InMemoryOutboxStore implements OutboxStore {
   /**
    * Returns all entries regardless of status, in the order they were saved ({@code seq}). Use in
    * test assertions.
+   *
+   * @return all entries, in the order they were saved
    */
   public List<OutboxEntry> all() {
     synchronized (lock) {

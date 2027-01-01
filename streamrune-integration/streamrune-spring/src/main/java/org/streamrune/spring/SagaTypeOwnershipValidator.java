@@ -43,6 +43,18 @@ public class SagaTypeOwnershipValidator implements SmartInitializingSingleton {
   private final ObjectProvider<BackgroundRelayHealthContributor> relayHealth;
   private final StreamRuneProperties properties;
 
+  /**
+   * Creates the validator of the saga type ownership.
+   *
+   * @param sagaRunners the saga runners, if any are registered
+   * @param timeoutRunners the saga timeout runners, if any are registered
+   * @param sagaStore the saga store, if one is registered
+   * @param deadLetterStore the saga dead letter store, if one is registered
+   * @param leadership the subscription leadership, if one is registered
+   * @param eventStore the event store, if one is registered
+   * @param relayHealth the background relay health contributor, if one is registered
+   * @param properties the StreamRune settings
+   */
   public SagaTypeOwnershipValidator(
       ObjectProvider<SagaRunner<?>> sagaRunners,
       ObjectProvider<SagaTimeoutRunner<?>> timeoutRunners,

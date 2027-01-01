@@ -85,6 +85,8 @@ public class SagaParallelismStartupCheck {
   /**
    * Startup observer, after the application's own observers at the default priority. {@code public}
    * for the observer invoker Arc generates, see {@link SagaEventPathRetentionConfigurer}.
+   *
+   * @param event the startup event
    */
   public void check(
       @Observes @Priority(Interceptor.Priority.LIBRARY_AFTER + 500) StartupEvent event) {

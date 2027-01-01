@@ -117,6 +117,7 @@ public class StreamRuneCryptoProducers {
      * The crypto backend of {@code backend}.
      *
      * @param backend the storage backend
+     * @param props the crypto configuration
      * @return its crypto backend
      * @throws IllegalStateException if the backend has no crypto backend in this integration
      */
@@ -157,7 +158,15 @@ public class StreamRuneCryptoProducers {
     /** Creates the producer. */
     public FileSystemCryptoProducer() {}
 
-    /** Creates a file-system-backed {@link CryptoEngine}. */
+    /**
+     * Creates a file-system-backed {@link CryptoEngine}.
+     *
+     * @param cryptoBackend the crypto backend the engine is built on
+     * @param dataSource the data source, if one is present
+     * @param props the crypto configuration
+     * @param metrics the metrics collector, if one exists
+     * @return the file-system crypto engine
+     */
     @Produces
     @Singleton
     public CryptoEngine fileSystemCryptoEngine(
@@ -172,7 +181,11 @@ public class StreamRuneCryptoProducers {
           resolvedOrNoop(metrics));
     }
 
-    /** Disposer for {@link #fileSystemCryptoEngine}. */
+    /**
+     * Disposer for {@link #fileSystemCryptoEngine}.
+     *
+     * @param engine the engine to close
+     */
     public void disposeCryptoEngine(@Disposes CryptoEngine engine) {
       closeEngine(engine);
     }
@@ -191,7 +204,15 @@ public class StreamRuneCryptoProducers {
     /** Creates the producer. */
     public PostgresCryptoProducer() {}
 
-    /** Creates a PostgreSQL-backed {@link CryptoEngine}. */
+    /**
+     * Creates a PostgreSQL-backed {@link CryptoEngine}.
+     *
+     * @param cryptoBackend the crypto backend the engine is built on
+     * @param dataSource the data source of the PostgreSQL key store
+     * @param props the crypto configuration
+     * @param metrics the metrics collector, if one exists
+     * @return the PostgreSQL crypto engine
+     */
     @Produces
     @Singleton
     public CryptoEngine postgresCryptoEngine(
@@ -203,7 +224,11 @@ public class StreamRuneCryptoProducers {
           cryptoBackend, dataSource, props, resolvedOrNoop(metrics));
     }
 
-    /** Disposer for {@link #postgresCryptoEngine}. */
+    /**
+     * Disposer for {@link #postgresCryptoEngine}.
+     *
+     * @param engine the engine to close
+     */
     public void disposeCryptoEngine(@Disposes CryptoEngine engine) {
       closeEngine(engine);
     }
@@ -226,7 +251,15 @@ public class StreamRuneCryptoProducers {
       // Nothing to initialise beyond the field initialisers.
     }
 
-    /** Creates a SQLite-backed {@link CryptoEngine}. */
+    /**
+     * Creates a SQLite-backed {@link CryptoEngine}.
+     *
+     * @param cryptoBackend the crypto backend the engine is built on
+     * @param dataSource the data source of the SQLite key store
+     * @param props the crypto configuration
+     * @param metrics the metrics collector, if one exists
+     * @return the SQLite crypto engine
+     */
     @Produces
     @Singleton
     public CryptoEngine sqliteCryptoEngine(
@@ -238,7 +271,11 @@ public class StreamRuneCryptoProducers {
           cryptoBackend, dataSource, props, resolvedOrNoop(metrics));
     }
 
-    /** Disposer for {@link #sqliteCryptoEngine}. */
+    /**
+     * Disposer for {@link #sqliteCryptoEngine}.
+     *
+     * @param engine the engine to close
+     */
     public void disposeCryptoEngine(@Disposes CryptoEngine engine) {
       closeEngine(engine);
     }
@@ -274,6 +311,8 @@ public class StreamRuneCryptoProducers {
      * Wrapping keeps the shutdown-close property while registering no bean of the ubiquitous type
      * at all. A {@code @DefaultBean} would be the wrong direction: it would silently route Vault
      * traffic, bearer token included, over an arbitrary application client.
+     *
+     * @return the HTTP client of the Vault engine
      */
     @Produces
     @Singleton
@@ -281,7 +320,11 @@ public class StreamRuneCryptoProducers {
       return new StreamRuneVaultHttpClient(HttpClient.newHttpClient());
     }
 
-    /** Closes the container-managed Vault {@link HttpClient} on shutdown. */
+    /**
+     * Closes the container-managed Vault {@link HttpClient} on shutdown.
+     *
+     * @param httpClient the client to close
+     */
     public void closeVaultHttpClient(@Disposes StreamRuneVaultHttpClient httpClient) {
       httpClient.close();
     }
@@ -289,6 +332,12 @@ public class StreamRuneCryptoProducers {
     /**
      * Creates a HashiCorp Vault-backed {@link CryptoEngine}. Fails fast when no token is
      * configured.
+     *
+     * @param cryptoBackend the crypto backend the engine is built on
+     * @param httpClient the HTTP client of the Vault engine
+     * @param dataSource the data source, if one is present
+     * @param props the crypto configuration
+     * @return the Vault crypto engine
      */
     @Produces
     @Singleton
@@ -304,7 +353,11 @@ public class StreamRuneCryptoProducers {
           props);
     }
 
-    /** Disposer for {@link #vaultCryptoEngine}. */
+    /**
+     * Disposer for {@link #vaultCryptoEngine}.
+     *
+     * @param engine the engine to close
+     */
     public void disposeCryptoEngine(@Disposes CryptoEngine engine) {
       closeEngine(engine);
     }
@@ -330,6 +383,9 @@ public class StreamRuneCryptoProducers {
      * client's Apache connection pool + idle-connection-reaper thread built inline in the producer
      * and owned by nobody. The region is validated here (fail-fast) exactly as the engine build
      * path requires it.
+     *
+     * @param props the crypto configuration
+     * @return the KMS client of the AWS KMS engine
      */
     @Produces
     @Singleton
@@ -339,7 +395,11 @@ public class StreamRuneCryptoProducers {
       return new StreamRuneKmsClient(KmsClient.builder().region(Region.of(region)).build());
     }
 
-    /** Closes the container-managed {@link KmsClient} on shutdown. */
+    /**
+     * Closes the container-managed {@link KmsClient} on shutdown.
+     *
+     * @param kmsClient the client to close
+     */
     public void closeAwsKmsClient(@Disposes StreamRuneKmsClient kmsClient) {
       kmsClient.close();
     }
@@ -353,6 +413,13 @@ public class StreamRuneCryptoProducers {
      * restarts out of the box; without one the engine fails closed rather than recording in-memory
      * tombstones that vanish on restart. {@code Instance<DataSource>} makes the dependency optional
      * (KMS does not otherwise need a database).
+     *
+     * @param cryptoBackend the crypto backend the engine is built on
+     * @param kmsClient the KMS client of the engine
+     * @param dataSource the data source, if one is present
+     * @param props the crypto configuration
+     * @param metrics the metrics collector, if one exists
+     * @return the AWS KMS crypto engine
      */
     @Produces
     @Singleton
@@ -370,7 +437,11 @@ public class StreamRuneCryptoProducers {
           resolvedOrNoop(metrics));
     }
 
-    /** Disposer for {@link #awsKmsCryptoEngine}. */
+    /**
+     * Disposer for {@link #awsKmsCryptoEngine}.
+     *
+     * @param engine the engine to close
+     */
     public void disposeCryptoEngine(@Disposes CryptoEngine engine) {
       closeEngine(engine);
     }
@@ -476,6 +547,8 @@ public class StreamRuneCryptoProducers {
    * classes are loaded by a different classloader than the application classes in dev-mode/test
    * deployments, so a package-private bean type fails with {@code IllegalAccessError} at runtime
    * even though the package name matches.
+   *
+   * @param client the Vault HTTP client held
    */
   public record StreamRuneVaultHttpClient(HttpClient client) implements AutoCloseable {
     @Override
@@ -487,6 +560,8 @@ public class StreamRuneCryptoProducers {
   /**
    * StreamRune-owned holder for the AWS {@link KmsClient}. Public for the same classloader reason
    * as {@link StreamRuneVaultHttpClient}.
+   *
+   * @param client the AWS KMS client held
    */
   public record StreamRuneKmsClient(KmsClient client) implements AutoCloseable {
     @Override

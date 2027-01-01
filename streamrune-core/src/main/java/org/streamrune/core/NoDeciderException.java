@@ -13,19 +13,38 @@ import java.util.List;
  */
 public class NoDeciderException extends IllegalArgumentException {
 
+  /** The command type that has no decider. */
   private final Class<?> commandType;
+
+  /** The registered command types, listed in the message. */
   private final List<Class<?>> availableCommands;
 
+  /**
+   * Creates an exception for a command type that has no decider.
+   *
+   * @param commandType the command type that has no decider
+   * @param availableCommands the registered command types
+   */
   public NoDeciderException(Class<?> commandType, List<Class<?>> availableCommands) {
     super(buildMessage(commandType, availableCommands));
     this.commandType = commandType;
     this.availableCommands = List.copyOf(availableCommands);
   }
 
+  /**
+   * The command type that has no decider.
+   *
+   * @return the command type that has no decider
+   */
   public Class<?> commandType() {
     return commandType;
   }
 
+  /**
+   * The command types that have a decider.
+   *
+   * @return the command types that have a decider
+   */
   public List<Class<?>> availableCommands() {
     return availableCommands;
   }

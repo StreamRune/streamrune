@@ -35,7 +35,11 @@ public final class InMemoryQueryBus implements QueryBus {
     this.handlers = Map.copyOf(handlers);
   }
 
-  /** Creates a new builder. */
+  /**
+   * Creates a new builder.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }
@@ -77,6 +81,8 @@ public final class InMemoryQueryBus implements QueryBus {
      * @param queryType the query class
      * @param handler functional handler for the query
      * @return this builder
+     * @param <Q> the query type
+     * @param <R> the result type
      */
     public <Q extends Query<R>, R> Builder register(
         Class<Q> queryType, QueryHandler<Q, R> handler) {
@@ -90,7 +96,11 @@ public final class InMemoryQueryBus implements QueryBus {
       return this;
     }
 
-    /** Builds an immutable {@link InMemoryQueryBus} from the registered handlers. */
+    /**
+     * Builds an immutable {@link InMemoryQueryBus} from the registered handlers.
+     *
+     * @return the bus with the registered handlers
+     */
     public InMemoryQueryBus build() {
       return new InMemoryQueryBus(handlers);
     }

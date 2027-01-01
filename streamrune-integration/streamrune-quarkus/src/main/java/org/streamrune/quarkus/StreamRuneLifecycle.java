@@ -112,6 +112,22 @@ public class StreamRuneLifecycle {
   private org.streamrune.core.subscription.SubscriptionLeadership leadership;
   private boolean stopped;
 
+  /**
+   * Creates the lifecycle with the runners and the beans it starts and stops.
+   *
+   * @param multiProjectionRunnerInstance the runner of the continuous projections, if one exists
+   * @param scheduledProjectionRunnerInstance the runner of the scheduled projections, if one exists
+   * @param outboxPollerInstance the outbox poller, if one exists
+   * @param outboxRetentionSweeperInstance the outbox retention sweeper, if one exists
+   * @param inboxRetentionSweeperInstance the inbox retention sweeper, if one exists
+   * @param sagaDeadLetterRetentionSweeperInstance the saga dead-letter retention sweeper, if one
+   *     exists
+   * @param deadLetterRetentionSweeperInstance the dead-letter retention sweeper, if one exists
+   * @param deadLetterRetryRunnerInstance the dead-letter retry runner, if one exists
+   * @param leadershipInstance the single-active-consumer leadership, if one exists
+   * @param commandBusInstance the command bus, if one exists
+   * @param beanManager the CDI bean manager
+   */
   @jakarta.inject.Inject
   public StreamRuneLifecycle(
       // Inject the framework-assembled runners BY NAME so this lifecycle starts/stops only
@@ -178,6 +194,11 @@ public class StreamRuneLifecycle {
     this.beanManager = null;
   }
 
+  /**
+   * Starts the runners once the validators have passed.
+   *
+   * @param event the startup event
+   */
   // Strictly greater than the validators' Interceptor.Priority.LIBRARY_BEFORE so
   // CDI/Arc always notifies StreamRuneConfigValidator, StreamRuneAuthorizationValidator,
   // StreamRuneCommandNamesValidator and SagaStateCryptoValidator FIRST — without an explicit
@@ -294,6 +315,11 @@ public class StreamRuneLifecycle {
             outboxPoller));
   }
 
+  /**
+   * Stops the runners after the application's own shutdown observers run.
+   *
+   * @param event the shutdown event
+   */
   // After the application's own shutdown observers (see the class javadoc). public for the same
   // cross-classloader reason as onStart.
   public void onStop(@Observes @Priority(STOP_AFTER_APPLICATION_PRIORITY) ShutdownEvent event) {
@@ -402,27 +428,47 @@ public class StreamRuneLifecycle {
     }
   }
 
-  /** Returns the started {@link MultiProjectionRunner}, or {@code null} when none is running. */
+  /**
+   * Returns the started {@link MultiProjectionRunner}, or {@code null} when none is running.
+   *
+   * @return the started runner, or {@code null} when none is running
+   */
   public MultiProjectionRunner multiProjectionRunner() {
     return multiProjectionRunner;
   }
 
-  /** Returns the started {@link ScheduledProjectionRunner}, or {@code null} when none. */
+  /**
+   * Returns the started {@link ScheduledProjectionRunner}, or {@code null} when none.
+   *
+   * @return the started runner, or {@code null} when none is running
+   */
   public ScheduledProjectionRunner scheduledProjectionRunner() {
     return scheduledProjectionRunner;
   }
 
-  /** Returns the started {@link OutboxPoller}, or {@code null} when none is running. */
+  /**
+   * Returns the started {@link OutboxPoller}, or {@code null} when none is running.
+   *
+   * @return the started poller, or {@code null} when none is running
+   */
   public OutboxPoller outboxPoller() {
     return outboxPoller;
   }
 
-  /** Returns the started {@link OutboxRetentionSweeper}, or {@code null} when none is running. */
+  /**
+   * Returns the started {@link OutboxRetentionSweeper}, or {@code null} when none is running.
+   *
+   * @return the started sweeper, or {@code null} when none is running
+   */
   public OutboxRetentionSweeper outboxRetentionSweeper() {
     return outboxRetentionSweeper;
   }
 
-  /** Returns the started {@link InboxRetentionSweeper}, or {@code null} when none is running. */
+  /**
+   * Returns the started {@link InboxRetentionSweeper}, or {@code null} when none is running.
+   *
+   * @return the started sweeper, or {@code null} when none is running
+   */
   public InboxRetentionSweeper inboxRetentionSweeper() {
     return inboxRetentionSweeper;
   }
@@ -430,6 +476,8 @@ public class StreamRuneLifecycle {
   /**
    * Returns the started {@link SagaDeadLetterRetentionSweeper}, or {@code null} when none is
    * running.
+   *
+   * @return the started sweeper, or {@code null} when none is running
    */
   public SagaDeadLetterRetentionSweeper sagaDeadLetterRetentionSweeper() {
     return sagaDeadLetterRetentionSweeper;
@@ -437,12 +485,18 @@ public class StreamRuneLifecycle {
 
   /**
    * Returns the started {@link DeadLetterRetentionSweeper}, or {@code null} when none is running.
+   *
+   * @return the started sweeper, or {@code null} when none is running
    */
   public DeadLetterRetentionSweeper deadLetterRetentionSweeper() {
     return deadLetterRetentionSweeper;
   }
 
-  /** Returns the started {@link DeadLetterRetryRunner}, or {@code null} when none is running. */
+  /**
+   * Returns the started {@link DeadLetterRetryRunner}, or {@code null} when none is running.
+   *
+   * @return the started runner, or {@code null} when none is running
+   */
   public DeadLetterRetryRunner deadLetterRetryRunner() {
     return deadLetterRetryRunner;
   }

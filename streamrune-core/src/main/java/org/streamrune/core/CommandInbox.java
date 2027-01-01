@@ -54,7 +54,12 @@ public interface CommandInbox {
     return StoredLength.requireAtMost(commandType, MAX_COMMAND_TYPE_LENGTH, "commandType");
   }
 
-  /** Returns the recorded result for {@code key}, or empty if this command was never processed. */
+  /**
+   * Returns the recorded result for {@code key}, or empty if this command was never processed.
+   *
+   * @param key the idempotency key of the command
+   * @return the recorded result, or empty if the command was never processed
+   */
   Optional<InboxResult> find(IdempotencyKey key);
 
   /**
@@ -70,7 +75,16 @@ public interface CommandInbox {
    */
   int deleteProcessedBefore(Instant cutoff, StopSignal stop);
 
-  /** The recorded outcome of an already-processed command, enough to reconstruct its result. */
+  /**
+   * The recorded outcome of an already-processed command, enough to reconstruct its result.
+   *
+   * @param key the idempotency key of the command
+   * @param commandType the command type the key was recorded under
+   * @param streamId the stream the command targeted
+   * @param finalVersion the version of the stream after the command
+   * @param globalOffsets the global offsets of the events the command appended
+   * @param processedAt when the command was processed
+   */
   record InboxResult(
       IdempotencyKey key,
       String commandType,
@@ -78,6 +92,7 @@ public interface CommandInbox {
       Version finalVersion,
       List<GlobalOffset> globalOffsets,
       Instant processedAt) {
+    /** Checks the components and copies the offsets. */
     public InboxResult {
       Objects.requireNonNull(key, "key is required");
       requireCommandType(commandType);

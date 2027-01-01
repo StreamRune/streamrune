@@ -83,6 +83,12 @@ public final class PostgresEventAuditStore implements EventAuditStore {
 
   private final DataSource dataSource;
 
+  /**
+   * Creates a store on the data source.
+   *
+   * @param dataSource the data source of the store
+   * @throws IllegalArgumentException if {@code dataSource} is {@code null}
+   */
   public PostgresEventAuditStore(DataSource dataSource) {
     if (dataSource == null) {
       throw new IllegalArgumentException("dataSource is required");

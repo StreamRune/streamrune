@@ -447,7 +447,11 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
     this.stopTimeout = Duration.ofMillis(millis);
   }
 
-  /** The same answer as {@link #isAlive()}. */
+  /**
+   * The same answer as {@link #isAlive()}.
+   *
+   * @return {@code true} if the sweep thread is alive
+   */
   public boolean isRunning() {
     return loop.isAlive();
   }
@@ -458,6 +462,9 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
    * #isAlive()} this distinguishes a sweeper that was never started (or was cleanly closed) from
    * one whose sweep thread <em>died</em> — {@code isStarted() && !isAlive()} is the dead-driver
    * signal the saga health check reports DOWN. Mirrors the outbox/DLQ relay liveness surface.
+   *
+   * @return {@code true} if the sweeper was started and has not been closed, also when its sweep
+   *     thread has died
    */
   public boolean isStarted() {
     return loop.isStarted();
@@ -472,6 +479,8 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
    * Whether the sweeper's thread is alive, also after a {@link #close()} that gave up waiting for
    * it. A started sweeper whose thread is not alive died unexpectedly: an {@link Error} escaped the
    * sweep loop, or something other than close() interrupted it — see {@link #isStarted()}.
+   *
+   * @return {@code true} if the sweep thread is alive
    */
   public boolean isAlive() {
     return loop.isAlive();
@@ -481,6 +490,8 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
    * Consecutive sweep-cycle failures; {@code 0} when the last cycle succeeded, rising while the
    * {@link ResilientPollLoop} is in backoff-retry (saga store unreachable). A nonzero value means
    * the sweeper is DEGRADED but still alive. Mirrors {@code OutboxPoller.consecutiveFailures()}.
+   *
+   * @return the number of sweep cycles that failed in a row
    */
   public int consecutiveFailures() {
     return loop.pollLoop().consecutiveFailures();
@@ -490,6 +501,8 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
    * Whether this sweeper re-drives stuck compensation ({@code true}, the default) or only samples
    * the saga backlog gauges (sampling-only mode, {@code
    * streamrune.saga.compensation-retry-enabled=false} in the integrations).
+   *
+   * @return {@code true} if the sweeper re-drives stuck compensation
    */
   public boolean isCompensationRetryEnabled() {
     return compensationRetryEnabled;
@@ -501,6 +514,8 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
    * SagaType#value() value} is the value the saga store persists in {@code saga_type}, keys the
    * sweeper's health component ({@code saga-compensation-retry:<saga type>}) and is the {@code
    * saga.type} tag of its metrics.
+   *
+   * @return the saga type this sweeper re-drives
    */
   public SagaType sagaType() {
     return sagaType;
@@ -511,6 +526,9 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
    * anchored since its start, past the anchor grace: it re-drives nothing here, and the health
    * check reports it {@code DEGRADED}. Always {@code false} for a sweeper of a runner without a
    * lease.
+   *
+   * @return {@code true} if the sweeper follows a lease that no subscription of this process has
+   *     anchored, past the anchor grace
    */
   public boolean leaseUnanchored() {
     return follower != null && follower.unanchoredPastGrace();
@@ -948,12 +966,21 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
     };
   }
 
-  /** Returns a new builder. */
+  /**
+   * Returns a new builder.
+   *
+   * @param <S> the type of the saga state
+   * @return a new builder
+   */
   public static <S extends SagaState> Builder<S> builder() {
     return new Builder<>();
   }
 
-  /** Builder for {@link SagaCompensationRetrySweeper}. */
+  /**
+   * Builder for {@link SagaCompensationRetrySweeper}.
+   *
+   * @param <S> the type of the saga state
+   */
   public static final class Builder<S extends SagaState> {
     private SagaRunner<S> sagaRunner;
     private SagaStore sagaStore;
@@ -969,13 +996,26 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
     private Duration stopTimeout = StopTimeouts.DEFAULT;
     private LongSupplier drainTicker = System::nanoTime;
 
-    /** The saga runner whose compensation logic (and saga type) this sweeper re-drives. */
+    /** Creates an empty builder. */
+    public Builder() {}
+
+    /**
+     * The saga runner whose compensation logic (and saga type) this sweeper re-drives.
+     *
+     * @param sagaRunner the saga runner whose compensation is re-driven
+     * @return this builder
+     */
     public Builder<S> sagaRunner(SagaRunner<S> sagaRunner) {
       this.sagaRunner = sagaRunner;
       return this;
     }
 
-    /** The saga store to poll for stuck {@code COMPENSATING} sagas (must be the runner's store). */
+    /**
+     * The saga store to poll for stuck {@code COMPENSATING} sagas (must be the runner's store).
+     *
+     * @param sagaStore the saga store to poll
+     * @return this builder
+     */
     public Builder<S> sagaStore(SagaStore sagaStore) {
       this.sagaStore = sagaStore;
       return this;
@@ -984,6 +1024,9 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
     /**
      * Single-active-consumer coordinator. Optional; defaults to {@link SubscriptionLeadership#NOOP}
      * (always leader), which makes single- and multi-instance behavior identical.
+     *
+     * @param leadership the single-active-consumer coordinator
+     * @return this builder
      */
     public Builder<S> leadership(SubscriptionLeadership leadership) {
       this.leadership = Objects.requireNonNull(leadership, "leadership is required");
@@ -994,6 +1037,9 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
      * How often to sweep, and the age cutoff below which a freshly-{@code COMPENSATING} saga is not
      * yet re-driven (so the sweeper does not race an in-flight event-path compensation). Defaults
      * to 60 seconds. Must be positive.
+     *
+     * @param retryInterval how often to sweep
+     * @return this builder
      */
     public Builder<S> retryInterval(Duration retryInterval) {
       this.retryInterval = retryInterval;
@@ -1017,6 +1063,9 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
      * this bound and stays {@code COMPENSATING} indefinitely — unless {@link #inboxRetentionMaxAge}
      * is set, or a {@code SagaTimeoutRunner} for the saga type has {@code maxCompensatingDwell}
      * set. Configure one of them wherever a permanent refusal is possible.
+     *
+     * @param giveUpAfter how long a saga may stay compensating before it is faulted
+     * @return this builder
      */
     public Builder<S> giveUpAfter(Duration giveUpAfter) {
       this.giveUpAfter = giveUpAfter;
@@ -1044,6 +1093,9 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
      * key staleness), and zero/negative also disables it — that value means inbox pruning itself is
      * disabled, so keys are never swept and can never go stale. The framework auto-configs wire
      * {@code streamrune.inbox.retention-max-age} in.
+     *
+     * @param inboxRetentionMaxAge the command-inbox retention window
+     * @return this builder
      */
     public Builder<S> inboxRetentionMaxAge(Duration inboxRetentionMaxAge) {
       this.inboxRetentionMaxAge = inboxRetentionMaxAge;
@@ -1053,6 +1105,9 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
     /**
      * The most sagas one batch reads. Defaults to 50. Must be positive. A batch that comes back
      * full and ends at least one episode is followed at once by the next batch of the same cycle.
+     *
+     * @param batchSize the most sagas one batch reads
+     * @return this builder
      */
     public Builder<S> batchSize(int batchSize) {
       this.batchSize = batchSize;
@@ -1062,6 +1117,9 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
     /**
      * The clock the due cutoff and the give-up age are computed from. Defaults to {@link
      * Clock#systemUTC()}.
+     *
+     * @param clock the clock the cutoffs are computed from
+     * @return this builder
      */
     public Builder<S> clock(Clock clock) {
       this.clock = clock;
@@ -1078,6 +1136,9 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
      * skip the sweeper only when no {@code StreamRuneMetrics} is wired either, since it would then
      * have nothing to re-drive or sample. {@link #build()} validates {@code retryInterval} and
      * {@code giveUpAfter} in both modes.
+     *
+     * @param enabled {@code true} to re-drive stuck compensation, {@code false} for sampling only
+     * @return this builder
      */
     public Builder<S> compensationRetryEnabled(boolean enabled) {
       this.compensationRetryEnabled = enabled;
@@ -1102,19 +1163,17 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
       return this;
     }
 
-    /** Metrics collector. Optional; defaults to {@link StreamRuneMetrics#NOOP}. */
+    /**
+     * Metrics collector. Optional; defaults to {@link StreamRuneMetrics#NOOP}.
+     *
+     * @param metrics the metrics collector
+     * @return this builder
+     */
     public Builder<S> metrics(StreamRuneMetrics metrics) {
       this.metrics = Objects.requireNonNull(metrics, "metrics is required");
       return this;
     }
 
-    /**
-     * Builds the sweeper. All required fields must be set and durations must be positive. A saga
-     * store with another storage identity than the runner's logs a WARN.
-     *
-     * @throws NullPointerException if a required dependency is missing
-     * @throws IllegalArgumentException if a duration or the batch size is not positive
-     */
     /**
      * How long {@link SagaCompensationRetrySweeper#close()} waits for the re-drive in progress
      * before it gives up with a WARN. It counts from the first close(); a later one waits for what
@@ -1130,6 +1189,14 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
       return this;
     }
 
+    /**
+     * Builds the sweeper. All required fields must be set and durations must be positive. A saga
+     * store with another storage identity than the runner's logs a WARN.
+     *
+     * @return the sweeper
+     * @throws NullPointerException if a required dependency is missing
+     * @throws IllegalArgumentException if a duration or the batch size is not positive
+     */
     public SagaCompensationRetrySweeper<S> build() {
       Objects.requireNonNull(sagaRunner, "sagaRunner is required");
       Objects.requireNonNull(sagaStore, "sagaStore is required");

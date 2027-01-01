@@ -27,10 +27,22 @@ public final class GdprExportException extends RuntimeException {
   @Serial private static final long serialVersionUID = 1L;
 
   // The raw value, not the SubjectId record: the record is not Serializable and an exception is.
+  /** The raw value of the subject id. */
   private final String subjectId;
+
+  /** The name of the collector that failed. */
   private final String failedCollectorName;
+
   private final transient Map<String, Object> partialSections;
 
+  /**
+   * Creates the exception for a failed export.
+   *
+   * @param subjectId the subject whose export failed
+   * @param failedCollectorName the name of the collector that failed
+   * @param partialSections the sections collected before the failure
+   * @param cause the cause of the failure
+   */
   public GdprExportException(
       SubjectId subjectId,
       String failedCollectorName,
@@ -50,10 +62,20 @@ public final class GdprExportException extends RuntimeException {
             : Collections.unmodifiableMap(new LinkedHashMap<>(partialSections));
   }
 
+  /**
+   * The subject whose export failed.
+   *
+   * @return the subject whose export failed
+   */
   public SubjectId subjectId() {
     return SubjectId.of(subjectId);
   }
 
+  /**
+   * The name of the collector that failed.
+   *
+   * @return the name of the collector that failed
+   */
   public String failedCollectorName() {
     return failedCollectorName;
   }
@@ -61,6 +83,8 @@ public final class GdprExportException extends RuntimeException {
   /**
    * Immutable snapshot of the sections collected before the failure, in collector registration
    * order. The values are those a {@link org.streamrune.core.gdpr.SubjectExport} holds.
+   *
+   * @return the sections collected before the failure
    */
   public Map<String, Object> partialSections() {
     return partialSections;

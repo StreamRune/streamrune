@@ -423,7 +423,11 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     this.metrics.registerInFlightCommandsGauge(inFlightCommands::get);
   }
 
-  /** Creates a new builder for configuring the command bus. */
+  /**
+   * Creates a new builder for configuring the command bus.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }
@@ -3182,7 +3186,11 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     }
   }
 
-  /** Returns true if the command bus has been closed. */
+  /**
+   * Returns true if the command bus has been closed.
+   *
+   * @return {@code true} if the command bus has been closed
+   */
   public boolean isClosed() {
     return closed.get();
   }
@@ -3293,7 +3301,12 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
 
     Builder() {}
 
-    /** Sets the event store for persistence. */
+    /**
+     * Sets the event store for persistence.
+     *
+     * @param eventStore the event store to persist to
+     * @return this builder
+     */
     public Builder eventStore(EventStore eventStore) {
       this.eventStore = eventStore;
       return this;
@@ -3433,19 +3446,34 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           registry.values(), commandNames != null ? commandNames : CommandNames.builder().build());
     }
 
-    /** Sets the aggregate locker for concurrency control. */
+    /**
+     * Sets the aggregate locker for concurrency control.
+     *
+     * @param locker the aggregate locker
+     * @return this builder
+     */
     public Builder locker(AggregateLocker locker) {
       this.locker = locker;
       return this;
     }
 
-    /** Sets the retry policy for optimistic lock conflicts. */
+    /**
+     * Sets the retry policy for optimistic lock conflicts.
+     *
+     * @param retryPolicy the retry policy for an optimistic lock conflict
+     * @return this builder
+     */
     public Builder retryPolicy(RetryPolicy retryPolicy) {
       this.retryPolicy = retryPolicy;
       return this;
     }
 
-    /** Sets the snapshot policy. */
+    /**
+     * Sets the snapshot policy.
+     *
+     * @param snapshotPolicy the snapshot policy
+     * @return this builder
+     */
     public Builder snapshotPolicy(SnapshotPolicy snapshotPolicy) {
       this.snapshotPolicy = snapshotPolicy;
       return this;
@@ -3457,13 +3485,20 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      *
      * @throws NullPointerException if {@code lockTimeout} is null — refused here rather than on the
      *     first command's lock acquisition
+     * @param lockTimeout the time to wait for an aggregate lock
+     * @return this builder
      */
     public Builder lockTimeout(Duration lockTimeout) {
       this.lockTimeout = Objects.requireNonNull(lockTimeout, "lockTimeout is required");
       return this;
     }
 
-    /** Sets the stripe count for the default striped locker. Defaults to 1024. */
+    /**
+     * Sets the stripe count for the default striped locker. Defaults to 1024.
+     *
+     * @param stripeCount the number of stripes of the default striped locker
+     * @return this builder
+     */
     public Builder stripeCount(int stripeCount) {
       this.stripeCount = stripeCount;
       return this;
@@ -3485,6 +3520,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      *
      * @param maxInFlightAsyncCommands must be {@literal >} 0
      * @throws IllegalArgumentException if not positive
+     * @return this builder
      */
     public Builder maxInFlightAsyncCommands(int maxInFlightAsyncCommands) {
       if (maxInFlightAsyncCommands <= 0) {
@@ -3503,6 +3539,9 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      * can be dead-lettered must round-trip through the mapper (a {@code record} does by default;
      * see {@link Command}). Nothing checks that when a command is registered. {@link
      * DeadLetterRetryRunner#createObjectMapper} builds a mapper that suits both sides.
+     *
+     * @param objectMapper the object mapper that serializes a dead-lettered command
+     * @return this builder
      */
     public Builder objectMapper(ObjectMapper objectMapper) {
       this.objectMapper = objectMapper;
@@ -3541,6 +3580,9 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      * a saga's command runs fails to its caller: a caller that swallows the failure (an inline
      * projection's {@code after()}) loses it. A listener that wants a failed command parked in the
      * queue dispatches it outside {@code continuing}.
+     *
+     * @param deadLetterQueue the queue that receives the failed commands
+     * @return this builder
      */
     public Builder deadLetterQueue(DeadLetterQueue deadLetterQueue) {
       this.deadLetterQueue = deadLetterQueue;
@@ -3557,6 +3599,9 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      * failure is never dead-lettered whatever the predicate says: an inbox lookup that failed after
      * the decider rejected a keyed command, because a replay could only repeat the recorded outcome
      * or re-run the rejected decision.
+     *
+     * @param dlqEligible the predicate that decides which failures are dead-lettered
+     * @return this builder
      */
     public Builder dlqEligible(Predicate<Throwable> dlqEligible) {
       this.dlqEligible = dlqEligible;
@@ -3625,6 +3670,9 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      *
      * <p>Repeated calls accumulate: interceptors from every call (either overload) run in the order
      * they were added — a later call never silently replaces earlier ones.
+     *
+     * @param interceptors the interceptors to add
+     * @return this builder
      */
     public Builder interceptors(List<CommandInterceptor> interceptors) {
       this.interceptors.addAll(interceptors);
@@ -3634,6 +3682,9 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     /**
      * Adds command interceptors. Convenience varargs overload; repeated calls accumulate — see
      * {@link #interceptors(List)}.
+     *
+     * @param interceptors the interceptors to add
+     * @return this builder
      */
     public Builder interceptors(CommandInterceptor... interceptors) {
       this.interceptors.addAll(List.of(interceptors));
@@ -3685,6 +3736,9 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      * <p>Not applied to synchronous {@link #execute}, which runs on the caller's thread where the
      * context is already present. The returned runnable must run the task on the thread it is run
      * on; if it throws before running the task, the command's future fails with that throwable.
+     *
+     * @param asyncTaskWrapper the wrapper applied to each async task
+     * @return this builder
      */
     public Builder asyncTaskWrapper(UnaryOperator<Runnable> asyncTaskWrapper) {
       this.asyncTaskWrapper = asyncTaskWrapper;
@@ -3748,6 +3802,9 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      * to assert append-time stamping. The clock is read once per produced event, so events of one
      * command and successive commands under one bound request context receive distinct timestamps
      * rather than sharing the request-creation instant.
+     *
+     * @param clock the clock that stamps each event
+     * @return this builder
      */
     public Builder clock(Clock clock) {
       this.clock = clock;
@@ -3758,6 +3815,9 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      * Sets the {@link CommandInbox} used for idempotent command execution. Required when {@link
      * VirtualThreadCommandBus#execute(Command, IdempotencyKey)} is called; nullable — only
      * validated at call time, not at build time.
+     *
+     * @param commandInbox the command inbox
+     * @return this builder
      */
     public Builder commandInbox(CommandInbox commandInbox) {
       this.commandInbox = commandInbox;
@@ -3779,6 +3839,14 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      *     registered, it overlaps a registered command type under a different aggregate type,
      *     {@code decider} is already registered under a different aggregate type, or any argument
      *     is null
+     * @param <C> the command type
+     * @param <S> the aggregate state type
+     * @param <E> the domain event type
+     * @param aggregateType the aggregate type the command type is registered under
+     * @param commandType the command type
+     * @param idExtractor the function that reads the aggregate id from a command
+     * @param decider the decider of the command type
+     * @return this builder
      */
     public <C extends Command, S extends AggregateState, E extends DomainEvent> Builder register(
         AggregateType aggregateType,
@@ -3907,6 +3975,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      *     — without one, {@code publishToDeadLetterQueue} cannot serialize the command, and failing
      *     fast here is clearer than a later NullPointerException that would shadow the original
      *     command failure
+     * @return the command bus
      */
     public VirtualThreadCommandBus build() {
       boolean graalJitAllowed =

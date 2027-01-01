@@ -30,10 +30,21 @@ package org.streamrune.core.crypto;
  */
 public class SubjectForgottenException extends RuntimeException {
 
+  /**
+   * Creates an exception with the given message.
+   *
+   * @param message the detail message
+   */
   public SubjectForgottenException(String message) {
     super(message);
   }
 
+  /**
+   * Creates an exception with the given message and cause.
+   *
+   * @param message the detail message
+   * @param cause the cause of the failure
+   */
   public SubjectForgottenException(String message, Throwable cause) {
     super(message, cause);
   }

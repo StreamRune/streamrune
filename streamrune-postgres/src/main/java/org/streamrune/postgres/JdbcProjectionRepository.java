@@ -195,6 +195,9 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
    * is encrypted at rest and falls within GDPR forget scope. This convenience constructor stays for
    * single-node tests and applications that deliberately do not encrypt read models; its
    * crypto-blindness is as visible as the saga store's (whose factory names the same choice).
+   *
+   * @param dataSource the data source of the repository
+   * @throws IllegalArgumentException if {@code dataSource} is {@code null}
    */
   public JdbcProjectionRepository(DataSource dataSource) {
     this(dataSource, createObjectMapper(null, StreamRuneMetrics.NOOP));

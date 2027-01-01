@@ -23,6 +23,13 @@ public final class CryptoForgetListenHealthRegistrar implements SmartLifecycle {
   private volatile boolean running;
   private boolean registered;
 
+  /**
+   * Creates the registrar, which registers the crypto engines with the health contributor when it
+   * starts.
+   *
+   * @param cryptoEngines the crypto engines, if any are registered
+   * @param relayHealth the background relay health contributor
+   */
   public CryptoForgetListenHealthRegistrar(
       ObjectProvider<CryptoEngine> cryptoEngines, BackgroundRelayHealthContributor relayHealth) {
     this.cryptoEngines = cryptoEngines;

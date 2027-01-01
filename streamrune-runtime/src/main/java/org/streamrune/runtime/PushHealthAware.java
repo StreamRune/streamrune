@@ -49,6 +49,8 @@ public interface PushHealthAware {
   /**
    * Current push-path liveness. Only meaningful once the subscription has been started; a
    * not-yet-started subscription is covered by its lifecycle state instead.
+   *
+   * @return the push-path liveness
    */
   PushPathStatus pushPathStatus();
 }

@@ -23,6 +23,18 @@ public class StreamRuneConfigValidator {
   private final Instance<org.streamrune.core.CommandInbox> commandInbox;
   private final Instance<org.streamrune.core.DeadLetterQueue> deadLetterQueue;
 
+  /**
+   * Creates the validator with the configuration and the optional instances it checks.
+   *
+   * @param properties the StreamRune configuration
+   * @param outboxStore the outbox store, if one exists
+   * @param outboxPublisher the outbox publisher, if one exists
+   * @param beanManager the CDI bean manager
+   * @param sagaDeadLetterStore the saga dead-letter store, if one exists
+   * @param forgetSubjectService the forget service, if one exists
+   * @param commandInbox the command inbox, if one exists
+   * @param deadLetterQueue the dead-letter queue, if one exists
+   */
   @jakarta.inject.Inject
   public StreamRuneConfigValidator(
       StreamRuneQuarkusProperties properties,
@@ -126,6 +138,11 @@ public class StreamRuneConfigValidator {
     this.deadLetterQueue = null;
   }
 
+  /**
+   * Fails startup when the configuration is invalid, before any runner starts.
+   *
+   * @param event the startup event
+   */
   // Without an explicit @Priority, CDI/Arc observer ordering among the several
   // @Observes StartupEvent methods in this module is UNSPECIFIED, so this fail-closed check could
   // run AFTER StreamRuneLifecycle.onStart had already started the runners — whose first poll

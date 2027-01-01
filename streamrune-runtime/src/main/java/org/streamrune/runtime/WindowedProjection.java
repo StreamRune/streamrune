@@ -101,6 +101,7 @@ import org.streamrune.core.projection.WindowSink;
  * @deprecated keep a read model with the window in its id, which is stored with its checkpoint. A
  *     {@code WindowedProjection} holds its open windows in memory only: after a restart or a
  *     failover the final result of a window covers only the events since then.
+ * @param <W> the type of the window state
  */
 @Deprecated(since = "1.1.0")
 public final class WindowedProjection<W> implements Projection {
@@ -150,6 +151,12 @@ public final class WindowedProjection<W> implements Projection {
     this.sink = b.sink;
   }
 
+  /**
+   * Returns a new builder for a windowed projection.
+   *
+   * @param <W> the type of the window state
+   * @return a new builder
+   */
   public static <W> Builder<W> builder() {
     return new Builder<>();
   }
@@ -407,6 +414,11 @@ public final class WindowedProjection<W> implements Projection {
    */
   private record PendingState<W>(Instant windowStart, W state, boolean intoClosed) {}
 
+  /**
+   * Collects the settings of a windowed projection.
+   *
+   * @param <W> the type of the window state
+   */
   public static final class Builder<W> {
     private Duration size;
     private Duration slide;
@@ -416,26 +428,59 @@ public final class WindowedProjection<W> implements Projection {
     private BiFunction<W, EventEnvelope, W> accumulator;
     private WindowSink<W> sink;
 
+    /** Creates an empty builder. */
+    public Builder() {}
+
+    /**
+     * Sets the size of a window.
+     *
+     * @param size the size of a window
+     * @return this builder
+     */
     public Builder<W> size(Duration size) {
       this.size = size;
       return this;
     }
 
+    /**
+     * Sets the distance between the starts of two windows. The size by default.
+     *
+     * @param slide the distance between the starts of two windows
+     * @return this builder
+     */
     public Builder<W> slide(Duration slide) {
       this.slide = slide;
       return this;
     }
 
+    /**
+     * Sets how long a window waits for late events after its end.
+     *
+     * @param grace the grace period
+     * @return this builder
+     */
     public Builder<W> grace(Duration grace) {
       this.grace = grace;
       return this;
     }
 
+    /**
+     * Sets what happens to an event that arrives after its window closed.
+     *
+     * @param policy the policy for late events
+     * @return this builder
+     */
     public Builder<W> lateData(LateDataPolicy policy) {
       this.lateDataPolicy = policy;
       return this;
     }
 
+    /**
+     * Sets the state that a window starts with.
+     *
+     * @param initialState the supplier of the initial state
+     * @return this builder
+     */
     public Builder<W> initialState(Supplier<W> initialState) {
       this.initialState = initialState;
       return this;
@@ -448,17 +493,31 @@ public final class WindowedProjection<W> implements Projection {
      * class (an event whose accumulator or sink call throws is left wholly un-applied) holds only
      * when the accumulator leaves it untouched. An in-place update is already visible when a later
      * callback for the same event throws, and the re-delivered batch then counts that event twice.
+     *
+     * @param accumulator the fold that adds an event to a window's state
+     * @return this builder
      */
     public Builder<W> accumulator(BiFunction<W, EventEnvelope, W> accumulator) {
       this.accumulator = accumulator;
       return this;
     }
 
+    /**
+     * Sets the sink that receives the windows.
+     *
+     * @param sink the sink
+     * @return this builder
+     */
     public Builder<W> sink(WindowSink<W> sink) {
       this.sink = sink;
       return this;
     }
 
+    /**
+     * Builds the projection.
+     *
+     * @return the projection
+     */
     public WindowedProjection<W> build() {
       if (size == null) {
         throw new IllegalArgumentException("size is required");

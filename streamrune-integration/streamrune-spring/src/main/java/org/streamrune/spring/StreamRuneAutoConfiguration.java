@@ -113,6 +113,8 @@ import org.streamrune.runtime.gdpr.ForgetSubjectService;
   ReadModelStoresConfiguration.class
 })
 public class StreamRuneAutoConfiguration {
+  /** Creates the auto-configuration. */
+  public StreamRuneAutoConfiguration() {}
 
   private static final Logger LOG = LoggerFactory.getLogger(StreamRuneAutoConfiguration.class);
 
@@ -302,6 +304,8 @@ public class StreamRuneAutoConfiguration {
    * implements only the framework's own {@link AuthenticatedUserResolver}, so linking it never
    * touches a Spring Security type — those appear solely inside method bodies, which are resolved
    * lazily.
+   *
+   * @return the Spring Security user resolver bean
    */
   @Bean
   @ConditionalOnClass(name = "org.springframework.security.core.context.SecurityContextHolder")
@@ -317,6 +321,10 @@ public class StreamRuneAutoConfiguration {
    * X-User-Id} header is the identity); otherwise an {@link AuthenticatedUserResolver} bean selects
    * the authenticated principal, and without one every request is anonymous and the header is
    * ignored. Fail-closed: the header is never an identity unless the flag says so.
+   *
+   * @param properties the StreamRune settings
+   * @param authenticatedUserResolver the resolver of the authenticated user, if one is registered
+   * @return the request identity policy bean
    */
   @Bean
   @ConditionalOnMissingBean
@@ -362,6 +370,13 @@ public class StreamRuneAutoConfiguration {
    * streamrune.read-model.schema.auto-initialize} (unset, the former), and schema validation, which
    * is always on.
    *
+   * @param backend the storage backend
+   * @param dataSource the data source of the application
+   * @param properties the StreamRune settings
+   * @param cryptoEngineProvider the crypto engine, if one is registered
+   * @param metricsProvider the metrics collector, if one is registered
+   * @param tracingProvider the tracing, if one is registered
+   * @return the stores of the selected backend
    * @throws IllegalStateException if multiple CryptoEngine beans exist with none marked
    *     {@code @Primary} — silently skipping encryption would persist PII as plaintext
    */
@@ -426,6 +441,17 @@ public class StreamRuneAutoConfiguration {
    * streamrune.event-store.max-concurrent-appends} the application set is logged once as a WARN by
    * the event store, which has no such limit in that mode.
    *
+   * @param stores the stores of the selected backend
+   * @param typeRegistryProvider the event type registry, if one is registered
+   * @param properties the StreamRune settings
+   * @param upcasterProvider the event upcasters, if any are registered
+   * @param snapshotMigrationProvider the snapshot migrations, if any are registered
+   * @param eventAuditStoreProvider the event audit store, if one is registered
+   * @param outboxEventMapperProvider the outbox event mapper, if one is registered
+   * @param outboxStoreProvider the outbox store, if one is registered
+   * @param commandInboxProvider the command inbox, if one is registered
+   * @param environment the Spring environment
+   * @return the event store factory bean
    * @throws IllegalArgumentException if one of those store beans is not the backend's own type: the
    *     store could not share the event store's transaction
    * @throws IllegalStateException if {@code streamrune.event-store.statement-timeout}, {@code
@@ -529,6 +555,9 @@ public class StreamRuneAutoConfiguration {
    * a non-atomic dual write. The event store is the single source of truth: derive read models from
    * events via projections (inline, continuous, or scheduled), and use the outbox for external side
    * effects, instead of writing both stores in one handler.
+   *
+   * @param factory the event store factory
+   * @return the event store bean
    */
   @Bean
   @ConditionalOnBean(EventStoreFactory.class)
@@ -541,6 +570,11 @@ public class StreamRuneAutoConfiguration {
    * Creates a default LocalStripedLocker with configured stripe count, tracing its acquisitions
    * through the {@link StreamRuneTracing} bean; a failure of that tracing counts in the {@link
    * org.streamrune.core.StreamRuneMetrics} bean.
+   *
+   * @param properties the StreamRune settings
+   * @param tracingProvider the tracing, if one is registered
+   * @param metricsProvider the metrics collector, if one is registered
+   * @return the aggregate locker bean
    */
   @Bean
   @ConditionalOnMissingBean(org.streamrune.core.AggregateLocker.class)
@@ -568,6 +602,9 @@ public class StreamRuneAutoConfiguration {
    * decorating {@link AuditingQueryBus} is left without metrics so dispatched/duration are counted
    * exactly once. Cache hits short-circuit before reaching this bus and are tracked separately via
    * the {@link CachingQueryBus} cache meters.
+   *
+   * @param metricsProvider the metrics collector, if one is registered
+   * @return the simple query bus bean
    */
   @Bean
   @ConditionalOnMissingBean(SimpleQueryBus.class)
@@ -590,6 +627,11 @@ public class StreamRuneAutoConfiguration {
    * the cache is touched. Absent, no authorization check runs here and behavior is unchanged; see
    * {@link org.streamrune.core.QueryAuthorizer}'s javadoc for why one is usually needed once
    * caching is enabled for a query whose results depend on the caller.
+   *
+   * @param delegate the query bus that runs the query when the cache misses
+   * @param metricsProvider the metrics collector, if one is registered
+   * @param authorizerProvider the query authorizer, if one is registered
+   * @return the caching query bus bean
    */
   @Bean
   @ConditionalOnProperty(prefix = "streamrune.query-cache", name = "enabled", havingValue = "true")
@@ -607,6 +649,9 @@ public class StreamRuneAutoConfiguration {
   /**
    * Creates a {@link CacheInvalidator} backed by the auto-configured {@link CachingQueryBus}. Only
    * registered when a {@link CachingQueryBus} bean is present.
+   *
+   * @param bus the caching query bus
+   * @return the cache invalidator bean
    */
   @Bean
   @ConditionalOnBean(CachingQueryBus.class)
@@ -620,6 +665,12 @@ public class StreamRuneAutoConfiguration {
    * CachingQueryBus (if enabled) → AuditingQueryBus (if AuditStore available), inside an {@link
    * UnboundRequestContextQueryBus} over the {@link RequestAttributeContextSource} bean in a servlet
    * web application.
+   *
+   * @param simpleBus the simple query bus
+   * @param cachingBusProvider the caching query bus, if one is registered
+   * @param auditStoreProvider the audit store, if one is registered
+   * @param requestContextSourceProvider the request context source, if one is registered
+   * @return the query bus bean
    */
   // Back off on any application-defined QueryBus by TYPE, not just a bean literally named
   // "queryBus". A user QueryBus under any other name (e.g. a tenant/authorization-filtering
@@ -702,6 +753,22 @@ public class StreamRuneAutoConfiguration {
    * state-class schema, so it belongs next to that code and is released with it, exactly as {@code
    * docs/guide/advanced/snapshot-versioning.md} specifies.
    *
+   * @param eventStore the event store
+   * @param eventTypeRegistryProvider the event type registry, if one is registered
+   * @param locker the aggregate locker
+   * @param properties the StreamRune settings
+   * @param snapshotPolicyProvider the snapshot policy, if one is registered
+   * @param interceptorProvider the command interceptors, if any are registered
+   * @param registrationProvider the decider registrations, if any are registered
+   * @param metricsProvider the metrics collector, if one is registered
+   * @param deadLetterQueueProvider the dead letter queue, if one is registered
+   * @param cryptoEngineProvider the crypto engine, if one is registered
+   * @param commandInboxProvider the command inbox, if one is registered
+   * @param requestContextSourceProvider the request context source, if one is registered
+   * @param tracingProvider the tracing, if one is registered
+   * @param commandNamesProvider the command names, if one is registered
+   * @param commandTypeRegistryProvider the command type registry, if one is registered
+   * @return the virtual thread command bus bean
    * @throws IllegalStateException if a {@link DeciderRegistration} bean exists and no {@link
    *     EventTypeRegistry} bean does, with the message of {@code
    *     EventTypeRegistryWiringMessages.noRegistry}, or exists and the EventTypeRegistry bean
@@ -891,6 +958,8 @@ public class StreamRuneAutoConfiguration {
    * Micronaut integrations. When the endpoint is enabled, the nested SSE configuration feeds the
    * publisher from the event store ({@code streamRuneSseEventFeed(...)}) and subscribes its clients
    * to it ({@code streamRuneSseController(...)}).
+   *
+   * @return the SSE event publisher bean
    */
   @Bean
   @ConditionalOnMissingBean(SseEventPublisher.class)
@@ -1076,6 +1145,8 @@ public class StreamRuneAutoConfiguration {
    * Aggregates outbox-relay and DLQ-retry-runner liveness for the health endpoint. The runners
    * register themselves into it when they are created (below), so {@code /health} reports DOWN when
    * a started relay's poll thread has died instead of silently reporting UP.
+   *
+   * @return the background relay health contributor bean
    */
   @Bean
   @ConditionalOnMissingBean(org.streamrune.runtime.BackgroundRelayHealthContributor.class)
@@ -1088,6 +1159,8 @@ public class StreamRuneAutoConfiguration {
    * The tracing of an application without {@code opentelemetry-api} on its classpath: {@link
    * StreamRuneTracing#NOOP}, which traces nothing and loads no OpenTelemetry class. An application
    * {@code StreamRuneTracing} bean replaces it.
+   *
+   * @return the no-op tracing bean
    */
   @Bean
   @ConditionalOnMissingClass("io.opentelemetry.api.OpenTelemetry")
@@ -1218,6 +1291,13 @@ public class StreamRuneAutoConfiguration {
    * emitted. Returning {@code null} when no OffsetStore exists mirrors {@link
    * ProjectionAutoConfig}, whose {@code healthProvider.ifAvailable(...)} consumer filters the
    * resulting NullBean.
+   *
+   * @param eventStore the event store
+   * @param offsetStoreProvider the offset store, if one is registered
+   * @param metricsProvider the metrics collector, if one is registered
+   * @param properties the StreamRune settings
+   * @return the subscription health contributor bean, or {@code null} when there is no {@code
+   *     OffsetStore} bean
    */
   @Bean
   @ConditionalOnBean(EventStore.class)
@@ -1358,6 +1438,10 @@ public class StreamRuneAutoConfiguration {
   /**
    * Registers a MicrometerStreamRuneMetrics bean when a MeterRegistry is available. Meter names use
    * the {@code streamrune.metrics.prefix} property (default {@code streamrune}).
+   *
+   * @param meterRegistry the Micrometer meter registry
+   * @param properties the StreamRune settings
+   * @return the metrics bean
    */
   @Bean
   @ConditionalOnMissingBean(org.streamrune.core.StreamRuneMetrics.class)
@@ -1374,7 +1458,12 @@ public class StreamRuneAutoConfiguration {
         .build();
   }
 
-  /** Registers a circuit breaker interceptor with configured failure threshold and cooldown. */
+  /**
+   * Registers a circuit breaker interceptor with configured failure threshold and cooldown.
+   *
+   * @param properties the StreamRune settings
+   * @return the circuit breaker interceptor bean
+   */
   @Bean
   @Order(CommandInterceptorOrdering.ORDER_CIRCUIT_BREAKER)
   @ConditionalOnMissingBean(CircuitBreakerCommandInterceptor.class)
@@ -1387,6 +1476,9 @@ public class StreamRuneAutoConfiguration {
   /**
    * Registers an authorization interceptor when the application provides a {@link
    * CommandAuthorizationPolicy} bean.
+   *
+   * @param policy the command authorization policy
+   * @return the authorization interceptor bean
    */
   @Bean
   @Order(CommandInterceptorOrdering.ORDER_AUTHORIZATION)
@@ -1399,6 +1491,8 @@ public class StreamRuneAutoConfiguration {
 
   /**
    * Registers a {@link SpringSecurityUserRoleResolver} when Spring Security is on the classpath.
+   *
+   * @return the Spring Security user role resolver bean
    */
   @Bean
   @ConditionalOnClass(name = "org.springframework.security.core.context.SecurityContextHolder")
@@ -1419,6 +1513,9 @@ public class StreamRuneAutoConfiguration {
    * serve one principal's authorities to a different caller presenting the same user ID.
    * Applications whose resolver is a pure function of the user ID (e.g. a database lookup) can opt
    * in explicitly by defining a {@code CachingUserRoleResolver} bean wrapping their resolver.
+   *
+   * @param resolver the user role resolver
+   * @return the annotation authorization interceptor bean
    */
   @Bean
   @Order(CommandInterceptorOrdering.ORDER_ANNOTATION_AUTHORIZATION)
@@ -1435,6 +1532,9 @@ public class StreamRuneAutoConfiguration {
    * AnnotationAuthorizationInterceptor} — fail-closed instead of silently executing annotated
    * commands unguarded. Checks every {@link VirtualThreadCommandBus} bean, the auto-configured one
    * or the application's own.
+   *
+   * @param commandBuses the virtual thread command buses, if any are registered
+   * @return the validator bean
    */
   @Bean
   @ConditionalOnMissingBean(StreamRuneAuthorizationValidator.class)
@@ -1448,6 +1548,11 @@ public class StreamRuneAutoConfiguration {
    * store: two {@code CommandNames} or two {@code CommandTypeRegistry} beans, one of each, a bean
    * that a {@link VirtualThreadCommandBus} bean was not built with, or two buses that name one
    * command class differently. Checks every bus, the auto-configured one or the application's own.
+   *
+   * @param commandBuses the virtual thread command buses, if any are registered
+   * @param commandNames the command names, if one is registered
+   * @param commandTypeRegistries the command type registries, if any are registered
+   * @return the validator bean
    */
   @Bean
   @ConditionalOnMissingBean(StreamRuneCommandNamesValidator.class)
@@ -1462,6 +1567,10 @@ public class StreamRuneAutoConfiguration {
    * Fails startup when a registered saga carries an {@code @Encrypted} saga-state field but no
    * {@link CryptoEngine} bean is configured — fail-closed instead of silently persisting that PII
    * as plaintext in {@code saga_state}.
+   *
+   * @param sagaRunnerProvider the saga runners, if any are registered
+   * @param cryptoEngineProvider the crypto engine, if one is registered
+   * @return the validator bean
    */
   @Bean
   @ConditionalOnMissingBean(SagaStateCryptoValidator.class)
@@ -1476,6 +1585,13 @@ public class StreamRuneAutoConfiguration {
    * bean's event-path compensation key-age guard. Deliberately unconditional — the event path is
    * the one compensation re-driver with no leadership gate and no enable knob, so its guard must
    * not depend on the sweeper being switched on.
+   *
+   * @param sagaRunnerProvider the saga runners, if any are registered
+   * @param properties the StreamRune settings
+   * @param leadershipProvider the subscription leadership, if one is registered
+   * @param environment the Spring environment
+   * @param appendSignalProvider the append signal, if one is registered
+   * @return the retention configurer bean
    */
   @Bean
   @ConditionalOnMissingBean(SagaEventPathRetentionConfigurer.class)
@@ -1494,6 +1610,16 @@ public class StreamRuneAutoConfiguration {
    * saga type no {@code SagaRunner} bean drives, unless {@code streamrune.saga.other-service-types}
    * lists it or another process holds its lease live; reports a {@code SagaTimeoutRunner} bean of a
    * saga type no {@code SagaRunner} bean drives.
+   *
+   * @param sagaRunners the saga runners, if any are registered
+   * @param timeoutRunners the saga timeout runners, if any are registered
+   * @param sagaStore the saga store, if one is registered
+   * @param deadLetterStore the saga dead letter store, if one is registered
+   * @param leadership the subscription leadership, if one is registered
+   * @param eventStore the event store
+   * @param relayHealth the background relay health contributor
+   * @param properties the StreamRune settings
+   * @return the validator bean
    */
   @Bean
   @ConditionalOnMissingBean(SagaTypeOwnershipValidator.class)
@@ -1523,6 +1649,12 @@ public class StreamRuneAutoConfiguration {
    * of a pool the aggregate locks can take whole, and the pool warning.
    *
    * @hidden
+   * @param sagaRunners the saga runners, if any are registered
+   * @param properties the StreamRune settings
+   * @param environment the Spring environment
+   * @param dataSource the data source, if one is registered
+   * @param locker the aggregate locker, if one is registered
+   * @return the startup check bean
    */
   @Bean
   @Internal
@@ -1544,6 +1676,9 @@ public class StreamRuneAutoConfiguration {
    * ObjectMapper via {@code CryptoShreddingModule}, the same way it wires the event store — so
    * {@code @Encrypted} saga-state fields are persisted as ciphertext instead of plaintext PII, and
    * fall within GDPR forget scope.
+   *
+   * @param stores the stores of the selected backend
+   * @return the saga store bean
    */
   @Bean
   @ConditionalOnMissingBean(SagaStore.class)
@@ -1568,6 +1703,9 @@ public class StreamRuneAutoConfiguration {
    * own store ({@link org.streamrune.core.backend.BackendStores#sagaDeadLetterStore}), the instance
    * this method returns, or an application-declared {@code PostgresSagaDeadLetterStore}, so an
    * application's store of another type under this bean's name is never swept.
+   *
+   * @param stores the stores of the selected backend
+   * @return the saga dead letter store bean
    */
   @Bean
   @ConditionalOnMissingBean(SagaDeadLetterStore.class)
@@ -1599,6 +1737,9 @@ public class StreamRuneAutoConfiguration {
    * (the backend cannot write it in the append's transaction), unless you also supply your own
    * {@code EventStoreFactory}/{@code EventStore} whose {@code appendWithKey} claims the key
    * atomically.
+   *
+   * @param stores the stores of the selected backend
+   * @return the command inbox bean
    */
   @Bean
   @ConditionalOnMissingBean(CommandInbox.class)
@@ -1607,7 +1748,12 @@ public class StreamRuneAutoConfiguration {
     return stores.commandInbox();
   }
 
-  /** Registers the backend's audit store when DataSource is available. */
+  /**
+   * Registers the backend's audit store when DataSource is available.
+   *
+   * @param stores the stores of the selected backend
+   * @return the audit store bean
+   */
   @Bean
   @ConditionalOnBean(DataSource.class)
   @ConditionalOnMissingBean(AuditStore.class)
@@ -1615,7 +1761,12 @@ public class StreamRuneAutoConfiguration {
     return stores.auditStore();
   }
 
-  /** Registers the backend's compliance report query when DataSource is available. */
+  /**
+   * Registers the backend's compliance report query when DataSource is available.
+   *
+   * @param stores the stores of the selected backend
+   * @return the compliance report query bean
+   */
   @Bean
   @ConditionalOnBean(DataSource.class)
   @ConditionalOnMissingBean(ComplianceReportQuery.class)
@@ -1624,7 +1775,12 @@ public class StreamRuneAutoConfiguration {
     return stores.complianceReportQuery();
   }
 
-  /** Registers the backend's command audit query when DataSource is available. */
+  /**
+   * Registers the backend's command audit query when DataSource is available.
+   *
+   * @param stores the stores of the selected backend
+   * @return the command audit query bean
+   */
   @Bean
   @ConditionalOnBean(DataSource.class)
   @ConditionalOnMissingBean(org.streamrune.core.audit.CommandAuditQuery.class)
@@ -1633,7 +1789,12 @@ public class StreamRuneAutoConfiguration {
     return stores.commandAuditQuery();
   }
 
-  /** Registers an audit interceptor when an AuditStore bean is available. */
+  /**
+   * Registers an audit interceptor when an AuditStore bean is available.
+   *
+   * @param auditStore the audit store
+   * @return the command audit interceptor bean
+   */
   @Bean
   @Order(CommandInterceptorOrdering.ORDER_AUDIT)
   @ConditionalOnBean(AuditStore.class)
@@ -1645,6 +1806,9 @@ public class StreamRuneAutoConfiguration {
   /**
    * Registers the backend's event audit store when event audit is enabled; the event store writes
    * it in the transaction of the append ({@link #postgresEventStoreFactory}).
+   *
+   * @param stores the stores of the selected backend
+   * @return the event audit store bean
    */
   @Bean
   @ConditionalOnProperty(name = "streamrune.event-audit-enabled", havingValue = "true")
@@ -1655,7 +1819,12 @@ public class StreamRuneAutoConfiguration {
     return stores.eventAuditStore();
   }
 
-  /** Registers the backend's event audit query when event audit is enabled. */
+  /**
+   * Registers the backend's event audit query when event audit is enabled.
+   *
+   * @param stores the stores of the selected backend
+   * @return the event audit query bean
+   */
   @Bean
   @ConditionalOnProperty(name = "streamrune.event-audit-enabled", havingValue = "true")
   @ConditionalOnBean(DataSource.class)
@@ -1665,7 +1834,12 @@ public class StreamRuneAutoConfiguration {
     return stores.eventAuditQuery();
   }
 
-  /** Registers the backend's projection dead letter store when projection DLQ is enabled. */
+  /**
+   * Registers the backend's projection dead letter store when projection DLQ is enabled.
+   *
+   * @param stores the stores of the selected backend
+   * @return the projection dead letter store bean
+   */
   @Bean
   @ConditionalOnProperty(name = "streamrune.projection-dlq-enabled", havingValue = "true")
   @ConditionalOnBean(DataSource.class)
@@ -1707,6 +1881,16 @@ public class StreamRuneAutoConfiguration {
    * @throws IllegalStateException if multiple CryptoEngine beans exist with none marked
    *     {@code @Primary} — silently skipping encryption would persist @Encrypted DLQ payloads as
    *     plaintext; or if several CommandBus beans exist with none marked {@code @Primary}
+   * @param deadLetterQueue the command dead letter queue
+   * @param commandBusProvider the application's {@code CommandBus} beans
+   * @param commandBuses the virtual thread command buses, if any are registered
+   * @param commandTypeRegistries the command type registries, if any are registered
+   * @param cryptoEngineProvider the crypto engine, if one is registered
+   * @param leadershipProvider the subscription leadership, if one is registered
+   * @param metricsProvider the metrics collector, if one is registered
+   * @param relayHealthProvider the background relay health contributor, if one is registered
+   * @param properties the StreamRune settings
+   * @return the dead letter retry runner bean
    */
   @Bean
   @ConditionalOnMissingBean(DeadLetterRetryRunner.class)
@@ -1845,6 +2029,9 @@ public class StreamRuneAutoConfiguration {
    * Starts the auto-configured {@link DeadLetterRetryRunner} on context refresh and stops it on
    * context close. Conditional on the auto-configured bean name so user-defined runners (which the
    * user starts and stops themselves) are never started twice.
+   *
+   * @param runner the runner to run
+   * @return the lifecycle bean
    */
   @Bean
   @ConditionalOnBean(name = "streamRuneDeadLetterRetryRunner")
@@ -1870,6 +2057,12 @@ public class StreamRuneAutoConfiguration {
    * DeadLetterRetentionSweeper} bean replaces it. The {@link org.streamrune.core.StreamRuneMetrics}
    * bean is wired in when present so {@code streamrune.dlq.swept_rows} is recorded; falls back to
    * {@link org.streamrune.core.StreamRuneMetrics#NOOP} when no metrics bean exists.
+   *
+   * @param deadLetterQueue the command dead letter queue
+   * @param properties the StreamRune settings
+   * @param metricsProvider the metrics collector, if one is registered
+   * @param relayHealthProvider the background relay health contributor, if one is registered
+   * @return the retention sweeper bean
    */
   @Bean
   @ConditionalOnMissingBean(DeadLetterRetentionSweeper.class)
@@ -1896,6 +2089,9 @@ public class StreamRuneAutoConfiguration {
   /**
    * Starts the auto-configured {@link DeadLetterRetentionSweeper} on context refresh and stops it
    * on context close. Mirrors the saga dead-letter retention sweeper lifecycle pattern.
+   *
+   * @param sweeper the sweeper to run
+   * @return the lifecycle bean
    */
   @Bean
   @ConditionalOnBean(name = "streamRuneDeadLetterRetentionSweeper")
@@ -1908,6 +2104,15 @@ public class StreamRuneAutoConfiguration {
   /**
    * Registers an OutboxPoller when outbox is enabled and both OutboxStore and OutboxPublisher are
    * available.
+   *
+   * @param outboxStore the outbox store
+   * @param publisher the outbox publisher
+   * @param properties the StreamRune settings
+   * @param metricsProvider the metrics collector, if one is registered
+   * @param relayHealthProvider the background relay health contributor, if one is registered
+   * @param tracingProvider the tracing, if one is registered
+   * @param appendSignalProvider the append signal, if one is registered
+   * @return the outbox poller bean
    */
   @Bean
   @ConditionalOnMissingBean(OutboxPoller.class)
@@ -1956,6 +2161,9 @@ public class StreamRuneAutoConfiguration {
    * Starts the auto-configured {@link OutboxPoller} on context refresh and stops it on context
    * close. Conditional on the auto-configured bean name so user-defined pollers (which the user
    * starts and stops themselves) are never started twice.
+   *
+   * @param poller the poller to run
+   * @return the lifecycle bean
    */
   @Bean
   @ConditionalOnBean(name = "streamRuneOutboxPoller")
@@ -1976,6 +2184,12 @@ public class StreamRuneAutoConfiguration {
    * org.streamrune.core.StreamRuneMetrics} bean is wired in when present so {@code
    * streamrune.outbox.swept_rows} and {@code streamrune.outbox.skipped_swept} are recorded; falls
    * back to {@link org.streamrune.core.StreamRuneMetrics#NOOP} when no metrics bean exists.
+   *
+   * @param outboxStore the outbox store
+   * @param properties the StreamRune settings
+   * @param metricsProvider the metrics collector, if one is registered
+   * @param relayHealthProvider the background relay health contributor, if one is registered
+   * @return the retention sweeper bean
    */
   @Bean
   @ConditionalOnMissingBean(OutboxRetentionSweeper.class)
@@ -2004,6 +2218,9 @@ public class StreamRuneAutoConfiguration {
   /**
    * Starts the auto-configured {@link OutboxRetentionSweeper} on context refresh and stops it on
    * context close. Mirrors the outbox poller lifecycle pattern.
+   *
+   * @param sweeper the sweeper to run
+   * @return the lifecycle bean
    */
   @Bean
   @ConditionalOnBean(name = "streamRuneOutboxRetentionSweeper")
@@ -2023,6 +2240,10 @@ public class StreamRuneAutoConfiguration {
    * endpoint. The {@link org.streamrune.core.StreamRuneMetrics} bean is wired in when present so
    * {@code streamrune.outbox.replayed} and {@code streamrune.outbox.skipped} are recorded; falls
    * back to {@link org.streamrune.core.StreamRuneMetrics#NOOP} when no metrics bean exists.
+   *
+   * @param outboxStore the outbox store
+   * @param metricsProvider the metrics collector, if one is registered
+   * @return the failed entry replayer bean
    */
   @Bean
   @ConditionalOnMissingBean(org.streamrune.runtime.OutboxFailedReplayer.class)
@@ -2121,6 +2342,10 @@ public class StreamRuneAutoConfiguration {
    * runners fall back to {@link org.streamrune.core.subscription.SubscriptionLeadership#NOOP}
    * (always leader — single-instance behavior unchanged); see {@link ProjectionAutoConfig}, which
    * resolves this bean via {@code ObjectProvider} and threads it into the runner builders.
+   *
+   * @param stores the stores of the selected backend
+   * @param properties the StreamRune settings
+   * @return the subscription leadership bean
    */
   @Bean
   @ConditionalOnBean(DataSource.class)
@@ -2168,6 +2393,9 @@ public class StreamRuneAutoConfiguration {
    * leadership is acquired lazily by the runners; only close needs sequencing. Conditional on the
    * auto-configured bean so a user-supplied leadership bean (which the user owns) is never closed
    * by the framework.
+   *
+   * @param leadership the subscription leadership to stop on shutdown
+   * @return the lifecycle bean
    */
   @Bean
   @ConditionalOnBean(name = "streamRuneSubscriptionLeadership")
@@ -2189,6 +2417,13 @@ public class StreamRuneAutoConfiguration {
    * org.streamrune.core.StreamRuneMetrics} bean is wired in when present so {@code
    * streamrune.inbox.swept_rows} is recorded; falls back to {@link
    * org.streamrune.core.StreamRuneMetrics#NOOP} when no metrics bean exists.
+   *
+   * @param applicationInboxProvider the {@code PostgresCommandInbox} bean, if one is registered
+   * @param storesProvider the stores of the selected backend, read when there is no such bean
+   * @param properties the StreamRune settings
+   * @param metricsProvider the metrics collector, if one is registered
+   * @param relayHealthProvider the background relay health contributor, if one is registered
+   * @return the retention sweeper bean
    */
   @Bean
   @ConditionalOnMissingBean(InboxRetentionSweeper.class)
@@ -2258,6 +2493,9 @@ public class StreamRuneAutoConfiguration {
   /**
    * Starts the auto-configured {@link InboxRetentionSweeper} on context refresh and stops it on
    * context close. Mirrors the outbox retention sweeper lifecycle pattern.
+   *
+   * @param sweeper the sweeper to run
+   * @return the lifecycle bean
    */
   @Bean
   @ConditionalOnBean(name = "streamRuneInboxRetentionSweeper")
@@ -2278,6 +2516,14 @@ public class StreamRuneAutoConfiguration {
    * {@link org.streamrune.core.StreamRuneMetrics} bean is wired in when present so {@code
    * streamrune.saga.dead_letters_swept} is recorded; falls back to {@link
    * org.streamrune.core.StreamRuneMetrics#NOOP} when no metrics bean exists.
+   *
+   * @param applicationStoreProvider the {@code PostgresSagaDeadLetterStore} bean, if one is
+   *     registered
+   * @param storesProvider the stores of the selected backend, read when there is no such bean
+   * @param properties the StreamRune settings
+   * @param metricsProvider the metrics collector, if one is registered
+   * @param relayHealthProvider the background relay health contributor, if one is registered
+   * @return the retention sweeper bean
    */
   @Bean
   @ConditionalOnMissingBean(org.streamrune.runtime.SagaDeadLetterRetentionSweeper.class)
@@ -2319,6 +2565,9 @@ public class StreamRuneAutoConfiguration {
    * Starts the auto-configured {@link org.streamrune.runtime.SagaDeadLetterRetentionSweeper} on
    * context refresh and stops it on context close. Mirrors the inbox retention sweeper lifecycle
    * pattern.
+   *
+   * @param sweeper the sweeper to run
+   * @return the lifecycle bean
    */
   @Bean
   @ConditionalOnBean(name = "streamRuneSagaDeadLetterRetentionSweeper")
@@ -2353,6 +2602,14 @@ public class StreamRuneAutoConfiguration {
    * condition anyway and the sweepers kept re-driving {@code COMPENSATING} sagas, issuing real
    * compensation commands, after the operator flipped the documented kill switch during an
    * incident.
+   *
+   * @param sagaRunners the saga runners, if any are registered
+   * @param sagaStore the saga store
+   * @param leadershipProvider the subscription leadership, if one is registered
+   * @param metricsProvider the metrics collector, if one is registered
+   * @param relayHealthProvider the background relay health contributor, if one is registered
+   * @param properties the StreamRune settings
+   * @return the lifecycle bean
    */
   @Bean
   @ConditionalOnMissingBean(SagaCompensationRetryLifecycle.class)
@@ -2386,6 +2643,10 @@ public class StreamRuneAutoConfiguration {
    * org.streamrune.runtime.BackgroundRelayHealthContributor} as {@code crypto-forget-listen}, and
    * the engine's plaintext cache as {@code crypto-plaintext-cache}. An application without such an
    * engine registers nothing.
+   *
+   * @param cryptoEngines the crypto engines, if any are registered
+   * @param relayHealth the background relay health contributor
+   * @return the registrar bean
    */
   @Bean
   @ConditionalOnMissingBean(CryptoForgetListenHealthRegistrar.class)
@@ -2403,6 +2664,10 @@ public class StreamRuneAutoConfiguration {
    * re-drive is switched off (sampling-only sweeper) a {@code SagaTimeoutRunner} is the sole
    * compensation driver, so its dead-thread signal must survive independently of the sweeper.
    * Present whenever a {@code SagaTimeoutRunner} and the health contributor both exist.
+   *
+   * @param sagaTimeoutRunners the saga timeout runners, if any are registered
+   * @param relayHealth the background relay health contributor
+   * @return the registrar bean
    */
   @Bean
   @ConditionalOnMissingBean(SagaTimeoutRunnerHealthRegistrar.class)
@@ -2465,6 +2730,9 @@ public class StreamRuneAutoConfiguration {
    * ({@link org.springframework.context.annotation.Fallback}): an unqualified {@code
    * ReadModelStore} injection point of the application resolves to the application's store, as on
    * Quarkus (a default bean) and Micronaut (a secondary bean).
+   *
+   * @param stores the stores of the selected backend
+   * @return the read model store bean
    */
   @Bean(DEFAULT_READ_MODEL_STORE_BEAN)
   @org.springframework.context.annotation.Lazy
@@ -2487,6 +2755,8 @@ public class StreamRuneAutoConfiguration {
    * <p>Finding the store named after the backend creates the application's store beans (a store's
    * name is known only once it exists) and the default store only when none of them replaced it.
    *
+   * @param stores the read model stores
+   * @return the projection repository bean
    * @throws IllegalStateException when the stores are invalid, or the application's read-model
    *     stores name none after the backend and there is no default store (no {@code DataSource})
    * @hidden
@@ -2523,6 +2793,9 @@ public class StreamRuneAutoConfiguration {
    * <p>The {@code OffsetStore} is resolved at instantiation, for the reason {@link
    * #subscriptionHealthContributor} gives. Without one there is no subscription checkpoint, and no
    * bean.
+   *
+   * @param offsetStoreProvider the offset store, if one is registered
+   * @return the checkpoint target bean, or {@code null} when there is no {@code OffsetStore} bean
    */
   @Bean(SUBSCRIPTION_CHECKPOINT)
   @ConditionalOnMissingBean(name = SUBSCRIPTION_CHECKPOINT)
@@ -2598,6 +2871,9 @@ public class StreamRuneAutoConfiguration {
    * org.streamrune.postgres.PostgresOffsetStore}) when a DataSource is available, so the
    * auto-configured projection runners have somewhere to checkpoint subscription offsets without
    * the application hand-defining one. Mirrors the Quarkus and Micronaut integrations.
+   *
+   * @param stores the stores of the selected backend
+   * @return the offset store bean
    */
   @Bean
   @ConditionalOnBean(DataSource.class)
@@ -2627,6 +2903,15 @@ public class StreamRuneAutoConfiguration {
    * streamrune.gdpr.snapshot-purge=none} states that the application has never stored a snapshot.
    * Otherwise the context does not start ({@link
    * org.streamrune.integration.SnapshotPurgeSetting#withoutSnapshotPurge}).
+   *
+   * @param cryptoEngine the crypto engine
+   * @param auditStoreProvider the audit store, if one is registered
+   * @param purgerProvider the subject data purgers, if any are registered
+   * @param metricsProvider the metrics collector, if one is registered
+   * @param queryCacheProvider the caching query bus whose cache a forget evicts, if one is
+   *     registered
+   * @param properties the StreamRune settings
+   * @return the forget service bean
    */
   @Bean
   @ConditionalOnBean(CryptoEngine.class)
@@ -2660,6 +2945,10 @@ public class StreamRuneAutoConfiguration {
    * Registers an {@link ExportSubjectDataService} when at least one {@link SubjectDataCollector}
    * bean is available. All collectors are injected in declared order (Spring's default ordering for
    * {@code List<T>} injection).
+   *
+   * @param collectors the subject data collectors
+   * @param auditStoreProvider the audit store, if one is registered
+   * @return the export service bean
    */
   @Bean
   @ConditionalOnBean(SubjectDataCollector.class)
@@ -2671,7 +2960,12 @@ public class StreamRuneAutoConfiguration {
     return b.build();
   }
 
-  /** Logs a startup summary line after all StreamRune beans are initialized. */
+  /**
+   * Logs a startup summary line after all StreamRune beans are initialized.
+   *
+   * @param applicationContext the application context
+   * @return the startup logger bean
+   */
   @Bean
   @ConditionalOnMissingBean(StreamRuneStartupLogger.class)
   @ConditionalOnProperty(
@@ -2702,7 +2996,14 @@ public class StreamRuneAutoConfiguration {
     return new BackgroundStopLifecycle(runners, compensationRetries);
   }
 
-  /** Validates StreamRune configuration at startup and fails fast on misconfiguration. */
+  /**
+   * Validates StreamRune configuration at startup and fails fast on misconfiguration.
+   *
+   * @param properties the StreamRune settings
+   * @param ctx the application context
+   * @param env the Spring environment
+   * @return the config validator bean
+   */
   @Bean
   @ConditionalOnMissingBean(StreamRuneConfigValidator.class)
   public StreamRuneConfigValidator streamRuneConfigValidator(

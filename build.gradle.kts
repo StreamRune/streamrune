@@ -1714,6 +1714,9 @@ subprojects {
         // doclint, the documented API and the search index are untouched.
         tasks.withType<Javadoc>().configureEach {
             (options as StandardJavadocDocletOptions).addBooleanOption("-no-fonts", true)
+            // A warning fails the task: a public or protected element without a comment, a
+            // parameter, a return value or a declared exception that the comment does not describe.
+            (options as StandardJavadocDocletOptions).addBooleanOption("Werror", true)
         }
 
         configure<com.vanniktech.maven.publish.MavenPublishBaseExtension> {

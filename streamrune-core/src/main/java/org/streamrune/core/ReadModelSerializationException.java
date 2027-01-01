@@ -20,6 +20,8 @@ package org.streamrune.core;
 public class ReadModelSerializationException extends EventStoreException {
 
   /**
+   * Creates an exception for a read model that could not be written.
+   *
    * @param message which read model could not be written
    * @param cause the mapper's failure
    */

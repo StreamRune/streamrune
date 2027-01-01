@@ -62,6 +62,12 @@ public final class PostgresComplianceReportQuery implements ComplianceReportQuer
           + "WHERE occurred_at >= ? AND occurred_at <= ? AND user_id = ? "
           + "GROUP BY user_id";
 
+  /**
+   * Creates a query on the data source.
+   *
+   * @param dataSource the data source of the query
+   * @throws NullPointerException if {@code dataSource} is {@code null}
+   */
   public PostgresComplianceReportQuery(DataSource dataSource) {
     this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
   }

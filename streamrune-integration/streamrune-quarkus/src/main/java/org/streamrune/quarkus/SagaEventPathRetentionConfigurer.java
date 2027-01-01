@@ -122,6 +122,20 @@ public class SagaEventPathRetentionConfigurer {
   private final Instance<EventStore> eventStore;
   private final Instance<BackgroundRelayHealthContributor> relayHealth;
 
+  /**
+   * Creates the configurer with the saga runners, the settings and the instances it reads.
+   *
+   * @param sagaRunners the saga runners of the application
+   * @param properties the StreamRune configuration
+   * @param leadership the single-active-consumer leadership, if one exists
+   * @param config the configuration of the application
+   * @param appendSignal the signal that wakes the runner after an append, if one exists
+   * @param timeoutRunners the saga timeout runners of the application
+   * @param sagaStore the saga store, if one exists
+   * @param deadLetterStore the saga dead-letter store, if one exists
+   * @param eventStore the event store
+   * @param relayHealth the relay health contributor, if one exists
+   */
   @jakarta.inject.Inject
   public SagaEventPathRetentionConfigurer(
       @All List<SagaRunner<?>> sagaRunners,
@@ -199,6 +213,8 @@ public class SagaEventPathRetentionConfigurer {
    *
    * <p>{@code @Priority} sits on the EVENT PARAMETER, not the method — see {@code
    * StreamRuneConfigValidator#validate} for why Arc only reads it there.
+   *
+   * @param event the startup event
    */
   public void apply(@Observes @Priority(Interceptor.Priority.LIBRARY_BEFORE) StartupEvent event) {
     SagaTypeOwnership.requireOneRunnerPerSagaType(sagaRunners);

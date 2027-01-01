@@ -32,6 +32,9 @@ public final class CronExpression {
    * Parses the given Spring 6-field cron expression in the given zone.
    *
    * @throws IllegalArgumentException if {@code expression} is null/blank or invalid
+   * @param expression the cron expression, in the six-field form that Spring reads
+   * @param zoneId the zone in which the fire times are read
+   * @return the parsed expression
    */
   public static CronExpression parse(String expression, ZoneId zoneId) {
     if (expression == null) {
@@ -60,6 +63,9 @@ public final class CronExpression {
    * <p><b>Caution:</b> {@code Instant.MAX} is a sentinel — callers MUST check for it before doing
    * arithmetic. {@code nextFire.plus(...)} will throw {@code DateTimeException}; {@code
    * Duration.between(now, Instant.MAX)} returns a near-{@code Long.MAX_VALUE} value.
+   *
+   * @param from the instant to search after
+   * @return the next fire instant after {@code from}, or {@link Instant#MAX} if there is none
    */
   public Instant nextFire(Instant from) {
     ZonedDateTime fromZdt = from.atZone(zoneId);

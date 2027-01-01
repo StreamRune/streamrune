@@ -55,6 +55,16 @@ public final class SagaCompensationRetryLifecycle implements SmartLifecycle {
   private Duration stopTimeout = StartupSettings.BACKGROUND_STOP_TIMEOUT_DEFAULT;
   private volatile boolean running;
 
+  /**
+   * Creates the lifecycle of the compensation retry sweepers.
+   *
+   * @param sagaRunners the saga runners, if any are registered
+   * @param sagaStore the saga store
+   * @param leadership the subscription leadership, if one is registered
+   * @param metrics the metrics collector, if one is registered
+   * @param relayHealth the background relay health contributor, if one is registered
+   * @param properties the StreamRune settings
+   */
   public SagaCompensationRetryLifecycle(
       ObjectProvider<SagaRunner<?>> sagaRunners,
       SagaStore sagaStore,

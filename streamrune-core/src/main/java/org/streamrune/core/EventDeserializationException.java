@@ -37,6 +37,12 @@ package org.streamrune.core;
  */
 public class EventDeserializationException extends EventStoreException {
 
+  /**
+   * Creates an exception with the given message and cause.
+   *
+   * @param message the detail message
+   * @param cause the cause of the failure
+   */
   public EventDeserializationException(String message, Throwable cause) {
     super(message, cause);
   }

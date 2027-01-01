@@ -226,6 +226,9 @@ public final class ContractBeans {
    * ungated saga runner.
    */
   public static final class FirstLeadership implements SubscriptionLeadership {
+    /** Creates the test fixture. */
+    public FirstLeadership() {}
+
     @Override
     public Optional<Lease> tryAcquire(SubscriptionName consumerName) {
       return Optional.empty();
@@ -250,6 +253,9 @@ public final class ContractBeans {
 
   /** A second leadership, of another class than {@link FirstLeadership}, that grants no lease. */
   public static final class SecondLeadership implements SubscriptionLeadership {
+    /** Creates the test fixture. */
+    public SecondLeadership() {}
+
     @Override
     public Optional<Lease> tryAcquire(SubscriptionName consumerName) {
       return Optional.empty();
@@ -277,6 +283,9 @@ public final class ContractBeans {
    * lease, and answers that another holder holds the lease of {@link #SAGA_NOBODY_DRIVES} live.
    */
   public static final class LeadershipOfAnotherRelease implements SubscriptionLeadership {
+    /** Creates the test fixture. */
+    public LeadershipOfAnotherRelease() {}
+
     @Override
     public Optional<Lease> tryAcquire(SubscriptionName consumerName) {
       return Optional.empty();
@@ -304,6 +313,9 @@ public final class ContractBeans {
    * anonymous one: whether a request reaches its stream depends on its identity alone.
    */
   public static final class IdentifiedCallers implements SseAuthorizer {
+    /** Creates the test fixture. */
+    public IdentifiedCallers() {}
+
     @Override
     public boolean isAuthorized(StreamRuneContext.RequestContext caller, StreamId streamId) {
       return caller.userId() != null;
@@ -321,6 +333,9 @@ public final class ContractBeans {
 
     /** The path of the route; the id of the command follows it. */
     public static final String PATH = "/contract/commands";
+
+    /** Creates the test fixture. */
+    public DispatchingRoute() {}
   }
 
   /**
@@ -331,6 +346,9 @@ public final class ContractBeans {
 
     /** A word of the message that no answer of an application carries. */
     public static final String MARKER = "vault-keeper";
+
+    /** Creates the test fixture. */
+    public DenyingPolicy() {}
 
     @Override
     public void authorize(UserId userId, Command command) {
@@ -348,6 +366,9 @@ public final class ContractBeans {
 
     /** The status the handler answers. */
     public static final int STATUS = 418;
+
+    /** Creates the test fixture. */
+    public ApplicationAuthorizationHandler() {}
   }
 
   /**
@@ -359,12 +380,23 @@ public final class ContractBeans {
 
     /** The status the handler answers. */
     public static final int STATUS = 422;
+
+    /** Creates the test fixture. */
+    public ApplicationDomainExceptionHandler() {}
   }
 
-  /** The command {@link DispatchingRoute} executes, on the aggregate its id names. */
+  /**
+   * The command {@link DispatchingRoute} executes, on the aggregate its id names.
+   *
+   * @param id the aggregate id
+   */
   public record ContractCommand(String id) implements Command {}
 
-  /** The event {@link ContractCommand} stores. */
+  /**
+   * The event {@link ContractCommand} stores.
+   *
+   * @param id the id of the command
+   */
   public record ContractCommandExecuted(String id) implements DomainEvent {}
 
   /** The state of a contract command's aggregate, which keeps nothing. */
@@ -380,6 +412,9 @@ public final class ContractBeans {
 
     /** The aggregate type of the contract command. */
     public static final String TYPE = "contract_command";
+
+    /** Creates the test fixture. */
+    public ContractCommandRegistration() {}
 
     @Override
     public DeciderRegistration<ContractCommand, ContractCommandState, ContractCommandExecuted>
@@ -438,6 +473,9 @@ public final class ContractBeans {
     /** The aggregate type of the constrained command. */
     public static final String TYPE = "constrained_command";
 
+    /** Creates the test fixture. */
+    public ConstrainedCommandRegistration() {}
+
     @Override
     public DeciderRegistration<ConstrainedCommand, ContractCommandState, ContractCommandExecuted>
         get() {
@@ -476,6 +514,9 @@ public final class ContractBeans {
    * with it. An application that registers {@link ContractCommandRegistration} declares it.
    */
   public static final class ContractEventTypes implements Supplier<EventTypeRegistry> {
+    /** Creates the test fixture. */
+    public ContractEventTypes() {}
+
     @Override
     public EventTypeRegistry get() {
       return SimpleEventTypeRegistry.builder()
@@ -491,6 +532,9 @@ public final class ContractBeans {
     /** The event type. */
     public static final String TYPE = "ContractComandExecuted";
 
+    /** Creates the test fixture. */
+    public UpcasterOfAnUnknownType() {}
+
     @Override
     public EventUpcaster get() {
       return new IdentityUpcaster(new EventType(TYPE), 2);
@@ -499,6 +543,9 @@ public final class ContractBeans {
 
   /** An upcaster for the contract command's event that counts its schema versions from 0. */
   public static final class UpcasterBelowVersionOne implements Supplier<EventUpcaster> {
+    /** Creates the test fixture. */
+    public UpcasterBelowVersionOne() {}
+
     @Override
     public EventUpcaster get() {
       return new IdentityUpcaster(
@@ -521,6 +568,9 @@ public final class ContractBeans {
    * with {@link NoEventTypeRegistry}, so that it is the only registry the application declares.
    */
   public static final class NameResolvingEventTypes implements Supplier<EventTypeRegistry> {
+    /** Creates the test fixture. */
+    public NameResolvingEventTypes() {}
+
     @Override
     public EventTypeRegistry get() {
       return new NameResolvingRegistry();
@@ -558,6 +608,9 @@ public final class ContractBeans {
     /** The name {@link ContractCommand} is stored under. */
     public static final String NAME = "contract.Command";
 
+    /** Creates the test fixture. */
+    public ContractCommandNames() {}
+
     private static final CommandNames NAMES =
         CommandNames.builder().name(NAME, ContractCommand.class).build();
 
@@ -576,6 +629,9 @@ public final class ContractBeans {
     /** The former name of {@link ContractCommand}. */
     public static final String ALIAS = "ContractCommandV1";
 
+    /** Creates the test fixture. */
+    public OtherContractCommandNames() {}
+
     @Override
     public CommandNames get() {
       return CommandNames.builder().alias(ALIAS, ContractCommand.class).build();
@@ -590,6 +646,9 @@ public final class ContractBeans {
 
     /** The name {@link ContractCommand} is stored under. */
     public static final String NAME = "contract.ExplicitCommand";
+
+    /** Creates the test fixture. */
+    public ContractCommandTypes() {}
 
     private static final CommandTypeRegistry TYPES =
         SimpleCommandTypeRegistry.builder().registerCommand(NAME, ContractCommand.class).build();
@@ -606,6 +665,9 @@ public final class ContractBeans {
    * integration's bus, and names {@link ContractCommand} by the default rule.
    */
   public static final class ApplicationCommandBus implements Supplier<VirtualThreadCommandBus> {
+    /** Creates the test fixture. */
+    public ApplicationCommandBus() {}
+
     @Override
     public VirtualThreadCommandBus get() {
       return applicationCommandBus(null);
@@ -618,6 +680,9 @@ public final class ContractBeans {
    */
   public static final class ApplicationCommandBusWithTheNames
       implements Supplier<VirtualThreadCommandBus> {
+    /** Creates the test fixture. */
+    public ApplicationCommandBusWithTheNames() {}
+
     @Override
     public VirtualThreadCommandBus get() {
       return applicationCommandBus(new ContractCommandNames().get());
@@ -635,6 +700,9 @@ public final class ContractBeans {
     /** The name this bus stores {@link ContractCommand} under. */
     public static final String NAME = "contract.OtherCommand";
 
+    /** Creates the test fixture. */
+    public ApplicationCommandBusNamedOtherwise() {}
+
     @Override
     public VirtualThreadCommandBus get() {
       return applicationCommandBus(
@@ -647,6 +715,9 @@ public final class ContractBeans {
    * names {@link ContractCommand} by its simple name.
    */
   public static final class OtherContractCommandTypes implements Supplier<CommandTypeRegistry> {
+    /** Creates the test fixture. */
+    public OtherContractCommandTypes() {}
+
     @Override
     public CommandTypeRegistry get() {
       return SimpleCommandTypeRegistry.builder().registerCommand(ContractCommand.class).build();
@@ -661,6 +732,8 @@ public final class ContractBeans {
     /**
      * A command whose simple name is the one of the contract's {@link
      * ContractBeans.ContractCommand}.
+     *
+     * @param id the command id
      */
     public record ContractCommand(String id) implements Command {}
   }
@@ -672,6 +745,9 @@ public final class ContractBeans {
    */
   public static final class ApplicationCommandBusOfAnotherContext
       implements Supplier<VirtualThreadCommandBus> {
+    /** Creates the test fixture. */
+    public ApplicationCommandBusOfAnotherContext() {}
+
     @Override
     public VirtualThreadCommandBus get() {
       return otherContextBus(builder -> builder);
@@ -688,6 +764,9 @@ public final class ContractBeans {
 
     /** The name this bus stores {@link OtherContext.ContractCommand} under. */
     public static final String NAME = "other.ContractCommand";
+
+    /** Creates the test fixture. */
+    public ApplicationCommandBusOfAnotherContextNamedApart() {}
 
     @Override
     public VirtualThreadCommandBus get() {
@@ -706,6 +785,9 @@ public final class ContractBeans {
    * ApplicationCommandBusOfAnotherContextWithBothContextsTypes} are built with.
    */
   public static final class BothContextsCommandTypes implements Supplier<CommandTypeRegistry> {
+
+    /** Creates the test fixture. */
+    public BothContextsCommandTypes() {}
 
     private static final CommandTypeRegistry TYPES =
         SimpleCommandTypeRegistry.builder()
@@ -726,6 +808,9 @@ public final class ContractBeans {
    */
   public static final class ApplicationCommandBusWithBothContextsTypes
       implements Supplier<VirtualThreadCommandBus> {
+    /** Creates the test fixture. */
+    public ApplicationCommandBusWithBothContextsTypes() {}
+
     @Override
     public VirtualThreadCommandBus get() {
       var registration = new ContractCommandRegistration().get();
@@ -749,6 +834,9 @@ public final class ContractBeans {
    */
   public static final class ApplicationCommandBusOfAnotherContextWithBothContextsTypes
       implements Supplier<VirtualThreadCommandBus> {
+    /** Creates the test fixture. */
+    public ApplicationCommandBusOfAnotherContextWithBothContextsTypes() {}
+
     @Override
     public VirtualThreadCommandBus get() {
       return otherContextBus(
@@ -815,13 +903,19 @@ public final class ContractBeans {
    * store reads with, beside that store; an application on a database declares a registry only
    * through {@link ContractEventTypes}.
    */
-  public static final class NoEventTypeRegistry {}
+  public static final class NoEventTypeRegistry {
+    /** Creates the test fixture. */
+    public NoEventTypeRegistry() {}
+  }
 
   /**
    * Declares nothing: an adapter whose start lists it leaves out the {@code OffsetStore} it
    * declares for an application without a database.
    */
-  public static final class NoOffsetStore {}
+  public static final class NoOffsetStore {
+    /** Creates the test fixture. */
+    public NoOffsetStore() {}
+  }
 
   /**
    * The application's audit store: the integration audits its commands into it, and it keeps them.
@@ -829,6 +923,9 @@ public final class ContractBeans {
   public static final class RecordingAuditStore implements AuditStore {
 
     private final List<AuditEntry> entries = new CopyOnWriteArrayList<>();
+
+    /** Creates the test fixture. */
+    public RecordingAuditStore() {}
 
     @Override
     public void save(AuditEntry entry) {
@@ -847,6 +944,9 @@ public final class ContractBeans {
 
   /** The application's outbox store, the test kit's in-memory one. */
   public static final class OutboxStoreBean implements Supplier<OutboxStore> {
+    /** Creates the test fixture. */
+    public OutboxStoreBean() {}
+
     @Override
     public OutboxStore get() {
       return new InMemoryOutboxStore();
@@ -863,6 +963,9 @@ public final class ContractBeans {
    * declares one.
    */
   public static final class BackendOutboxStore {
+
+    /** Creates the test fixture. */
+    public BackendOutboxStore() {}
 
     /** The options the application builds its outbox with: the default lease, strict ordering. */
     public static final OutboxOptions OPTIONS =
@@ -891,6 +994,9 @@ public final class ContractBeans {
 
     /** The prefix of a command id whose append the outbox refuses. */
     public static final String UNORDERED = "unordered-";
+
+    /** Creates the test fixture. */
+    public ContractOutboxMapper() {}
 
     /**
      * The id of the entry the mapper writes for the event of a command.
@@ -924,6 +1030,9 @@ public final class ContractBeans {
    * integration's outbox poller relays each entry the application's outbox store holds.
    */
   public static final class AcceptingOutboxPublisher implements OutboxPublisher {
+    /** Creates the test fixture. */
+    public AcceptingOutboxPublisher() {}
+
     @Override
     public void publish(OutboxEntry entry) {}
   }
@@ -937,6 +1046,9 @@ public final class ContractBeans {
   public static final class OpenTelemetryBean implements Supplier<OpenTelemetry> {
 
     private static final InMemorySpanExporter EXPORTER = InMemorySpanExporter.create();
+
+    /** Creates the test fixture. */
+    public OpenTelemetryBean() {}
 
     private static final OpenTelemetrySdk SDK =
         OpenTelemetrySdk.builder()
@@ -996,6 +1108,9 @@ public final class ContractBeans {
 
     private static final Set<String> WAITERS = ConcurrentHashMap.newKeySet();
 
+    /** Creates the test fixture. */
+    public ApplicationAppendSignal() {}
+
     @Override
     public AppendSignal get() {
       return new Recording();
@@ -1039,6 +1154,9 @@ public final class ContractBeans {
   public static final class ApplicationTracing implements Supplier<StreamRuneTracing> {
 
     private static final List<String> STARTED = new CopyOnWriteArrayList<>();
+
+    /** Creates the test fixture. */
+    public ApplicationTracing() {}
 
     @Override
     public StreamRuneTracing get() {
@@ -1088,6 +1206,9 @@ public final class ContractBeans {
    * throw as well. It counts what it threw.
    */
   public static final class ThrowingApplicationTracing implements Supplier<StreamRuneTracing> {
+
+    /** Creates the test fixture. */
+    public ThrowingApplicationTracing() {}
 
     private static final java.util.concurrent.atomic.AtomicInteger THROWN =
         new java.util.concurrent.atomic.AtomicInteger();
@@ -1154,6 +1275,9 @@ public final class ContractBeans {
   public static final class ApplicationMetrics
       implements Supplier<org.streamrune.core.StreamRuneMetrics> {
 
+    /** Creates the test fixture. */
+    public ApplicationMetrics() {}
+
     private static final org.streamrune.test.RecordingStreamRuneMetrics RECORDED =
         new org.streamrune.test.RecordingStreamRuneMetrics();
 
@@ -1184,6 +1308,9 @@ public final class ContractBeans {
    */
   public static final class ApplicationCommandInterceptor
       implements Supplier<TracingCommandInterceptor> {
+    /** Creates the test fixture. */
+    public ApplicationCommandInterceptor() {}
+
     @Override
     public TracingCommandInterceptor get() {
       return new TracingCommandInterceptor(
@@ -1196,6 +1323,9 @@ public final class ContractBeans {
    * untraced {@code LocalStripedLocker} the integration's command bus traces on its own locks.
    */
   public static final class ApplicationLocker implements Supplier<AggregateLocker> {
+    /** Creates the test fixture. */
+    public ApplicationLocker() {}
+
     @Override
     public AggregateLocker get() {
       return new LocalStripedLocker(16);
@@ -1204,6 +1334,9 @@ public final class ContractBeans {
 
   /** The application's crypto engine, the test kit's in-memory one. */
   public static final class CryptoEngineBean implements Supplier<CryptoEngine> {
+    /** Creates the test fixture. */
+    public CryptoEngineBean() {}
+
     @Override
     public CryptoEngine get() {
       return new InMemoryCryptoEngine();
@@ -1212,6 +1345,9 @@ public final class ContractBeans {
 
   /** The application's command inbox, the test kit's in-memory one. */
   public static final class CommandInboxBean implements Supplier<CommandInbox> {
+    /** Creates the test fixture. */
+    public CommandInboxBean() {}
+
     @Override
     public CommandInbox get() {
       return new InMemoryCommandInbox();
@@ -1220,6 +1356,9 @@ public final class ContractBeans {
 
   /** The application's command dead-letter queue, the test kit's in-memory one. */
   public static final class DeadLetterQueueBean implements Supplier<DeadLetterQueue> {
+    /** Creates the test fixture. */
+    public DeadLetterQueueBean() {}
+
     @Override
     public DeadLetterQueue get() {
       return new InMemoryDeadLetterQueue();
@@ -1237,6 +1376,9 @@ public final class ContractBeans {
 
     /** The projection's name, the name of its subscription. */
     public static final String NAME = "contract_projection";
+
+    /** Creates the test fixture. */
+    public ContractProjection() {}
 
     @Override
     public void process(List<EventEnvelope> batch) {}
@@ -1256,6 +1398,9 @@ public final class ContractBeans {
     /** The projection's name. */
     public static final String NAME = "contract_default_alias_projection";
 
+    /** Creates the test fixture. */
+    public DefaultAliasProjection() {}
+
     @Override
     public void process(List<EventEnvelope> batch) {}
   }
@@ -1272,6 +1417,9 @@ public final class ContractBeans {
 
     /** The projection's name. */
     public static final String NAME = "contract_inline_projection";
+
+    /** Creates the test fixture. */
+    public ContractInlineProjection() {}
 
     @Override
     public void process(List<EventEnvelope> batch) {}
@@ -1291,6 +1439,9 @@ public final class ContractBeans {
     /** The projection's name, the name of its subscription. */
     public static final String NAME = "contract_scheduled_projection";
 
+    /** Creates the test fixture. */
+    public ContractScheduledProjection() {}
+
     @Override
     public void process(List<EventEnvelope> batch) {}
   }
@@ -1299,6 +1450,9 @@ public final class ContractBeans {
   public abstract static class BatchRecordingProjection implements Projection {
 
     private final List<Integer> batches = new CopyOnWriteArrayList<>();
+
+    /** Creates the test fixture. */
+    public BatchRecordingProjection() {}
 
     @Override
     public void process(List<EventEnvelope> batch) {
@@ -1333,6 +1487,9 @@ public final class ContractBeans {
 
     /** The projection's name. */
     public static final String NAME = "contract_sized_projection";
+
+    /** Creates the test fixture. */
+    public SizedProjection() {}
   }
 
   /**
@@ -1350,6 +1507,9 @@ public final class ContractBeans {
 
     /** The projection's name. */
     public static final String NAME = "contract_sized_scheduled_projection";
+
+    /** Creates the test fixture. */
+    public SizedScheduledProjection() {}
   }
 
   /**
@@ -1366,6 +1526,9 @@ public final class ContractBeans {
 
     /** The projection's name. */
     public static final String NAME = "contract_sized_inline_projection";
+
+    /** Creates the test fixture. */
+    public SizedInlineProjection() {}
   }
 
   /**
@@ -1375,6 +1538,9 @@ public final class ContractBeans {
   public abstract static class EffectRecordingProjection implements Projection {
 
     private final List<Long> offsets = new CopyOnWriteArrayList<>();
+
+    /** Creates the test fixture. */
+    public EffectRecordingProjection() {}
 
     @Override
     public void process(List<EventEnvelope> batch) {
@@ -1410,6 +1576,9 @@ public final class ContractBeans {
 
     /** The projection's name. */
     public static final String NAME = "contract_head_start_projection";
+
+    /** Creates the test fixture. */
+    public HeadStartProjection() {}
   }
 
   /**
@@ -1426,6 +1595,9 @@ public final class ContractBeans {
 
     /** The projection's name. */
     public static final String NAME = "contract_head_start_scheduled_projection";
+
+    /** Creates the test fixture. */
+    public HeadStartScheduledProjection() {}
   }
 
   /** A continuous external-effect projection, named {@value #NAME}, that states no start. */
@@ -1436,6 +1608,9 @@ public final class ContractBeans {
 
     /** The projection's name. */
     public static final String NAME = "contract_unstated_start_projection";
+
+    /** Creates the test fixture. */
+    public UnstatedStartProjection() {}
   }
 
   /**
@@ -1451,6 +1626,9 @@ public final class ContractBeans {
 
     /** The projection's name. */
     public static final String NAME = "contract_unstated_start_scheduled_projection";
+
+    /** Creates the test fixture. */
+    public UnstatedStartScheduledProjection() {}
   }
 
   /** An inline projection, named {@value #NAME}, that states a start, which it cannot have. */
@@ -1464,6 +1642,9 @@ public final class ContractBeans {
     /** The projection's name. */
     public static final String NAME = "contract_head_start_inline_projection";
 
+    /** Creates the test fixture. */
+    public HeadStartInlineProjection() {}
+
     @Override
     public void process(List<EventEnvelope> batch) {}
   }
@@ -1476,6 +1657,9 @@ public final class ContractBeans {
 
     /** The projection's name. */
     public static final String NAME = "contract_unsized_projection";
+
+    /** Creates the test fixture. */
+    public UnsizedProjection() {}
   }
 
   /**
@@ -1491,6 +1675,9 @@ public final class ContractBeans {
 
     /** The projection's name. */
     public static final String NAME = "contract_unsized_scheduled_projection";
+
+    /** Creates the test fixture. */
+    public UnsizedScheduledProjection() {}
   }
 
   /** A continuous projection, named {@value #NAME}, that declares batches of no event. */
@@ -1502,6 +1689,9 @@ public final class ContractBeans {
 
     /** The projection's name. */
     public static final String NAME = "contract_zero_sized_projection";
+
+    /** Creates the test fixture. */
+    public ZeroSizedProjection() {}
   }
 
   /**
@@ -1511,6 +1701,9 @@ public final class ContractBeans {
   public static final class RecordingCacheInvalidator implements CacheInvalidator {
 
     private final List<List<DomainEvent>> batches = new CopyOnWriteArrayList<>();
+
+    /** Creates the test fixture. */
+    public RecordingCacheInvalidator() {}
 
     @Override
     public void onEventsProcessed(List<EventEnvelope> batch) {
@@ -1538,6 +1731,9 @@ public final class ContractBeans {
 
   /** A second {@link CacheInvalidator} of the application: with both, none is the default. */
   public static final class SecondCacheInvalidator implements CacheInvalidator {
+    /** Creates the test fixture. */
+    public SecondCacheInvalidator() {}
+
     @Override
     public void onEventsProcessed(List<EventEnvelope> batch) {}
   }
@@ -1587,6 +1783,9 @@ public final class ContractBeans {
 
     private final AtomicLong processed = new AtomicLong();
 
+    /** Creates the test fixture. */
+    public EvictingProjection() {}
+
     @Override
     public void process(List<EventEnvelope> batch) {
       processed.addAndGet(batch.size());
@@ -1617,6 +1816,9 @@ public final class ContractBeans {
     /** The projection's name. */
     public static final String NAME = "contract_evicting_scheduled_projection";
 
+    /** Creates the test fixture. */
+    public EvictingScheduledProjection() {}
+
     @Override
     public void process(List<EventEnvelope> batch) {}
   }
@@ -1634,6 +1836,9 @@ public final class ContractBeans {
 
     /** The projection's name. */
     public static final String NAME = "contract_evicting_inline_projection";
+
+    /** Creates the test fixture. */
+    public EvictingInlineProjection() {}
 
     @Override
     public void process(List<EventEnvelope> batch) {}
@@ -1656,6 +1861,9 @@ public final class ContractBeans {
     /** The id of the command whose event it fails on. */
     public static final String REFUSED_ID = "refused";
 
+    /** Creates the test fixture. */
+    public RefusingEvictingProjection() {}
+
     @Override
     public void process(List<EventEnvelope> batch) {
       if (batch.stream().anyMatch(e -> new ContractCommandExecuted(REFUSED_ID).equals(e.event()))) {
@@ -1669,6 +1877,9 @@ public final class ContractBeans {
    * EvictingProjection} that is no bean of its own.
    */
   public static final class CacheAwareProjectionBean implements Supplier<CacheAwareProjection> {
+    /** Creates the test fixture. */
+    public CacheAwareProjectionBean() {}
+
     @Override
     public CacheAwareProjection get() {
       return new CacheAwareProjection(new EvictingProjection(), batch -> {});
@@ -1681,6 +1892,9 @@ public final class ContractBeans {
    * integration runs no {@code CONTINUOUS} projection; the application never starts this one.
    */
   public static final class ApplicationContinuousRunner implements Supplier<MultiProjectionRunner> {
+    /** Creates the test fixture. */
+    public ApplicationContinuousRunner() {}
+
     @Override
     public MultiProjectionRunner get() {
       return MultiProjectionRunner.builder()
@@ -1702,6 +1916,9 @@ public final class ContractBeans {
    */
   public static final class ApplicationScheduledRunner
       implements Supplier<ScheduledProjectionRunner> {
+    /** Creates the test fixture. */
+    public ApplicationScheduledRunner() {}
+
     @Override
     public ScheduledProjectionRunner get() {
       return ScheduledProjectionRunner.builder()
@@ -1723,6 +1940,9 @@ public final class ContractBeans {
    */
   public static final class ApplicationInlineInterceptor
       implements Supplier<InlineProjectionInterceptor> {
+    /** Creates the test fixture. */
+    public ApplicationInlineInterceptor() {}
+
     @Override
     public InlineProjectionInterceptor get() {
       return InlineProjectionInterceptor.builder()
@@ -1787,7 +2007,11 @@ public final class ContractBeans {
     public void process(List<EventEnvelope> batch) {}
   }
 
-  /** The state of the contract's saga. */
+  /**
+   * The state of the contract's saga.
+   *
+   * @param status the saga status
+   */
   public record ContractSagaState(SagaStatus status) implements SagaState {}
 
   /** The name the contract's saga declares. */
@@ -1802,6 +2026,9 @@ public final class ContractBeans {
    * back from.
    */
   public static final class SagaStoreWithASagaNobodyDrives implements Supplier<SagaStore> {
+    /** Creates the test fixture. */
+    public SagaStoreWithASagaNobodyDrives() {}
+
     @Override
     public SagaStore get() {
       var store = new InMemorySagaStore();
@@ -1819,6 +2046,9 @@ public final class ContractBeans {
    * a schema that does not exist answers.
    */
   public static final class UnreadableSagaStore implements Supplier<SagaStore> {
+    /** Creates the test fixture. */
+    public UnreadableSagaStore() {}
+
     @Override
     public SagaStore get() {
       return new org.streamrune.test.FaultInjectingSagaStore(new InMemorySagaStore()) {
@@ -1837,6 +2067,9 @@ public final class ContractBeans {
    */
   public static final class TimeoutRunnerOfASagaNobodyDrives
       implements Supplier<SagaTimeoutRunner<ContractSagaState>> {
+    /** Creates the test fixture. */
+    public TimeoutRunnerOfASagaNobodyDrives() {}
+
     @Override
     public SagaTimeoutRunner<ContractSagaState> get() {
       return SagaTimeoutRunner.<ContractSagaState>builder()
@@ -1886,6 +2119,9 @@ public final class ContractBeans {
    * stores are the test kit's in-memory ones and its command bus executes nothing.
    */
   public static final class UngatedSagaRunner implements Supplier<SagaRunner<ContractSagaState>> {
+    /** Creates the test fixture. */
+    public UngatedSagaRunner() {}
+
     @Override
     public SagaRunner<ContractSagaState> get() {
       return contractSagaRunner().build();
@@ -1905,6 +2141,9 @@ public final class ContractBeans {
     /** The name of the subscription the runner is bound to. */
     public static final String SUBSCRIPTION = "contract-saga";
 
+    /** Creates the test fixture. */
+    public SagaWithSubscription() {}
+
     @Override
     public SagaRunner<ContractSagaState> get() {
       return boundToTheContractSubscription(contractSagaRunner().build());
@@ -1920,6 +2159,9 @@ public final class ContractBeans {
 
     /** The parallelism the runner's builder names. */
     public static final int PARALLELISM = 2;
+
+    /** Creates the test fixture. */
+    public SagaWithBuilderParallelism() {}
 
     @Override
     public SagaRunner<ContractSagaState> get() {

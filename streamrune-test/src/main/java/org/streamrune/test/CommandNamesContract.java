@@ -58,6 +58,9 @@ public abstract class CommandNamesContract {
   /** The aggregate type of every command of the suite. */
   protected static final AggregateType ORDER = AggregateType.of("cn_order");
 
+  /** Creates the contract suite. */
+  public CommandNamesContract() {}
+
   /** The registry the backend's event store must read with. */
   public static final EventTypeRegistry EVENT_TYPES =
       SimpleEventTypeRegistry.builder()
@@ -67,23 +70,47 @@ public abstract class CommandNamesContract {
 
   /** A command of the suite: it targets the order its id names. */
   public interface OrderCommand extends Command {
-    /** The order id. */
+    /**
+     * The order id.
+     *
+     * @return the order id of the command
+     */
     String orderId();
   }
 
-  /** The command as release N names it. */
+  /**
+   * The command as release N names it.
+   *
+   * @param orderId the order the command names
+   */
   public record ShipOrder(String orderId) implements OrderCommand {}
 
-  /** The same command after release N+1 renamed its class. */
+  /**
+   * The same command after release N+1 renamed its class.
+   *
+   * @param orderId the order the command names
+   */
   public record Dispatch(String orderId) implements OrderCommand {}
 
-  /** Another command of the same aggregate. */
+  /**
+   * Another command of the same aggregate.
+   *
+   * @param orderId the order the command names
+   */
   public record CancelOrder(String orderId) implements OrderCommand {}
 
-  /** The event every command of the suite appends. */
+  /**
+   * The event every command of the suite appends.
+   *
+   * @param orderId the order that shipped
+   */
   public record OrderShipped(String orderId) implements DomainEvent {}
 
-  /** The state of an order: how many events it holds. */
+  /**
+   * The state of an order: how many events it holds.
+   *
+   * @param events the number of events applied to the order
+   */
   public record OrderState(int events) implements AggregateState {}
 
   /**

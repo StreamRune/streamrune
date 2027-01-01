@@ -51,7 +51,7 @@
     {
       "name": "streamrune.retry-max-attempts",
       "type": "java.lang.Integer",
-      "description": "Maximum retry attempts for optimistic lock conflicts",
+      "description": "Maximum number of attempts of a command on a concurrency conflict, the first one included. 1 means no retry",
       "defaultValue": 3
     },
     {
@@ -188,7 +188,7 @@
     {
       "name": "streamrune.dead-letter.max-retries",
       "type": "java.lang.Integer",
-      "description": "Maximum retry attempts before permanent failure",
+      "description": "Maximum automatic retry attempts of an entry. An entry that has used them up is kept for an operator",
       "defaultValue": 5
     },
     {

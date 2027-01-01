@@ -88,7 +88,12 @@ public final class ProjectionFixture<S> {
         projection, Objects.requireNonNull(stateSupplier, "stateSupplier is required"));
   }
 
-  /** Sets up initial events (for building initial state). */
+  /**
+   * Sets up initial events (for building initial state).
+   *
+   * @param events the events to process before the when stage
+   * @return the given stage
+   */
   public GivenStage givenEvents(List<EventEnvelope> events) {
     if (!events.isEmpty()) {
       this.events.addAll(events);
@@ -97,7 +102,11 @@ public final class ProjectionFixture<S> {
     return new GivenStage();
   }
 
-  /** Starts receiving events. */
+  /**
+   * Starts receiving events.
+   *
+   * @return the when stage
+   */
   public WhenStage when() {
     return new WhenStage();
   }
@@ -151,35 +160,68 @@ public final class ProjectionFixture<S> {
             Instant.now()));
   }
 
+  /** The given state of a test: the events the projection processes before the when stage. */
   public final class GivenStage {
 
-    /** Moves to when stage. */
+    /** Creates the given stage. */
+    public GivenStage() {}
+
+    /**
+     * Moves to when stage.
+     *
+     * @return the when stage
+     */
     public WhenStage when() {
       return ProjectionFixture.this.when();
     }
   }
 
+  /**
+   * The action of a test: the projection receives events, and then the then stage asserts on them.
+   */
   public final class WhenStage {
 
-    /** Receives a batch of events. */
+    /** Creates the when stage. */
+    public WhenStage() {}
+
+    /**
+     * Receives a batch of events.
+     *
+     * @param events the batch to receive
+     * @return the then stage
+     */
     public ThenStage receive(List<EventEnvelope> events) {
       ProjectionFixture.this.events.addAll(events);
       projection.process(events);
       return new ThenStage();
     }
 
-    /** Receives a single event. */
+    /**
+     * Receives a single event.
+     *
+     * @param event the event to receive
+     * @return the then stage
+     */
     public ThenStage receive(EventEnvelope event) {
       return receive(List.of(event));
     }
 
-    /** Receives multiple events. */
+    /**
+     * Receives multiple events.
+     *
+     * @param events the events to receive
+     * @return the then stage
+     */
     public ThenStage receive(EventEnvelope... events) {
       return receive(List.of(events));
     }
   }
 
+  /** The assertions of a test, on what the projection received. */
   public final class ThenStage {
+
+    /** Creates the then stage. */
+    public ThenStage() {}
 
     /**
      * Asserts on the projection state. The state is obtained from the state supplier passed to
@@ -200,13 +242,22 @@ public final class ProjectionFixture<S> {
       return this;
     }
 
-    /** Asserts the projection received the expected number of events. */
+    /**
+     * Asserts the projection received the expected number of events.
+     *
+     * @param count the expected number of events
+     * @return this stage
+     */
     public ThenStage expectEventCount(int count) {
       assertEquals(count, events.size());
       return this;
     }
 
-    /** Gets all received events. */
+    /**
+     * Gets all received events.
+     *
+     * @return the events the projection received
+     */
     public List<EventEnvelope> getEvents() {
       return List.copyOf(events);
     }

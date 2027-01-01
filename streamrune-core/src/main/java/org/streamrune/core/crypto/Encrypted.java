@@ -33,6 +33,8 @@ public @interface Encrypted {
   /**
    * The name of the record component that holds the data subject identifier. The value of that
    * component is used to look up the encryption key.
+   *
+   * @return the name of the record component that holds the subject identifier
    */
   String subjectId();
 }

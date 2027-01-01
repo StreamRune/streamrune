@@ -216,6 +216,8 @@ public class ProjectionFactory {
    * @param properties the StreamRune configuration properties
    * @param env the Micronaut environment for property access
    * @param tracing the tracing it starts its spans through
+   * @param appendSignal the signal that wakes the runner after an append, if any. Without one
+   *     {@code AppendSignal.NOOP} is used
    * @param invalidator the application's cache invalidator, resolved only for a projection that
    *     declares {@code invalidatesQueryCache}
    * @return a new runner

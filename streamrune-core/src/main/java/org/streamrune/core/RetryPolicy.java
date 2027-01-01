@@ -17,10 +17,18 @@ public record RetryPolicy(
 
   public static final RetryPolicy DEFAULT = new RetryPolicy(3, Duration.ofMillis(50), 2.0, true);
 
+  /**
+   * Creates a policy with jitter enabled.
+   *
+   * @param maxAttempts the maximum number of attempts, at least 1
+   * @param initialDelay the delay before the first retry, not negative
+   * @param backoffMultiplier the factor the delay grows by on each retry, at least 1.0 and finite
+   */
   public RetryPolicy(int maxAttempts, Duration initialDelay, double backoffMultiplier) {
     this(maxAttempts, initialDelay, backoffMultiplier, true);
   }
 
+  /** Checks the attempt count, the initial delay and the backoff multiplier. */
   public RetryPolicy {
     if (maxAttempts < 1) {
       throw new IllegalArgumentException("maxAttempts must be >= 1");
@@ -48,6 +56,9 @@ public record RetryPolicy(
    * <p>The delay grows without an explicit cap — bound it by choosing {@code maxAttempts} and
    * {@code backoffMultiplier} accordingly. Pathological configurations saturate at {@code
    * Long.MAX_VALUE} nanoseconds instead of overflowing.
+   *
+   * @param attempt the number of the retry, counted from 1
+   * @return the delay before that retry
    */
   public Duration delayForAttempt(int attempt) {
     return backoffDelay(initialDelay, backoffMultiplier, jitterEnabled, attempt);

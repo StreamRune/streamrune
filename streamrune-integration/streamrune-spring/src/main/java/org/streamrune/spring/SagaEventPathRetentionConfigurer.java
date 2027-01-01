@@ -78,6 +78,16 @@ public class SagaEventPathRetentionConfigurer implements SmartInitializingSingle
   private final Environment environment;
   private final ObjectProvider<AppendSignal> appendSignalProvider;
 
+  /**
+   * Creates the configurer, which applies the settings described above to the saga runners at
+   * startup.
+   *
+   * @param sagaRunnerProvider the saga runners, if any are registered
+   * @param properties the StreamRune settings
+   * @param leadershipProvider the subscription leadership, if one is registered
+   * @param environment the Spring environment
+   * @param appendSignalProvider the append signal, if one is registered
+   */
   public SagaEventPathRetentionConfigurer(
       ObjectProvider<SagaRunner<?>> sagaRunnerProvider,
       StreamRuneProperties properties,

@@ -22,6 +22,9 @@ import org.streamrune.core.types.ProjectionName;
  */
 public final class InMemoryProjectionDeadLetterStore implements ProjectionDeadLetterStore {
 
+  /** Creates an empty store. */
+  public InMemoryProjectionDeadLetterStore() {}
+
   private final CopyOnWriteArrayList<ProjectionDeadLetterEntry> entries =
       new CopyOnWriteArrayList<>();
 
@@ -86,7 +89,11 @@ public final class InMemoryProjectionDeadLetterStore implements ProjectionDeadLe
     return entries.size();
   }
 
-  /** Returns all entries regardless of projection. Use in test assertions. */
+  /**
+   * Returns all entries regardless of projection. Use in test assertions.
+   *
+   * @return all entries, in the order they were saved
+   */
   public List<ProjectionDeadLetterEntry> all() {
     return List.copyOf(entries);
   }

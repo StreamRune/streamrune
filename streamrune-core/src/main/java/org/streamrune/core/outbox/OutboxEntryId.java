@@ -8,6 +8,8 @@ import org.streamrune.core.types.StoredLength;
 /**
  * Identity of an {@link OutboxEntry}. Acts as the idempotency key: two save calls with the same
  * {@code OutboxEntryId} produce only one entry.
+ *
+ * @param value the entry identifier
  */
 public record OutboxEntryId(@JsonValue String value) {
 
@@ -32,6 +34,11 @@ public record OutboxEntryId(@JsonValue String value) {
     StoredLength.requireAtMost(value, MAX_LENGTH, "OutboxEntryId value");
   }
 
+  /**
+   * Creates an entry ID with the given value.
+   *
+   * @return the entry ID with the given value
+   */
   @JsonCreator
   public static OutboxEntryId of(String value) {
     return new OutboxEntryId(value);

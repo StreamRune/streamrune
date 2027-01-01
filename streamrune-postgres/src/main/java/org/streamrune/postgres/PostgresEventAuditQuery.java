@@ -115,6 +115,12 @@ public final class PostgresEventAuditQuery implements EventAuditQuery {
 
   private final DataSource dataSource;
 
+  /**
+   * Creates a query on the data source.
+   *
+   * @param dataSource the data source of the query
+   * @throws IllegalArgumentException if {@code dataSource} is {@code null}
+   */
   public PostgresEventAuditQuery(DataSource dataSource) {
     if (dataSource == null) {
       throw new IllegalArgumentException("dataSource is required");

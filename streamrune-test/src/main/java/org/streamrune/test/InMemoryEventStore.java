@@ -364,7 +364,12 @@ public final class InMemoryEventStore implements EventStore {
     return mapper;
   }
 
-  /** Wires the inbox so {@link #appendWithKey} can dedup. Tests call this after construction. */
+  /**
+   * Wires the inbox so {@link #appendWithKey} can dedup. Tests call this after construction.
+   *
+   * @param inbox the command inbox that {@code appendWithKey} dedups against
+   * @return this store
+   */
   public InMemoryEventStore withCommandInbox(InMemoryCommandInbox inbox) {
     this.commandInbox = inbox;
     return this;
@@ -602,13 +607,19 @@ public final class InMemoryEventStore implements EventStore {
   /**
    * Registers a listener notified after each successful append. Used by {@link
    * InMemoryEventSubscription}; tests may register their own to observe append activity.
+   *
+   * @param listener the listener to notify after each append
    */
   public void addAppendListener(AppendListener listener) {
     Objects.requireNonNull(listener, "listener is required");
     appendListeners.add(listener);
   }
 
-  /** Unregisters a registered append listener. Unknown listeners are ignored. */
+  /**
+   * Unregisters a registered append listener. Unknown listeners are ignored.
+   *
+   * @param listener the listener to remove
+   */
   public void removeAppendListener(AppendListener listener) {
     Objects.requireNonNull(listener, "listener is required");
     appendListeners.remove(listener);

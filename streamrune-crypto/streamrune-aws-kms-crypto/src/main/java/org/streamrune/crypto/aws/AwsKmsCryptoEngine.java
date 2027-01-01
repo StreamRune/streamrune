@@ -237,6 +237,11 @@ public final class AwsKmsCryptoEngine implements CryptoEngine {
             builder.nanoClock);
   }
 
+  /**
+   * Returns a new builder for the engine.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }
@@ -793,6 +798,10 @@ public final class AwsKmsCryptoEngine implements CryptoEngine {
     return subjectId.redacted().getBytes(StandardCharsets.UTF_8);
   }
 
+  /**
+   * Builds an {@link AwsKmsCryptoEngine}. Set the key id and the forgotten-subject store before
+   * calling {@link #build()}.
+   */
   public static final class Builder {
 
     private KmsClient kmsClient;
@@ -808,6 +817,15 @@ public final class AwsKmsCryptoEngine implements CryptoEngine {
     private StreamRuneMetrics metrics = StreamRuneMetrics.NOOP;
     private VerifiedCipher.CipherFactory cipherFactory = VerifiedCipher.FRESH_CIPHERS;
 
+    /** Creates a builder with the default settings. */
+    public Builder() {}
+
+    /**
+     * Sets the KMS client. When no client is set, {@link #build()} creates one for the region.
+     *
+     * @param client the KMS client
+     * @return this builder
+     */
     public Builder kmsClient(KmsClient client) {
       this.kmsClient = client;
       return this;
@@ -832,11 +850,23 @@ public final class AwsKmsCryptoEngine implements CryptoEngine {
       return this;
     }
 
+    /**
+     * Sets the AWS region of the KMS client. Used only when no client is set.
+     *
+     * @param region the AWS region name, for example {@code eu-central-1}
+     * @return this builder
+     */
     public Builder region(String region) {
       this.region = region;
       return this;
     }
 
+    /**
+     * Sets the KMS key that wraps the data keys. Required.
+     *
+     * @param keyId the key id to use for {@code GenerateDataKey} and {@code Decrypt}
+     * @return this builder
+     */
     public Builder kmsKeyId(String keyId) {
       this.kmsKeyId = keyId;
       return this;
@@ -851,6 +881,7 @@ public final class AwsKmsCryptoEngine implements CryptoEngine {
      * / single-process ephemeral use.
      *
      * @param forgottenSubjects the tombstone store; must not be null
+     * @return this builder
      */
     public Builder forgottenSubjectStore(ForgottenSubjectStore forgottenSubjects) {
       if (forgottenSubjects == null) {
@@ -867,6 +898,7 @@ public final class AwsKmsCryptoEngine implements CryptoEngine {
      * every value then costs one KMS call and carries its own data key.
      *
      * @param maximumSize the number of entries of each map, at least 0
+     * @return this builder
      */
     public Builder dataKeyCacheMaximumSize(int maximumSize) {
       if (maximumSize < 0) {
@@ -883,6 +915,7 @@ public final class AwsKmsCryptoEngine implements CryptoEngine {
      * whether it uses them, which the tombstone decides on every call.
      *
      * @param expireAfterWrite a positive duration
+     * @return this builder
      */
     public Builder dataKeyCacheExpireAfterWrite(Duration expireAfterWrite) {
       if (expireAfterWrite == null || expireAfterWrite.isZero() || expireAfterWrite.isNegative()) {
@@ -910,6 +943,12 @@ public final class AwsKmsCryptoEngine implements CryptoEngine {
       return this;
     }
 
+    /**
+     * Returns a new engine. Fails when the key id or the forgotten-subject store is missing, or
+     * when neither a client nor a region is set.
+     *
+     * @return the configured engine
+     */
     public AwsKmsCryptoEngine build() {
       if (kmsKeyId == null || kmsKeyId.isBlank()) {
         throw new IllegalStateException("kmsKeyId is required");

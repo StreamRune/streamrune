@@ -138,7 +138,11 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
     }
   }
 
-  /** Returns a new {@link Builder}. */
+  /**
+   * Returns a new {@link Builder}.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }
@@ -446,6 +450,8 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
    * Returns an immutable snapshot of the current status for each registered projection, keyed by
    * projection name. A projection reads {@link ScheduledProjectionState#ERROR} before its lease is
    * given back; {@link #stop()} returns after that.
+   *
+   * @return an immutable snapshot of the status of each projection
    */
   public Map<ProjectionName, ScheduledProjectionStatus> status() {
     var result = new LinkedHashMap<ProjectionName, ScheduledProjectionStatus>();
@@ -594,7 +600,15 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
       return this;
     }
 
-    /** Sets the event store from which events are read. */
+    /** Creates an empty builder. */
+    public Builder() {}
+
+    /**
+     * Sets the event store from which events are read.
+     *
+     * @param es the event store to read from
+     * @return this builder
+     */
     public Builder eventStore(EventStore es) {
       this.eventStore = es;
       return this;
@@ -604,6 +618,9 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
      * Sets the offset store of the runner's default pair: the checkpoints of every registration
      * registered without a {@link CheckpointTarget} are read from it, and committed by {@link
      * #atomicProcessor}. Set both or neither; neither requires a target on every registration.
+     *
+     * @param os the offset store of the default pair
+     * @return this builder
      */
     public Builder offsetStore(OffsetStore os) {
       this.offsetStore = os;
@@ -614,6 +631,9 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
      * Maximum number of events fetched per read call (default: 100), for every registration without
      * {@linkplain ProjectionOptions#batching(ProjectionBatching) sizes} of its own. It limits the
      * batch: see {@link #batchSize(int)}.
+     *
+     * @param n the most events fetched per read call
+     * @return this builder
      */
     public Builder fetchSize(int n) {
       this.fetchSize = n;
@@ -625,6 +645,9 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
      * for every registration without {@linkplain ProjectionOptions#batching(ProjectionBatching)
      * sizes} of its own. A batch holds at most {@link #fetchSize(int)} events: with a larger batch
      * size {@link #build()} logs one WARN.
+     *
+     * @param n the most events passed to the projection per call
+     * @return this builder
      */
     public Builder batchSize(int n) {
       this.batchSize = n;
@@ -649,6 +672,8 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
      * #build()} checks each registration's declared mode against the processor.
      *
      * @throws IllegalArgumentException if {@code processor} is {@code null}
+     * @param processor the processor of the default pair
+     * @return this builder
      */
     public Builder atomicProcessor(AtomicBatchProcessor processor) {
       if (processor == null) {
@@ -661,7 +686,12 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
       return this;
     }
 
-    /** Dead-letter store required when any projection uses {@link ProjectionErrorStrategy#DLQ}. */
+    /**
+     * Dead-letter store required when any projection uses {@link ProjectionErrorStrategy#DLQ}.
+     *
+     * @param s the dead-letter store
+     * @return this builder
+     */
     public Builder deadLetterStore(ProjectionDeadLetterStore s) {
       this.deadLetterStore = s;
       return this;
@@ -701,6 +731,9 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
      * POISON batch (skip or dead-letter after the first failure). Optional; defaults to {@link
      * ProjectionErrorClassifier#DEFAULT} (infrastructure/SQL/IO failures are transient, a row the
      * database refuses and everything else poison). Not consulted by HALT.
+     *
+     * @param classifier the error classifier
+     * @return this builder
      */
     public Builder classifier(ProjectionErrorClassifier classifier) {
       this.classifier = classifier != null ? classifier : ProjectionErrorClassifier.DEFAULT;
@@ -767,6 +800,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
      * @param cron Spring 6-field cron expression, read in UTC
      * @param mode the delivery guarantee this projection declares
      * @throws IllegalArgumentException if the cron is invalid
+     * @return this builder
      */
     public Builder register(
         ProjectionName name, Projection p, String cron, ProjectionDeliveryMode mode) {
@@ -783,6 +817,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
      * @param strategy how to handle processing failures
      * @param mode the delivery guarantee this projection declares
      * @throws IllegalArgumentException if the cron is invalid
+     * @return this builder
      */
     public Builder register(
         ProjectionName name,
@@ -860,6 +895,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
      * Builds and returns a {@link ScheduledProjectionRunner}.
      *
      * @throws IllegalArgumentException if validation fails
+     * @return the runner
      */
     public ScheduledProjectionRunner build() {
       if (eventStore == null) {

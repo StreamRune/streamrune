@@ -45,6 +45,12 @@ public class SagaTimeoutRunnerHealthRegistrar implements ApplicationEventListene
   private final List<SagaTimeoutRunner<?>> sagaTimeoutRunners;
   private final BackgroundRelayHealthContributor relayHealth;
 
+  /**
+   * Creates the registrar with the saga timeout runners and the relay health contributor.
+   *
+   * @param sagaTimeoutRunners the saga timeout runners of the application
+   * @param relayHealth the relay health contributor the components are registered with
+   */
   public SagaTimeoutRunnerHealthRegistrar(
       List<SagaTimeoutRunner<?>> sagaTimeoutRunners, BackgroundRelayHealthContributor relayHealth) {
     this.sagaTimeoutRunners = sagaTimeoutRunners;

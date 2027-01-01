@@ -91,6 +91,8 @@ import org.streamrune.runtime.TracingProjectionDecorator;
 @Conditional(ProjectionAutoConfig.AutoDiscoveryEnabledCondition.class)
 @org.springframework.context.annotation.Import(ReadModelStoresConfiguration.class)
 public class ProjectionAutoConfig {
+  /** Creates the auto-configuration. */
+  public ProjectionAutoConfig() {}
 
   private static final Logger log = LoggerFactory.getLogger(ProjectionAutoConfig.class);
 
@@ -123,6 +125,21 @@ public class ProjectionAutoConfig {
    * Builds the framework's runner from the discovered projections (see the class javadoc).
    *
    * @hidden
+   * @param ctx the application context
+   * @param env the Spring environment
+   * @param eventStore the event store
+   * @param properties the StreamRune settings
+   * @param routesProvider the routes of the projection registrations, read when there is a
+   *     projection to register
+   * @param dlqProvider the projection dead letter store, if one is registered
+   * @param metricsProvider the metrics collector, if one is registered
+   * @param leadershipProvider the subscription leadership, if one is registered
+   * @param classifierProvider the projection error classifier, if one is registered
+   * @param healthProvider the subscription health contributor, if one is registered
+   * @param tracingProvider the tracing, if one is registered
+   * @param appendSignalProvider the append signal, if one is registered
+   * @return the multi projection runner bean, or {@code null} when no projection is {@code
+   *     CONTINUOUS}
    */
   @Bean(MULTI_RUNNER)
   @ConditionalOnMissingBean
@@ -211,6 +228,9 @@ public class ProjectionAutoConfig {
    * Starts the auto-configured {@link MultiProjectionRunner} on context refresh and stops it on
    * context close, before the DataSource shuts down. Conditional on the auto-configured bean name
    * so user-defined runners (which the user starts and stops themselves) are never started twice.
+   *
+   * @param runnerProvider the multi projection runner, if one is registered
+   * @return the lifecycle bean, or {@code null} without a runner
    */
   @Bean
   @ConditionalOnBean(name = MULTI_RUNNER)
@@ -230,6 +250,19 @@ public class ProjectionAutoConfig {
    * Builds the framework's runner from the discovered projections (see the class javadoc).
    *
    * @hidden
+   * @param ctx the application context
+   * @param env the Spring environment
+   * @param eventStore the event store
+   * @param routesProvider the routes of the projection registrations, read when there is a
+   *     projection to register
+   * @param dlqProvider the projection dead letter store, if one is registered
+   * @param metricsProvider the metrics collector, if one is registered
+   * @param leadershipProvider the subscription leadership, if one is registered
+   * @param classifierProvider the projection error classifier, if one is registered
+   * @param healthProvider the subscription health contributor, if one is registered
+   * @param tracingProvider the tracing, if one is registered
+   * @return the scheduled projection runner bean, or {@code null} when no projection is {@code
+   *     SCHEDULED}
    */
   @Bean(SCHEDULED_RUNNER)
   @ConditionalOnMissingBean
@@ -303,6 +336,9 @@ public class ProjectionAutoConfig {
    * Starts the auto-configured {@link ScheduledProjectionRunner} on context refresh and stops it on
    * context close, before the DataSource shuts down. Conditional on the auto-configured bean name
    * so user-defined runners (which the user starts and stops themselves) are never started twice.
+   *
+   * @param runnerProvider the scheduled projection runner, if one is registered
+   * @return the lifecycle bean, or {@code null} without a runner
    */
   @Bean
   @ConditionalOnBean(name = SCHEDULED_RUNNER)
@@ -335,6 +371,13 @@ public class ProjectionAutoConfig {
    * so inline projections are applied first once events are committed. Each inline projection is
    * decorated with a {@link TracingProjectionDecorator} over the {@link StreamRuneTracing} bean, so
    * its batch starts {@code projection/{name}/process} under the command's span.
+   *
+   * @param ctx the application context
+   * @param env the Spring environment
+   * @param metricsProvider the metrics collector, if one is registered
+   * @param tracingProvider the tracing, if one is registered
+   * @return the inline projection interceptor bean, or {@code null} when no projection is {@code
+   *     INLINE}
    */
   @Bean(INLINE_INTERCEPTOR)
   @org.springframework.core.annotation.Order(

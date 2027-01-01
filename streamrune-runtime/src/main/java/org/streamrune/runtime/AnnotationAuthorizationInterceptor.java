@@ -147,12 +147,17 @@ public final class AnnotationAuthorizationInterceptor implements CommandIntercep
    * already-authorized command under the DLQ-replay system principal rather than losing it. Both
    * skips are logged. Equivalent to {@code new AnnotationAuthorizationInterceptor(resolver, true,
    * true)}.
+   *
+   * @param resolver the resolver that answers the roles of each user
    */
   public AnnotationAuthorizationInterceptor(UserRoleResolver resolver) {
     this(resolver, true, true);
   }
 
   /**
+   * Creates an interceptor that honors the DLQ-replay principal, and the saga-system principal as
+   * the flag says.
+   *
    * @param resolver resolves a {@link UserId} to its roles/permissions (required)
    * @param honorSagaSystemPrincipal when {@code true} (recommended), commands dispatched by a saga
    *     (bound under {@link StreamRuneContext#SAGA_OWNED}) run as the trusted saga-system principal
@@ -166,6 +171,8 @@ public final class AnnotationAuthorizationInterceptor implements CommandIntercep
   }
 
   /**
+   * Creates an interceptor with both system principals set by the flags.
+   *
    * @param resolver resolves a {@link UserId} to its roles/permissions (required)
    * @param honorSagaSystemPrincipal see {@link
    *     #AnnotationAuthorizationInterceptor(UserRoleResolver, boolean)}

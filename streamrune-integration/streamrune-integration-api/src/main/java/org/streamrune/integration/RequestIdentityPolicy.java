@@ -132,6 +132,9 @@ public final class RequestIdentityPolicy {
   public interface MismatchListener {
 
     /**
+     * Reports a request whose {@value #USER_ID_HEADER} header names a different user than the
+     * principal.
+     *
      * @param headerUserId the user the header claimed (ignored for identity)
      * @param principal the authenticated principal the request runs as
      */
@@ -173,6 +176,8 @@ public final class RequestIdentityPolicy {
   }
 
   /**
+   * Returns the mode of this policy, which says where a request's identity comes from.
+   *
    * @return where this policy takes a request's identity from
    */
   public Mode mode() {
@@ -357,6 +362,8 @@ public final class RequestIdentityPolicy {
           + " be addressed, authorized or deduplicated by them.";
 
   /**
+   * Returns the startup line that names where request identities come from.
+   *
    * @return the one startup line that explains where request identities come from; in every mode it
    *     ends by naming the headers that stay caller-supplied
    */

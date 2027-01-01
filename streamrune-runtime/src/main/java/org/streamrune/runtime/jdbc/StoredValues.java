@@ -23,7 +23,11 @@ public final class StoredValues {
 
   private StoredValues() {}
 
-  /** Reads columns of the current row and decodes them; it may read, so it may fail with SQL. */
+  /**
+   * Reads columns of the current row and decodes them; it may read, so it may fail with SQL.
+   *
+   * @param <T> the type that the row is decoded into
+   */
   @FunctionalInterface
   public interface Decode<T> {
 

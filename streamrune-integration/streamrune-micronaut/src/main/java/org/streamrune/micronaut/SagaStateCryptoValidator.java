@@ -24,7 +24,12 @@ public class SagaStateCryptoValidator implements ApplicationEventListener<Startu
   private final List<CryptoEngine> cryptoEngines;
   private final BeanContext beanContext;
 
-  /** A validator without a container: several engines are refused, none is chosen. */
+  /**
+   * A validator without a container: several engines are refused, none is chosen.
+   *
+   * @param sagaRunners the saga runners to check
+   * @param cryptoEngines the crypto engines of the application
+   */
   public SagaStateCryptoValidator(
       List<SagaRunner<?>> sagaRunners, List<CryptoEngine> cryptoEngines) {
     this(sagaRunners, cryptoEngines, null);

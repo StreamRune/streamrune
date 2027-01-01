@@ -4,8 +4,11 @@ import org.springframework.beans.factory.NoSuchBeanDefinitionException;
 import org.springframework.boot.diagnostics.AbstractFailureAnalyzer;
 import org.springframework.boot.diagnostics.FailureAnalysis;
 
+/** Explains a startup failure caused by a missing {@code DataSource} or {@code CryptoEngine}. */
 public class StreamRuneFailureAnalyzer
     extends AbstractFailureAnalyzer<NoSuchBeanDefinitionException> {
+  /** Creates the analyzer. */
+  public StreamRuneFailureAnalyzer() {}
 
   @Override
   protected FailureAnalysis analyze(Throwable rootFailure, NoSuchBeanDefinitionException cause) {

@@ -1677,6 +1677,9 @@ public class StreamRuneMicronautModule {
    * @param commandBuses the {@link VirtualThreadCommandBus} beans
    * @param commandTypeRegistries the application's {@link org.streamrune.core.CommandTypeRegistry}
    *     beans
+   * @param leadership the single-active-consumer leadership, or {@code null} when there is none
+   * @param metrics the optional metrics collector
+   * @param relayHealth the relay health contributor the runner registers with, or {@code null}
    * @param properties the StreamRune configuration properties
    * @return a new {@link DeadLetterRetryRunner}
    * @throws IllegalStateException if several CryptoEngine beans exist and none is {@code @Primary}
@@ -1801,6 +1804,8 @@ public class StreamRuneMicronautModule {
    * @param publisher the outbox publisher
    * @param properties the StreamRune configuration properties
    * @param metrics the optional metrics collector
+   * @param relayHealth the relay health contributor that reports the component, or {@code null}
+   *     when there is none
    * @param tracing the tracing it starts its spans through
    * @param appendSignal the signal that wakes the relay after an append (SQLite's file signal,
    *     PostgreSQL's NOTIFY), when present
@@ -1873,6 +1878,8 @@ public class StreamRuneMicronautModule {
    * @param outboxStore the outbox store to prune
    * @param properties the StreamRune configuration properties
    * @param metrics the optional metrics collector
+   * @param relayHealth the relay health contributor that reports the component, or {@code null}
+   *     when there is none
    * @return a new {@link org.streamrune.runtime.OutboxRetentionSweeper}
    */
   @Singleton
@@ -2090,6 +2097,8 @@ public class StreamRuneMicronautModule {
    * @param stores the backend's stores, or {@code null} without a DataSource
    * @param properties the StreamRune configuration properties
    * @param metrics the optional metrics collector
+   * @param relayHealth the relay health contributor that reports the component, or {@code null}
+   *     when there is none
    * @return a new {@link InboxRetentionSweeper}
    */
   @Singleton
@@ -2136,6 +2145,8 @@ public class StreamRuneMicronautModule {
    * @param stores the backend's stores, or {@code null} without a DataSource
    * @param properties the StreamRune configuration properties
    * @param metrics the optional metrics collector
+   * @param relayHealth the relay health contributor that reports the component, or {@code null}
+   *     when there is none
    * @return a new {@link org.streamrune.runtime.SagaDeadLetterRetentionSweeper}
    */
   @Singleton
@@ -2231,6 +2242,8 @@ public class StreamRuneMicronautModule {
    * @param deadLetterQueue the command dead-letter queue to prune
    * @param properties the StreamRune configuration properties
    * @param metrics the optional metrics collector
+   * @param relayHealth the relay health contributor that reports the component, or {@code null}
+   *     when there is none
    * @return a new {@link org.streamrune.runtime.DeadLetterRetentionSweeper}
    */
   @Singleton

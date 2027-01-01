@@ -40,13 +40,26 @@ public final class DeciderFixture<
     this.decider = decider;
   }
 
-  /** Creates a new fixture for the given decider. */
+  /**
+   * Creates a new fixture for the given decider.
+   *
+   * @param <C> the command type
+   * @param <S> the state type
+   * @param <E> the event type
+   * @param decider the decider under test
+   * @return a fixture over the decider
+   */
   public static <C extends Command, S extends AggregateState, E extends DomainEvent>
       DeciderFixture<C, S, E> of(Decider<C, S, E> decider) {
     return new DeciderFixture<>(decider);
   }
 
-  /** Sets up the initial state by applying the given events to the decider's initial state. */
+  /**
+   * Sets up the initial state by applying the given events to the decider's initial state.
+   *
+   * @param events the events that set up the initial state
+   * @return the given stage
+   */
   @SafeVarargs
   public final GivenStage given(E... events) {
     S state = decider.initialState();
@@ -56,7 +69,12 @@ public final class DeciderFixture<
     return new GivenStage(state);
   }
 
-  /** Alias for {@link #given(DomainEvent...)} for a more expressive DSL. */
+  /**
+   * Alias for {@link #given(DomainEvent...)} for a more expressive DSL.
+   *
+   * @param events the events that set up the initial state
+   * @return the given stage
+   */
   @SafeVarargs
   public final GivenStage givenEvents(E... events) {
     return given(events);
@@ -71,7 +89,12 @@ public final class DeciderFixture<
       this.state = state;
     }
 
-    /** Executes the command against the current state, capturing events or any thrown exception. */
+    /**
+     * Executes the command against the current state, capturing events or any thrown exception.
+     *
+     * @param command the command to execute
+     * @return the when stage
+     */
     public WhenStage when(C command) {
       try {
         List<E> events = decider.decide(command, state);
@@ -81,7 +104,12 @@ public final class DeciderFixture<
       }
     }
 
-    /** Alias for {@link #when(Command)} for a more expressive DSL. */
+    /**
+     * Alias for {@link #when(Command)} for a more expressive DSL.
+     *
+     * @param command the command to execute
+     * @return the when stage
+     */
     public WhenStage whenCommand(C command) {
       return when(command);
     }
@@ -100,7 +128,12 @@ public final class DeciderFixture<
       this.exception = exception;
     }
 
-    /** Asserts that exactly the given events were produced. */
+    /**
+     * Asserts that exactly the given events were produced.
+     *
+     * @param expected the events that must have been produced, in order
+     * @return this stage
+     */
     @SafeVarargs
     public final WhenStage expectEvents(E... expected) {
       assertNull(exception, "Expected events but got exception: " + exception);
@@ -108,14 +141,24 @@ public final class DeciderFixture<
       return this;
     }
 
-    /** Asserts that no events were produced. */
+    /**
+     * Asserts that no events were produced.
+     *
+     * @return this stage
+     */
     public WhenStage expectNoEvents() {
       assertNull(exception, "Expected no events but got exception: " + exception);
       assertTrue(producedEvents.isEmpty(), "Expected no events but got: " + producedEvents);
       return this;
     }
 
-    /** Asserts that an exception of the given type was thrown. */
+    /**
+     * Asserts that an exception of the given type was thrown.
+     *
+     * @param <X> the type of the exception
+     * @param exceptionType the type the exception must have
+     * @return this stage
+     */
     public <X extends Throwable> WhenStage expectException(Class<X> exceptionType) {
       assertNotNull(
           exception, "Expected " + exceptionType.getSimpleName() + " but none was thrown");
@@ -126,6 +169,11 @@ public final class DeciderFixture<
     /**
      * Asserts that an exception of the given type was thrown with a message containing the given
      * text.
+     *
+     * @param <X> the type of the exception
+     * @param exceptionType the type the exception must have
+     * @param messageContains the text the exception message must contain
+     * @return this stage
      */
     @SuppressWarnings("unchecked")
     public <X extends Throwable> WhenStage expectFailedWith(
@@ -140,6 +188,9 @@ public final class DeciderFixture<
 
     /**
      * Evolves the state with produced events and passes the resulting state to the given assertion.
+     *
+     * @param assertion the check of the final state
+     * @return this stage
      */
     public WhenStage expectState(Consumer<S> assertion) {
       assertNull(exception, "Expected state check but got exception: " + exception);
@@ -151,7 +202,12 @@ public final class DeciderFixture<
       return this;
     }
 
-    /** Asserts that the final state equals the expected state using equals(). */
+    /**
+     * Asserts that the final state equals the expected state using equals().
+     *
+     * @param expected the expected final state
+     * @return this stage
+     */
     public WhenStage expectStateMatches(S expected) {
       assertNull(exception, "Expected state check but got exception: " + exception);
       S finalState = stateBefore;
@@ -162,7 +218,13 @@ public final class DeciderFixture<
       return this;
     }
 
-    /** Combines event and state assertions in a single call. */
+    /**
+     * Combines event and state assertions in a single call.
+     *
+     * @param eventsAssertion the check of the produced events
+     * @param stateAssertion the check of the final state
+     * @return this stage
+     */
     public WhenStage expectProduced(Consumer<List<E>> eventsAssertion, Consumer<S> stateAssertion) {
       assertNull(exception, "Expected produced events but got exception: " + exception);
       eventsAssertion.accept(producedEvents);

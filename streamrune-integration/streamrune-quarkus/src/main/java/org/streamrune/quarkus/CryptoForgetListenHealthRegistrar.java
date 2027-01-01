@@ -26,6 +26,12 @@ public class CryptoForgetListenHealthRegistrar {
   private final Instance<CryptoEngine> cryptoEngines;
   private final Instance<BackgroundRelayHealthContributor> relayHealthInstance;
 
+  /**
+   * Creates the registrar with the crypto engines and the relay health contributor instances.
+   *
+   * @param cryptoEngines the crypto engines of the application
+   * @param relayHealthInstance the relay health contributor, if one exists
+   */
   @Inject
   public CryptoForgetListenHealthRegistrar(
       Instance<CryptoEngine> cryptoEngines,
@@ -44,6 +50,12 @@ public class CryptoForgetListenHealthRegistrar {
     this.relayHealthInstance = null;
   }
 
+  /**
+   * Registers every crypto engine with the relay health contributor when the application starts, so
+   * that its forget channel and plaintext cache are reported.
+   *
+   * @param event the startup event
+   */
   // `public` so that the observer invoker Arc generates, a separate class that may live in a
   // different classloader, can call it; see StreamRuneConfigValidator#validate.
   public void onStart(@Observes StartupEvent event) {

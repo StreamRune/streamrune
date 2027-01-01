@@ -366,7 +366,11 @@ public final class KafkaOutboxPublisher implements OutboxPublisher {
     return inFlightHorizon;
   }
 
-  /** Returns a new builder for {@link KafkaOutboxPublisher}. */
+  /**
+   * Returns a new builder for {@link KafkaOutboxPublisher}.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }

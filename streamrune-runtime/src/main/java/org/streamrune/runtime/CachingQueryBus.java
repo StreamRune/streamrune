@@ -90,7 +90,11 @@ public final class CachingQueryBus implements QueryBus {
     this.authorizer = authorizer;
   }
 
-  /** Returns a new {@link CachingQueryBusBuilder}. */
+  /**
+   * Returns a new {@link CachingQueryBusBuilder}.
+   *
+   * @return a new builder
+   */
   public static CachingQueryBusBuilder builder() {
     return new CachingQueryBusBuilder();
   }

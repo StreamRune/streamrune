@@ -22,7 +22,12 @@ public final class SqliteForeignDowncalls {
 
   private SqliteForeignDowncalls() {}
 
-  /** The downcalls of a reachability-metadata document, in the form of {@link #EXPECTED}. */
+  /**
+   * The downcalls of a reachability-metadata document, in the form of {@link #EXPECTED}.
+   *
+   * @param metadata the reachability-metadata document
+   * @return the downcalls, in the form of {@link #EXPECTED}
+   */
   public static List<String> of(JsonNode metadata) {
     List<String> downcalls = new ArrayList<>();
     for (JsonNode downcall : metadata.path("foreign").path("downcalls")) {

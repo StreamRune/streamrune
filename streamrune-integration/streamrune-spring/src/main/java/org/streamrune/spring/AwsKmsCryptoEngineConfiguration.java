@@ -15,11 +15,14 @@ import org.streamrune.crypto.aws.AwsKmsCryptoEngine;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kms.KmsClient;
 
+/** Creates the AWS KMS crypto engine when {@code streamrune.crypto.aws.enabled} is {@code true}. */
 @Configuration
 @ConditionalOnClass(CryptoEngine.class)
 @Import(CryptoBackendConfiguration.class)
 @ConditionalOnProperty(prefix = "streamrune.crypto.aws", name = "enabled", havingValue = "true")
 public class AwsKmsCryptoEngineConfiguration {
+  /** Creates the configuration. */
+  public AwsKmsCryptoEngineConfiguration() {}
 
   /**
    * The framework's own KMS client, wrapped in a StreamRune-owned holder type.

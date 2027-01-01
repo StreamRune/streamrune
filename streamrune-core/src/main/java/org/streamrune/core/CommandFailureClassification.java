@@ -143,6 +143,9 @@ public final class CommandFailureClassification {
   /**
    * True when {@code error} is a permanent rejection — a correct, final "no" that no retry, replay
    * or cooldown can turn into a success. See the class javadoc for the exact set.
+   *
+   * @param error the failure to classify
+   * @return {@code true} if the failure is a permanent rejection
    */
   public static boolean isPermanentRejection(Throwable error) {
     return error instanceof DomainException
@@ -165,6 +168,9 @@ public final class CommandFailureClassification {
    * replay succeeds once a deployment registers the class). Such a failure re-fails identically on
    * every retry <em>of that aggregate</em> while saying nothing about the health of anything shared
    * — see the class javadoc's matrix for how the two consumers split on it.
+   *
+   * @param error the failure to classify
+   * @return {@code true} if the cause chain holds a deterministic per-aggregate failure
    */
   public static boolean isDeterministicPerAggregate(Throwable error) {
     Throwable c = error;
@@ -188,6 +194,9 @@ public final class CommandFailureClassification {
    * same reason the dead-letter retry runner counts no attempt for a replay that fails with it, the
    * saga runner treats a forward command that fails with it as retry-later, and the compensation
    * retry sweeper does not count a compensation re-drive that fails with it toward its give-up.
+   *
+   * @param error the failure to classify
+   * @return {@code true} if the cause chain holds an {@link EventSchemaAheadException}
    */
   public static boolean isReaderBehindStoredSchema(Throwable error) {
     Throwable c = error;
@@ -204,6 +213,9 @@ public final class CommandFailureClassification {
    * The rejection surfaces WRAPPED on the append path (Jackson {@code JsonMappingException} →
    * {@code EventStoreException}) rather than as a top-level {@code SubjectForgottenException}, so
    * the chain is walked. Bounded to guard against a self-referential/cyclic cause chain.
+   *
+   * @param t the exception to inspect
+   * @return {@code true} if {@code t} or its cause chain holds a {@link SubjectForgottenException}
    */
   public static boolean hasSubjectForgottenCause(Throwable t) {
     Throwable c = t;

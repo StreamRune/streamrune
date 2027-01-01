@@ -56,6 +56,16 @@ public class SagaCompensationRetryLifecycle {
   private final StreamRuneQuarkusProperties properties;
   private final List<SagaCompensationRetrySweeper<?>> sweepers = new ArrayList<>();
 
+  /**
+   * Creates the lifecycle with the saga runners, the stores and the settings of the sweepers.
+   *
+   * @param sagaRunners the saga runners of the application
+   * @param sagaStoreInstance the saga store, if one exists
+   * @param leadershipInstance the single-active-consumer leadership, if one exists
+   * @param metricsInstance the metrics collector, if one exists
+   * @param relayHealthInstance the relay health contributor, if one exists
+   * @param properties the StreamRune configuration
+   */
   @jakarta.inject.Inject
   public SagaCompensationRetryLifecycle(
       @All List<SagaRunner<?>> sagaRunners,
@@ -85,6 +95,13 @@ public class SagaCompensationRetryLifecycle {
     this.properties = null;
   }
 
+  /**
+   * Starts one compensation-retry sweeper per saga runner when the application starts. Starts none
+   * when sagas are disabled, there is no saga store, or compensation retry is disabled and there
+   * are no metrics to sample for.
+   *
+   * @param event the startup event
+   */
   // This is a second runner-starting startup listener left out of the startup-validator
   // ordering fix — its first sweep is immediate (ResilientPollLoop) and can re-drive COMPENSATING
   // sagas
@@ -218,6 +235,11 @@ public class SagaCompensationRetryLifecycle {
     return builder.build();
   }
 
+  /**
+   * Stops the sweepers before the application's own shutdown observers run.
+   *
+   * @param event the shutdown event
+   */
   // Before the application's own shutdown observers, at
   // StreamRuneLifecycle.STOP_BEFORE_APPLICATION_PRIORITY: a sweeper follows the lease of the saga's
   // subscription, which the application stops in its observer. public for the same

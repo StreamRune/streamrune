@@ -12,6 +12,10 @@ import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.crypto.CachedCryptoEngine;
 import org.streamrune.crypto.CryptoBackend;
 
+/**
+ * Creates the PostgreSQL crypto engine when {@code streamrune.crypto.postgres.enabled} is {@code
+ * true}.
+ */
 @Configuration
 @ConditionalOnClass(CryptoEngine.class)
 @Import(CryptoBackendConfiguration.class)
@@ -20,6 +24,8 @@ import org.streamrune.crypto.CryptoBackend;
     name = "enabled",
     havingValue = "true")
 public class PostgresCryptoEngineConfiguration {
+  /** Creates the configuration. */
+  public PostgresCryptoEngineConfiguration() {}
 
   // Inferred destroy method (not explicit destroyMethod = "close"). Cache enabled → the bean
   // is an AutoCloseable CachedCryptoEngine and is still closed on shutdown; cache.enabled=false →

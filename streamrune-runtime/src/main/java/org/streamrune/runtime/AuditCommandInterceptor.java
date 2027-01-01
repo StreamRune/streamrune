@@ -71,6 +71,11 @@ public final class AuditCommandInterceptor implements CommandInterceptor {
   private final ThreadLocal<java.util.ArrayDeque<Captured>> captured =
       ThreadLocal.withInitial(java.util.ArrayDeque::new);
 
+  /**
+   * Creates an interceptor that writes to the audit store.
+   *
+   * @param store the audit store to write to
+   */
   public AuditCommandInterceptor(AuditStore store) {
     if (store == null) {
       throw new IllegalArgumentException("store is required");

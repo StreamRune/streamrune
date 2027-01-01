@@ -97,6 +97,7 @@ public final class HttpOutboxPublisher implements OutboxPublisher, AutoCloseable
    * #close()} when the owning scope ends.
    *
    * @param endpoint the endpoint every entry is POSTed to (required)
+   * @return a publisher that owns its client
    */
   public static HttpOutboxPublisher of(URI endpoint) {
     Objects.requireNonNull(endpoint, "endpoint is required");
@@ -111,6 +112,7 @@ public final class HttpOutboxPublisher implements OutboxPublisher, AutoCloseable
    *
    * @param endpoint the endpoint every entry is POSTed to (required)
    * @param httpClient the client to send with (required); not closed by this publisher
+   * @return a publisher that sends with the given client
    */
   public static HttpOutboxPublisher of(URI endpoint, HttpClient httpClient) {
     Objects.requireNonNull(endpoint, "endpoint is required");

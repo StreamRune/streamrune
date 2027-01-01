@@ -82,14 +82,20 @@ public class BackgroundRelayHealthContributor {
 
   private final Set<String> failureWarned = ConcurrentHashMap.newKeySet();
 
+  /** Creates a contributor with no component registered yet. */
+  public BackgroundRelayHealthContributor() {}
+
   private static Map<String, String> unreadableSagas(int count) {
     return count == 0 ? Map.of() : Map.of(UNREADABLE_SAGAS, Integer.toString(count));
   }
 
   /** Aggregate health of a background relay. */
   public enum Status {
+    /** The component is healthy. */
     UP,
+    /** The component runs, but is impaired. */
     DEGRADED,
+    /** The component is not running, or has failed. */
     DOWN
   }
 
@@ -117,7 +123,15 @@ public class BackgroundRelayHealthContributor {
       details = details == null ? Map.of() : Map.copyOf(details);
     }
 
-    /** A component that reports nothing besides its liveness. */
+    /**
+     * A component that reports nothing besides its liveness.
+     *
+     * @param name a stable component name
+     * @param status the computed status of the component
+     * @param started whether the component was started and not yet closed
+     * @param alive whether its thread is alive
+     * @param consecutiveFailures the number of failed poll cycles in a row
+     */
     public ComponentHealth(
         String name, Status status, boolean started, boolean alive, int consecutiveFailures) {
       this(name, status, started, alive, consecutiveFailures, Map.of());
@@ -200,6 +214,8 @@ public class BackgroundRelayHealthContributor {
    * transport alone (the broker is down, an exchange is missing, no queue is bound), and while a
    * publish has run for longer than the claim lease. It is DEGRADED as well while the transport
    * keeps refusing single entries and takes others. The detail {@code deliveries} says which.
+   *
+   * @param outboxPoller the outbox relay to report on. A {@code null} is ignored
    */
   public void registerOutboxPoller(OutboxPoller outboxPoller) {
     if (outboxPoller == null) {
@@ -253,7 +269,11 @@ public class BackgroundRelayHealthContributor {
         });
   }
 
-  /** Registers the command DLQ retry runner to be reported on. A {@code null} is ignored. */
+  /**
+   * Registers the command DLQ retry runner to be reported on. A {@code null} is ignored.
+   *
+   * @param dlqRetryRunner the runner to report on. A {@code null} is ignored
+   */
   public void registerDlqRetryRunner(DeadLetterRetryRunner dlqRetryRunner) {
     if (dlqRetryRunner == null) {
       return;
@@ -292,6 +312,8 @@ public class BackgroundRelayHealthContributor {
    * follows its runner's lease and no subscription of this process has anchored it, so it re-drives
    * nothing here. It is reported DEGRADED too while it selects sagas whose stored state this
    * release cannot read; the detail {@code unreadableSagas} counts them.
+   *
+   * @param sweeper the sweeper to report on. A {@code null} is ignored
    */
   public void registerSagaCompensationRetrySweeper(SagaCompensationRetrySweeper<?> sweeper) {
     if (sweeper == null) {
@@ -344,6 +366,8 @@ public class BackgroundRelayHealthContributor {
    * and no subscription of this process has anchored it, so it claims no deadline here; and while
    * sagas past their deadline have a stored state this release cannot read, which the detail {@code
    * unreadableSagas} counts.
+   *
+   * @param runner the runner to report on. A {@code null} is ignored
    */
   public void registerSagaTimeoutRunner(SagaTimeoutRunner<?> runner) {
     if (runner == null) {
@@ -388,6 +412,8 @@ public class BackgroundRelayHealthContributor {
    * types leaves out, found by two reads in a row — or while the latest read of the stores failed;
    * UP otherwise. Its detail {@value #STRANDED_SAGA_TYPES} names the stranded types. Reading the
    * component reads the stores at most once per {@link SagaTypeWatch#INTERVAL}.
+   *
+   * @param watch the watch to report on. A {@code null} is ignored
    */
   public void registerSagaTypeWatch(SagaTypeWatch watch) {
     if (watch == null) {
@@ -443,6 +469,8 @@ public class BackgroundRelayHealthContributor {
    * streamrune.saga.faulted_backlog} is sampled only by the saga dead-letter sweeper — freezes at
    * its last value while {@code /health} stays UP. A sweeper whose retention is disabled never
    * starts a thread and reports UP; a started sweeper whose thread died reports DOWN.
+   *
+   * @param sweeper the sweeper to report on. A {@code null} is ignored
    */
   public void registerRetentionSweeper(RetentionSweeper sweeper) {
     if (sweeper == null) {
@@ -488,6 +516,8 @@ public class BackgroundRelayHealthContributor {
    * ignored. The component name is {@code sse-event-feed}. A feed whose polling thread has died
    * ({@code isStarted() && !isRunning()}) is reported DOWN: the endpoint keeps admitting clients
    * and writing keepalives, and no event reaches them. A feed whose reads fail is DEGRADED.
+   *
+   * @param feed the feed to report on. A {@code null} is ignored
    */
   public void registerSseEventFeed(SseEventFeed feed) {
     if (feed == null) {
@@ -535,6 +565,9 @@ public class BackgroundRelayHealthContributor {
    * consecutiveFailures} is always {@code 0}. An engine is reported once however often it is
    * registered; the cache of a second engine is reported as {@code crypto-plaintext-cache-2}, a
    * third as {@code crypto-plaintext-cache-3}, and so on.
+   *
+   * @param engine the engine whose forget channel and plaintext cache are reported. A {@code null}
+   *     is ignored
    */
   public void registerCryptoEngine(CryptoEngine engine) {
     if (engine instanceof CachedCryptoEngine cached) {
@@ -604,6 +637,8 @@ public class BackgroundRelayHealthContributor {
    * second, different channel is reported as {@code crypto-forget-listen-2}, a third as {@code
    * crypto-forget-listen-3}, and so on, so that no component hides another under the same name in
    * the health details.
+   *
+   * @param signal the forget channel to report on. A {@code null} is ignored
    */
   public void registerCryptoForgetSignal(CryptoForgetSignal signal) {
     if (signal == null || !signal.isSubscribed()) {
@@ -674,6 +709,8 @@ public class BackgroundRelayHealthContributor {
    * loops then deliver on their interval alone, so the component never reads {@code DOWN}. {@code
    * started} is {@code false} for {@code disabled} only; {@code alive} reads whether it listens or
    * connects; {@code consecutiveFailures} is always {@code 0}.
+   *
+   * @param listener the listener to report on. A {@code null} is ignored
    */
   public void registerPushListener(PushListenerAware listener) {
     if (listener == null) {
@@ -735,6 +772,8 @@ public class BackgroundRelayHealthContributor {
    * asked, such as a forget channel of the application, is {@link Status#DEGRADED} with the
    * exception's class as its detail {@value #FAILURE}, logged once per episode; the others are
    * reported as usual.
+   *
+   * @return the health of every registered component
    */
   public List<ComponentHealth> components() {
     var components = new ArrayList<ComponentHealth>(sources.size());
@@ -799,6 +838,8 @@ public class BackgroundRelayHealthContributor {
    * Worst status across all registered components: {@link Status#DOWN} if any is down, else {@link
    * Status#DEGRADED} if any is degraded, else {@link Status#UP} (including when nothing is
    * registered).
+   *
+   * @return the worst status of the registered components
    */
   public Status overallStatus() {
     Status worst = Status.UP;

@@ -22,10 +22,23 @@ public final class CachingUserRoleResolver implements UserRoleResolver {
   private final UserRoleResolver delegate;
   private final Cache<UserId, UserAuthority> cache;
 
+  /**
+   * Creates a resolver with the default cache settings.
+   *
+   * @param delegate the resolver whose answers are cached
+   */
   public CachingUserRoleResolver(UserRoleResolver delegate) {
     this(delegate, DEFAULT_TTL, DEFAULT_MAX_SIZE);
   }
 
+  /**
+   * Creates a resolver whose cached answers expire after {@code ttl} and are capped at {@code
+   * maxSize} users.
+   *
+   * @param delegate the resolver whose answers are cached
+   * @param ttl how long an answer stays cached after it was written
+   * @param maxSize the maximum number of cached users
+   */
   public CachingUserRoleResolver(UserRoleResolver delegate, Duration ttl, long maxSize) {
     this.delegate = Objects.requireNonNull(delegate, "delegate");
     this.cache = Caffeine.newBuilder().expireAfterWrite(ttl).maximumSize(maxSize).build();
@@ -51,7 +64,11 @@ public final class CachingUserRoleResolver implements UserRoleResolver {
     return delegate.requiresRequestContext();
   }
 
-  /** Evicts the cached authority for a specific user. */
+  /**
+   * Evicts the cached authority for a specific user.
+   *
+   * @param userId the user whose cached authority is evicted
+   */
   public void invalidate(UserId userId) {
     cache.invalidate(userId);
   }

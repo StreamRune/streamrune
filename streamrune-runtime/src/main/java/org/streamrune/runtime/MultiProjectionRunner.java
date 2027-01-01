@@ -368,11 +368,16 @@ public final class MultiProjectionRunner implements AutoCloseable {
     stop();
   }
 
-  /** Creates a new builder. */
+  /**
+   * Creates a new builder.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }
 
+  /** Collects the settings of the runner. */
   public static final class Builder {
     private EventStore eventStore;
     private OffsetStore offsetStore;
@@ -392,6 +397,15 @@ public final class MultiProjectionRunner implements AutoCloseable {
     private AppendSignal appendSignal = AppendSignal.NOOP;
     private final List<ProjectionRegistration> registrations = new ArrayList<>();
 
+    /** Creates an empty builder. */
+    public Builder() {}
+
+    /**
+     * Sets the event store to read from.
+     *
+     * @param store the event store
+     * @return this builder
+     */
     public Builder eventStore(EventStore store) {
       this.eventStore = store;
       return this;
@@ -401,6 +415,9 @@ public final class MultiProjectionRunner implements AutoCloseable {
      * Sets the offset store of the runner's default pair: the checkpoints of every registration
      * registered without a {@link CheckpointTarget} are read from it, and committed by {@link
      * #atomicProcessor}. Set both or neither; neither requires a target on every registration.
+     *
+     * @param store the offset store of the default pair
+     * @return this builder
      */
     public Builder offsetStore(OffsetStore store) {
       this.offsetStore = store;
@@ -435,6 +452,12 @@ public final class MultiProjectionRunner implements AutoCloseable {
       return this;
     }
 
+    /**
+     * Sets the subscription configuration.
+     *
+     * @param config the subscription configuration
+     * @return this builder
+     */
     public Builder subscriptionConfig(SubscriptionConfig config) {
       this.subscriptionConfig = config;
       return this;
@@ -452,12 +475,21 @@ public final class MultiProjectionRunner implements AutoCloseable {
      * PostgresReadModelStore#checkpointTarget()}. Set both or neither; neither requires a target on
      * every registration. {@link #build()} checks each registration's declared mode against the
      * processor it commits through.
+     *
+     * @param processor the batch processor of the default pair
+     * @return this builder
      */
     public Builder atomicProcessor(AtomicBatchProcessor processor) {
       this.atomicProcessor = processor;
       return this;
     }
 
+    /**
+     * Sets the dead-letter store.
+     *
+     * @param store the dead-letter store
+     * @return this builder
+     */
     public Builder deadLetterStore(ProjectionDeadLetterStore store) {
       this.deadLetterStore = store;
       return this;
@@ -466,6 +498,9 @@ public final class MultiProjectionRunner implements AutoCloseable {
     /**
      * How long {@link #stop()} waits for each projection thread to exit before declaring it stuck
      * and blocking restarts. Defaults to 30 seconds.
+     *
+     * @param timeout how long {@link #stop()} waits for each projection thread
+     * @return this builder
      */
     public Builder stopTimeout(Duration timeout) {
       this.stopTimeout = timeout;
@@ -506,6 +541,9 @@ public final class MultiProjectionRunner implements AutoCloseable {
      * org.streamrune.core.projection.ProjectionErrorClassifier#DEFAULT} (infrastructure/SQL/IO
      * errors are TRANSIENT and retried; everything else is POISON and skipped or dead-lettered, by
      * the registration's error strategy). Not consulted by HALT.
+     *
+     * @param classifier the error classifier
+     * @return this builder
      */
     public Builder classifier(org.streamrune.core.projection.ProjectionErrorClassifier classifier) {
       this.classifier =
@@ -573,14 +611,29 @@ public final class MultiProjectionRunner implements AutoCloseable {
       return this;
     }
 
-    /** Registers a projection with the default HALT error strategy and its delivery mode. */
+    /**
+     * Registers a projection with the default HALT error strategy and its delivery mode.
+     *
+     * @param name the name of the projection
+     * @param projection the projection to run
+     * @param mode how the projection is delivered
+     * @return this builder
+     */
     public Builder register(
         ProjectionName name, Projection projection, ProjectionDeliveryMode mode) {
       registrations.add(new ProjectionRegistration(name, projection, mode));
       return this;
     }
 
-    /** Registers a projection with an explicit error strategy and its delivery mode. */
+    /**
+     * Registers a projection with an explicit error strategy and its delivery mode.
+     *
+     * @param name the name of the projection
+     * @param projection the projection to run
+     * @param strategy what the runner does when the projection fails
+     * @param mode how the projection is delivered
+     * @return this builder
+     */
     public Builder register(
         ProjectionName name,
         Projection projection,
@@ -640,6 +693,11 @@ public final class MultiProjectionRunner implements AutoCloseable {
       return this;
     }
 
+    /**
+     * Builds the runner.
+     *
+     * @return the runner
+     */
     public MultiProjectionRunner build() {
       if (eventStore == null) {
         throw new IllegalArgumentException("eventStore is required");

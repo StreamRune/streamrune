@@ -13,10 +13,21 @@ package org.streamrune.runtime;
  */
 public class SagaStepLockException extends RuntimeException {
 
+  /**
+   * Creates the exception with a message.
+   *
+   * @param message the detail message
+   */
   public SagaStepLockException(String message) {
     super(message);
   }
 
+  /**
+   * Creates the exception with a message and its cause.
+   *
+   * @param message the detail message
+   * @param cause the cause
+   */
   public SagaStepLockException(String message, Throwable cause) {
     super(message, cause);
   }

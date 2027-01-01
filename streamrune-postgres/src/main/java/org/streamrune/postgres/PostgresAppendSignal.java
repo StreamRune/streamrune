@@ -327,6 +327,11 @@ public final class PostgresAppendSignal implements AppendSignal, PushListenerAwa
     return borrowsApplicationConnection;
   }
 
+  /**
+   * Returns a new builder.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }

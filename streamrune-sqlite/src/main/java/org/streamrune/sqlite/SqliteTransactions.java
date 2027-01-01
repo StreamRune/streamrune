@@ -101,7 +101,7 @@ public final class SqliteTransactions {
   private SqliteTransactions() {}
 
   /**
-   * Work run inside one write transaction by {@link #inTransaction}.
+   * Work run inside one write transaction by {@code inTransaction}.
    *
    * @param <T> the work's result
    */

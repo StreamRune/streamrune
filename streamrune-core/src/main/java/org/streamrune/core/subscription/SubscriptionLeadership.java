@@ -38,6 +38,8 @@ public interface SubscriptionLeadership extends AutoCloseable {
    * name (globally, not per-instance). Callers forward it as a fencing token so transactional
    * stores can reject writes from a superseded leader. Epoch {@code 0} denotes the unfenced {@link
    * #NOOP} lease.
+   *
+   * @param epoch the fencing epoch of the lease
    */
   record Lease(long epoch) {}
 
@@ -53,12 +55,16 @@ public interface SubscriptionLeadership extends AutoCloseable {
    *
    * @return the held lease (with its fencing epoch), or empty if another replica currently holds a
    *     live lease for this name (or this attempt transiently failed and was skipped)
+   * @param consumerName the consumer name
    */
   Optional<Lease> tryAcquire(SubscriptionName consumerName);
 
   /**
    * Returns the lease this instance currently holds for {@code consumerName}, or empty if it never
    * acquired one, resigned it, or was fenced out. Does not attempt acquisition.
+   *
+   * @param consumerName the consumer name
+   * @return the lease held for the consumer, or empty if none is held
    */
   Optional<Lease> current(SubscriptionName consumerName);
 
@@ -70,6 +76,8 @@ public interface SubscriptionLeadership extends AutoCloseable {
    * backend is unhealthy. An implementation that cannot reach its backend must swallow and log the
    * failure (the lease then expires naturally at its TTL) rather than propagate it; only a
    * genuinely unrecoverable {@link Error} should escape.
+   *
+   * @param consumerName the consumer name
    */
   void resign(SubscriptionName consumerName);
 

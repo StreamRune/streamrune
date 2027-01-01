@@ -679,6 +679,8 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
   /**
    * Returns whether the polling thread is alive, also after a {@link #close()} that gave up waiting
    * for it.
+   *
+   * @return {@code true} if the polling thread is alive
    */
   public boolean isRunning() {
     return loop.isAlive();
@@ -690,6 +692,9 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
    * command ends this at once. Combined with {@link #isRunning()} this distinguishes a runner that
    * was never started (or was cleanly closed) from one whose poll thread <em>died</em> — {@code
    * isStarted() && !isRunning()} is the dead-relay signal the health check reports DOWN.
+   *
+   * @return {@code true} from {@link #start()} until {@link #close()}, also when the polling thread
+   *     has died
    */
   public boolean isStarted() {
     return loop.isStarted();
@@ -700,7 +705,11 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     return loop.state();
   }
 
-  /** The retry policy this runner was built with. */
+  /**
+   * The retry policy this runner was built with.
+   *
+   * @return the retry policy of this runner
+   */
   public DeadLetterRetryPolicy policy() {
     return policy;
   }
@@ -719,6 +728,8 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
   /**
    * The command-inbox retention window the stale-key refusal measures against, or {@code null} when
    * the runner refuses nothing (none was set, or zero or negative — an inbox that is never pruned).
+   *
+   * @return the command-inbox retention window, or {@code null} when the runner refuses nothing
    */
   public Duration inboxRetentionMaxAge() {
     return inboxRetentionMaxAge;
@@ -735,6 +746,8 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
   /**
    * Number of consecutive poll-cycle failures; {@code 0} when the last cycle succeeded. A non-zero
    * value means the runner is degraded — still running, retrying with backoff.
+   *
+   * @return the number of poll cycles that failed in a row
    */
   public int consecutiveFailures() {
     return loop.pollLoop().consecutiveFailures();
@@ -2728,6 +2741,11 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     }
   }
 
+  /**
+   * Returns a new builder for the runner.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }
@@ -2770,6 +2788,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     return StoreObjectMappers.eventsAndSagas(cryptoEngine, metrics);
   }
 
+  /** Collects the settings of the runner. */
   public static final class Builder {
 
     private DeadLetterQueue deadLetterQueue;
@@ -2786,31 +2805,70 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     private Duration stopTimeout = StopTimeouts.DEFAULT;
     private LongSupplier drainTicker = System::nanoTime;
 
+    /** Creates an empty builder. */
+    public Builder() {}
+
+    /**
+     * Sets the dead-letter queue that the runner replays from.
+     *
+     * @param deadLetterQueue the dead-letter queue
+     * @return this builder
+     */
     public Builder deadLetterQueue(DeadLetterQueue deadLetterQueue) {
       this.deadLetterQueue = deadLetterQueue;
       return this;
     }
 
+    /**
+     * Sets the command bus that replays the commands.
+     *
+     * @param commandBus the command bus
+     * @return this builder
+     */
     public Builder commandBus(CommandBus commandBus) {
       this.commandBus = commandBus;
       return this;
     }
 
+    /**
+     * Sets the object mapper that rebuilds a command from its JSON.
+     *
+     * @param objectMapper the object mapper
+     * @return this builder
+     */
     public Builder objectMapper(ObjectMapper objectMapper) {
       this.objectMapper = objectMapper;
       return this;
     }
 
+    /**
+     * Sets the retry policy.
+     *
+     * @param policy the retry policy
+     * @return this builder
+     */
     public Builder policy(DeadLetterRetryPolicy policy) {
       this.policy = policy;
       return this;
     }
 
+    /**
+     * Sets the interval between two polls.
+     *
+     * @param pollInterval the interval between two polls
+     * @return this builder
+     */
     public Builder pollInterval(Duration pollInterval) {
       this.pollInterval = pollInterval;
       return this;
     }
 
+    /**
+     * Sets the number of entries per batch.
+     *
+     * @param batchSize the number of entries per batch
+     * @return this builder
+     */
     public Builder batchSize(int batchSize) {
       this.batchSize = batchSize;
       return this;
@@ -2842,6 +2900,9 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
      * Sets the clock the runner reads "now" from for due-window evaluation and the timestamps it
      * stamps on retry attempts. Defaults to {@link Clock#systemUTC()}; inject a fixed or stepping
      * clock to test backoff boundaries deterministically.
+     *
+     * @param clock the clock that the runner reads the current time from
+     * @return this builder
      */
     public Builder clock(Clock clock) {
       this.clock = clock;
@@ -2863,6 +2924,9 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
      * behavior identical. When a real leadership is injected, only the leader for the fixed
      * dead-letter-retry consumer name polls and retries; non-leaders skip the poll entirely. The
      * on-demand {@link DeadLetterRetryRunner#retry(CommandId)} admin path is never gated.
+     *
+     * @param leadership the single-active-consumer leadership coordinator
+     * @return this builder
      */
     public Builder leadership(SubscriptionLeadership leadership) {
       this.leadership = Objects.requireNonNull(leadership, "leadership is required");
@@ -2874,6 +2938,9 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
      * (e.g. by the framework auto-configs), the runner emits {@code streamrune.dlq.exhausted}
      * (tagged by command type) plus an ERROR log each time a dead-letter entry exhausts every retry
      * and is permanently dropped/abandoned — the terminal signal for a permanently-lost command.
+     *
+     * @param metrics the metrics collector
+     * @return this builder
      */
     public Builder metrics(StreamRuneMetrics metrics) {
       this.metrics = Objects.requireNonNull(metrics, METRICS_REQUIRED);
@@ -2895,6 +2962,9 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
      * a command its caller has sent again runs a second time. {@link DeadLetterRetryRunner#start()}
      * logs one {@code WARN} for a bus with an inbox in that case. Set the window, or {@link
      * Duration#ZERO} when nothing prunes the inbox.
+     *
+     * @param inboxRetentionMaxAge the command-inbox retention window
+     * @return this builder
      */
     public Builder inboxRetentionMaxAge(Duration inboxRetentionMaxAge) {
       this.inboxRetentionMaxAge = inboxRetentionMaxAge;
@@ -2972,6 +3042,11 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
       }
     }
 
+    /**
+     * Builds the runner.
+     *
+     * @return the runner
+     */
     public DeadLetterRetryRunner build() {
       if (deadLetterQueue == null) {
         throw new IllegalArgumentException("deadLetterQueue is required");

@@ -35,6 +35,13 @@ public final class SagaTimeoutRunnerHealthRegistrar implements SmartLifecycle {
   private volatile boolean running;
   private boolean registered;
 
+  /**
+   * Creates the registrar, which registers the saga timeout runners with the health contributor
+   * when it starts.
+   *
+   * @param sagaTimeoutRunners the saga timeout runners, if any are registered
+   * @param relayHealth the background relay health contributor
+   */
   public SagaTimeoutRunnerHealthRegistrar(
       ObjectProvider<SagaTimeoutRunner<?>> sagaTimeoutRunners,
       BackgroundRelayHealthContributor relayHealth) {

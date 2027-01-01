@@ -471,7 +471,12 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
     return this;
   }
 
-  /** Sets the crypto engine for encryption (optional). */
+  /**
+   * Sets the crypto engine for encryption (optional).
+   *
+   * @param cryptoEngine the crypto engine for encrypted fields
+   * @return this factory
+   */
   public PostgresEventStoreFactory cryptoEngine(CryptoEngine cryptoEngine) {
     this.cryptoEngine = cryptoEngine;
     return this;
@@ -520,25 +525,45 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
     return this;
   }
 
-  /** Sets the event audit store for same-transaction audit writes (optional). */
+  /**
+   * Sets the event audit store for same-transaction audit writes (optional).
+   *
+   * @param eventAuditStore the event audit store for same-transaction writes
+   * @return this factory
+   */
   public PostgresEventStoreFactory eventAuditStore(PostgresEventAuditStore eventAuditStore) {
     this.eventAuditStore = eventAuditStore;
     return this;
   }
 
-  /** Sets the outbox store for dual-write async message publishing (optional). */
+  /**
+   * Sets the outbox store for dual-write async message publishing (optional).
+   *
+   * @param outboxStore the outbox store for same-transaction writes
+   * @return this factory
+   */
   public PostgresEventStoreFactory outboxStore(PostgresOutboxStore outboxStore) {
     this.outboxStore = outboxStore;
     return this;
   }
 
-  /** Sets the outbox event mapper for message serialization (optional). */
+  /**
+   * Sets the outbox event mapper for message serialization (optional).
+   *
+   * @param outboxEventMapper the mapper that derives the outbox entries
+   * @return this factory
+   */
   public PostgresEventStoreFactory outboxEventMapper(OutboxEventMapper outboxEventMapper) {
     this.outboxEventMapper = outboxEventMapper;
     return this;
   }
 
-  /** Sets the command inbox for idempotent appends via {@code appendWithKey} (optional). */
+  /**
+   * Sets the command inbox for idempotent appends via {@code appendWithKey} (optional).
+   *
+   * @param commandInbox the command inbox for idempotent appends
+   * @return this factory
+   */
   public PostgresEventStoreFactory commandInbox(PostgresCommandInbox commandInbox) {
     this.commandInbox = commandInbox;
     return this;

@@ -18,6 +18,11 @@ public class MicronautAuthenticatedUserResolver implements AuthenticatedUserReso
 
   private final SecurityService securityService;
 
+  /**
+   * Creates the resolver over the Micronaut Security service.
+   *
+   * @param securityService the Micronaut Security service
+   */
   public MicronautAuthenticatedUserResolver(SecurityService securityService) {
     this.securityService = securityService;
   }

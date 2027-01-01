@@ -26,6 +26,7 @@ public interface OutboxPublisher {
   /**
    * Delivers the given outbox entry to the target system.
    *
+   * @param entry the entry to deliver
    * @throws Exception if delivery fails (will be retried by the poller)
    */
   void publish(OutboxEntry entry) throws Exception;

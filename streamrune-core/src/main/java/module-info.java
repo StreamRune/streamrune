@@ -1,3 +1,4 @@
+/** The StreamRune core: the API that applications use and the SPIs that backends implement. */
 open module org.streamrune.core {
   requires com.fasterxml.jackson.annotation;
   // Transitive: javax.sql.DataSource is in exported signatures (org.streamrune.core.backend), and

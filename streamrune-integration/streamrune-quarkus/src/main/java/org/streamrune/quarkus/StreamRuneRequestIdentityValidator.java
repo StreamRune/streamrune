@@ -66,6 +66,8 @@ public class StreamRuneRequestIdentityValidator {
   private final BeanManager beanManager;
 
   /**
+   * Creates the validator over the identity policy, the command buses and the bean manager.
+   *
    * @param identityPolicy the policy the request filter and the SSE endpoint resolve identities
    *     with
    * @param commandBuses every command bus of the application

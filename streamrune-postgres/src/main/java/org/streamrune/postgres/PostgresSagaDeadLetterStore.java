@@ -344,6 +344,12 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
    */
   private final StatementTimeout rowWriteTimeout;
 
+  /**
+   * Creates a store on the data source, with the default row write timeout.
+   *
+   * @param dataSource the data source of the store
+   * @throws IllegalArgumentException if {@code dataSource} is {@code null}
+   */
   public PostgresSagaDeadLetterStore(DataSource dataSource) {
     this(dataSource, PostgresSagaStore.ROW_WRITE_TIMEOUT);
   }

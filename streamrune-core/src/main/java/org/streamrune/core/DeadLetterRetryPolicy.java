@@ -60,6 +60,7 @@ public record DeadLetterRetryPolicy(
     AUTOMATIC
   }
 
+  /** Checks the retry limit, the initial delay, the backoff multiplier and the replay mode. */
   public DeadLetterRetryPolicy {
     if (maxRetries < 1) {
       throw new IllegalArgumentException("maxRetries must be >= 1");
@@ -84,6 +85,9 @@ public record DeadLetterRetryPolicy(
    * Computes the delay for a given DLQ retry attempt (1-based). Jitter is always applied: the base
    * delay {@code initialDelay * backoffMultiplier^(attempt-1)} is multiplied by a random factor
    * uniform in {@code [0.5, 1.5)} ("equal jitter"). See {@link RetryPolicy#backoffDelay}.
+   *
+   * @param attempt the retry attempt, counted from 1
+   * @return the jittered delay before that attempt
    */
   public Duration delayForAttempt(int attempt) {
     return RetryPolicy.backoffDelay(initialDelay, backoffMultiplier, true, attempt);

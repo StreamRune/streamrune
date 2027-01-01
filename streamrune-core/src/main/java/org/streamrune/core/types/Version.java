@@ -23,7 +23,11 @@ public record Version(@JsonValue long value) {
     }
   }
 
-  /** Returns the initial version (0) for a new stream. */
+  /**
+   * Returns the initial version (0) for a new stream.
+   *
+   * @return the version 0 for a new stream
+   */
   public static Version initial() {
     return new Version(0);
   }

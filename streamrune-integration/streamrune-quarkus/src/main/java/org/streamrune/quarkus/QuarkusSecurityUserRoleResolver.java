@@ -32,6 +32,11 @@ public class QuarkusSecurityUserRoleResolver implements UserRoleResolver {
 
   private final SecurityIdentity identity;
 
+  /**
+   * Creates the resolver over the request's security identity.
+   *
+   * @param identity the Quarkus security identity
+   */
   public QuarkusSecurityUserRoleResolver(SecurityIdentity identity) {
     this.identity = identity;
   }

@@ -14,7 +14,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * back to JavaBean binding, which ignores every configured value.
  *
  * @param snapshotEveryNEvents number of events between automatic snapshots
- * @param retryMaxAttempts maximum retry attempts on optimistic lock failure
+ * @param retryMaxAttempts maximum number of attempts of a command on a concurrency conflict, the
+ *     first one included. 1 means no retry
  * @param retryInitialDelay delay before the first retry
  * @param retryBackoffMultiplier multiplier applied to delay between successive retries
  * @param pollingInterval catch-up polling interval of the auto-configured projection subscriptions
@@ -84,11 +85,15 @@ public record StreamRuneProperties(
     @DefaultValue("postgres") String backend) {
 
   /**
+   * Settings of the query-result cache.
+   *
    * @param enabled whether {@link org.streamrune.runtime.CachingQueryBus} is auto-configured
    */
   public record QueryCache(@DefaultValue("false") boolean enabled) {}
 
   /**
+   * Settings of the saga runtime.
+   *
    * @param enabled whether saga auto-configuration is enabled
    * @param deadLetterRetentionMaxAge how long to keep quarantined saga dead-letter entries before
    *     the retention sweeper prunes them; zero or negative disables pruning. Defaults to the inbox
@@ -129,12 +134,15 @@ public record StreamRuneProperties(
       @DefaultValue("4") String parallelism,
       @DefaultValue List<String> otherServiceTypes) {
 
+    /** Copies the saga types, or uses none when the list is null. */
     public Saga {
       otherServiceTypes = otherServiceTypes == null ? List.of() : List.copyOf(otherServiceTypes);
     }
   }
 
   /**
+   * Settings of the transactional outbox relay.
+   *
    * @param enabled whether outbox polling is enabled (opt-in)
    * @param batchSize entries the relay claims per batch; one poll claims batch after batch while a
    *     backlog drains
@@ -165,6 +173,8 @@ public record StreamRuneProperties(
       @DefaultValue("2.0") double retryBackoffMultiplier) {}
 
   /**
+   * Settings of the event subscriptions.
+   *
    * @param singleActiveConsumer single-active-consumer (subscription leadership) configuration
    * @param health subscription health configuration
    */
@@ -172,6 +182,8 @@ public record StreamRuneProperties(
       @DefaultValue SingleActiveConsumer singleActiveConsumer, @DefaultValue Health health) {
 
     /**
+     * Health reporting of the subscriptions.
+     *
      * @param lagThreshold the lag, in events between the head of the event stream and a
      *     subscription's checkpoint, at or above which a running subscription is reported {@code
      *     DEGRADED} in the health details. Lag never turns the health check {@code DOWN}: only a
@@ -180,6 +192,8 @@ public record StreamRuneProperties(
     public record Health(@DefaultValue("1000") long lagThreshold) {}
 
     /**
+     * Leadership of the subscriptions, with at most one active consumer per name.
+     *
      * @param enabled whether a {@code LeaseBasedLeadership} bean is auto-configured (when a {@code
      *     DataSource} is present) so at most one replica of each projection/subscription is the
      *     active consumer. When {@code false} or no {@code DataSource} is present, runners receive
@@ -198,6 +212,7 @@ public record StreamRuneProperties(
      */
     public record SingleActiveConsumer(String enabled, @DefaultValue("15s") Duration leaseTtl) {
 
+      /** Refuses an unknown spelling of the enabled setting. */
       public SingleActiveConsumer {
         org.streamrune.integration.SingleActiveConsumerSetting.requireBoolean(enabled);
       }
@@ -205,6 +220,8 @@ public record StreamRuneProperties(
   }
 
   /**
+   * Settings of the command inbox.
+   *
    * @param retentionMaxAge how long to keep processed command-inbox rows before the retention
    *     sweeper prunes them; zero or negative disables pruning. Must exceed the maximum
    *     at-least-once redelivery horizon so a pruned key cannot re-admit a duplicate.
@@ -212,6 +229,8 @@ public record StreamRuneProperties(
   public record Inbox(@DefaultValue("7d") Duration retentionMaxAge) {}
 
   /**
+   * Settings of the command dead letters, their automatic retry and their retention.
+   *
    * @param enabled whether the automatic dead letter retry runner is enabled. This switches only
    *     the automatic replays: the command bus keeps dead-lettering into any {@code
    *     DeadLetterQueue} bean, entries can still be retried on demand, and the retention sweeper
@@ -236,17 +255,24 @@ public record StreamRuneProperties(
       @DefaultValue("7d") Duration retentionMaxAge,
       @DefaultValue("operator-only") String unkeyedReplay) {
 
+    /** Checks the unkeyed-replay setting. */
     public DeadLetter {
       org.streamrune.integration.DeadLetterUnkeyedReplaySetting.parse(unkeyedReplay);
     }
 
-    /** {@link #unkeyedReplay()} as the policy choice the retry runner is built with. */
+    /**
+     * {@link #unkeyedReplay()} as the policy choice the retry runner is built with.
+     *
+     * @return the policy the retry runner is built with
+     */
     public org.streamrune.core.DeadLetterRetryPolicy.UnkeyedReplay unkeyedReplayPolicy() {
       return org.streamrune.integration.DeadLetterUnkeyedReplaySetting.parse(unkeyedReplay);
     }
   }
 
   /**
+   * Settings of the Micrometer metrics.
+   *
    * @param enabled whether Micrometer metrics publishing is enabled
    * @param prefix metric name prefix
    */
@@ -254,6 +280,8 @@ public record StreamRuneProperties(
       @DefaultValue("true") boolean enabled, @DefaultValue("streamrune") String prefix) {}
 
   /**
+   * Settings of the event store.
+   *
    * @param schema event-store schema management configuration
    * @param statementTimeout the bound on every statement the event store runs (default {@code
    *     30s}); a statement past it is cancelled and the operation fails. {@code 0s} sets no bound
@@ -276,6 +304,8 @@ public record StreamRuneProperties(
       @DefaultValue("single-flight") String appendMode) {}
 
   /**
+   * Schema management of the event store.
+   *
    * @param autoInitialize whether the event store auto-creates / migrates its schema on startup
    *     (Flyway)
    */
@@ -305,12 +335,16 @@ public record StreamRuneProperties(
   }
 
   /**
+   * Schema management of the default read-model store.
+   *
    * @param autoInitialize whether the default read-model store creates / migrates its schema on
    *     startup (Flyway); unset, it follows {@code streamrune.event-store.schema.auto-initialize}
    */
   public record ReadModelSchema(Boolean autoInitialize) {}
 
   /**
+   * Settings of the event metadata.
+   *
    * @param baggageAllowlist the OpenTelemetry baggage keys (the framework allows none by default)
    *     permitted to flow from client-supplied, unauthenticated {@code baggage:} header entries
    *     into {@code RequestContext}/{@code EventMetadata} baggage, and from there into the
@@ -320,12 +354,15 @@ public record StreamRuneProperties(
    */
   public record Metadata(@DefaultValue List<String> baggageAllowlist) {
 
+    /** Copies the allowlist, or uses none when it is null. */
     public Metadata {
       baggageAllowlist = baggageAllowlist == null ? List.of() : List.copyOf(baggageAllowlist);
     }
   }
 
   /**
+   * Security settings of the request identity.
+   *
    * @param trustUserIdHeader the explicit trusted-gateway mode. When {@code true}, the request
    *     filter and the SSE endpoint take the authorization identity ({@code RequestContext.userId})
    *     from the {@code X-User-Id} header — even when Spring Security is present. Enable it only
@@ -341,6 +378,8 @@ public record StreamRuneProperties(
   public record Security(@DefaultValue("false") boolean trustUserIdHeader) {}
 
   /**
+   * Settings of the JVM startup check.
+   *
    * @param allowGraalJit {@code true} starts the application on a JVM the startup check refuses —
    *     one that runs the Graal JIT, which is not reliable with StreamRune on JDK 25 (run GraalVM
    *     with {@code -XX:+UnlockExperimentalVMOptions -XX:-UseJVMCICompiler} instead), or a GraalVM
@@ -351,6 +390,8 @@ public record StreamRuneProperties(
   public record Jvm(@DefaultValue("false") boolean allowGraalJit) {}
 
   /**
+   * Settings of the Server-Sent Events endpoint.
+   *
    * @param enabled whether the auto-registered {@code GET /api/sse/{aggregateType}/{aggregateId}}
    *     Server-Sent Events endpoint is exposed. Disabled by default: the endpoint streams an
    *     aggregate's decrypted domain events by the stream named in the path, so it must be enabled
@@ -381,6 +422,8 @@ public record StreamRuneProperties(
       @DefaultValue("1s") Duration pollingInterval) {}
 
   /**
+   * Settings of the GDPR forget service.
+   *
    * @param snapshotPurge whether the auto-configured {@code ForgetSubjectService} must run a {@code
    *     SnapshotPurger} bean: {@code required} (default) — declare one, for {@code
    *     PostgresEventStore} a {@code PostgresSnapshotStorePurger}, or the application does not
@@ -391,6 +434,7 @@ public record StreamRuneProperties(
    */
   public record Gdpr(@DefaultValue("required") String snapshotPurge) {
 
+    /** Refuses an unknown snapshot purge setting. */
     public Gdpr {
       org.streamrune.integration.SnapshotPurgeSetting.parse(snapshotPurge);
     }
@@ -421,11 +465,17 @@ public record StreamRuneProperties(
       @DefaultValue Area saga) {
 
     /**
+     * The switch of one tracing area.
+     *
      * @param enabled whether the spans of the area are started
      */
     public record Area(@DefaultValue("true") boolean enabled) {}
 
-    /** These switches as the {@link org.streamrune.runtime.TracingSettings} the tracing takes. */
+    /**
+     * These switches as the {@link org.streamrune.runtime.TracingSettings} the tracing takes.
+     *
+     * @return the tracing settings built from these switches
+     */
     public org.streamrune.runtime.TracingSettings settings() {
       return org.streamrune.runtime.TracingSettings.builder()
           .enabled(enabled)

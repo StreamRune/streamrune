@@ -118,6 +118,21 @@ public class SagaEventPathRetentionConfigurer
   private final BeanProvider<BackgroundRelayHealthContributor> relayHealth;
   private Duration stopTimeout = StartupSettings.BACKGROUND_STOP_TIMEOUT_DEFAULT;
 
+  /**
+   * Creates the configurer with the runners, the stores and the settings it reads.
+   *
+   * @param sagaRunners the saga runners of the application
+   * @param properties the StreamRune configuration
+   * @param leadership the single-active-consumer leadership, if one exists
+   * @param environment the Micronaut environment
+   * @param appendSignal the signal that wakes the runner after an append, if one exists
+   * @param timeoutRunners the saga timeout runners of the application
+   * @param sagaStore the saga store, if one exists
+   * @param deadLetterStore the saga dead-letter store, if one exists
+   * @param otherServiceTypes the saga types another service drives over the same database
+   * @param eventStore the event store
+   * @param relayHealth the relay health contributor, if one exists
+   */
   public SagaEventPathRetentionConfigurer(
       List<SagaRunner<?>> sagaRunners,
       StreamRuneMicronautProperties properties,

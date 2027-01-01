@@ -56,7 +56,14 @@ public abstract class DeadLetterQueueContract {
   private static final ObjectMapper JSON = new ObjectMapper();
   private static final String TYPE = "PlaceOrder";
 
-  /** A fresh, empty queue. */
+  /** Creates the contract suite. A subclass supplies the queue under test. */
+  public DeadLetterQueueContract() {}
+
+  /**
+   * A fresh, empty queue.
+   *
+   * @return a queue over empty storage
+   */
   protected abstract DeadLetterQueue newQueue();
 
   /**
@@ -90,6 +97,8 @@ public abstract class DeadLetterQueueContract {
    * more than this, so the delete needs a second batch. The default is 1000, the batch size of
    * every store the framework ships; a store with another batch size, or a test that lowers it to
    * keep the seeding cheap, overrides it.
+   *
+   * @return the number of rows per batch, 1000 by default
    */
   protected int retentionDeleteBatchSize() {
     return 1000;

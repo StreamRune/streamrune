@@ -73,6 +73,11 @@ public final class InlineProjectionInterceptor implements CommandInterceptor {
     this.registrations = List.copyOf(registrations);
   }
 
+  /**
+   * Returns a new builder for the interceptor.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }
@@ -121,10 +126,20 @@ public final class InlineProjectionInterceptor implements CommandInterceptor {
 
   private record Registration(ProjectionName name, Projection projection) {}
 
+  /** Collects the projections that the interceptor runs. */
   public static final class Builder {
     private final List<Registration> registrations = new ArrayList<>();
     private final AtomicInteger anonCounter = new AtomicInteger();
 
+    /** Creates an empty builder. */
+    public Builder() {}
+
+    /**
+     * Adds a projection under a generated name.
+     *
+     * @param projection the projection to add
+     * @return this builder
+     */
     public Builder register(Projection projection) {
       Objects.requireNonNull(projection, "projection");
       registrations.add(
@@ -133,6 +148,13 @@ public final class InlineProjectionInterceptor implements CommandInterceptor {
       return this;
     }
 
+    /**
+     * Adds a projection under the given name.
+     *
+     * @param name the name of the projection
+     * @param projection the projection to add
+     * @return this builder
+     */
     public Builder register(ProjectionName name, Projection projection) {
       if (name == null) {
         throw new IllegalArgumentException("name is required");
@@ -142,6 +164,12 @@ public final class InlineProjectionInterceptor implements CommandInterceptor {
       return this;
     }
 
+    /**
+     * Builds the interceptor.
+     *
+     * @return the interceptor
+     * @throws IllegalArgumentException if no projection is registered
+     */
     public InlineProjectionInterceptor build() {
       if (registrations.isEmpty()) {
         throw new IllegalArgumentException("at least one projection must be registered");

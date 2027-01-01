@@ -20,8 +20,11 @@ import java.util.Locale;
  * other boolean spellings {@code RelaxedBoolean} accepts, mean {@link #ON}/{@link #OFF}.
  */
 public enum SagaForwardFenceSetting {
+  /** Forward fence on when single-active-consumer leadership is enabled. This is the default. */
   AUTO,
+  /** Forward fence always on. */
   ON,
+  /** Forward fence always off. */
   OFF;
 
   /** The property name, {@value}. */
@@ -32,6 +35,7 @@ public enum SagaForwardFenceSetting {
    *
    * @param value the configured text; {@code null} and blank mean {@link #AUTO}
    * @throws IllegalArgumentException if the value is neither {@code auto} nor a boolean spelling
+   * @return the parsed setting
    */
   public static SagaForwardFenceSetting parse(String value) {
     if (value == null || value.isBlank()) {
@@ -58,6 +62,7 @@ public enum SagaForwardFenceSetting {
    *
    * @param singleActiveConsumerEnabled the bound value of {@code
    *     streamrune.subscription.single-active-consumer.enabled}
+   * @return {@code true} when the forward fence is on
    */
   public boolean enabled(boolean singleActiveConsumerEnabled) {
     return switch (this) {

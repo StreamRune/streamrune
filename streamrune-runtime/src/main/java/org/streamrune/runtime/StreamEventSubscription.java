@@ -401,6 +401,8 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
   /**
    * Why this subscription ended itself before its first event: it drives a saga and has no start
    * position, or {@link StartPosition#HEAD} cannot be recorded. Empty when it did not.
+   *
+   * @return the refusal, or empty when the subscription did not end that way
    */
   public Optional<SubscriptionStartRefusedException> startRefusal() {
     return Optional.ofNullable(startRefusal.get());
@@ -507,6 +509,8 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
   /**
    * Number of consecutive poll-cycle failures; {@code 0} when the last cycle succeeded. A non-zero
    * value means the subscription is degraded — still running, retrying with backoff.
+   *
+   * @return the number of poll cycles that failed in a row
    */
   public int consecutiveFailures() {
     return pollLoop.consecutiveFailures();
@@ -535,10 +539,16 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
   }
 
   // Builder
+  /**
+   * Returns a new builder for the subscription.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }
 
+  /** Collects the settings of a stream subscription. */
   public static final class Builder {
     private SubscriptionName subscriptionName;
     private StreamId streamId;
@@ -554,41 +564,83 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
     private StreamRuneTracing tracing = StreamRuneTracing.NOOP;
     private StartPosition startAt;
 
+    /** Creates an empty builder. */
+    public Builder() {}
+
     /**
      * Unique checkpoint name for this subscription. Shares the {@link OffsetStore} namespace with
      * projection names and other subscription names — required, no default, so two subscriptions on
      * the same stream can never silently share a checkpoint.
+     *
+     * @param name the unique checkpoint name
+     * @return this builder
      */
     public Builder subscriptionName(SubscriptionName name) {
       this.subscriptionName = name;
       return this;
     }
 
+    /**
+     * Sets the stream to subscribe to.
+     *
+     * @param streamId the stream to subscribe to
+     * @return this builder
+     */
     public Builder streamId(StreamId streamId) {
       this.streamId = streamId;
       return this;
     }
 
+    /**
+     * Sets the event store to poll.
+     *
+     * @param store the event store to poll
+     * @return this builder
+     */
     public Builder eventStore(EventStore store) {
       this.eventStore = store;
       return this;
     }
 
+    /**
+     * Sets the offset store that holds the checkpoint.
+     *
+     * @param store the offset store
+     * @return this builder
+     */
     public Builder offsetStore(OffsetStore store) {
       this.offsetStore = store;
       return this;
     }
 
+    /**
+     * Sets the listener that receives the events.
+     *
+     * @param listener the listener
+     * @return this builder
+     */
     public Builder listener(EventListener listener) {
       this.listener = listener;
       return this;
     }
 
+    /**
+     * Sets the polling configuration.
+     *
+     * @param config the polling configuration
+     * @return this builder
+     */
     public Builder config(SubscriptionConfig config) {
       this.config = config;
       return this;
     }
 
+    /**
+     * Sets the most events per poll cycle.
+     *
+     * @param size the most events per poll cycle
+     * @return this builder
+     */
     public Builder fetchSize(int size) {
       this.fetchSize = size;
       return this;
@@ -623,6 +675,10 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
      * ReadPoisonAware#readPoisonError()}. Defaults to {@link
      * StreamEventSubscription#DEFAULT_READ_POISON_BOUND}; {@code 0} disables the bound and keeps
      * the unbounded retry.
+     *
+     * @param bound the consecutive poison reads that stop the subscription. {@code 0} disables the
+     *     bound
+     * @return this builder
      */
     public Builder readPoisonBound(int bound) {
       this.readPoisonBound = bound;
@@ -675,7 +731,11 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
       return this;
     }
 
-    /** Builds the subscription. Requires {@code subscriptionName}. */
+    /**
+     * Builds the subscription. Requires {@code subscriptionName}.
+     *
+     * @return the subscription
+     */
     public StreamEventSubscription build() {
       return new StreamEventSubscription(this);
     }

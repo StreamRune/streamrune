@@ -19,6 +19,9 @@ public final class InMemoryCommandInbox implements CommandInbox {
 
   private final ConcurrentHashMap<IdempotencyKey, InboxResult> rows = new ConcurrentHashMap<>();
 
+  /** Creates an empty inbox. */
+  public InMemoryCommandInbox() {}
+
   @Override
   public Optional<InboxResult> find(IdempotencyKey key) {
     return Optional.ofNullable(rows.get(key));
@@ -26,6 +29,8 @@ public final class InMemoryCommandInbox implements CommandInbox {
 
   /**
    * Records a processed command. Called by {@link InMemoryEventStore#appendWithKey} under its lock.
+   *
+   * @param result the processed command and its result
    */
   public void record(InboxResult result) {
     rows.put(result.key(), result);

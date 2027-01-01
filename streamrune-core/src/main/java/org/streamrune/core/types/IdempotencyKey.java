@@ -46,6 +46,8 @@ import java.util.List;
  * through that door can still carry is neutralised at every sink instead: {@link
  * LogSanitizer#sanitizeForLog} where it is rendered into a message, {@link
  * LogSanitizer#sanitizeFreeText} where a message is persisted.
+ *
+ * @param value the key value
  */
 public record IdempotencyKey(@JsonValue String value) {
 
@@ -63,6 +65,9 @@ public record IdempotencyKey(@JsonValue String value) {
    */
   public static final List<String> RESERVED_PREFIXES = List.of("saga:", "dlq-replay:");
 
+  /**
+   * Checks that the key is not blank, has no unpaired surrogate and is at most 512 characters long.
+   */
   @JsonCreator
   public IdempotencyKey {
     if (value == null || value.isBlank()) {
@@ -79,6 +84,7 @@ public record IdempotencyKey(@JsonValue String value) {
    *
    * @param value the key; non-blank, at most 512 characters, free of control characters, not
    *     starting with a {@linkplain #RESERVED_PREFIXES reserved prefix}
+   * @return the checked key
    * @throws IllegalArgumentException if {@code value} is blank, longer than 512 characters,
    *     contains an unpaired surrogate or a C0, DEL or C1 control character, or starts with a
    *     reserved prefix (the value is not echoed: it is untrusted input)
@@ -128,6 +134,7 @@ public record IdempotencyKey(@JsonValue String value) {
    *
    * @param scope the isolation namespace; non-blank, free of {@code '|'} and of control characters
    * @param key the operation identity within that scope; non-blank and free of control characters
+   * @return the key scoped to the given scope
    * @throws IllegalArgumentException if {@code scope} is blank, contains {@code '|'} or starts with
    *     a reserved prefix, if {@code key} is blank, if either contains an unpaired surrogate or a
    *     C0, DEL or C1 control character, or if the combined value exceeds 512 characters

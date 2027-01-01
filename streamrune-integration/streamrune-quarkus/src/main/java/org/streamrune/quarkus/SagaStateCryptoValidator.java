@@ -25,6 +25,12 @@ public class SagaStateCryptoValidator {
   private final List<SagaRunner<?>> sagaRunners;
   private final Instance<CryptoEngine> cryptoEngine;
 
+  /**
+   * Creates the validator with the saga runners and the crypto engine instance.
+   *
+   * @param sagaRunners the saga runners of the application
+   * @param cryptoEngine the crypto engine, if one exists
+   */
   @jakarta.inject.Inject
   public SagaStateCryptoValidator(
       @All List<SagaRunner<?>> sagaRunners, Instance<CryptoEngine> cryptoEngine) {
@@ -41,6 +47,12 @@ public class SagaStateCryptoValidator {
     this.cryptoEngine = null;
   }
 
+  /**
+   * Fails startup when several crypto engines exist and none can be chosen, or when a saga carries
+   * encrypted state and there is no crypto engine.
+   *
+   * @param event the startup event
+   */
   // See StreamRuneConfigValidator's identical annotation for the rationale — every
   // validator must run before StreamRuneLifecycle.onStart, which CDI does not guarantee without an
   // explicit @Priority.

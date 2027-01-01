@@ -104,6 +104,11 @@ public class SseEventFeedLifecycle {
     this.appendSignalInstance = null;
   }
 
+  /**
+   * Starts the SSE event feed when SSE is enabled.
+   *
+   * @param event the startup event
+   */
   // The same priority as StreamRuneLifecycle: after every fail-closed validator
   // (Interceptor.Priority.LIBRARY_BEFORE). @Priority sits on the event parameter and the method is
   // public for the reasons given on StreamRuneConfigValidator#validate.
@@ -132,6 +137,11 @@ public class SseEventFeedLifecycle {
     logger.info("StreamRune: started SseEventFeed");
   }
 
+  /**
+   * Stops the SSE event feed before the application's own shutdown observers run.
+   *
+   * @param event the shutdown event
+   */
   // Before the application's own shutdown observers, as the compensation-retry sweepers
   // (StreamRuneLifecycle.STOP_BEFORE_APPLICATION_PRIORITY): the feed only publishes to the
   // endpoint's clients.

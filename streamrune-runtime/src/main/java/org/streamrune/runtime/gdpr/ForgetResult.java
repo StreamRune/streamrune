@@ -43,6 +43,7 @@ public record ForgetResult(
     @JsonInclude(JsonInclude.Include.ALWAYS) List<PurgeOutcome> purgeOutcomes,
     boolean queryCacheEvicted) {
 
+  /** Checks the subject id and copies the purge outcomes. */
   public ForgetResult {
     Objects.requireNonNull(subjectId, "subjectId");
     purgeOutcomes = List.copyOf(purgeOutcomes);
@@ -57,6 +58,7 @@ public record ForgetResult(
    *     for a success and for a failure without a message. Not part of {@link #toString()}
    */
   public record PurgeOutcome(String purgerName, boolean succeeded, String detail) {
+    /** Checks the purger name. */
     public PurgeOutcome {
       Objects.requireNonNull(purgerName, "purgerName");
     }
@@ -92,6 +94,9 @@ public record ForgetResult(
    * outside the encrypted components, such as an outbox payload or the message of an exception, is
    * not covered either. Request identities ({@code userId} in event metadata, the audit logs and
    * the dead-letter queue) are outside erasure by design.
+   *
+   * @return {@code true} when the key was deleted, every purger succeeded and the query cache was
+   *     evicted
    */
   public boolean fullyErased() {
     return keyDeleted
@@ -99,7 +104,11 @@ public record ForgetResult(
         && purgeOutcomes.stream().allMatch(PurgeOutcome::succeeded);
   }
 
-  /** Names of the purgers that failed (read models that may still hold the subject's PII). */
+  /**
+   * Names of the purgers that failed (read models that may still hold the subject's PII).
+   *
+   * @return the names of the purgers that failed
+   */
   public List<String> failedPurgers() {
     return purgeOutcomes.stream()
         .filter(o -> !o.succeeded())

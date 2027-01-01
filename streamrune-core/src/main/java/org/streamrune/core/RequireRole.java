@@ -31,6 +31,10 @@ import java.lang.annotation.Target;
 @Target(ElementType.TYPE)
 @Retention(RetentionPolicy.RUNTIME)
 public @interface RequireRole {
-  /** One or more role names. The caller must have at least one (OR logic). */
+  /**
+   * One or more role names. The caller must have at least one (OR logic).
+   *
+   * @return the role names, of which the caller needs at least one
+   */
   String[] value();
 }

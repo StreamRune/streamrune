@@ -21,6 +21,8 @@ public interface ReadPoisonAware {
    * The terminal read-poison error that stopped this subscription, or {@code null} if it is still
    * running or stopped for another reason (a clean close, an unrelated error). Only meaningful once
    * the subscription reports {@code isRunning() == false}.
+   *
+   * @return the terminal read-poison error, or {@code null}
    */
   ProjectionReadPoisonException readPoisonError();
 }

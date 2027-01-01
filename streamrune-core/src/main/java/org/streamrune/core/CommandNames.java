@@ -62,7 +62,11 @@ public final class CommandNames {
     this.namedByRoot = Map.copyOf(namedByRoot);
   }
 
-  /** Creates a new builder for constructing a {@link CommandNames}. */
+  /**
+   * Creates a new builder for constructing a {@link CommandNames}.
+   *
+   * @return a new builder
+   */
   public static Builder builder() {
     return new Builder();
   }

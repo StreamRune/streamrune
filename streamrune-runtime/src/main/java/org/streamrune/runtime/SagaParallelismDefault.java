@@ -41,6 +41,8 @@ public final class SagaParallelismDefault {
    *
    * @throws IllegalStateException naming the unknown and the known names
    * @hidden
+   * @param runners the saga runners of the application
+   * @param settings the parallelism settings of the application
    */
   public static void requireKnownSubscriptions(
       Collection<? extends SagaRunner<?>> runners, SagaParallelismSettings settings) {
@@ -68,6 +70,9 @@ public final class SagaParallelismDefault {
    * connections; the line says so when k is above 1.
    *
    * @hidden
+   * @param runners the saga runners of the application
+   * @param connectionsPerStep the connections that one step holds
+   * @return one startup line per runner
    */
   public static List<String> startupLines(
       Collection<? extends SagaRunner<?>> runners, int connectionsPerStep) {
@@ -103,6 +108,8 @@ public final class SagaParallelismDefault {
    * (at least one), since each subscription delivers pages of its own.
    *
    * @hidden
+   * @param runners the saga runners of the application
+   * @return the most steps in flight at once
    */
   public static int stepsInFlightAtMost(Collection<? extends SagaRunner<?>> runners) {
     int sum = 0;
@@ -117,6 +124,8 @@ public final class SagaParallelismDefault {
    * The parallelism {@code runner} uses for its next page.
    *
    * @hidden
+   * @param runner the saga runner
+   * @return the parallelism the runner uses for its next page
    */
   public static int effectiveOf(SagaRunner<?> runner) {
     return runner.parallelism();
@@ -126,6 +135,8 @@ public final class SagaParallelismDefault {
    * Where {@code runner}'s parallelism came from.
    *
    * @hidden
+   * @param runner the saga runner
+   * @return where the parallelism of the runner came from
    */
   public static SagaParallelismSource sourceOf(SagaRunner<?> runner) {
     return runner.parallelismSource();

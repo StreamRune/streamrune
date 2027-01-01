@@ -59,6 +59,14 @@ public class StreamRuneHealthCheck implements HealthCheck {
   private final EventStore eventStore;
   private final BackgroundRelayHealthContributor relayHealthContributor;
 
+  /**
+   * Creates the health check from the instances of its dependencies, which may be absent.
+   *
+   * @param dataSourceInstance the data source, if one exists
+   * @param healthContributor the subscription health contributor, if one exists
+   * @param eventStoreInstance the event store, if one exists
+   * @param relayHealthContributor the relay health contributor, if one exists
+   */
   @jakarta.inject.Inject
   public StreamRuneHealthCheck(
       Instance<DataSource> dataSourceInstance,

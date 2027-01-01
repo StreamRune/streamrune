@@ -24,7 +24,9 @@ import org.streamrune.core.gdpr.SubjectDataPurger;
  * property to set rather than the builder method.
  */
 public enum SnapshotPurgeSetting {
+  /** Snapshot purge is required. This is the default. */
   REQUIRED,
+  /** No snapshot purge. Snapshot purger beans are refused under this setting. */
   NONE;
 
   /** The property name, {@value}. */
@@ -36,6 +38,7 @@ public enum SnapshotPurgeSetting {
    * @param value the configured text; {@code null} and blank mean {@link #REQUIRED}
    * @throws IllegalArgumentException if the value is neither {@code required} nor {@code none}; the
    *     message names the property and the value
+   * @return the parsed setting
    */
   public static SnapshotPurgeSetting parse(String value) {
     if (value == null || value.isBlank()) {

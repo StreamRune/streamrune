@@ -32,6 +32,10 @@ public record StreamId(AggregateType aggregateType, AggregateId aggregateId) {
   private static final String NOT_A_STORED_STREAM_ID =
       "a stored stream id must have the form <aggregateType>:<aggregateId>";
 
+  /**
+   * Checks that the aggregate type and ID are present and that the aggregate ID is at most {@value
+   * IdConstraints#MAX_LENGTH} characters (code points) long.
+   */
   public StreamId {
     Objects.requireNonNull(aggregateType, "aggregateType is required");
     Objects.requireNonNull(aggregateId, "aggregateId is required");

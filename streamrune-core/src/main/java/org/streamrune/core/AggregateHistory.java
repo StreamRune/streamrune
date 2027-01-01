@@ -25,6 +25,7 @@ public record AggregateHistory(
     Version lastSnapshotVersion,
     long snapshotPurgeGeneration) {
 
+  /** Validates the components and makes the events list an immutable copy. */
   public AggregateHistory {
     if (events == null) {
       throw new IllegalArgumentException("events is required");
@@ -45,6 +46,12 @@ public record AggregateHistory(
   /**
    * A history of a stream whose snapshot was never purged: {@link #snapshotPurgeGeneration()} is
    * {@code 0}.
+   *
+   * @param snapshotState the snapshot state, or {@code null} if no snapshot exists
+   * @param events the events after the snapshot; must not be {@code null}
+   * @param version the latest version of the stream; must not be {@code null}
+   * @param lastSnapshotVersion the version of the snapshot, or {@link Version#initial()} if no
+   *     snapshot exists; must not be {@code null}
    */
   public AggregateHistory(
       AggregateState snapshotState,
@@ -54,7 +61,11 @@ public record AggregateHistory(
     this(snapshotState, events, version, lastSnapshotVersion, 0);
   }
 
-  /** Returns an empty history with no snapshot, no events, version 0, and lastSnapshotVersion 0. */
+  /**
+   * Returns an empty history with no snapshot, no events, version 0, and lastSnapshotVersion 0.
+   *
+   * @return an empty history
+   */
   public static AggregateHistory empty() {
     return new AggregateHistory(null, List.of(), Version.initial(), Version.initial());
   }

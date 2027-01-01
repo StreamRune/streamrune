@@ -22,7 +22,7 @@
   ],
   "properties": [
     { "name": "streamrune.snapshot-every-n-events", "type": "java.lang.Integer", "defaultValue": 100, "description": "Number of events between automatic snapshots." },
-    { "name": "streamrune.retry-max-attempts", "type": "java.lang.Integer", "defaultValue": 3, "description": "Maximum retry attempts on optimistic lock failure." },
+    { "name": "streamrune.retry-max-attempts", "type": "java.lang.Integer", "defaultValue": 3, "description": "Maximum number of attempts of a command on a concurrency conflict, the first one included. 1 means no retry." },
     { "name": "streamrune.retry-initial-delay", "type": "java.time.Duration", "defaultValue": "50ms", "description": "Delay before the first retry." },
     { "name": "streamrune.retry-backoff-multiplier", "type": "java.lang.Double", "defaultValue": 2.0, "description": "Multiplier applied to delay between successive retries." },
     { "name": "streamrune.polling-interval", "type": "java.time.Duration", "defaultValue": "5s", "description": "Catch-up polling interval of the auto-configured continuous projection runner's event subscriptions." },

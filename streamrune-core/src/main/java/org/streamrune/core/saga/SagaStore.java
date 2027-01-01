@@ -144,6 +144,11 @@ public interface SagaStore {
   /**
    * {@link #create(SagaId, SagaType, SagaState, SagaStatus, boolean)} with the shield off: a
    * complete, unshielded row — the tooling and test form. The executor never calls this one.
+   *
+   * @param sagaId the ID of the saga
+   * @param sagaType the saga type
+   * @param state the state to persist
+   * @param status the lifecycle status to persist
    */
   default void create(SagaId sagaId, SagaType sagaType, SagaState state, SagaStatus status) {
     create(sagaId, sagaType, state, status, false);
@@ -219,6 +224,10 @@ public interface SagaStore {
    * @param episodeCause the id of the event whose evolve yielded {@code status}, recorded as the
    *     episode's cause when {@code status} is {@code COMPENSATING} and ignored otherwise; {@code
    *     null} when the caller has no event in hand
+   * @param sagaId the ID of the saga
+   * @param sagaType the saga type
+   * @param state the state to persist
+   * @param status the lifecycle status to persist
    * @throws org.streamrune.core.OptimisticLockException when a row already exists
    * @throws SagaTypeCollisionException when the existing row belongs to another saga type
    * @throws IllegalArgumentException if {@code sagaId}, {@code sagaType}, {@code state} or {@code
@@ -236,6 +245,12 @@ public interface SagaStore {
    * {@link #createGenesisPending(SagaId, SagaType, SagaState, SagaStatus, boolean, EventId)} with
    * no event id in hand: a row born {@code COMPENSATING} is stamped and records no cause. The
    * tooling and test form.
+   *
+   * @param sagaId the ID of the saga
+   * @param sagaType the saga type
+   * @param state the state to persist
+   * @param status the lifecycle status to persist
+   * @param deadLetterPending the shield the row is born with
    */
   default void createGenesisPending(
       SagaId sagaId,
@@ -259,6 +274,9 @@ public interface SagaStore {
    *
    * <p>The deadline start ({@link LoadedSaga#deadlineFrom()}) is the insert's instant.
    *
+   * @param sagaId the ID of the saga
+   * @param sagaType the saga type
+   * @param initialState the state to persist
    * @throws org.streamrune.core.OptimisticLockException when a row already exists
    * @throws IllegalArgumentException if {@code sagaId}, {@code sagaType} or {@code initialState} is
    *     {@code null}
@@ -310,22 +328,42 @@ public interface SagaStore {
       }
     }
 
-    /** A correlated event delivered live by the subscription. */
+    /**
+     * A correlated event delivered live by the subscription.
+     *
+     * @param eventOffset the global offset of the event
+     * @return the applied event
+     */
     public static AppliedEvent live(GlobalOffset eventOffset) {
       return new AppliedEvent(eventOffset, false, false, null);
     }
 
-    /** The saga's start event delivered live by the subscription. */
+    /**
+     * The saga's start event delivered live by the subscription.
+     *
+     * @param eventOffset the global offset of the event
+     * @return the applied event
+     */
     public static AppliedEvent liveStart(GlobalOffset eventOffset) {
       return new AppliedEvent(eventOffset, true, false, null);
     }
 
-    /** A correlated event fed by the dead-letter replay drain. */
+    /**
+     * A correlated event fed by the dead-letter replay drain.
+     *
+     * @param eventOffset the global offset of the event
+     * @return the applied event
+     */
     public static AppliedEvent replayed(GlobalOffset eventOffset) {
       return new AppliedEvent(eventOffset, false, true, null);
     }
 
-    /** The saga's start event fed by the dead-letter replay drain. */
+    /**
+     * The saga's start event fed by the dead-letter replay drain.
+     *
+     * @param eventOffset the global offset of the event
+     * @return the applied event
+     */
     public static AppliedEvent replayedStart(GlobalOffset eventOffset) {
       return new AppliedEvent(eventOffset, true, true, null);
     }
@@ -336,6 +374,7 @@ public interface SagaStore {
      * event that opened it.
      *
      * @param eventId the applied event's id, or {@code null} for none
+     * @return the applied event with the given event ID
      */
     public AppliedEvent withEventId(EventId eventId) {
       return new AppliedEvent(eventOffset, startPath, replayRedrive, eventId);
@@ -371,6 +410,11 @@ public interface SagaStore {
    * @param applied the applied event's offset and delivery path: {@link AppliedEvent#live}, {@link
    *     AppliedEvent#liveStart}, {@link AppliedEvent#replayed} or {@link
    *     AppliedEvent#replayedStart}
+   * @param sagaId the ID of the saga
+   * @param sagaType the saga type
+   * @param state the state to persist
+   * @param status the lifecycle status to persist
+   * @param expectedVersion the version token from {@link LoadedSaga#version()}
    * @throws org.streamrune.core.OptimisticLockException on a stale {@code expectedVersion} or a
    *     terminal row
    * @throws IllegalArgumentException if {@code sagaId}, {@code sagaType}, {@code state}, {@code
@@ -398,6 +442,9 @@ public interface SagaStore {
    *
    * @return {@code true} when the status changed, {@code false} when the row was already FAULTED (a
    *     still-poison refresh) — callers count faulted transitions, not attempts
+   * @param sagaId the ID of the saga
+   * @param sagaType the saga type
+   * @param expectedVersion the version token from {@link LoadedSaga#version()}
    * @throws org.streamrune.core.OptimisticLockException on a stale {@code expectedVersion} or a
    *     terminal row
    * @throws IllegalArgumentException if {@code sagaId} or {@code sagaType} is {@code null}
@@ -416,6 +463,9 @@ public interface SagaStore {
    * silent no-op would leave the flag unset after a dead-letter publish, so a live event could
    * apply ahead of an older pending entry, breaking the drain's oldest-first ordering.
    *
+   * @param sagaId the ID of the saga
+   * @param sagaType the saga type
+   * @param pending the new value of the {@code dead_letter_pending} shield
    * @throws IllegalArgumentException if {@code sagaId} or {@code sagaType} is {@code null}
    */
   void setDeadLetterPending(SagaId sagaId, SagaType sagaType, boolean pending);
@@ -507,6 +557,11 @@ public interface SagaStore {
    * {@link #claimCompensating(SagaId, SagaType, SagaState, long, EventId)} with no event in hand: a
    * timeout claim, an operator's compensation of a faulted forward step, tooling and tests. The
    * episode it stamps records no cause.
+   *
+   * @param sagaId the ID of the saga
+   * @param sagaType the saga type
+   * @param state the state to persist
+   * @param expectedVersion the version token from {@link LoadedSaga#version()}
    */
   default void claimCompensating(
       SagaId sagaId, SagaType sagaType, SagaState state, long expectedVersion) {
@@ -535,6 +590,7 @@ public interface SagaStore {
    * @param stateType the concrete state class for deserialization
    * @return the loaded saga (state + persisted status + version) if it exists AND is of {@code
    *     sagaType}; otherwise {@link Optional#empty()}
+   * @param <S> the saga state type
    * @throws IllegalArgumentException if {@code sagaId}, {@code sagaType} or {@code stateType} is
    *     {@code null}
    */
@@ -568,6 +624,8 @@ public interface SagaStore {
    */
   record RowFacts(SagaStatus status, boolean deadLetterPending, Long lastAppliedOffset) {
     /**
+     * Checks that the status is not null.
+     *
      * @throws IllegalArgumentException if {@code status} is {@code null}
      */
     public RowFacts {
@@ -800,6 +858,7 @@ public interface SagaStore {
    *     nothing — rather than failing the whole enumeration
    */
   record CompensatingSaga(SagaId sagaId, Instant updatedAt, Instant episodeClaimedAt) {
+    /** Checks that the saga ID and the update instant are not null. */
     public CompensatingSaga {
       if (sagaId == null) {
         throw new IllegalArgumentException("sagaId is required");

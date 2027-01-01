@@ -116,6 +116,8 @@ import org.streamrune.runtime.gdpr.ForgetResult;
  * }</pre>
  */
 public class StreamRuneRuntimeHints implements RuntimeHintsRegistrar {
+  /** Creates the hints registrar. */
+  public StreamRuneRuntimeHints() {}
 
   /**
    * Reflection member categories required to (de)serialise a type with Jackson in a native image.

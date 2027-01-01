@@ -18,6 +18,11 @@ public class QuarkusAuthenticatedUserResolver implements AuthenticatedUserResolv
 
   private final SecurityIdentity identity;
 
+  /**
+   * Creates the resolver over the request's security identity.
+   *
+   * @param identity the Quarkus security identity
+   */
   public QuarkusAuthenticatedUserResolver(SecurityIdentity identity) {
     this.identity = identity;
   }

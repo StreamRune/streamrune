@@ -20,9 +20,12 @@ import com.fasterxml.jackson.annotation.JsonValue;
  * check — and would instead make every retry of such an entry fail deterministically, burning its
  * whole ladder and permanently discarding an already-accepted business command. That is the same
  * defect as for the other id types, one type over, and it is why the check lives on the door.
+ *
+ * @param value the user identifier
  */
 public record UserId(@JsonValue String value) {
 
+  /** Checks that the value is not blank and has no unpaired surrogate. */
   @JsonCreator
   public UserId {
     if (value == null || value.isBlank()) {
@@ -31,6 +34,11 @@ public record UserId(@JsonValue String value) {
     IdConstraints.requirePairedSurrogates(value, "userId");
   }
 
+  /**
+   * Creates a user ID with the given value.
+   *
+   * @return the user ID with the given value
+   */
   public static UserId of(String value) {
     return new UserId(value);
   }

@@ -41,6 +41,7 @@ public final class AuthorizationAnnotations {
    * {@code null} if neither the type nor any of its interfaces or superclasses declares one.
    *
    * @param commandType the command class to inspect, never {@code null}
+   * @return the nearest {@link RequireRole}, or {@code null} if none is declared
    */
   public static RequireRole findRequireRole(Class<?> commandType) {
     return find(commandType, RequireRole.class);
@@ -52,6 +53,7 @@ public final class AuthorizationAnnotations {
    * declares one.
    *
    * @param commandType the command class to inspect, never {@code null}
+   * @return the nearest {@link RequirePermission}, or {@code null} if none is declared
    */
   public static RequirePermission findRequirePermission(Class<?> commandType) {
     return find(commandType, RequirePermission.class);
@@ -62,6 +64,7 @@ public final class AuthorizationAnnotations {
    * anywhere in its class hierarchy (the type itself, its interfaces, or its superclasses).
    *
    * @param commandType the command class to inspect, never {@code null}
+   * @return {@code true} if an authorization annotation applies to the type
    */
   public static boolean requiresAuthorization(Class<?> commandType) {
     return findRequireRole(commandType) != null || findRequirePermission(commandType) != null;
@@ -74,6 +77,7 @@ public final class AuthorizationAnnotations {
    * matter: the caller needs one of them.
    *
    * @param commandType the command class to inspect, never {@code null}
+   * @return the types that declare the conflicting values, or an empty list if there is no conflict
    */
   public static List<Class<?>> conflictingDeclarations(Class<?> commandType) {
     List<Class<?>> roles =

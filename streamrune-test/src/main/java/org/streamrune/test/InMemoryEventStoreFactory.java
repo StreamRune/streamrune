@@ -54,7 +54,11 @@ public final class InMemoryEventStoreFactory implements EventStoreFactory {
       return this;
     }
 
-    /** Builds the factory. */
+    /**
+     * Builds the factory.
+     *
+     * @return the factory
+     */
     public InMemoryEventStoreFactory build() {
       return new InMemoryEventStoreFactory(typeRegistry, cryptoEngine);
     }

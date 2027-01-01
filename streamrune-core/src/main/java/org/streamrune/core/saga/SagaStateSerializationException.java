@@ -55,6 +55,8 @@ public class SagaStateSerializationException extends RuntimeException {
   private final transient SagaId sagaId;
 
   /**
+   * Creates an exception for saga state that could not be converted.
+   *
    * @param message what failed and for which saga
    * @param sagaId the saga whose state could not be converted; may be null if unknown
    * @param cause the underlying Jackson / crypto failure (required — it is the only thing that
@@ -65,7 +67,11 @@ public class SagaStateSerializationException extends RuntimeException {
     this.sagaId = sagaId;
   }
 
-  /** The saga whose state could not be converted, or {@code null} when unknown. */
+  /**
+   * The saga whose state could not be converted, or {@code null} when unknown.
+   *
+   * @return the saga whose state could not be converted, or {@code null} if unknown
+   */
   public SagaId sagaId() {
     return sagaId;
   }

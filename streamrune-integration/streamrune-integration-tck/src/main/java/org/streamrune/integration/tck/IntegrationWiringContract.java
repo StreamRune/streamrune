@@ -207,6 +207,9 @@ public abstract class IntegrationWiringContract {
    */
   static final String STREAM = "/api/sse/order/order-1";
 
+  /** Creates the contract. */
+  public IntegrationWiringContract() {}
+
   /**
    * Starts an application of this integration, the way an application with this configuration and
    * these beans starts.
@@ -314,6 +317,7 @@ public abstract class IntegrationWiringContract {
    * are no beans: the integration builds and owns them.
    *
    * @param application a started application
+   * @return the sweepers that the integration builds for the application
    */
   protected abstract List<SagaCompensationRetrySweeper<?>> compensationRetrySweepers(
       Application application);
@@ -1608,13 +1612,19 @@ public abstract class IntegrationWiringContract {
    * The sizes a continuous projection declares are the ones it runs with. Live, a page is a batch,
    * so 7 events arrive as 3, 3 and 1. While it catches up, a page of 4 is cut into batches of 3, so
    * they arrive as 3, 1 and 3.
+   *
+   * @throws InterruptedException if the test thread is interrupted while it waits
    */
   @Test
   public void aContinuousProjectionRunsWithTheSizesItDeclares() throws InterruptedException {
     assertContinuousBatches(SizedProjection.class, Map.of(), 7, List.of(3, 3, 1), List.of(3, 1, 3));
   }
 
-  /** The properties of a projection take the place of the sizes it declares, each on its own. */
+  /**
+   * The properties of a projection take the place of the sizes it declares, each on its own.
+   *
+   * @throws InterruptedException if the test thread is interrupted while it waits
+   */
   @Test
   public void theSizePropertiesOfAContinuousProjectionWinOverItsAnnotation()
       throws InterruptedException {
@@ -1633,7 +1643,11 @@ public abstract class IntegrationWiringContract {
         List.of(1, 1, 1, 1, 1));
   }
 
-  /** The same for a scheduled projection, which reads a page and cuts it on each tick. */
+  /**
+   * The same for a scheduled projection, which reads a page and cuts it on each tick.
+   *
+   * @throws InterruptedException if the test thread is interrupted while it waits
+   */
   @Test
   public void aScheduledProjectionRunsWithItsSizes() throws InterruptedException {
     assertScheduledBatches(SizedScheduledProjection.class, Map.of(), 7, List.of(3, 1, 3));
@@ -1648,6 +1662,8 @@ public abstract class IntegrationWiringContract {
    * A projection without sizes runs with batches of 50. With a batch size alone, the page grows
    * with it, so that a batch above the default page of 100 is reached while the projection catches
    * up too. With a fetch size alone below 50, the batch shrinks with it.
+   *
+   * @throws InterruptedException if the test thread is interrupted while it waits
    */
   @Test
   public void aSizeThatIsNotGivenFollowsTheOther() throws InterruptedException {
@@ -1866,6 +1882,8 @@ public abstract class IntegrationWiringContract {
    * after they began. The projections record that start in the checkpoints of their read-model
    * store; the saga's subscription, which the application builds, in the checkpoint store the
    * integration hands out.
+   *
+   * @throws InterruptedException if the test thread is interrupted while it waits
    */
   @Test
   public void aProjectionThatDeclaresTheHeadIsHandedNoHistory() throws InterruptedException {
@@ -1914,7 +1932,11 @@ public abstract class IntegrationWiringContract {
     }
   }
 
-  /** {@code streamrune.projections.<name>.start-at} takes the place of the declared start. */
+  /**
+   * {@code streamrune.projections.<name>.start-at} takes the place of the declared start.
+   *
+   * @throws InterruptedException if the test thread is interrupted while it waits
+   */
   @Test
   public void theStartPropertyOfAProjectionWinsOverItsAnnotation() throws InterruptedException {
     DataSource database = databaseWithHistory();
@@ -2112,6 +2134,8 @@ public abstract class IntegrationWiringContract {
    * A continuous projection that declares {@code invalidatesQueryCache} is registered once, under
    * its own name, and the application's {@code CacheInvalidator} is notified once of the batch it
    * processed. A projection that does not declare it processes the same event and notifies nobody.
+   *
+   * @throws InterruptedException if the test thread is interrupted while it waits
    */
   @Test
   public void aProjectionThatDeclaresItEvictsAfterEachBatch() throws InterruptedException {
@@ -2148,7 +2172,11 @@ public abstract class IntegrationWiringContract {
     }
   }
 
-  /** The same for a {@code SCHEDULED} projection: a drained chunk is a batch. */
+  /**
+   * The same for a {@code SCHEDULED} projection: a drained chunk is a batch.
+   *
+   * @throws InterruptedException if the test thread is interrupted while it waits
+   */
   @Test
   public void aScheduledProjectionThatDeclaresItEvictsAfterEachBatch() throws InterruptedException {
     try (Application application =
@@ -2212,6 +2240,8 @@ public abstract class IntegrationWiringContract {
    * the checkpoint under its name, its delivery mode on the gauge, and its error strategy with the
    * property override, here {@code SKIP} over the declared {@code HALT}: the runner moves past the
    * batch the projection fails on, which evicts nothing, and goes on to the next.
+   *
+   * @throws InterruptedException if the test thread is interrupted while it waits
    */
   @Test
   public void aDeclaredProjectionKeepsItsRegistration() throws InterruptedException {
@@ -2261,6 +2291,8 @@ public abstract class IntegrationWiringContract {
    * Without a {@code CacheInvalidator} bean, as with the query cache switched off, projections that
    * declare {@code invalidatesQueryCache} run without the eviction: the application starts, says so
    * once per projection at {@code INFO}, and the projections process their events.
+   *
+   * @throws InterruptedException if the test thread is interrupted while it waits
    */
   @Test
   public void aDeclaredProjectionWithoutAnInvalidatorStartsAndRuns() throws InterruptedException {
@@ -2296,6 +2328,8 @@ public abstract class IntegrationWiringContract {
    * With the query cache on, the invalidator is the query bus's: a cached answer is served until
    * the projection that declares {@code invalidatesQueryCache} has processed an event of the
    * query's {@code invalidateOn}, and is computed again after that.
+   *
+   * @throws InterruptedException if the test thread is interrupted while it waits
    */
   @Test
   public void aProjectionThatDeclaresItEvictsTheCachedAnswer() throws InterruptedException {
@@ -2594,6 +2628,8 @@ public abstract class IntegrationWiringContract {
    * so the leadership the integration builds also releases its leases before the database closes;
    * on SQLite no lease — and with the lease switched off, where a projection runner the integration
    * does not stop keeps polling, because no closed leadership parks it in standby.
+   *
+   * @throws InterruptedException if the test thread is interrupted while it waits
    */
   @Test
   public void shutdownStopsRunnersBeforeTheEventStoreCloses() throws InterruptedException {
@@ -2640,6 +2676,8 @@ public abstract class IntegrationWiringContract {
    * which would rewind the checkpoint under the running projection, and refuses a second {@code
    * start}, which would run every projection twice in one process. The rebuild an operator does on
    * it, {@code stop}, {@code reset}, {@code start}, replays the projection that runs.
+   *
+   * @throws InterruptedException if the test thread is interrupted while it waits
    */
   @Test
   public void anInjectedRunnerIsTheRunningOne() throws InterruptedException {
@@ -2761,6 +2799,8 @@ public abstract class IntegrationWiringContract {
    * default read-model store, the backend's, whatever its name: its position is held in that
    * store's checkpoints, and the event store's subscription checkpoint holds none for it. The
    * application registers its event types, which the projection runner reads back.
+   *
+   * @throws InterruptedException if the test thread is interrupted while it waits
    */
   @Test
   public void defaultAliasRoutesToDefaultStore() throws InterruptedException {
@@ -2808,6 +2848,8 @@ public abstract class IntegrationWiringContract {
    * subscriptions wait on it, and which the health check reports as {@code event-notify-listen}.
    * The projection's catch-up after each command is measured and printed, and must take well under
    * a second; it is asserted below two.
+   *
+   * @throws Exception if the application or the test setup fails
    */
   @Test
   public void anAppendWakesTheSubscriptions() throws Exception {
@@ -2922,6 +2964,8 @@ public abstract class IntegrationWiringContract {
    * opened, the health check reports the component {@code event-notify-listen} with the state
    * {@code disabled}, and the projection still catches up, on its polling interval. On SQLite the
    * property changes nothing, so the rule is left out.
+   *
+   * @throws Exception if the application or the test setup fails
    */
   @Test
   public void withListenNotifyOffTheSubscriptionsPoll() throws Exception {
@@ -3082,6 +3126,8 @@ public abstract class IntegrationWiringContract {
    * continuous projection, no saga, no outbox relay, no Server-Sent Events feed — opens no {@code
    * LISTEN} session, and its health check carries no {@code event-notify-listen} component. On
    * SQLite there is no session to open, so the rule is left out.
+   *
+   * @throws Exception if the application or the test setup fails
    */
   @Test
   public void withoutAWaitingSubscriptionNothingListens() throws Exception {
@@ -3110,6 +3156,8 @@ public abstract class IntegrationWiringContract {
    * when its new {@code LISTEN} takes effect, and the next append wakes the projection again, well
    * under the polling interval of an hour. On SQLite there is no connection to lose, so the rule is
    * left out.
+   *
+   * @throws Exception if the application or the test setup fails
    */
   @Test
   public void aTerminatedListenSessionIsReplaced() throws Exception {
@@ -3223,6 +3271,8 @@ public abstract class IntegrationWiringContract {
    * listener, woken by the {@code NOTIFY} of the append whose transaction wrote the entry. The
    * flush interval is an hour here, and the relay delivers the entry of every command of a series,
    * of which its first poll can have claimed the first one only.
+   *
+   * @throws InterruptedException if the test thread is interrupted while it waits
    */
   @Test
   public void anAppendWakesTheOutboxRelay() throws InterruptedException {
@@ -3263,6 +3313,8 @@ public abstract class IntegrationWiringContract {
    * turns the wake-up off, with {@code AppendSignal.NOOP}; the bean here signals nothing either,
    * and records who waits on it, which {@code NOOP} cannot. Every interval is an hour, so each of
    * them reaches its first idle wait after its first read.
+   *
+   * @throws InterruptedException if the test thread is interrupted while it waits
    */
   @Test
   public void anApplicationsAppendSignalReplacesTheBackends() throws InterruptedException {
@@ -3465,6 +3517,8 @@ public abstract class IntegrationWiringContract {
    * A command the integration's bus runs through {@code executeAsync} continues the caller's trace,
    * with no bean and no setting: its {@code command/…} span is a child of the span current on the
    * submitting thread, as a synchronous command's is.
+   *
+   * @throws Exception if the application or the test setup fails
    */
   @Test
   public void anAsyncCommandContinuesTheCallersTrace() throws Exception {
@@ -3523,6 +3577,8 @@ public abstract class IntegrationWiringContract {
    * streamrune.tracing.<area>.enabled= false} removes exactly that area's spans. The application's
    * {@code StreamRuneTracing} bean, which the application hands to the components it builds itself,
    * answers every area's switch, the subscription and saga areas included.
+   *
+   * @throws InterruptedException if the test thread is interrupted while it waits
    */
   @Test
   public void eachAreaSwitchRemovesExactlyThatArea() throws InterruptedException {
@@ -3599,6 +3655,8 @@ public abstract class IntegrationWiringContract {
    * {@code streamrune.tracing.enabled=false}: StreamRune starts no span at all, though the
    * application has an {@code OpenTelemetry} bean, and its tracing bean is {@code
    * StreamRuneTracing.NOOP}.
+   *
+   * @throws InterruptedException if the test thread is interrupted while it waits
    */
   @Test
   public void theMasterSwitchOffStartsNoSpan() throws InterruptedException {
