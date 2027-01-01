@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.OptionalLong;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
@@ -87,20 +88,8 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
   // never begins. New with every start(), so nothing of a run reaches the next one but what its
   // status reports at first.
   private final ConcurrentHashMap<ProjectionName, ScheduledRun> runs = new ConcurrentHashMap<>();
-  private final AtomicBoolean started = new AtomicBoolean(false);
-  // Makes reset() and start()'s claim mutually exclusive: reset() holds it for its whole rewind
-  // (checking that the runner is not started inside it), start() claims `started` inside it. The
-  // `started` flag alone cannot serve as reset's claim, because stop() clears it unconditionally
-  // once every thread has exited: a stop() landing during a reset would release the claim, let a
-  // start() through, and the reset's own release would then clear a running runner's flag.
-  private final Object resetLock = new Object();
-  // Held while start() creates its threads, and by stop() while it takes them and while it releases
-  // the runner: a stop finds every thread of a start or none. Never held over a join. start() takes
-  // it inside resetLock, so a stop does not wait for a reset.
-  private final Object threadsLock = new Object();
-  // Guarded by threadsLock. A stop releases only the start whose threads it took: another stop can
-  // have ended them too, and the runner can run again by then.
-  private long starts;
+  private final ProjectionRunnerLifecycle lifecycle =
+      new ProjectionRunnerLifecycle(RUNNER_NAME, logger);
   private final AtomicBoolean stopping = new AtomicBoolean(false);
 
   private ScheduledProjectionRunner(Builder b) {
@@ -181,24 +170,14 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
 
   /** Starts the runner — spawns a virtual thread per registered projection. */
   public void start() {
-    // A reset in progress finishes before the claim: start() waits for it rather than racing it.
-    synchronized (resetLock) {
-      synchronized (threadsLock) {
-        if (!started.compareAndSet(false, true)) {
-          throw new IllegalStateException("ScheduledProjectionRunner already started");
-        }
-        starts++;
-        startThreads();
-      }
-    }
+    lifecycle.start(this::launchAll, this::stop);
   }
 
-  private void startThreads() {
+  private void launchAll(ProjectionRunnerLifecycle.Start start) {
     for (var reg : registrations) {
       var run = new ScheduledRun(reg);
       ProjectionConsumer before = runs.get(reg.name()).consumer;
       run.consumer.reportAtFirst(before.rounds(), lastErrorOf(before));
-      runs.put(reg.name(), run);
       // Register a lifecycle view of this projection with the health contributor (when wired) so
       // health() lists it and overallStatus() reflects its state: a scheduled projection that has
       // stopped or errored surfaces as DOWN instead of the endpoint reporting a silent UP. No-op
@@ -222,7 +201,15 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
           checkpoint.label(),
           verdict.describe());
       runnerMetrics.recordDeliveryMode(reg.name(), reg.deliveryMode());
-      run.begin();
+      boolean launched =
+          start.launch(
+              () -> {
+                runs.put(reg.name(), run);
+                run.begin();
+              });
+      if (!launched) {
+        return;
+      }
     }
   }
 
@@ -268,7 +255,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
           "No projection registered as '" + LogSanitizer.sanitizeForLog(name.value()) + "'");
     }
     ScheduledRun run = runs.get(name);
-    return started.get() && run.thread != null
+    return lifecycle.isStarted() && run.thread != null
         ? run.start.awaitBegun(timeout, () -> stopping.get() || run.hasEnded())
         : AwaitedStart.recorded(checkpoint.start());
   }
@@ -404,7 +391,9 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
   }
 
   /**
-   * Signals all projection threads to stop and waits for them to finish.
+   * Signals all projection threads to stop and waits for them to finish. A stop that meets a {@link
+   * #start()} in progress waits for that first, for the same time at most; the start begins no
+   * further projection then, and stops the others itself when it ends.
    *
    * <p>The threads are interrupted to cut a cron or backoff sleep short, but never a store write: a
    * chunk commit, a dead-letter write, a checkpoint advance, the epoch stamp and the resign run
@@ -420,15 +409,16 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
    * {@code !stopping.get()} as true again and resume its own loop.
    */
   public void stop() {
-    List<ScheduledRun> begun;
-    long stopped;
-    synchronized (threadsLock) {
-      if (!started.get()) {
-        return;
-      }
-      stopping.set(true);
-      begun = runs.values().stream().filter(run -> run.thread != null).toList();
-      stopped = starts;
+    var begun = new ArrayList<ScheduledRun>();
+    OptionalLong stopped =
+        lifecycle.beginStop(
+            stopTimeoutMs,
+            () -> {
+              stopping.set(true);
+              runs.values().stream().filter(run -> run.thread != null).forEach(begun::add);
+            });
+    if (stopped.isEmpty()) {
+      return;
     }
     for (var run : begun) {
       run.interrupts.interrupt(run.thread);
@@ -453,24 +443,22 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
       }
     }
     if (anyStuck) {
-      // Do NOT reset `stopping` or `started` while any joined thread is still alive —
+      // Do NOT reset `stopping` or release the runner while any joined thread is still alive —
       // see the class-level contract in the javadoc above.
       return;
     }
-    synchronized (threadsLock) {
-      if (starts != stopped) {
-        return;
-      }
-      // Drop each projection from the health view — a stopped runner should not linger as a
-      // registered subscription.
-      for (var reg : registrations) {
-        healthContributor.unregister(consumerName(reg.name()));
-      }
-      // Reset both guards so start() can be called again on the same instance — matches the
-      // restartable lifecycle contract (actuator restart, context refresh).
-      stopping.set(false);
-      started.set(false);
-    }
+    lifecycle.release(
+        stopped.getAsLong(),
+        () -> {
+          // Drop each projection from the health view — a stopped runner should not linger as a
+          // registered subscription.
+          for (var reg : registrations) {
+            healthContributor.unregister(consumerName(reg.name()));
+          }
+          // start() can be called again on the same instance — matches the restartable lifecycle
+          // contract (actuator restart, context refresh).
+          stopping.set(false);
+        });
   }
 
   /**
@@ -521,17 +509,12 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
       throw new IllegalArgumentException(
           "No projection registered as '" + LogSanitizer.sanitizeForLog(name.value()) + "'");
     }
-    // Held for the whole rewind, so a concurrent start() waits until it is done.
-    synchronized (resetLock) {
-      if (started.get()) {
-        throw new IllegalStateException(
-            RUNNER_NAME
-                + " is started: stop it before resetting '"
-                + LogSanitizer.sanitizeForLog(name.value())
-                + "'");
-      }
-      checkpoint.reset();
-    }
+    lifecycle.whileStopped(
+        checkpoint::reset,
+        RUNNER_NAME
+            + " is started: stop it before resetting '"
+            + LogSanitizer.sanitizeForLog(name.value())
+            + "'");
   }
 
   /** The checkpoint {@code name} reads and commits. */

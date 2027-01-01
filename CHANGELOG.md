@@ -210,11 +210,17 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   An epoch stamp that fails, a checkpoint that cannot be saved and a commit that is rejected are
   tried again after a backoff, for as long as the runner leads. `1.1.0` leaves each of them to the
   next fire of the cron.
-- **A `stop()` of `ScheduledProjectionRunner` or `MultiProjectionRunner` that meets a `start()` leaves
-  no projection running.** It waits for the start and ends its threads. In `1.1.1` the runner can read
-  as stopped with a projection running, and take a second start, which runs the same projection twice.
-  The same holds for two stops at once: the one that ends later does not release a runner that has
-  been started again since.
+- **A `stop()` of `ScheduledProjectionRunner` or `MultiProjectionRunner` that meets a `start()` in
+  progress leaves no projection running.** The start begins no further projection, and the ones it has
+  begun are ended. In `1.1.1` the runner can read as stopped with a projection running, and take a
+  second start, which runs the same projection twice. The stop waits for the start within its stop
+  timeout. After that, or when the `stop()` comes from inside the start, for example from a clock of
+  your own, the start stops the runner itself before it returns.
+- **Of two stops at once, the one that ends later does not release a `ScheduledProjectionRunner` or a
+  `MultiProjectionRunner` that has been started again since.** In `1.1.1` it does, and the runner
+  then takes one more start beside the running one.
+- **A `start()` of these two runners that throws ends the projections it has begun**, and can be
+  tried again. In `1.1.1` they go on without the others until `stop()` is called.
 - **A scheduled projection stops between two batches.** `ScheduledProjectionRunner.stop()` waits for
   the batch in progress, where `1.1.0` finishes the page it has read.
 - **An `Error` out of the epoch stamp puts a scheduled projection in `ERROR`**, with an ERROR line,
