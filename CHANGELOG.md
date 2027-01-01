@@ -217,6 +217,9 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 - **A batch that ends after its run leaves the health entry of the next run alone.** A live batch
   can outlast the 30 seconds a stop waits for it. Its result is not counted for a run of the same
   projection that has started since.
+- **`state()` of a continuous projection that is run again is the state of the new run.** It reads
+  `PENDING` until the projection stands by or catches up, where `1.1.0` still reads the `STOPPED`
+  or `ERROR` of the run before.
 - **A live batch that outlasts its lease or its run decides nothing for what follows.** When its
   runner leads again under a newer lease, a late batch that fails is neither skipped nor
   dead-lettered and does not halt the projection: the runner has read its events again. A late batch
@@ -226,8 +229,8 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   says so.
 - **A lost lease does not halt a scheduled projection.** When the lease is gone by the time the last
   try of a batch fails, the runner waits for a fire at which it leads, and whoever leads next tries
-  the batch again. A commit that is rejected again at the same checkpoint does not halt it then
-  either.
+  the batch again, with a new count of failures. A commit that is rejected again at the same
+  checkpoint does not halt it then either.
 - **A scheduled projection under `DLQ` names the range it dead-letters.** An ERROR line gives the
   first and the last offset once the entry is written, and the `WARN` before it follows the look at
   the lease and at the stop. When the entry cannot be written, an ERROR line has the failure of the
@@ -236,6 +239,40 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   skips or dead-letters a batch.**
 - **`streamrune.projections.duration` of a scheduled projection is the time of the batch and its
   commit.** The time to skip or dead-letter a failed batch is not part of it.
+- **An interrupt of the thread that runs a continuous projection ends the run, not only while it
+  stands by.** When something other than `close()` interrupts that thread, the runner begins no
+  further batch, gives the lease back and logs a `WARN`. The run ends `STOPPED`, where `1.1.0` keeps
+  the thread busy without a pause and the state `LIVE` or `CATCHING_UP`. A scheduled projection ends
+  in the same way.
+- **A scheduled projection tries again in the same fire what the next fire can be a day away for.**
+  An epoch stamp that fails, a checkpoint that cannot be saved and a commit that is rejected are
+  tried again after a backoff, for as long as the runner leads. `1.1.0` leaves each of them to the
+  next fire of the cron.
+- **A scheduled projection stops between two batches.** `ScheduledProjectionRunner.stop()` waits for
+  the batch in progress, where `1.1.0` finishes the page it has read.
+- **An `Error` out of the epoch stamp puts a scheduled projection in `ERROR`**, with an ERROR line,
+  where `1.1.0` ends it `STOPPED` without a word.
+- **A failed read of the checkpoint counts in the health entry of a scheduled projection**, as a
+  failed read of the event stream does.
+- **A `SubscriptionLeadership` of your own whose `current()` throws costs no batch, and does not end
+  a projection that catches up.** The look at the lease is tried again after a backoff. Before a
+  page it counts as a failed read. Before a batch, and before a batch is skipped or dead-lettered,
+  the batch is read again: no throw counts towards the halt, and none gives a batch up. `1.1.0` ends
+  `ContinuousProjectionRunner` in `ERROR` when the look before a page throws, and takes one before a
+  batch for a failure of the batch, which `SKIP` and `DLQ` then move past. A live projection still
+  ends in `ERROR` when its look between two batches, once a second, throws. The leaderships of
+  StreamRune do not throw there.
+- **A rejected commit of `PollingProjectionRunner` does not count in
+  `streamrune.projections.failed`.** `run()` throws the `ProjectionCommitFencedException` as in
+  `1.1.0`, where the rejection counted as a failed batch too. The other runners never count one.
+- **The `WARN` for a metrics sink that throws names the projection under `PollingProjectionRunner`
+  too:** `PollingProjectionRunner[<projection>]`. Each projection has its own limit of one line in
+  five minutes.
+- **An `Error` of a projection whose `getMessage()` throws ends a scheduled projection, and one that
+  catches up, in `ERROR`**, where `1.1.0` ends them `STOPPED`. The last error is the class name of
+  the `Error`, and the health entry is `DOWN`. `ContinuousProjectionRunner.run()` throws the `Error`
+  itself, where `1.1.0` throws what `getMessage()` threw. `ScheduledProjectionRunner` and
+  `MultiProjectionRunner` log it with its class name and stack trace.
 
 ### Changed
 
@@ -343,6 +380,42 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   ended, or gives up with a `WARN`, where `1.1.0` returns at once. The 30 seconds count from the
   sweep's own `close()`, so a `close()` that comes later than that gives up after one second. A
   `start()` that meets such a waiting `close()` waits for it.
+- **A catch-up that finds that its processor and its offset store disagree ends `run()` with an
+  exception.** `ContinuousProjectionRunner.run()` throws the `ProjectionCheckpointDivergedException`
+  at the second rejection at one checkpoint, where `1.1.0` goes live after the first and returns in
+  `ERROR`. A projection that is live by then returns in `ERROR` as in `1.1.0`. State, `lastError`
+  and health entry are the same. Under `MultiProjectionRunner` the exception is one more `ERROR`
+  line.
+- **A scheduled projection waits after a failed batch as a projection that catches up does**: 2, 4,
+  8 … times the initial backoff, up to 60 times of it, without jitter. Failed reads and saves keep
+  their waits.
+- **A scheduled projection keeps its lease from fire to fire.** While it leads it looks at the lease
+  it holds, and asks for one only without it. The `INFO` line of a standby comes once for each time
+  it stands by, not at every fire.
+- **`batchesProcessedLastFire` counts every batch of the fire**, also those before a failure that
+  the fire has recovered from.
+- **The status of a scheduled projection says that it works on its fire while it waits in it.** A
+  wait for a held checkpoint row, or for the next try of a failed epoch stamp, reads `RUNNING` with
+  the failure in `lastError`, where `1.1.0` reads `SLEEPING`, and has no `lastError` for a failed
+  stamp.
+  After a stop and a new start the state is `PENDING` until the projection's thread runs, where
+  `1.1.0` still reads the `STOPPED` or `ERROR` of the run before.
+- **A scheduled projection whose processor and offset store disagree halts within one fire**, at the
+  second rejection at one checkpoint. `1.1.0` halts at the second fire.
+- **Another failure between two reads of an unreadable event starts the count to the halt again**
+  for a scheduled projection, as for a continuous one.
+- **A catch-up waits a moment after a rejected commit and reads the batch again.** It stays
+  `CATCHING_UP`, where `1.1.0` goes live and reads on there.
+- **The count of a batch's failures goes on when a commit of the batch is rejected in between**, so
+  the bound of the retries ends it after as many failures as without the rejection. A batch that
+  begins at another event starts at none.
+- **A projection that catches up logs that a failure is over**, as a live one does: one `INFO` line
+  `recovered after … consecutive failure(s)`, where `1.1.0` logs none.
+- **The `INFO` line after a failed stamp of the lease's epoch does not speak of a lost lease.** It
+  says `stamps the checkpoint row again in … ms` instead of `lost leadership`.
+- **The `ERROR` line of a failed read in a catch-up says "failed to read the event store"** without
+  "during catch-up", and the `WARN` of a failed stamp ends in "trying again" instead of "standing by
+  and retrying".
 - **A continuous projection logs a failed batch in the same words while it catches up and while it
   is live.** The lines of a live batch say `retrying from checkpoint`, `skipping batch` and `Error
   processing batch` where `1.1.0` writes `in live mode … will retry the batch`, `skipping live
@@ -354,12 +427,15 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   advancing, retrying the tick", "Events will be re-processed" instead of "HALT error", "skipping
   batch" instead of "SKIP of the batch", and "halted after 50 consecutive failures" without "of the
   same chunk". After a checkpoint that could not be saved it says "re-reading from the checkpoint"
-  instead of "the next tick re-reads from the checkpoint"; the next try is still at the next fire.
+  instead of "the next tick re-reads from the checkpoint", and names the wait before the next try.
   The strategy stands before the name of the projection: "DLQ: Projection '…' dead-letter WRITE
   failed (attempt 1/50)" instead of "Projection '…' DLQ dead-letter WRITE failed", and in the same
   way "DLQ: Projection '…' POISON error" and "DLQ: Projection '…' TRANSIENT error". The last try
   before a halt has a `WARN` with the stack trace too, and so has a checkpoint that could not be
-  moved past a skipped or dead-lettered batch. Adapt an alert on the old text.
+  moved past a skipped or dead-lettered batch. A failed try is one line, which names the backoff,
+  without the `ERROR` line "drain failed" of `1.1.0`. A failed read says "failed to read the event
+  store", and a failure that is over "recovered after 3 consecutive failure(s)" instead of "drain
+  recovered after 3 failed attempt(s)". Adapt an alert on the old text.
 
 ## [1.1.0] — 2026-12-31
 

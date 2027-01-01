@@ -1,22 +1,29 @@
 package org.streamrune.runtime;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.streamrune.core.EventEnvelope;
+import org.streamrune.core.EventStore;
 import org.streamrune.core.projection.Projection;
 import org.streamrune.core.projection.ProjectionCheckpointSaveException;
 import org.streamrune.core.projection.ProjectionCommitFencedException;
 import org.streamrune.core.projection.ProjectionDeadLetterEntry;
 import org.streamrune.core.projection.ProjectionDeadLetterStore;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
+import org.streamrune.core.projection.ProjectionEpochRegressionException;
 import org.streamrune.core.projection.ProjectionErrorClass;
 import org.streamrune.core.projection.ProjectionErrorClassifier;
+import org.streamrune.core.subscription.LeaseRole;
 import org.streamrune.core.subscription.SubscriptionLeadership;
+import org.streamrune.core.subscription.SubscriptionLifecycle;
+import org.streamrune.core.subscription.SubscriptionLifecycleState;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
@@ -24,28 +31,33 @@ import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.runtime.jdbc.CheckpointRowHeldException;
 
 /**
- * Applies chunks of events to one projection for one run of its runner: commits a chunk under the
- * lease, and applies the {@link FailureRule} to a chunk that fails.
+ * One projection for one run of its runner. {@link #run} is the loop: it waits for the lease,
+ * stamps its epoch on the checkpoint row, reads to the end of the stream and goes live or sleeps to
+ * the next fire of a cron, again and again until the run is told to stop.
  *
- * <p>{@link #applyChunk} is the whole step. It never sleeps and never reads events: it returns a
- * {@link ChunkOutcome}, and the caller waits or reads again. A failure that must end the run halts
- * it here, and from then on the consumer commits nothing.
+ * <p>{@link #applyChunk} is the step that commits a chunk under the lease, and applies the {@link
+ * FailureRule} to a chunk that fails. It never sleeps and never reads events: it returns a {@link
+ * ChunkOutcome}, and the caller waits or reads again. A failure that must end the run halts it
+ * there, and from then on the consumer commits nothing.
  *
  * <p><b>Threads.</b> The chunks of one term come from one thread at a time. A term starts with
- * {@link #beginTerm}, on the thread that drives the run: before a catch-up, and before a live phase
- * whose chunks its subscription's thread applies. The start of that thread, and the runner's wait
- * for its end, order the two. When the wait is given up, the chunk in flight goes on beside the
- * next term, or after the end of the run. Such a late chunk may still commit, under the epoch of
- * the lease it began with, which the store fences. Beyond that it settles nothing: it counts for
- * the term it began in, it is not given up under a newer lease, it halts nothing, and it leaves the
- * health entry alone. The counts are guarded by short locks, none of which is held during a call of
- * a store, the projection or another part of the application.
+ * {@link #beginTerm}, on the thread that drives the run: where the loop finds the lease gone, and
+ * before a live phase whose chunks its subscription's thread applies. The start of that thread, and
+ * the live phase's wait for its end, order the two. When the wait is given up, the chunk in flight
+ * goes on beside the next term, or after the end of the run. From the moment the loop finds the
+ * lease gone such a chunk is a late one: also while the loop waits for a checkpoint row which that
+ * very chunk holds. Such a late chunk may still commit, under the epoch of the lease it began with,
+ * which the store fences. Beyond that it settles nothing: it counts for the term it began in, it is
+ * not given up under a newer lease, it halts nothing, and it leaves the health entry alone. The
+ * counts are guarded by short locks, none of which is held during a call of a store, the projection
+ * or another part of the application.
  *
  * <p>Lines go to the runner's logger.
  */
 final class ProjectionConsumer {
 
   private static final int MAX_FAILURE_BACKOFF_UNITS = 60;
+  private static final long LEASE_CHECK_MILLIS = 1_000;
   private static final String BACKOFF = ", backoff %dms";
 
   /**
@@ -57,21 +69,14 @@ final class ProjectionConsumer {
     boolean isRunning();
 
     /**
-     * Puts the runner into the state ERROR and tells this run to stop. Does nothing once the run
-     * has been told to stop or has ended: of a halt and a stop the first one decides how the run
-     * ends.
+     * Tells this run to stop because its projection halts. Does nothing once the run has been told
+     * to stop or has ended: of a halt and a stop the first one decides how the run ends.
      *
-     * @param reason the text the runner reports as its last error
-     * @param commitNothingMore run before the runner reads ERROR, and only when the run is halted.
-     *     It may run under a lock, as the record of {@link #unlessEnded}
+     * @param haltConsumer run only when the run is halted. It may run under a lock, as the record
+     *     of {@link #unlessEnded}
      * @return whether the run was halted
      */
-    boolean halt(String reason, Runnable commitNothingMore);
-
-    /** As {@link #halt(String, Runnable)}, for a halt that no chunk leads to. */
-    default boolean halt(String reason) {
-      return halt(reason, () -> {});
-    }
+    boolean halt(Runnable haltConsumer);
 
     /**
      * Runs {@code record} unless this run has ended, and keeps it from ending meanwhile. For a
@@ -84,6 +89,41 @@ final class ProjectionConsumer {
     <T> T heldFromClose(Supplier<T> write);
   }
 
+  /** Where a run stands. */
+  enum Phase {
+    /** It has not begun. */
+    PENDING,
+    /**
+     * It waits for the lease, for the start of the projection to be recorded, or for the first fire
+     * of its cron.
+     */
+    STANDBY,
+    /** It leads, and reads towards the end of the stream. */
+    DRAINING,
+    /**
+     * It leads and has read to the end: it applies what is appended, or sleeps to the next fire of
+     * its cron.
+     */
+    IDLE,
+    /** It ended without a failure. */
+    STOPPED,
+    /** It failed for good. The lease is given back after this is reported. */
+    ERROR;
+
+    private boolean isFinal() {
+      return this == STOPPED || this == ERROR;
+    }
+  }
+
+  /**
+   * The rounds of a run under {@link Pacing.OnCron}: a round is what one fire reads and applies.
+   *
+   * @param lastEnded when the last round ended; {@code null} before the first end
+   * @param next the fire the run sleeps to, or the one in progress
+   * @param batchesOfLast the batches the last round applied or gave up
+   */
+  record Rounds(Instant lastEnded, Instant next, long batchesOfLast) {}
+
   private final ProjectionName name;
   private final SubscriptionName leaseName;
   private final Projection projection;
@@ -91,11 +131,7 @@ final class ProjectionConsumer {
   private final ConsumerCheckpoint checkpoint;
   private final SubscriptionLeadership leadership;
   private final Run run;
-  private final FailureRule onFailure;
-  private final int maxFailuresInARow;
-  private final Duration failureBackoffUnit;
-  private final Duration retryInitialBackoff;
-  private final Duration retryMaxBackoff;
+  private final ConsumerSettings settings;
   private final ProjectionErrorClassifier classifier;
   private final ProjectionDeadLetterStore deadLetters;
   private final ProjectionRunnerMetrics metrics;
@@ -113,6 +149,26 @@ final class ProjectionConsumer {
   // lease, a wait leaves none and ends with it.
   private final AtomicInteger rowWaits = new AtomicInteger();
 
+  // The reads that failed in a row, of the start, the checkpoint and a page, transient and poison
+  // alike. 0 while live, and after a drain; a halt on a page that cannot be read keeps the count,
+  // for the entry that is DOWN then.
+  private final AtomicInteger failedReads = new AtomicInteger();
+
+  // The live subscription, when it counts its failed reads but exposes no lifecycle state: this
+  // consumer's own view stays registered while it is live and reports them. Null for none.
+  private volatile ReadFailureAware liveReads;
+
+  // Written under the monitor of this object, terminalError first: who reads ERROR reads its
+  // reason.
+  private volatile Phase phase = Phase.PENDING;
+  private volatile String terminalError;
+
+  // The latest failure that is tried again, until a chunk is done, the end of the stream is read or
+  // the lease is gone. A page that is read after a failed one is not enough: nothing is applied
+  // yet.
+  private volatile String lastFailure;
+  private volatile Rounds rounds = new Rounds(null, null, 0);
+
   // The term in progress. A chunk belongs to the one it began in, see Attempt.
   private volatile Term term = new Term(Waits.OF_THE_OUTCOME);
 
@@ -124,15 +180,15 @@ final class ProjectionConsumer {
     /** The outcome names the wait, and the caller sits it out. */
     OF_THE_OUTCOME,
     /** The caller waits by a schedule of its own, so no line names the wait of the outcome. */
-    OF_THE_CALLER,
-    /** As {@link #OF_THE_CALLER}, and the caller also logs the wait for a held row itself. */
-    LOGGED_BY_THE_CALLER
+    OF_THE_CALLER
   }
 
   /** The counts in a row of one term. */
   static final class Term {
     private final Waits waits;
     private BatchFailures failures = BatchFailures.NONE;
+    // The first offset of the chunk the failures are those of; null for none.
+    private GlobalOffset failing;
     // Failed checkpoint saves and waits for the checkpoint row.
     private int saveFailures;
 
@@ -145,11 +201,17 @@ final class ProjectionConsumer {
       return waits == Waits.OF_THE_OUTCOME ? pattern.formatted(wait.toMillis()) : "";
     }
 
-    BatchFailures failed(Exception failure) {
+    /**
+     * Counts a failure of the chunk that begins at {@code first}. The count is that chunk's: it
+     * goes on when the chunk is read again, whatever came between, and another chunk starts at
+     * none.
+     */
+    BatchFailures failed(GlobalOffset first, Exception failure) {
       // Asks the application's exception for its causes, so not under the lock.
       boolean outage = BatchFailures.isOutage(failure);
       synchronized (this) {
-        failures = failures.andOne(outage);
+        failures = (first.equals(failing) ? failures : BatchFailures.NONE).andOne(outage);
+        failing = first;
         return failures;
       }
     }
@@ -160,6 +222,7 @@ final class ProjectionConsumer {
 
     synchronized void movedOn() {
       failures = BatchFailures.NONE;
+      failing = null;
       saveFailures = 0;
     }
   }
@@ -169,6 +232,8 @@ final class ProjectionConsumer {
     private final Term term;
     // Null until the lease was looked up, and when the lookup failed.
     private SubscriptionLeadership.Lease lease;
+    // Why the lookup before the commit failed; null when it did not.
+    private RuntimeException lookFailed;
 
     Attempt(Term term) {
       this.term = term;
@@ -187,17 +252,13 @@ final class ProjectionConsumer {
    * @param checkpoint the projection's checkpoint
    * @param leadership tells whether this instance leads, and under which epoch
    * @param run the run the consumer works for
-   * @param onFailure what a failed chunk leads to
-   * @param maxFailuresInARow the failures in a row after which a chunk is given up or the
-   *     projection halts
-   * @param failureBackoffUnit the unit of the wait after a failed chunk
-   * @param retryInitialBackoff the first wait after a failed checkpoint save, or for a held row
-   * @param retryMaxBackoff the longest such wait
+   * @param settings the sizes, the failure rule and the waits
    * @param classifier tells a transient failure from poison
    * @param deadLetters the store for chunks given up under {@link FailureRule#DLQ}; {@code null}
    *     when there is none
    * @param metrics the runner's metrics
-   * @param health the contributor the projection is registered with
+   * @param health the contributor the projection is registered with; {@code null} when there is
+   *     none, and {@link Run#unlessEnded} of such a run records nothing
    * @param errorHandler the application's handler, called for every failed chunk; may be {@code
    *     null}
    * @param time the clock of the durations and of the dead-letter entries
@@ -211,11 +272,7 @@ final class ProjectionConsumer {
       ConsumerCheckpoint checkpoint,
       SubscriptionLeadership leadership,
       Run run,
-      FailureRule onFailure,
-      int maxFailuresInARow,
-      Duration failureBackoffUnit,
-      Duration retryInitialBackoff,
-      Duration retryMaxBackoff,
+      ConsumerSettings settings,
       ProjectionErrorClassifier classifier,
       ProjectionDeadLetterStore deadLetters,
       ProjectionRunnerMetrics metrics,
@@ -230,11 +287,7 @@ final class ProjectionConsumer {
     this.checkpoint = checkpoint;
     this.leadership = leadership;
     this.run = run;
-    this.onFailure = onFailure;
-    this.maxFailuresInARow = maxFailuresInARow;
-    this.failureBackoffUnit = failureBackoffUnit;
-    this.retryInitialBackoff = retryInitialBackoff;
-    this.retryMaxBackoff = retryMaxBackoff;
+    this.settings = settings;
     this.classifier = classifier;
     this.deadLetters = deadLetters;
     this.metrics = metrics;
@@ -244,9 +297,14 @@ final class ProjectionConsumer {
     this.logger = logger;
   }
 
-  /** The run this consumer works for. */
-  Run run() {
-    return run;
+  /** Whether the run this consumer works for goes on, see {@link Run#isRunning}. */
+  boolean isRunning() {
+    return run.isRunning();
+  }
+
+  /** Runs {@code write} with the interrupt of a stop held back, see {@link Run#heldFromClose}. */
+  <T> T heldFromClose(Supplier<T> write) {
+    return run.heldFromClose(write);
   }
 
   /** The checkpoint this consumer commits to. */
@@ -254,10 +312,804 @@ final class ProjectionConsumer {
     return checkpoint;
   }
 
+  /** Where the run stands. It reads {@link Phase#ERROR} before the lease is given back. */
+  Phase phase() {
+    return phase;
+  }
+
+  /** Why the run is in {@link Phase#ERROR}, or {@code null}. */
+  String terminalError() {
+    return terminalError;
+  }
+
+  /** Why the latest try failed, or {@code null} once the run has got past it. */
+  String lastFailure() {
+    return lastFailure;
+  }
+
+  /** The rounds of the run so far. */
+  Rounds rounds() {
+    return rounds;
+  }
+
+  /** What {@link #rounds} and {@link #lastFailure} answer until this run has its own. */
+  void reportAtFirst(Rounds earlier, String failure) {
+    rounds = earlier;
+    lastFailure = failure;
+  }
+
+  /** Whether a chunk or an unreadable page has halted the run; the halt is logged then. */
+  boolean hasHalted() {
+    return halted != null;
+  }
+
+  /** The first end of a run is its end: a phase entered after it changes nothing. */
+  private synchronized void enter(Phase next) {
+    if (!phase.isFinal()) {
+      phase = next;
+    }
+  }
+
+  /** Puts the run into {@link Phase#ERROR} for {@code reason}, unless it has ended. */
+  synchronized void fail(String reason) {
+    if (!phase.isFinal()) {
+      terminalError = reason;
+      phase = Phase.ERROR;
+    }
+  }
+
+  /**
+   * Halts the run and this consumer with it, unless the run was told to stop or has ended.
+   *
+   * @return the outcome of every chunk from now on, or {@code null} when the run was not halted
+   */
+  ChunkOutcome.Terminal halt(RuntimeException failure, String reason) {
+    var terminal = new ChunkOutcome.Terminal(failure, reason);
+    boolean haltedNow =
+        run.halt(
+            () -> {
+              halted = terminal; // before ERROR can be read: who reads it finds a halted consumer
+              fail(reason);
+            });
+    return haltedNow ? terminal : null;
+  }
+
+  /**
+   * Drives the run on the calling thread until it is told to stop or the thread is interrupted, and
+   * gives the lease back at the end. A failure that ends the run is thrown, with two exceptions:
+   * after an epoch that cannot be stamped, and after a halt in the hosted live phase, the run
+   * returns in {@link Phase#ERROR}.
+   *
+   * <p>Only the holder of the lease reads, processes and moves the checkpoint. Any other instance
+   * stands by, and takes over when the holder is gone. With {@link SubscriptionLeadership#NOOP}
+   * there is no wait and no stamp.
+   *
+   * @param events the store the projection's events are read from
+   * @param start decides where a projection begins that has no checkpoint
+   * @param pacing what follows once the end of the stream is reached
+   */
+  void run(EventStore events, SubscriptionStart start, Pacing pacing) {
+    try {
+      new Loop(events, start, pacing).turn();
+    } catch (Throwable e) {
+      // Throwable, not only Exception: an Error out of the projection (an AssertionError, a
+      // NoClassDefFoundError from a missing optional dependency, a StackOverflowError on
+      // pathological data) that left the phase alone would end the run as a clean stop, and the
+      // health entry would drop out while the read model is frozen. A reason recorded where the
+      // failure happened stays.
+      fail(describe(e));
+      throw e;
+    } finally {
+      // The lease is given back so that a standby takes over at once instead of at the expiry. A
+      // resign is meant not to throw for a transient failure, but whatever it throws must not keep
+      // the run from ending.
+      try {
+        resign();
+      } finally {
+        enter(Phase.STOPPED);
+      }
+    }
+  }
+
+  private void resign() {
+    try {
+      // A store write: on a thread interrupted by a stop it would fail at the socket and leave the
+      // lease to expire.
+      run.heldFromClose(
+          () -> {
+            leadership.resign(leaseName);
+            return null;
+          });
+    } catch (RuntimeException resignFailure) {
+      logger.warn(
+          "Projection '{}' could not resign leadership on termination; the lease will expire"
+              + " naturally at its TTL",
+          name.value(),
+          resignFailure);
+    }
+  }
+
+  /** The loop of one {@link #run}. Only the run's thread uses it. */
+  private final class Loop {
+
+    private final EventStore events;
+    private final SubscriptionStart start;
+    private final Pacing pacing;
+
+    // The epoch this run has stamped under the lease it holds; 0 for none. Every lease the loop
+    // finds gone clears it, so an epoch that comes back after a gap is stamped again.
+    private long stampedEpoch;
+
+    // The tries of this drain that failed in a row, reads and chunks, and whether a chunk is among
+    // them: a page that is read again is then no sign that the failure is over.
+    private int failedTries;
+    private boolean chunkFailed;
+
+    // The fields below are those of Pacing.OnCron.
+
+    // Whether the loop has found the lease held since it last found it gone. Only then may a fire
+    // go by the leadership's local view.
+    private boolean leads;
+    // Whether the leadership granted or renewed the lease in this turn: more than its local view.
+    private boolean leaseConfirmed;
+    private boolean standbyAnnounced;
+    // The next turn belongs to the fire in progress.
+    private boolean fireGoesOn;
+    private int stampFailures;
+    private long batchesOfTheFire;
+
+    Loop(EventStore events, SubscriptionStart start, Pacing pacing) {
+      this.events = events;
+      this.start = start;
+      this.pacing = pacing;
+    }
+
+    void turn() {
+      if (pacing instanceof Pacing.OnCron) {
+        enter(Phase.STANDBY); // it sleeps to its first fire
+      }
+      // A stated start is decided before the lease is asked for, on a standby too: the head is then
+      // the one of the moment the application came up.
+      while (settleStatedStart() && goesOn() && awaitRound()) {
+        Optional<SubscriptionLeadership.Lease> lease = lease();
+        if (lease.isEmpty() || !stamped(lease.get().epoch())) {
+          continue; // stopped, stood by, waited for the stamp, or failed on it
+        }
+        enter(Phase.DRAINING);
+        // Sampled here too, so that a new leader reports a backlog it found before its first page.
+        metrics.sampleDeadLetterBacklog();
+        if (drainRound()) {
+          enter(Phase.IDLE);
+          if (pacing instanceof Pacing.OnCron) {
+            continue; // it keeps the lease until the next fire
+          }
+          applyWhatIsAppended();
+        }
+        if (goesOn()) {
+          standByWithoutTheLease();
+        }
+      }
+      if (run.isRunning() && phase != Phase.ERROR && Thread.currentThread().isInterrupted()) {
+        logger.warn(
+            "Projection '{}' ends: its thread was interrupted, and nobody told the runner to stop",
+            LogSanitizer.sanitizeForLog(name.value()));
+      }
+    }
+
+    /**
+     * Whether the loop takes another turn: not once the run has failed or was told to stop. An
+     * interrupt without a stop ends it as well: with the flag set every wait ends at once, and the
+     * loop would spin.
+     */
+    private boolean goesOn() {
+      return phase != Phase.ERROR && run.isRunning() && !Thread.currentThread().isInterrupted();
+    }
+
+    /**
+     * Waits for what begins the next round: under a cron its next fire, otherwise nothing.
+     *
+     * @return {@code false} when the run is stopping, or when the cron never fires again
+     */
+    private boolean awaitRound() {
+      return switch (pacing) {
+        case Pacing.OnAppend _ -> true;
+        case Pacing.OnCron onCron -> {
+          if (fireGoesOn) {
+            fireGoesOn = false;
+            yield true;
+          }
+          yield awaitFire(onCron.cron());
+        }
+      };
+    }
+
+    /**
+     * Sleeps to the next fire after this moment. A fire that came while a round was still busy, or
+     * while nothing ran, is not made up: the round after it reads the same events.
+     */
+    private boolean awaitFire(CronExpression cron) {
+      Instant next = cron.nextFire(time.instant());
+      if (next.equals(Instant.MAX)) {
+        logger.warn(
+            "Projection '{}' cron '{}' has no future fire — stopping loop.", name.value(), cron);
+        return false;
+      }
+      rounds = new Rounds(rounds.lastEnded(), next, rounds.batchesOfLast());
+      if (!sleepQuietly(Math.max(0, Duration.between(time.instant(), next).toMillis()))
+          || !goesOn()) {
+        return false;
+      }
+      // Each fire stamps its epoch, also one that is stamped already: a checkpoint row that was
+      // discarded since is fenced again.
+      stampedEpoch = 0;
+      stampFailures = 0;
+      batchesOfTheFire = 0;
+      // Before the lease is asked for, so that a standby reports the backlog as well.
+      metrics.sampleDeadLetterBacklog();
+      return true;
+    }
+
+    private Optional<SubscriptionLeadership.Lease> lease() {
+      return switch (pacing) {
+        case Pacing.OnAppend onAppend -> awaitLease(onAppend.standbyPollMillis());
+        case Pacing.OnCron _ -> leaseForTheFire();
+      };
+    }
+
+    /**
+     * The lease for the fire in progress. A leader goes by the leadership's local view; without a
+     * lease the leadership is asked once, and the next fire is the next try. After a commit that
+     * the epoch fence rejected the local view may still show the lease a newer leader has taken, so
+     * a lease the loop found gone is always asked for.
+     */
+    private Optional<SubscriptionLeadership.Lease> leaseForTheFire() {
+      leaseConfirmed = false;
+      if (leads) {
+        Optional<SubscriptionLeadership.Lease> held = leaseInView();
+        if (held.isPresent()) {
+          return held;
+        }
+        leaseGone();
+      }
+      Optional<SubscriptionLeadership.Lease> lease = leadership.tryAcquire(leaseName);
+      if (lease.isPresent()) {
+        leads = true;
+        leaseConfirmed = true;
+        standbyAnnounced = false;
+        return lease;
+      }
+      if (!standbyAnnounced) {
+        logger.info(
+            "Projection '{}' is STANDBY — another instance holds leadership; asking again at each"
+                + " fire of the cron",
+            name.value());
+        standbyAnnounced = true;
+      }
+      enter(Phase.STANDBY);
+      return lease;
+    }
+
+    /**
+     * The lease of the local view. A look that throws finds none, so that the lease is asked for.
+     */
+    private Optional<SubscriptionLeadership.Lease> leaseInView() {
+      try {
+        return leadership.current(leaseName);
+      } catch (RuntimeException lookFailed) {
+        logger.warn(
+            "Projection '{}' could not look at its lease; asking for it", name.value(), lookFailed);
+        return Optional.empty();
+      }
+    }
+
+    /** Waits before the lease is asked for again. Under a cron the next fire is that wait. */
+    private void restWithoutTheLease() {
+      if (pacing instanceof Pacing.OnAppend onAppend) {
+        sleepQuietly(onAppend.standbyPollMillis());
+      }
+    }
+
+    private void applyWhatIsAppended() {
+      if (pacing instanceof Pacing.OnAppend onAppend) {
+        onAppend
+            .live()
+            .subscribeToLiveEvents(
+                name, ProjectionConsumer.this, onAppend.signal(), onAppend.config());
+      }
+    }
+
+    /** Drains, and records the end of the round however it came, but for an {@link Error}. */
+    private boolean drainRound() {
+      boolean drained;
+      try {
+        drained = drain();
+      } catch (RuntimeException halt) {
+        roundEnded();
+        throw halt;
+      }
+      roundEnded();
+      return drained;
+    }
+
+    private void roundEnded() {
+      if (pacing instanceof Pacing.OnCron) {
+        rounds = new Rounds(time.instant(), rounds.next(), batchesOfTheFire);
+        metrics.sampleUncountedDeadLetters();
+      }
+    }
+
+    /**
+     * Decides the start the run states and records it; asks a store that does not answer again
+     * after the backoff of a failed read. Each failure counts in the health entry as a failed read
+     * does.
+     *
+     * @return {@code false} when the run was told to stop first
+     */
+    private boolean settleStatedStart() {
+      while (start.pendingBeforeLease()) {
+        if (!run.isRunning()) {
+          return false;
+        }
+        try {
+          run.heldFromClose(start::decideBeforeLease);
+          failedReads.set(0);
+          lastFailure = null;
+        } catch (SubscriptionStartRefusedException refused) {
+          throw logged(refused);
+        } catch (RuntimeException failed) {
+          if (!run.isRunning()) {
+            return false;
+          }
+          enter(Phase.STANDBY);
+          int failures = failedReads.incrementAndGet();
+          lastFailure = describe(failed);
+          Duration wait = retryBackoff(failures);
+          logger.error(
+              "Projection '{}' could not decide where it starts ({} consecutive failure(s)). Nothing"
+                  + " is processed before that; trying again in {} ms",
+              LogSanitizer.sanitizeForLog(name.value()),
+              failures,
+              wait.toMillis(),
+              failed);
+          if (!sleepQuietly(wait.toMillis())) {
+            return false;
+          }
+        }
+      }
+      return true;
+    }
+
+    private SubscriptionStartRefusedException logged(SubscriptionStartRefusedException refused) {
+      logger.error("{} The projection has stopped", refused.getMessage(), refused);
+      return refused;
+    }
+
+    /**
+     * Asks for the lease until this instance holds it, once per standby interval. It asks the
+     * leadership to acquire or renew, not for its local view: after a commit that the epoch fence
+     * rejected, that view may still show the lease a newer leader has taken.
+     *
+     * @return the lease, or empty when the run is stopping
+     */
+    private Optional<SubscriptionLeadership.Lease> awaitLease(long standbyMillis) {
+      boolean announced = false;
+      while (goesOn()) {
+        Optional<SubscriptionLeadership.Lease> lease = leadership.tryAcquire(leaseName);
+        if (lease.isPresent()) {
+          return lease;
+        }
+        if (!announced) {
+          leaseGone();
+          logger.info(
+              "Projection '{}' is STANDBY — another instance holds leadership; retrying every {} ms",
+              name.value(),
+              standbyMillis);
+          announced = true;
+        }
+        enter(Phase.STANDBY);
+        // The backlog is a global count that is only read, so every replica samples it. A standby
+        // would otherwise hold the gauge at what it last read as a leader, or never emit it.
+        metrics.sampleDeadLetterBacklog();
+        sleepQuietly(standbyMillis);
+      }
+      return Optional.empty();
+    }
+
+    /**
+     * What the lease that is gone leaves behind ends here: its stamp, the counts of its failures
+     * and the waits for the checkpoint row. A live batch that outlasted its subscription settles
+     * nothing from here on.
+     */
+    private void leaseGone() {
+      stampedEpoch = 0;
+      leads = false;
+      lastFailure = null;
+      beginTerm();
+      endRowWaits();
+    }
+
+    private void standByWithoutTheLease() {
+      leaseGone();
+      enter(Phase.STANDBY);
+      logger.info(
+          "Projection '{}' lost leadership; standing by before retrying acquisition", name.value());
+      restWithoutTheLease();
+    }
+
+    /**
+     * Stamps {@code epoch} on the checkpoint row, before anything is read or processed. The fence
+     * compares a commit with the epoch the row stores, and a committed batch alone would store the
+     * new one: until then every write of the superseded leader would pass, also the empty commits
+     * past a batch it gives up, which the other guards cannot see, while its own view of the lease
+     * may still say that it leads. So nothing is processed without the stamp. It is idempotent and
+     * only ever raises the stored epoch: after a crash the next turn stamps again.
+     *
+     * <p>Epoch 0 ({@link SubscriptionLeadership#NOOP}) is not stamped: there is no second replica
+     * to fence.
+     *
+     * <p>A stored epoch above {@code epoch} has two causes, which the epochs alone do not tell
+     * apart. A newer leader may have taken over and stamped while this instance stalled: an
+     * ordinary failover, and this instance stands by. Or the lease table was cleared or restored
+     * without the checkpoint: then no commit can ever pass the fence, and the run ends in ERROR
+     * instead of looping on rejections. The lease decides: only an instance that still holds it has
+     * met the second.
+     *
+     * @return {@code false} when the epoch is not stamped: the loop has stood by for it, or failed
+     */
+    private boolean stamped(long epoch) {
+      if (epoch == 0L || epoch == stampedEpoch) {
+        return true;
+      }
+      try {
+        if (stampOnceTheRowIsFree(epoch)) {
+          stampedEpoch = epoch;
+          return true;
+        }
+        if (goesOn()) {
+          standByWithoutTheLease();
+        }
+      } catch (ProjectionEpochRegressionException regression) {
+        if (pacing instanceof Pacing.OnCron && !leaseConfirmed) {
+          // The local view alone says that this instance leads, and it can be behind: after a
+          // stall of the process the cron may fire before the lease is found taken. The same fire
+          // asks the leadership, which decides between the two causes.
+          leaseGone();
+          fireGoesOn = true;
+          return false;
+        }
+        if (stillLeads(new AtomicBoolean())) {
+          logger.error(
+              "Projection '{}' cannot arm its epoch fence: leadership handed out epoch {} but the"
+                  + " checkpoint row already stores epoch {}. Every commit would be rejected by the"
+                  + " fence, so the projection would freeze silently — terminating it as ERROR and"
+                  + " reporting health DOWN instead. {}",
+              name.value(),
+              regression.acquiredEpoch(),
+              regression.storedEpoch(),
+              regression.getMessage());
+          fail(regression.getMessage());
+          return false;
+        }
+        logger.info(
+            "Projection '{}' was superseded before its takeover stamp landed: it was handed epoch"
+                + " {} but the checkpoint row already stores epoch {}, written by the newer leader"
+                + " that took over while this replica was stalled. This is an ordinary failover —"
+                + " standing by and retrying acquisition, exactly as if the acquire itself had"
+                + " lost. (A regression observed while this replica STILL held its lease is the"
+                + " lease/checkpoint divergence, and terminates the runner instead.)",
+            name.value(),
+            regression.acquiredEpoch(),
+            regression.storedEpoch());
+        if (goesOn()) {
+          standByWithoutTheLease();
+        }
+      } catch (RuntimeException e) {
+        logger.warn(
+            "Projection '{}' could not stamp takeover epoch {} on the checkpoint row — not"
+                + " processing without the stamp (the epoch fence would stay inert for the"
+                + " superseded leader); trying again",
+            name.value(),
+            epoch,
+            e);
+        lastFailure = describe(e);
+        if (goesOn()) {
+          waitForTheNextStamp();
+        }
+      }
+      return false;
+    }
+
+    /**
+     * Waits after a stamp that failed. A fire goes on with it, for as long as this instance leads:
+     * the next one can be a day away.
+     */
+    private void waitForTheNextStamp() {
+      switch (pacing) {
+        case Pacing.OnAppend onAppend -> {
+          enter(Phase.STANDBY);
+          announceTheNextStamp(onAppend.standbyPollMillis());
+          sleepQuietly(onAppend.standbyPollMillis());
+        }
+        case Pacing.OnCron _ -> {
+          enter(Phase.DRAINING);
+          Duration wait = retryBackoff(++stampFailures);
+          announceTheNextStamp(wait.toMillis());
+          fireGoesOn = waitWhileLeading(wait);
+          if (!fireGoesOn && goesOn()) {
+            standByWithoutTheLease();
+          }
+        }
+      }
+    }
+
+    private void announceTheNextStamp(long millis) {
+      logger.info("Projection '{}' stamps the checkpoint row again in {} ms", name.value(), millis);
+    }
+
+    /**
+     * Stamps the epoch, and tries again with the backoff of a failed read while another transaction
+     * holds the checkpoint row. It keeps the lease meanwhile: another replica would wait for the
+     * same row.
+     *
+     * @return {@code false} when the run is stopping or has lost the lease
+     */
+    private boolean stampOnceTheRowIsFree(long epoch) {
+      int waits = 0;
+      while (true) {
+        try {
+          run.heldFromClose(
+              () -> {
+                checkpoint.stamp(epoch);
+                return null;
+              });
+          endRowWaits();
+          lastFailure = null;
+          return true;
+        } catch (CheckpointRowHeldException held) {
+          enter(Phase.DRAINING); // it leads, and cannot begin yet
+          recordRowWait();
+          lastFailure = describe(held);
+          waits++;
+          Duration wait = retryBackoff(waits);
+          logger.warn(
+              "Projection '{}' waits for its checkpoint row before it processes anything; trying"
+                  + " again in {} ms: {}",
+              LogSanitizer.sanitizeForLog(name.value()),
+              wait.toMillis(),
+              held.getMessage());
+          if (!waitWhileLeading(wait)) {
+            return false;
+          }
+        }
+      }
+    }
+
+    /**
+     * Reads from the checkpoint to the end of the stream, page by page, and applies each page chunk
+     * by chunk.
+     *
+     * @return whether an empty page was read and this instance still leads; {@code false} when the
+     *     run is stopping or the lease is gone
+     */
+    private boolean drain() {
+      failedTries = 0;
+      chunkFailed = false;
+      var poison = new ReadPoisonStreak(settings.readPoisonBound());
+      try {
+        while (goesOn()) {
+          Optional<List<EventEnvelope>> page = readPage(poison);
+          if (page.isEmpty()) {
+            return false;
+          }
+          if (page.get().isEmpty()) {
+            lastFailure = null;
+            return run.isRunning() && stillLeads(new AtomicBoolean());
+          }
+          if (!applyPage(page.get())) {
+            return false;
+          }
+        }
+        return false;
+      } finally {
+        // The failed reads belong to the drain that made them, whatever ends it. A halt on a page
+        // that cannot be read keeps them on the entry that is DOWN then, as a live one does.
+        if (phase != Phase.ERROR) {
+          failedReads.set(0);
+        }
+      }
+    }
+
+    /**
+     * Reads the page after the checkpoint, and tries again until it can.
+     *
+     * @return the page, or empty when the run is stopping or has lost the lease
+     */
+    private Optional<List<EventEnvelope>> readPage(ReadPoisonStreak poison) {
+      while (true) {
+        metrics.sampleDeadLetterBacklog();
+        GlobalOffset after = GlobalOffset.initial();
+        try {
+          // The lease can be lost between two pages: no page is read without it. A look that throws
+          // is a failed read: it says nothing about the lease, and the next try looks again.
+          if (leadership.current(leaseName).isEmpty()) {
+            return Optional.empty();
+          }
+          GlobalOffset position = checkpoint.position();
+          after = run.heldFromClose(() -> start.decideUnderLeaseAt(position));
+          List<EventEnvelope> page = events.readGlobalStream(after, settings.sizes().fetchSize());
+          failedReads.set(0);
+          poison.reset();
+          if (!chunkFailed || page.isEmpty()) {
+            recovered();
+          }
+          return Optional.of(page);
+        } catch (SubscriptionStartRefusedException refused) {
+          throw logged(refused);
+        } catch (RuntimeException e) {
+          if (!run.isRunning()) {
+            // Cut short by the interrupt of a stop, from which a read is not held back: no failure
+            // worth an ERROR, and no input to the bound of the unreadable pages.
+            return Optional.empty();
+          }
+          int failures = failedReads.incrementAndGet();
+          failedTries++;
+          lastFailure = describe(e);
+          haltIfUnreadable(poison.record(name.value(), after, e), e);
+          Duration wait = retryBackoff(failures);
+          logger.error(
+              "Projection '{}' failed to read the event store ({} consecutive failure(s));"
+                  + " retrying in {} ms",
+              name.value(),
+              failures,
+              wait.toMillis(),
+              e);
+          if (!waitWhileLeading(wait)) {
+            return Optional.empty();
+          }
+        }
+      }
+    }
+
+    /**
+     * Ends the run on a page that can never be read: an event type nobody registered, a corrupt
+     * payload. Such a read fails the same way for good, and the failure rule never sees it because
+     * nothing is processed, so it is tried again only up to a bound, which leaves room for a type
+     * that is registered late. Any other failed read is an outage and is tried again without one.
+     *
+     * @param unreadable the failure at the bound, or {@code null} below it
+     */
+    private void haltIfUnreadable(ProjectionReadPoisonException unreadable, RuntimeException read) {
+      if (unreadable == null) {
+        return;
+      }
+      logger.error(
+          "Projection '{}' halting on a read/deserialization poison after {} attempt(s) — the"
+              + " offending event can never be read on retry; not spinning forever",
+          name.value(),
+          settings.readPoisonBound(),
+          read);
+      halt(unreadable, unreadable.getMessage());
+      throw unreadable;
+    }
+
+    /**
+     * Applies {@code page} chunk by chunk, so that the failure rule meets exactly the chunk that
+     * failed. After a failed one the rest is left, and the page is read again from the checkpoint.
+     *
+     * @return {@code false} when the run is stopping or has lost the lease
+     */
+    private boolean applyPage(List<EventEnvelope> page) {
+      int size = settings.sizes().batchSize();
+      for (int i = 0; i < page.size(); i += size) {
+        if (!goesOn()) {
+          return false;
+        }
+        switch (applyChunk(page.subList(i, Math.min(i + size, page.size())))) {
+          case ChunkOutcome.Committed _, ChunkOutcome.GivenUp _ -> {
+            batchesOfTheFire++;
+            recovered();
+            lastFailure = null;
+          }
+          case ChunkOutcome.Retry retry -> {
+            lastFailure = describe(retry.cause());
+            return waitForTheNextTry(retry.backoff());
+          }
+          case ChunkOutcome.RowHeld held -> {
+            lastFailure = describe(held.cause());
+            return waitForTheNextTry(held.backoff());
+          }
+          case ChunkOutcome.Rejected _ -> {
+            return waitForTheNextTry(retryBackoff(1));
+          }
+          case ChunkOutcome.LeaseLost _, ChunkOutcome.Stopping _ -> {
+            return false;
+          }
+          case ChunkOutcome.Terminal terminal -> throw terminal.failure();
+        }
+      }
+      return true;
+    }
+
+    private boolean waitForTheNextTry(Duration wait) {
+      failedTries++;
+      chunkFailed = true;
+      return waitWhileLeading(wait);
+    }
+
+    /** Says once that the failures in a row are over. */
+    private void recovered() {
+      if (failedTries > 0) {
+        logger.info(
+            "Projection '{}' recovered after {} consecutive failure(s)",
+            LogSanitizer.sanitizeForLog(name.value()),
+            failedTries);
+      }
+      failedTries = 0;
+      chunkFailed = false;
+    }
+
+    /**
+     * Waits before the next try of a leader, and looks at the lease every second meanwhile: the
+     * waits grow to a minute, and an instance that lost its lease must not report that it leads for
+     * as long.
+     *
+     * @return {@code false} when the run is stopping or has lost the lease
+     */
+    private boolean waitWhileLeading(Duration wait) {
+      long end = System.nanoTime() + wait.toNanos();
+      var probeFailureLogged = new AtomicBoolean();
+      do {
+        // Rounded up: a rest below a millisecond is one sleep and one look at the lease.
+        long left = Math.ceilDiv(end - System.nanoTime(), 1_000_000L);
+        if (!sleepQuietly(Math.clamp(left, 0, LEASE_CHECK_MILLIS)) || !run.isRunning()) {
+          return false;
+        }
+        if (!stillLeads(probeFailureLogged)) {
+          return false;
+        }
+      } while (end - System.nanoTime() > 0);
+      return true;
+    }
+
+    /**
+     * Whether this instance still holds the lease. Asked to tell the causes of an epoch regression
+     * apart, and during a wait: nothing is processed on either answer. A look that throws therefore
+     * answers yes, which keeps a regression loud when the lease cannot be looked at.
+     *
+     * @param failureLogged set once a failed look was logged, which logs the next ones no more
+     */
+    private boolean stillLeads(AtomicBoolean failureLogged) {
+      try {
+        return leadership.current(leaseName).isPresent();
+      } catch (RuntimeException probeFailed) {
+        if (failureLogged.compareAndSet(false, true)) {
+          logger.warn(
+              "Projection '{}' could not re-check leadership; assuming this replica still leads. An"
+                  + " epoch regression then counts as the lease/checkpoint divergence, and a wait"
+                  + " before another try goes on",
+              name.value(),
+              probeFailed);
+        }
+        return true;
+      }
+    }
+  }
+
+  /** Returns {@code false} if interrupted (the interrupt flag is restored). */
+  private static boolean sleepQuietly(long millis) {
+    try {
+      Thread.sleep(millis);
+      return true;
+    } catch (InterruptedException _) {
+      Thread.currentThread().interrupt();
+      return false;
+    }
+  }
+
   /**
    * Starts the counts of failures in a row again, and leaves a chunk still in flight behind: it
-   * belongs to the term it began in. Called on the run's thread before every catch-up and every
-   * live phase, and by a scheduled run when another chunk is at the checkpoint.
+   * belongs to the term it began in. Called on the run's thread where it finds the lease gone and
+   * before every live phase.
    */
   void beginTerm() {
     beginTerm(Waits.OF_THE_OUTCOME);
@@ -274,8 +1126,8 @@ final class ProjectionConsumer {
    * Commits {@code chunk}, and applies the failure rule when that fails. After a {@link
    * ChunkOutcome.Terminal} it returns that same outcome and commits nothing.
    *
-   * <p>An {@link Error} of the projection, and an exception of the leadership check before a
-   * give-up, leave this method.
+   * <p>An {@link Error} of the projection leaves this method. Under {@link FailureRule#THROW} the
+   * failure of the chunk and the rejection of its commit leave it as well.
    *
    * @param chunk the events after the checkpoint, not empty
    * @return what the chunk came to
@@ -300,6 +1152,9 @@ final class ProjectionConsumer {
       // landing in them would fail the commit at the socket and hand an intact chunk to the
       // failure rule (SKIP or DLQ would then move past it). close() waits for it.
       boolean leads = run.heldFromClose(() -> commitUnderTheLease(chunk, attempt));
+      if (attempt.lookFailed != null) {
+        return retryWithoutALook(attempt);
+      }
       if (!leads) {
         // Not a processing error: no dead letter, no backoff.
         logLeaseGone(
@@ -315,6 +1170,9 @@ final class ProjectionConsumer {
       report(attempt, this::recordHealthSuccess);
       return new ChunkOutcome.Committed();
     } catch (ProjectionCommitFencedException fenced) {
+      if (throwsFailures()) {
+        throw fenced;
+      }
       return commitRejected(fenced, attempt);
     } catch (CheckpointRowHeldException held) {
       // Another transaction holds the checkpoint row: a chunk whose instance froze or lost its
@@ -324,14 +1182,11 @@ final class ProjectionConsumer {
       // transaction that ends by itself or by an operator's hand.
       report(attempt, this::recordRowWait);
       Duration wait = retryBackoff(attempt.term.notSaved());
-      if (attempt.term.waits != Waits.LOGGED_BY_THE_CALLER) {
-        logger.warn(
-            "Projection '{}' waits for its checkpoint row; reading again from the"
-                + " checkpoint{}: {}",
-            LogSanitizer.sanitizeForLog(name.value()),
-            attempt.term.named(" after %dms", wait),
-            held.getMessage());
-      }
+      logger.warn(
+          "Projection '{}' waits for its checkpoint row; reading again from the checkpoint{}: {}",
+          LogSanitizer.sanitizeForLog(name.value()),
+          attempt.term.named(" after %dms", wait),
+          held.getMessage());
       return new ChunkOutcome.RowHeld(wait, held);
     } catch (ProjectionCheckpointSaveException saveFailed) {
       // The chunk IS applied and the checkpoint did NOT move: the offset store is unavailable, the
@@ -349,7 +1204,10 @@ final class ProjectionConsumer {
           String.valueOf(saveFailed.getCause()));
       return new ChunkOutcome.Retry(wait, saveFailed);
     } catch (Exception e) {
-      BatchFailures failures = attempt.term.failed(e);
+      if (throwsFailures()) {
+        throw e; // as it is, a checked one too
+      }
+      BatchFailures failures = attempt.term.failed(chunk.getFirst().globalOffset(), e);
       tellTheApplication(e);
       // Recorded BEFORE the rule: a dead-lettered or skipped chunk would otherwise leave the health
       // entry at 0 errors (UP) while the checkpoint advances past it.
@@ -359,16 +1217,43 @@ final class ProjectionConsumer {
   }
 
   /**
+   * The lease could not be looked at, so the chunk never started: its events are not at fault, and
+   * this never reaches the failure rule. It is a failed checkpoint save in all but the words.
+   */
+  private ChunkOutcome retryWithoutALook(Attempt attempt) {
+    if (!run.isRunning()) {
+      logAbandonedByStop();
+      return new ChunkOutcome.Stopping();
+    }
+    report(attempt, this::recordHealthError);
+    Duration wait = retryBackoff(attempt.term.notSaved());
+    logger.warn(
+        "Projection '{}' could not look at its lease before a batch; reading again from the"
+            + " checkpoint{}",
+        LogSanitizer.sanitizeForLog(name.value()),
+        attempt.term.named(" after %dms", wait),
+        attempt.lookFailed);
+    return new ChunkOutcome.Retry(wait, attempt.lookFailed);
+  }
+
+  /**
    * Processes {@code chunk} and moves the checkpoint to its end under the lease held.
    *
    * <p>The lease is looked at first: the commit advances the checkpoint, and a stale leader that
    * regresses or races it is the split-brain the lease guards against. {@link
    * SubscriptionLeadership#NOOP} always leads, at epoch 0, which is not fenced.
    *
-   * @return {@code false} when this instance does not lead; nothing was processed
+   * @return {@code false} when this instance does not lead, or when the look failed, which the
+   *     attempt has then; nothing was processed
    */
   private boolean commitUnderTheLease(List<EventEnvelope> chunk, Attempt attempt) {
-    Optional<SubscriptionLeadership.Lease> lease = leadership.current(leaseName);
+    Optional<SubscriptionLeadership.Lease> lease;
+    try {
+      lease = leadership.current(leaseName);
+    } catch (RuntimeException lookFailed) {
+      attempt.lookFailed = lookFailed;
+      return false;
+    }
     // The term after the lease: a term ends before the next lease is asked for, so a chunk of an
     // earlier one cannot find the new lease and its own term still in progress.
     if (lease.isEmpty() || attempt.term != term) {
@@ -377,6 +1262,11 @@ final class ProjectionConsumer {
     attempt.lease = lease.get();
     commit(chunk, lease.get().epoch());
     return true;
+  }
+
+  /** Whether the failure of a chunk belongs to the caller of {@link #applyChunk}. */
+  private boolean throwsFailures() {
+    return settings.onFailure() == FailureRule.THROW;
   }
 
   /** Hands the failure to the application's handler, whose own failure changes nothing. */
@@ -403,7 +1293,8 @@ final class ProjectionConsumer {
 
   /**
    * Processes {@code chunk} and moves the checkpoint to its end under {@code epoch}, and records
-   * the metrics of the attempt. A commit the processor's guards reject is not counted as failed.
+   * the metrics of the attempt. A commit the processor's guards reject is not counted as failed,
+   * nor is a checked exception under {@link FailureRule#THROW}.
    */
   private void commit(List<EventEnvelope> chunk, long epoch) {
     long start = time.nanoTime();
@@ -429,7 +1320,9 @@ final class ProjectionConsumer {
     } catch (ProjectionCommitFencedException fenced) {
       throw fenced; // another leader, or a checkpoint that moved: no failure of the projection
     } catch (Exception e) { // a projection in another language throws checked ones too
-      metrics.recordFailed(name);
+      if (e instanceof RuntimeException || !throwsFailures()) {
+        metrics.recordFailed(name);
+      }
       throw e;
     } finally {
       metrics.recordDuration(name, time.nanoTime() - start);
@@ -554,12 +1447,12 @@ final class ProjectionConsumer {
   }
 
   /** Counts a wait for a checkpoint row another transaction holds. */
-  void recordRowWait() {
+  private void recordRowWait() {
     rowWaits.incrementAndGet();
   }
 
   /** Ends the count of the waits for the checkpoint row. */
-  void endRowWaits() {
+  private void endRowWaits() {
     rowWaits.set(0);
   }
 
@@ -569,20 +1462,144 @@ final class ProjectionConsumer {
   }
 
   /** The wait after the {@code failed}-th failed read, save or row wait in a row. */
-  Duration retryBackoff(int failed) {
-    return ResilientPollLoop.backoffDelay(retryInitialBackoff, retryMaxBackoff, failed);
+  private Duration retryBackoff(int failed) {
+    return ResilientPollLoop.backoffDelay(
+        settings.retryInitialBackoff(), settings.retryMaxBackoff(), failed);
   }
 
   /** The wait after a chunk's {@code failed}-th failure in a row. */
   private Duration failureBackoff(int failed) {
     return Duration.ofMillis(
-        failureBackoffUnit.toMillis()
+        settings.failureBackoffUnit().toMillis()
             * Math.min(1L << Math.min(failed, 16), MAX_FAILURE_BACKOFF_UNITS));
   }
 
-  /** A failure's message, or its class name when it has none. */
+  /** The failed reads this consumer's own health view adds while live; {@code null} for none. */
+  void countReadsOf(ReadFailureAware live) {
+    liveReads = live;
+  }
+
+  /** A view of this run for the health contributor, see {@link RunnerHealthView}. */
+  SubscriptionLifecycle healthView() {
+    return healthView(SubscriptionLifecycleState.STOPPED);
+  }
+
+  /**
+   * As {@link #healthView()}, for a runner whose entry reads another state once the run has failed.
+   *
+   * @param inError the state the view reads in {@link Phase#ERROR}
+   */
+  SubscriptionLifecycle healthView(SubscriptionLifecycleState inError) {
+    return new RunnerHealthView(inError);
+  }
+
+  /**
+   * Shows the run to the health contributor, so that a replica that stands by or catches up has an
+   * entry instead of none. {@link Phase#STOPPED} reads {@link SubscriptionLifecycleState#STOPPED},
+   * which the contributor reports as DOWN, {@link Phase#ERROR} reads what the runner asked for, and
+   * in every other phase the subscription is alive here. A run in ERROR is over, and its runner
+   * marks the entry terminally DOWN, whatever the state is.
+   *
+   * <p>What makes the entry of a standby useful: the contributor measures the lag against the
+   * checkpoint the run commits to, which every replica shares, so the entry answers whether the
+   * subscription makes progress anywhere. A healthy leader keeps the lag low and every standby
+   * reports UP. A subscription frozen on every replica reads DEGRADED everywhere, never DOWN, with
+   * the growing lag in its detail. Alert on {@code streamrune.subscriptions.lag} to catch it.
+   *
+   * <p>The view reports the role the runner plays under its lease ({@link RunnerLeaseRole}). Its
+   * errors are holes in the shared read model, so they survive a standby ({@link
+   * StandbyKeepsErrors}). The failed reads in a row count as errors while they last ({@link
+   * ReadFailureAware}): a replica that cannot read the next page reads DEGRADED, not UP. While the
+   * view stays registered through the live phase, for a live subscription that is no {@link
+   * SubscriptionLifecycle}, it adds that subscription's failed reads. The waits in a row for a held
+   * checkpoint row count the same way and end with the lease.
+   *
+   * <p>The runner owns the lifecycle, so the operations that would change it throw.
+   */
+  private final class RunnerHealthView
+      implements SubscriptionLifecycle, LeaseRoleAware, ReadFailureAware, StandbyKeepsErrors {
+
+    private final SubscriptionLifecycleState inError;
+
+    RunnerHealthView(SubscriptionLifecycleState inError) {
+      this.inError = inError;
+    }
+
+    @Override
+    public LeaseRole leaseRole() {
+      return RunnerLeaseRole.of(leadership, name);
+    }
+
+    @Override
+    public int consecutiveReadFailures() {
+      ReadFailureAware live = liveReads;
+      return failedReads.get()
+          + rowWaits.get()
+          + (live == null ? 0 : live.consecutiveReadFailures());
+    }
+
+    @Override
+    public SubscriptionLifecycleState state() {
+      return switch (phase) {
+        case STOPPED -> SubscriptionLifecycleState.STOPPED;
+        case ERROR -> inError;
+        default -> SubscriptionLifecycleState.RUNNING;
+      };
+    }
+
+    @Override
+    public boolean isRunning() {
+      return state() == SubscriptionLifecycleState.RUNNING;
+    }
+
+    @Override
+    public void start() {
+      throw new UnsupportedOperationException("lifecycle owned by the projection's runner");
+    }
+
+    @Override
+    public void pause() {
+      throw new UnsupportedOperationException("projections cannot be paused here");
+    }
+
+    @Override
+    public void resume() {
+      throw new UnsupportedOperationException("projections cannot be resumed here");
+    }
+
+    @Override
+    public void close() {
+      // The runner owns the lifecycle and unregisters the entry at the end of the run.
+    }
+  }
+
+  /**
+   * A failure's message, or its class name when it has none or its {@code getMessage()} throws. An
+   * application's exception class may do that, and must not replace the failure it stands for.
+   */
   static String describe(Throwable failure) {
-    return failure.getMessage() != null ? failure.getMessage() : failure.getClass().getName();
+    String message;
+    try {
+      message = failure.getMessage();
+    } catch (Exception _) {
+      message = null;
+    }
+    return message != null ? message : failure.getClass().getName();
+  }
+
+  /**
+   * {@code failure} for a line of the log, which asks it for its message. One whose {@code
+   * getMessage()} throws would end the thread that logs it: its class name and stack stand for it.
+   */
+  static Throwable loggable(Throwable failure) {
+    try {
+      failure.getMessage();
+      return failure;
+    } catch (Exception _) {
+      var standIn = new RuntimeException(failure.getClass().getName());
+      standIn.setStackTrace(failure.getStackTrace());
+      return standIn;
+    }
   }
 
   private static boolean isEpochFence(ProjectionCommitFencedException fenced) {
@@ -639,8 +1656,8 @@ final class ProjectionConsumer {
    * run that ended or was told to stop first leaves no line about a halt.
    */
   private ChunkOutcome halt(RuntimeException failure, String reason, Runnable line) {
-    var terminal = new ChunkOutcome.Terminal(failure, reason);
-    if (!run.halt(reason, () -> halted = terminal)) {
+    ChunkOutcome.Terminal terminal = halt(failure, reason);
+    if (terminal == null) {
       logAbandonedByStop();
       return new ChunkOutcome.Stopping();
     }
@@ -702,17 +1719,28 @@ final class ProjectionConsumer {
       logAbandonedByStop(); // the failure may be the stop itself
       return new ChunkOutcome.Stopping();
     }
-    if (onFailure == FailureRule.HALT) {
-      return retryOrHalt(e, failures, attempt);
-    }
+    return switch (settings.onFailure()) {
+      case HALT -> retryOrHalt(e, failures, attempt);
+      case SKIP, DLQ -> retryOrGiveUp(chunk, e, failures, attempt);
+      case THROW -> throw new IllegalStateException("A failure under THROW is the caller's", e);
+    };
+  }
+
+  private ChunkOutcome retryOrGiveUp(
+      List<EventEnvelope> chunk, Exception e, BatchFailures failures, Attempt attempt) {
     ProjectionErrorClass errorClass = classify(e);
-    if (failures.isRetried(errorClass, maxFailuresInARow)) {
+    if (failures.isRetried(errorClass, settings.maxFailuresInARow())) {
       return retryTransient(e, failures, attempt);
     }
     // The advance is a forward move the monotonic guard cannot reject, so a stale leader must not
     // make it. The next leader reads the chunk again, and gives it up again. A lease acquired since
     // the chunk began does not count: whoever drives the run under it has read the chunk again.
-    Optional<SubscriptionLeadership.Lease> lease = leaseKept(attempt);
+    Optional<SubscriptionLeadership.Lease> lease;
+    try {
+      lease = leaseKept(attempt);
+    } catch (RuntimeException lookFailed) {
+      return retryUnderAnUnknownLease(e, lookFailed, failures, attempt);
+    }
     if (lease.isEmpty()) {
       logLeaseGone(
           attempt,
@@ -721,7 +1749,7 @@ final class ProjectionConsumer {
                   "Projection '{}' lost leadership before a {} checkpoint advance; abandoning batch"
                       + " and standing by",
                   name.value(),
-                  onFailure));
+                  settings.onFailure()));
       return new ChunkOutcome.LeaseLost();
     }
     if (!run.isRunning()) {
@@ -729,7 +1757,25 @@ final class ProjectionConsumer {
       return new ChunkOutcome.Stopping();
     }
     var givenUp = new GivingUp(chunk, e, failures, attempt, lease.get().epoch());
-    return onFailure == FailureRule.SKIP ? skip(givenUp) : deadLetter(givenUp, errorClass);
+    return settings.onFailure() == FailureRule.SKIP
+        ? skip(givenUp)
+        : deadLetter(givenUp, errorClass);
+  }
+
+  /** Whether this instance may give the chunk up is unknown, so the chunk is tried again. */
+  private ChunkOutcome retryUnderAnUnknownLease(
+      Exception e, RuntimeException lookFailed, BatchFailures failures, Attempt attempt) {
+    Duration wait = failureBackoff(failures.inARow());
+    logger.warn(
+        "{}: Projection '{}' could not look at its lease before it gives a batch up{}; the batch is"
+            + " neither skipped nor dead-lettered, retrying from checkpoint. The batch failed with:"
+            + " {}",
+        settings.onFailure(),
+        name.value(),
+        attempt.term.named(" (backoff %dms)", wait),
+        e.getMessage(),
+        lookFailed);
+    return new ChunkOutcome.Retry(wait, unchecked(e));
   }
 
   /** A chunk that is given up, and the epoch its checkpoint advance is fenced with. */
@@ -747,10 +1793,10 @@ final class ProjectionConsumer {
         "Error processing batch for projection '{}' (attempt {}/{}{}). Events will be re-processed.",
         name.value(),
         inARow,
-        maxFailuresInARow,
+        settings.maxFailuresInARow(),
         attempt.term.named(BACKOFF, wait),
         e);
-    if (inARow < maxFailuresInARow) {
+    if (inARow < settings.maxFailuresInARow()) {
       return new ChunkOutcome.Retry(wait, unchecked(e));
     }
     if (!mayHalt(attempt)) {
@@ -805,7 +1851,7 @@ final class ProjectionConsumer {
           "DLQ: Projection '{}' TRANSIENT error exhausted the retry bound ({}); dead-lettering"
               + " and continuing",
           name.value(),
-          maxFailuresInARow);
+          settings.maxFailuresInARow());
     } else {
       logger.warn(
           "DLQ: Projection '{}' POISON error — dead-lettering after first failure and"
@@ -823,7 +1869,7 @@ final class ProjectionConsumer {
               + " transient infra failure; not advancing, retrying from checkpoint",
           name.value(),
           inARow,
-          maxFailuresInARow,
+          settings.maxFailuresInARow(),
           dead.attempt().term.named(BACKOFF, wait));
       return new ChunkOutcome.Retry(wait, unchecked(e));
     }
@@ -850,9 +1896,9 @@ final class ProjectionConsumer {
     logger.warn(
         "{}: Projection '{}' TRANSIENT error ({}{}) — not advancing, retrying"
             + " from checkpoint: {}",
-        onFailure,
+        settings.onFailure(),
         name.value(),
-        failures.describe(maxFailuresInARow),
+        failures.describe(settings.maxFailuresInARow()),
         attempt.term.named(BACKOFF, wait),
         e.getMessage(),
         e);

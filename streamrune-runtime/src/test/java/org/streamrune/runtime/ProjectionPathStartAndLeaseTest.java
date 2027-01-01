@@ -117,9 +117,9 @@ class ProjectionPathStartAndLeaseTest {
           assertThat(harness.leadership.attempts()).isEqualTo(1);
         }
         case SCHEDULED -> {
-          // The scheduled runner asks for the lease again at every fire, while it leads.
-          harness.awaitThat("three fires", () -> harness.calls(Op.TRY_ACQUIRE).size() >= 3);
-          assertThat(harness.calls(Op.TRY_ACQUIRE)).allMatch(call -> call.epoch() == 1);
+          // The scheduled runner keeps its lease from fire to fire, and asks once.
+          harness.awaitThat("three fires", () -> harness.calls(Op.STAMP).size() >= 3);
+          assertThat(harness.calls(Op.TRY_ACQUIRE)).hasSize(1);
           assertThat(harness.calls(Op.RESIGN)).isEmpty();
           assertThat(harness.checkpoint()).isEqualTo(6);
         }
@@ -146,14 +146,9 @@ class ProjectionPathStartAndLeaseTest {
       harness.stop();
 
       assertThat(harness.calls(Op.STAMP, Op.READ_CHECKPOINT, Op.READ_PAGE, Op.COMMIT)).isEmpty();
-      int tries = harness.calls(Op.TRY_ACQUIRE).size();
       assertThat(harness.messages(Level.INFO))
           .filteredOn(line -> line.contains("is STANDBY"))
-          .hasSize(
-              switch (path) {
-                case CATCH_UP -> 1;
-                default -> tries; // the scheduled runner says it at every fire
-              });
+          .hasSize(1);
     }
   }
 
@@ -181,7 +176,7 @@ class ProjectionPathStartAndLeaseTest {
           harness.awaitThat("three stamps", () -> harness.calls(Op.STAMP).size() >= 3);
           assertThat(harness.calls(Op.STAMP)).allMatch(call -> call.epoch() == 1);
           assertThat(ops(harness.calls(Op.TRY_ACQUIRE, Op.STAMP)))
-              .startsWith(Op.TRY_ACQUIRE, Op.STAMP, Op.TRY_ACQUIRE, Op.STAMP);
+              .startsWith(Op.TRY_ACQUIRE, Op.STAMP, Op.STAMP, Op.STAMP);
         }
       }
     }
@@ -218,15 +213,19 @@ class ProjectionPathStartAndLeaseTest {
         assertThat(ops(harness.calls(Op.TRY_ACQUIRE, Op.STAMP, Op.COMMIT, Op.RESIGN)))
             .containsExactly(Op.TRY_ACQUIRE, Op.STAMP, Op.TRY_ACQUIRE, Op.STAMP, Op.COMMIT);
         assertThat(harness.calls(Op.STAMP)).extracting(Call::epoch).containsExactly(1L, 1L);
-        // The line names a lost lease, which this runner still holds.
+        // The runner still holds its lease, and no line says that it lost it.
         assertThat(harness.messages(Level.INFO))
-            .filteredOn(line -> line.contains("lost leadership; standing by"))
+            .noneMatch(line -> line.contains("lost leadership"))
+            .filteredOn(line -> line.contains("stamps the checkpoint row again in"))
             .hasSize(1);
       } else {
-        // The scheduled runner waits for the next fire of its cron, a day away here.
+        // The same fire tries again; the next one is a day away here.
         harness.awaitThat("asleep", () -> sleepsUntilTheNextDay(harness));
-        assertThat(ops(harness.calls())).containsExactly(Op.TRY_ACQUIRE, Op.STAMP);
-        assertThat(harness.checkpoint()).isZero();
+        assertThat(ops(harness.calls(Op.TRY_ACQUIRE, Op.STAMP, Op.COMMIT)))
+            .containsExactly(Op.TRY_ACQUIRE, Op.STAMP, Op.STAMP, Op.COMMIT);
+        assertThat(harness.calls(Op.STAMP)).extracting(Call::epoch).containsExactly(1L, 1L);
+        assertThat(harness.checkpoint()).isEqualTo(2);
+        assertThat(harness.lastError()).isNull();
       }
       assertThat(harness.log())
           .filteredOn(line -> line.getLevel() == Level.WARN)

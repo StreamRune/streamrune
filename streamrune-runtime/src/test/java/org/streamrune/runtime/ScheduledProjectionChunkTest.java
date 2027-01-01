@@ -93,10 +93,7 @@ class ScheduledProjectionChunkTest {
     }
   }
 
-  /**
-   * A checkpoint that is not saved after a batch was applied waits for the next fire. One that is
-   * not saved past a skipped batch is tried again in the same fire.
-   */
+  /** The next fire can be a day away. */
   @Test
   void aCheckpointThatWasNotSavedPastASkippedBatch_isSavedInTheSameFire() throws Exception {
     try (var harness =
@@ -160,7 +157,7 @@ class ScheduledProjectionChunkTest {
       harness.awaitCheckpoint(1);
 
       assertLines(
-          harness, List.of(Line.warn("waits for its checkpoint row; draining again from the")));
+          harness, List.of(Line.warn("waits for its checkpoint row; reading again from the")));
     }
   }
 
@@ -256,21 +253,31 @@ class ScheduledProjectionChunkTest {
 
   @Test
   void aRejectionBeforeTheStop_isNoneOfTheNextStart() throws Exception {
-    try (var harness = new PathHarness(Path.SCHEDULED).firesOnce()) {
+    try (var harness =
+        new PathHarness(Path.SCHEDULED).firesOnce().backoff(ProjectionPathFailedBatchTest.NEVER)) {
       harness.onCommit(
           (commit, store) -> {
             throw new ProjectionCommitFencedException(Guard.OVERLAP, "scripted");
           });
       harness.startWith(1);
-      harness.awaitThat("asleep", () -> sleepsUntilTheNextDay(harness));
+      awaitRejections(harness, 1);
       harness.stop();
       harness.startTheSameScheduledRunner();
-      harness.awaitThat("the second one", () -> harness.calls(Op.COMMIT).size() == 2);
-      harness.awaitThat(
-          "the fire is over", () -> !List.of("RUNNING", "PENDING").contains(harness.state()));
+      awaitRejections(harness, 2);
 
-      assertThat(harness.state()).isEqualTo("SLEEPING");
+      // Tolerated, and waited out, as the first one was.
+      assertThat(harness.state()).isEqualTo("RUNNING");
       assertThat(harness.lastError()).isNull();
     }
+  }
+
+  private static void awaitRejections(PathHarness harness, int rejections) {
+    harness.awaitThat(
+        rejections + " rejections",
+        () ->
+            harness.messages(Level.INFO).stream()
+                    .filter(line -> line.contains("atomic commit rejected"))
+                    .count()
+                == rejections);
   }
 }

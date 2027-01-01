@@ -207,7 +207,7 @@ class ProjectionPathGiveUpTest {
       Line givenUp = Line.warn("dead-lettering after first failure and continuing", "a bug");
       List<Line> expected =
           switch (path) {
-            case CATCH_UP ->
+            case CATCH_UP, SCHEDULED ->
                 List.of(
                     givenUp,
                     Line.error("NOT advancing past the range", "the store is away"),
@@ -219,13 +219,7 @@ class ProjectionPathGiveUpTest {
                     Line.warn("dead-letter WRITE failed (attempt 1/3)"),
                     // The live subscription logs the failure of the batch.
                     Line.error("failed (1 consecutive failure(s)); retrying in", "a bug"));
-            default ->
-                List.of(
-                    givenUp,
-                    Line.error("NOT advancing past the range", "the store is away"),
-                    Line.warn("dead-letter WRITE failed (attempt 1/3)"),
-                    // The drain logs the failure of the batch.
-                    Line.error("drain failed (1 consecutive failure(s)); retrying", "a bug"));
+            default -> throw new AssertionError(path);
           };
       awaitAlarms(harness, expected.size());
       assertLines(harness, expected);
@@ -270,7 +264,7 @@ class ProjectionPathGiveUpTest {
       String notMoved = "failed to advance the checkpoint past the SKIP/DLQ'd ";
       List<Line> expected =
           switch (path) {
-            case CATCH_UP ->
+            case CATCH_UP, SCHEDULED ->
                 List.of(
                     skipped,
                     held
@@ -285,16 +279,7 @@ class ProjectionPathGiveUpTest {
                         skipped,
                         Line.warn(notMoved + "batch [1-2] —", "the store is away"),
                         Line.error("Poll loop", "the store is away"));
-            default ->
-                held
-                    ? List.of(
-                        skipped,
-                        Line.warn("waits for its checkpoint row to move past the SKIP/DLQ'd"),
-                        Line.warn("waits for its checkpoint row; draining again"))
-                    : List.of(
-                        skipped,
-                        Line.warn(notMoved + "batch [1-2]", "the store is away"),
-                        Line.error("drain failed", "the store is away"));
+            default -> throw new AssertionError(path);
           };
       awaitAlarms(harness, expected.size());
       assertLines(harness, expected);
@@ -348,15 +333,19 @@ class ProjectionPathGiveUpTest {
           });
       harness.startWith(2);
 
-      // Also after a catch-up: the runner goes live on the first rejection and halts there.
-      assertThat(awaitHalted(harness)).isNull();
+      Throwable thrown = awaitHalted(harness);
+      if (path == Path.CATCH_UP) {
+        assertThat(thrown).isInstanceOf(ProjectionCheckpointDivergedException.class);
+      } else {
+        assertThat(thrown).isNull();
+      }
       assertThat(harness.lastError()).contains("rejected two commits in a row");
       assertThat(harness.checkpoint()).isZero();
       assertThat(harness.allCalls(Op.ADVANCE))
           .extracting(Call::state)
           .startsWith(
               switch (path) {
-                case CATCH_UP -> new String[] {"CATCHING_UP", "LIVE"};
+                case CATCH_UP -> new String[] {"CATCHING_UP", "CATCHING_UP"};
                 case LIVE -> new String[] {"LIVE", "LIVE"};
                 default -> new String[] {"", ""};
               });
@@ -367,20 +356,19 @@ class ProjectionPathGiveUpTest {
       assertFirstLines(
           harness,
           switch (path) {
-            case CATCH_UP ->
+            case CATCH_UP, SCHEDULED ->
                 List.of(
                     skipped("a bug"),
-                    skipped("a bug"),
-                    halted,
-                    Line.error("; retrying in", harness.lastError()));
+                    // The batch is the same one, and so its count goes on.
+                    Line.warn("skipping batch [1-2] of 2 event(s) after 2 failure(s)", "a bug"),
+                    halted);
             case LIVE ->
                 List.of(
                     skipped("a bug"),
-                    // Only here the failure before a rejected move goes on counting.
                     Line.warn("skipping batch [1-2] of 2 event(s) after 2 failure(s)", "a bug"),
                     halted,
                     Line.error("; retrying in", harness.lastError()));
-            default -> List.of(skipped("a bug"), skipped("a bug"), halted);
+            default -> throw new AssertionError(path);
           });
     }
   }

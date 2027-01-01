@@ -83,9 +83,8 @@ class ProjectionPathReportingTest {
                     builder.clock(
                         MutableClock.startingAt(Instant.parse("2026-01-01T12:00:00Z"))))) {
       harness.startWith(2);
-      harness.awaitThat("asleep", () -> harness.status().nextFireAt() != null);
+      harness.awaitThat("asleep", () -> harness.state().equals("SLEEPING"));
 
-      assertThat(harness.state()).isEqualTo("SLEEPING");
       assertThat(healthOf(harness))
           .isEqualTo(
               entry(harness, SubscriptionLifecycleState.RUNNING, 2, 0, LeaseRole.STANDBY, null));
@@ -277,8 +276,8 @@ class ProjectionPathReportingTest {
       ScheduledProjectionStatus after = harness.status();
       assertThat(after.lastFireAt()).isEqualTo(harness.clock.instant());
       assertThat(after.nextFireAt()).isEqualTo("2026-01-03T00:00:00Z");
-      // The drain that came to its end counts: the two batches before the failed read do not.
-      assertThat(after.batchesProcessedLastFire()).isEqualTo(1);
+      // Every batch of the fire, also the two before the failed read.
+      assertThat(after.batchesProcessedLastFire()).isEqualTo(3);
       assertThat(after.lastError()).isNull();
     }
   }

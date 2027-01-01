@@ -498,6 +498,11 @@ final class PathHarness implements AutoCloseable {
     checkpoints.saveOffset(name, GlobalOffset.of(offset));
   }
 
+  /** Another call has stamped {@code epoch} on the checkpoint row. */
+  void stampTheRow(long epoch) {
+    store.stampFencingEpoch(name, epoch);
+  }
+
   @Override
   public void close() throws InterruptedException {
     try {

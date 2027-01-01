@@ -10,6 +10,7 @@ import ch.qos.logback.classic.Level;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -44,6 +45,7 @@ import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.Version;
+import org.streamrune.runtime.jdbc.CheckpointRowHeldException;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 import org.streamrune.test.InMemoryProjectionDeadLetterStore;
@@ -431,6 +433,132 @@ class ProjectionLateLiveBatchTest {
       bMayGoOn.countDown();
       awaitPosition(A, 6);
       awaitLive();
+    }
+  }
+
+  /**
+   * The lease comes back with the epoch it had, and the stamp waits for the row the late batch
+   * holds. That batch fails before the next term has read anything.
+   */
+  @Test
+  void aBatchThatFailsWhileTheNextTermWaitsForItsRow_isNotGivenUp() throws Exception {
+    var tries = new AtomicInteger();
+    var rowHeld = new AtomicBoolean();
+    AtomicBatchProcessor processor =
+        new RowHeldForTheStamp(rowHeld) {
+          @Override
+          public void executeAtomically(
+              ProjectionName name,
+              List<EventEnvelope> batch,
+              GlobalOffset newOffset,
+              long epoch,
+              ProjectionUpdater updater,
+              OffsetStore store) {
+            if (newOffset.value() == 6 && !batch.isEmpty() && tries.incrementAndGet() == 1) {
+              rowHeld.set(true);
+              aHoldsEvent6.countDown();
+              holdThroughInterrupts(aMayGoOn);
+              throw new IllegalArgumentException("poison");
+            }
+            super.executeAtomically(name, batch, newOffset, epoch, updater, store);
+          }
+        };
+    var leases = new OneEpoch();
+    runner =
+        ContinuousProjectionRunner.builder()
+            .eventStore(events)
+            .offsetStore(offsets)
+            .atomicProcessor(processor)
+            .errorStrategy(ProjectionErrorStrategy.SKIP)
+            .errorRetry(1, Duration.ofMillis(1))
+            .readRetryBackoff(Duration.ofMillis(1), Duration.ofMillis(1))
+            .leadership(leases)
+            .subscriptionConfig(new SubscriptionConfig(false, Duration.ofMillis(20), Duration.ZERO))
+            .fetchSize(1)
+            .batchSize(1)
+            .subscriptionFactory(this::closingWithoutAJoin)
+            .build();
+    try (var log = new CapturedLog("org.streamrune.runtime", Level.INFO)) {
+      run(A, batch -> {});
+      awaitLive();
+      append(6);
+      assertThat(aHoldsEvent6.await(10, SECONDS)).isTrue();
+      leases.held = false;
+      await().atMost(PATIENCE).until(() -> runner.state() == ProjectionState.STANDBY);
+      leases.held = true;
+      await()
+          .atMost(PATIENCE)
+          .until(
+              () ->
+                  linesOfA(log, Level.WARN).stream()
+                      .anyMatch(line -> line.contains("before it processes anything")));
+
+      aMayGoOn.countDown();
+      assertThat(aEnded.await(10, SECONDS)).isTrue();
+
+      assertThat(offsets.getLastOffset(A)).isEqualTo(GlobalOffset.of(5));
+      assertThat(runner.state()).isEqualTo(ProjectionState.CATCHING_UP);
+      rowHeld.set(false);
+      awaitPosition(A, 6);
+      assertThat(tries).as("the next term has applied it").hasValue(2);
+    }
+  }
+
+  /** A lease that is lost and comes back under the same epoch. */
+  private static final class OneEpoch implements SubscriptionLeadership {
+    private volatile boolean held = true;
+
+    @Override
+    public Optional<Lease> tryAcquire(SubscriptionName name) {
+      return current(name);
+    }
+
+    @Override
+    public Optional<Lease> current(SubscriptionName name) {
+      return held ? Optional.of(new Lease(1)) : Optional.empty();
+    }
+
+    @Override
+    public void resign(SubscriptionName name) {
+      // Nothing is held.
+    }
+
+    @Override
+    public void close() {
+      // Nothing is held.
+    }
+  }
+
+  /** Refuses the stamp while the row is held. */
+  private static class RowHeldForTheStamp implements AtomicBatchProcessor {
+    private final AtomicBoolean rowHeld;
+
+    RowHeldForTheStamp(AtomicBoolean rowHeld) {
+      this.rowHeld = rowHeld;
+    }
+
+    @Override
+    public void executeAtomically(
+        ProjectionName name,
+        List<EventEnvelope> batch,
+        GlobalOffset newOffset,
+        long epoch,
+        ProjectionUpdater updater,
+        OffsetStore store) {
+      TestFencingProcessor.fencingClaimOnly()
+          .executeAtomically(name, batch, newOffset, epoch, updater, store);
+    }
+
+    @Override
+    public void stampFencingEpoch(ProjectionName name, long epoch) {
+      if (rowHeld.get()) {
+        throw new CheckpointRowHeldException("held by the late batch", null);
+      }
+    }
+
+    @Override
+    public boolean fencesCheckpoint() {
+      return true;
     }
   }
 

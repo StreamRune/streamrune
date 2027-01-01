@@ -11,7 +11,6 @@ import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -232,12 +231,7 @@ class ProjectionPathCommitTest {
       harness.awaitEnd();
 
       assertThat(harness.state()).isEqualTo("ERROR");
-      assertThat(harness.deliveries())
-          .hasSize(
-              switch (path) {
-                case CATCH_UP, LIVE -> 2 + 3; // the count starts again with the next lease
-                default -> 3; // the scheduled runner goes on with the count it had
-              });
+      assertThat(harness.deliveries()).hasSize(2 + 3); // the count starts again with the next lease
     }
   }
 
@@ -258,11 +252,11 @@ class ProjectionPathCommitTest {
 
       switch (path) {
         case CATCH_UP -> {
-          // The catch-up ends and the runner is live, with its events still to be read.
+          // The catch-up reads the page again.
           harness.awaitCheckpoint(2);
           assertThat(harness.allCalls(Op.COMMIT))
               .extracting(Call::state)
-              .containsExactly("CATCHING_UP", "LIVE");
+              .containsExactly("CATCHING_UP", "CATCHING_UP");
           assertThat(harness.leadership.attempts()).isEqualTo(1);
         }
         case LIVE -> {
@@ -273,10 +267,11 @@ class ProjectionPathCommitTest {
           assertThat(harness.leadership.attempts()).isEqualTo(1);
         }
         case SCHEDULED -> {
-          // The scheduled runner leaves the page to the next fire of its cron, a day away here.
+          // The same fire reads the page again; the next one is a day away here.
           harness.awaitThat("asleep", () -> sleepsUntilTheNextDay(harness));
-          assertThat(harness.calls(Op.READ_PAGE)).hasSize(1);
-          assertThat(harness.checkpoint()).isZero();
+          assertThat(harness.calls(Op.COMMIT)).hasSize(2);
+          assertThat(harness.leadership.attempts()).isEqualTo(1);
+          assertThat(harness.checkpoint()).isEqualTo(2);
           assertThat(harness.lastError()).isNull();
         }
         case POLLING ->
@@ -288,18 +283,6 @@ class ProjectionPathCommitTest {
           .hasSize(path == Path.POLLING ? 0 : 1);
       assertThat(harness.messages(Level.WARN)).isEmpty();
       assertThat(harness.messages(Level.ERROR)).isEmpty();
-    }
-  }
-
-  @Test
-  void aFirstRejection_isResolvedAtTheNextFire() throws Exception {
-    try (var harness = new PathHarness(Path.SCHEDULED).leased()) {
-      rejectTheFirstCommit(harness, Guard.OVERLAP);
-      harness.startWith(2);
-      harness.awaitCheckpoint(2);
-
-      assertThat(ops(harness.calls(Op.TRY_ACQUIRE, Op.COMMIT)))
-          .startsWith(Op.TRY_ACQUIRE, Op.COMMIT, Op.TRY_ACQUIRE, Op.COMMIT);
     }
   }
 

@@ -2,7 +2,6 @@ package org.streamrune.runtime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
-import static org.streamrune.runtime.ProjectionPathStartAndLeaseTest.sleepsUntilTheNextDay;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -215,8 +214,8 @@ class ProjectionPathFailedBatchTest {
         case CATCH_UP -> assertThat(waits).containsExactly(2L, 4L, 8L, 16L, 32L, 60L);
         // From the polling interval up, doubled, half of it or more.
         case LIVE -> assertJittered(waits, 20, 40, 80, 160);
-        // From the first backoff to the longest one, doubled, half of it or more.
-        default -> assertJittered(waits, 10, 20, 40, 40);
+        // The first backoff is the unit.
+        default -> assertThat(waits).containsExactly(20L, 40L, 80L, 160L);
       }
       assertWaited(harness, waits);
     }
@@ -269,9 +268,7 @@ class ProjectionPathFailedBatchTest {
   }
 
   @ParameterizedTest
-  @EnumSource(
-      value = Path.class,
-      names = {"CATCH_UP", "LIVE", "POLLING"})
+  @EnumSource(Path.class)
   void theWaitsAfterACheckpointThatWasNotSaved(Path path) throws Exception {
     int tries = path == Path.POLLING ? 2 : 4;
     try (var harness = withReadBackoff(path).bound(2).atLeastOnce()) {
@@ -283,29 +280,12 @@ class ProjectionPathFailedBatchTest {
 
       List<Long> waits = loggedWaits(harness);
       switch (path) {
-        case CATCH_UP -> assertJittered(waits, 10, 20, 40, 40);
+        case CATCH_UP, SCHEDULED -> assertJittered(waits, 10, 20, 40, 40);
         case LIVE -> assertJittered(waits, 20, 40, 80, 160);
         default -> assertJittered(waits, 100, 200);
       }
       assertWaited(harness, waits);
       assertThat(harness.applied()).isEqualTo(Map.of(1L, tries + 1));
-    }
-  }
-
-  /** The scheduled runner does not wait and read again: it leaves the batch to the next fire. */
-  @Test
-  void aCheckpointThatWasNotSaved_endsTheFireOfTheScheduledRunner() throws Exception {
-    try (var harness = new PathHarness(Path.SCHEDULED).atLeastOnce().firesOnce()) {
-      harness.offsetFaults.failOnce("saveOffset");
-      harness.startWith(1);
-      harness.awaitThat("asleep", () -> sleepsUntilTheNextDay(harness));
-
-      assertThat(harness.deliveries()).hasSize(1);
-      assertThat(harness.checkpoint()).isZero();
-      assertThat(harness.applied()).isEqualTo(Map.of(1L, 1));
-      assertThat(harness.lastError()).isNull();
-      assertThat(errorCount(harness)).isEqualTo(1);
-      assertLines(harness, List.of(Line.warn("applied the batch up to 1 but the checkpoint save")));
     }
   }
 
@@ -385,7 +365,7 @@ class ProjectionPathFailedBatchTest {
       assertLines(
           harness,
           switch (path) {
-            case CATCH_UP ->
+            case CATCH_UP, SCHEDULED ->
                 List.of(
                     Line.warn(
                         halt
@@ -403,16 +383,7 @@ class ProjectionPathFailedBatchTest {
                                 + " checkpoint",
                         "deadlock"),
                     Line.error("failed (1 consecutive failure(s)); retrying in", "deadlock"));
-            // So does the drain of the scheduled runner.
-            default ->
-                List.of(
-                    Line.warn(
-                        halt
-                            ? "(attempt 1/3). Events will be re-processed."
-                            : "TRANSIENT error (attempt 1/3) — not advancing, retrying from"
-                                + " checkpoint",
-                        "deadlock"),
-                    Line.error("drain failed (1 consecutive failure(s)); retrying", "deadlock"));
+            default -> throw new AssertionError(path);
           });
     }
   }
@@ -551,7 +522,7 @@ class ProjectionPathFailedBatchTest {
       assertFirstLines(
           harness,
           switch (path) {
-            case CATCH_UP ->
+            case CATCH_UP, SCHEDULED ->
                 List.of(
                     Line.warn("(attempt 1/3, backoff 2ms)", message),
                     Line.warn("(attempt 2/3, backoff 4ms)", message),
@@ -566,14 +537,7 @@ class ProjectionPathFailedBatchTest {
                     Line.warn("(attempt 3/3)", message),
                     Line.error("halted after 3 consecutive failures"),
                     Line.error("failed (3 consecutive failure(s)); retrying in", message));
-            default ->
-                List.of(
-                    Line.warn("(attempt 1/3)", message),
-                    Line.error("drain failed (1 consecutive failure(s)); retrying", message),
-                    Line.warn("(attempt 2/3)", message),
-                    Line.error("drain failed (2 consecutive failure(s)); retrying", message),
-                    Line.warn("(attempt 3/3)", message),
-                    Line.error("halted after 3 consecutive failures"));
+            default -> throw new AssertionError(path);
           });
     }
   }
@@ -642,7 +606,7 @@ class ProjectionPathFailedBatchTest {
     }
   }
 
-  private static class ForwardingLeadership implements SubscriptionLeadership {
+  static class ForwardingLeadership implements SubscriptionLeadership {
     private final SubscriptionLeadership delegate;
 
     ForwardingLeadership(SubscriptionLeadership delegate) {
@@ -737,17 +701,16 @@ class ProjectionPathFailedBatchTest {
           harness,
           List.of(
               Line.warn(
-                  path == Path.CATCH_UP ? "(attempt 1/1, backoff 2ms)" : "(attempt 1/1)",
-                  "a bug")));
+                  path == Path.LIVE ? "(attempt 1/1)" : "(attempt 1/1, backoff 2ms)", "a bug")));
 
       harness.leadership.grant();
       harness.awaitCheckpoint(1);
     }
   }
 
-  /** A rejection takes a catch-up live, and the failures before it stay behind. */
+  /** The count is the batch's: it goes on when a rejection makes the catch-up read it again. */
   @Test
-  void theFailuresOfACatchUp_doNotCountInTheLivePhaseAfterIt() throws Exception {
+  void aBatchOfACatchUpThatIsReadAgainAfterARejection_goesOnWithItsCount() throws Exception {
     try (var harness = new PathHarness(Path.CATCH_UP).bound(2)) {
       harness.onCommit(
           (commit, store) -> {
@@ -764,8 +727,8 @@ class ProjectionPathFailedBatchTest {
 
       assertThat(harness.allCalls(Op.COMMIT))
           .extracting(Call::state)
-          .containsExactly("CATCHING_UP", "CATCHING_UP", "LIVE", "LIVE");
-      assertThat(harness.state()).isEqualTo("LIVE");
+          .containsExactly("CATCHING_UP", "CATCHING_UP", "CATCHING_UP");
+      assertThat(harness.state()).isEqualTo("ERROR");
     }
   }
 

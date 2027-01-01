@@ -80,9 +80,9 @@ class ProjectionPathReadTest {
           .contains("1 consecutive failure(s)")
           .contains(
               switch (path) {
-                case CATCH_UP -> "failed to read the event store during catch-up";
+                case CATCH_UP, SCHEDULED -> "failed to read the event store (";
                 case LIVE -> "Poll loop 'subscription '";
-                default -> "drain failed";
+                default -> throw new AssertionError(path);
               });
       // Only a live runner adds a line that names the checkpoint, and only for a page.
       if (path == Path.LIVE && read == Read.PAGE) {
@@ -96,8 +96,8 @@ class ProjectionPathReadTest {
 
       int counted =
           switch (path) {
-            case CATCH_UP -> 1;
-            // Live and scheduled count a page that failed, not a checkpoint.
+            case CATCH_UP, SCHEDULED -> 1;
+            // Live counts a page that failed, not a checkpoint.
             default -> read == Read.PAGE ? 1 : 0;
           };
       SubscriptionHealth health = healthOf(harness);
@@ -160,23 +160,12 @@ class ProjectionPathReadTest {
       assertThat(harness.messages(Level.WARN))
           .hasSize(path == Path.LIVE && read == Read.PAGE ? 1 : 0);
 
-      if (path == Path.CATCH_UP) {
-        harness.awaitThat("live", () -> harness.state().equals("LIVE"));
-        assertThat(harness.messages(Level.INFO)).noneMatch(line -> line.contains("recovered"));
-      } else {
-        // A catch-up goes on without a word; the others say that they have recovered.
-        String recovered =
-            path == Path.LIVE
-                ? "recovered after 3 consecutive failure(s)"
-                : "drain recovered after 3 failed attempt(s)";
-        harness.awaitThat(
-            "the recovery is logged",
-            () ->
-                harness.messages(Level.INFO).stream()
-                        .filter(line -> line.contains(recovered))
-                        .count()
-                    == 1);
-      }
+      String recovered = "recovered after 3 consecutive failure(s)";
+      harness.awaitThat(
+          "the recovery is logged",
+          () ->
+              harness.messages(Level.INFO).stream().filter(line -> line.contains(recovered)).count()
+                  == 1);
       harness.awaitThat("a clean health entry", () -> healthOf(harness).errorCount() == 0);
       if (path == Path.SCHEDULED) {
         harness.awaitThat("the error is cleared", () -> harness.lastError() == null);
@@ -249,20 +238,9 @@ class ProjectionPathReadTest {
           });
       harness.startWith(2);
 
-      switch (path) {
-        case CATCH_UP, LIVE -> {
-          // The count of unreadable pages starts again after the other failure.
-          harness.awaitCheckpoint(2);
-          assertThat(reads).hasValue(7);
-        }
-        default -> {
-          // The scheduled runner goes on with its count: the fifth unreadable page ends it.
-          harness.awaitEnd();
-          assertThat(harness.state()).isEqualTo("ERROR");
-          assertThat(reads).hasValue(6);
-          assertThat(harness.checkpoint()).isEqualTo(1);
-        }
-      }
+      // The count of unreadable pages starts again after the other failure.
+      harness.awaitCheckpoint(2);
+      assertThat(reads).hasValue(7);
     }
   }
 
