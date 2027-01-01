@@ -60,12 +60,12 @@ public class OrderService {
 
 ```groovy
 // build.gradle
-implementation("org.streamrune:streamrune-micronaut:1.1.0")
+implementation("org.streamrune:streamrune-micronaut:1.1.1")
 ```
 
 ```kotlin
 // build.gradle.kts
-implementation("org.streamrune:streamrune-micronaut:1.1.0")
+implementation("org.streamrune:streamrune-micronaut:1.1.1")
 ```
 
 > A release resolves from `https://maven.streamrune.com`: see

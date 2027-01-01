@@ -78,17 +78,17 @@ repository for the group `org.streamrune`.
 key `21A592D07E39676CC2A9094A58B38729D260BCA4`. To check a file, here the jar of `streamrune-core`:
 
 ```bash
-url=https://maven.streamrune.com/org/streamrune/streamrune-core/1.1.0/streamrune-core-1.1.0.jar
+url=https://maven.streamrune.com/org/streamrune/streamrune-core/1.1.1/streamrune-core-1.1.1.jar
 curl -fO "$url" -fO "$url.asc"
 gpg --keyserver hkps://keyserver.ubuntu.com --recv-keys 21A592D07E39676CC2A9094A58B38729D260BCA4
-gpg --verify streamrune-core-1.1.0.jar.asc streamrune-core-1.1.0.jar
+gpg --verify streamrune-core-1.1.1.jar.asc streamrune-core-1.1.1.jar
 ```
 
 `gpg` reports a good signature and prints both fingerprints; compare them with the two above. It adds
 a warning that the key is not certified, because you have not signed the key yourself. The files of
 `1.0.0` on Maven Central are signed with the same key.
 
-The next section shows a complete `build.gradle.kts` for `1.1.0`, the latest release (the
+The next section shows a complete `build.gradle.kts` for `1.1.1`, the latest release (the
 [CHANGELOG](../../CHANGELOG.md) says what it contains). The unsigned preview of the next
 release, its version and the Maven Central snapshot repository it needs are in
 [Preview builds](../../README.md#preview-builds).
@@ -120,13 +120,13 @@ repositories {
 
 dependencies {
     // Core abstractions: Decider, EventStore, DomainEvent, AggregateState
-    implementation("org.streamrune:streamrune-core:1.1.0")
+    implementation("org.streamrune:streamrune-core:1.1.1")
 
     // Runtime: StreamRune facade, VirtualThreadCommandBus, MultiProjectionRunner
-    implementation("org.streamrune:streamrune-runtime:1.1.0")
+    implementation("org.streamrune:streamrune-runtime:1.1.1")
 
     // Testing: InMemoryEventStore, EventStoreFixture
-    testImplementation("org.streamrune:streamrune-test:1.1.0")
+    testImplementation("org.streamrune:streamrune-test:1.1.1")
 
     // JUnit: the test kit runs on JUnit Jupiter 5.12.2 or newer and leaves the version to you
     testImplementation("org.junit.jupiter:junit-jupiter:6.1.3")
@@ -138,7 +138,7 @@ tasks.test {
 }
 ```
 
-> Every `org.streamrune` coordinate is at version `1.1.0`, resolved from `https://maven.streamrune.com`. Gradle
+> Every `org.streamrune` coordinate is at version `1.1.1`, resolved from `https://maven.streamrune.com`. Gradle
 > pulls in each module's own framework dependencies (e.g. `streamrune-crypto-api`) transitively, so
 > you only declare the modules you use directly.
 
@@ -146,7 +146,7 @@ For production persistence add the PostgreSQL module:
 
 ```kotlin
 // PostgreSQL-backed event store
-implementation("org.streamrune:streamrune-postgres:1.1.0")
+implementation("org.streamrune:streamrune-postgres:1.1.1")
 ```
 
 or, for a small service that runs as one instance, the SQLite module (see
@@ -154,7 +154,7 @@ or, for a small service that runs as one instance, the SQLite module (see
 
 ```kotlin
 // SQLite-backed event store and every other store, on one file
-implementation("org.streamrune:streamrune-sqlite:1.1.0")
+implementation("org.streamrune:streamrune-sqlite:1.1.1")
 ```
 
 ---
