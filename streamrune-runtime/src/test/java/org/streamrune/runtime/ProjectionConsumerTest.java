@@ -46,6 +46,7 @@ import org.streamrune.core.IdGenerator;
 import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.Projection;
+import org.streamrune.core.projection.ProjectionBatching;
 import org.streamrune.core.projection.ProjectionCheckpointSaveException;
 import org.streamrune.core.projection.ProjectionCommitFencedException;
 import org.streamrune.core.projection.ProjectionCommitFencedException.Guard;
@@ -186,6 +187,20 @@ class ProjectionConsumerTest {
   }
 
   @Test
+  void theCountOfTheFailures_isTheChunks_whateverComesBetweenItsTries() {
+    var consumer = consumer(FailureRule.HALT);
+    handlerFailures.add(new Blip());
+    consumer.applyChunk(chunk());
+    commitFailures.add(fenced(Guard.OVERLAP));
+    consumer.applyChunk(chunk());
+    handlerFailures.add(new Blip());
+    assertRetryAfter(40, consumer.applyChunk(chunk()));
+
+    handlerFailures.add(new Blip());
+    assertRetryAfter(20, consumer.applyChunk(List.of(event(13))));
+  }
+
+  @Test
   void aNewTerm_startsBothCountsAgain() {
     var consumer = consumer(FailureRule.HALT);
     handlerFailures.add(new Blip());
@@ -219,7 +234,10 @@ class ProjectionConsumerTest {
   }
 
   @ParameterizedTest
-  @EnumSource(FailureRule.class)
+  @EnumSource(
+      value = FailureRule.class,
+      names = {"THROW"},
+      mode = EnumSource.Mode.EXCLUDE)
   void aCommitTheEpochFenceRejects_isALostLease_underEveryRule(FailureRule rule) {
     var consumer = consumer(rule);
     for (int i = 0; i < 3; i++) {
@@ -532,7 +550,10 @@ class ProjectionConsumerTest {
 
   /** The failure may be the stop itself, so no rule is applied, not even the retry's. */
   @ParameterizedTest
-  @EnumSource(FailureRule.class)
+  @EnumSource(
+      value = FailureRule.class,
+      names = {"THROW"},
+      mode = EnumSource.Mode.EXCLUDE)
   void aChunkThatFailsWhileTheRunStops_isLeftForTheNextStart(FailureRule rule) {
     var consumer = consumer(rule);
     handlerFailures.addAll(List.of(new Blip(), new Blip(), new Poison()));
@@ -651,6 +672,27 @@ class ProjectionConsumerTest {
     verify(metrics, never()).sampleDeadLetterBacklogAfterWrite();
     verify(metrics, never()).recordSkipped(any());
     verify(metrics, never()).recordDeadLettered(any());
+  }
+
+  // ---- THROW ------------------------------------------------------------------------------------
+
+  @Test
+  void theRuleThrow_letsTheFailureOut_andTellsNobodyElse() {
+    var consumer = consumer(FailureRule.THROW);
+    var failure = new Blip();
+    var rejection = fenced(Guard.OVERLAP);
+    handlerFailures.add(failure);
+    assertThatThrownBy(() -> consumer.applyChunk(chunk())).isSameAs(failure);
+    verify(metrics, times(1)).recordFailed(NAME);
+
+    commitFailures.add(rejection);
+    assertThatThrownBy(() -> consumer.applyChunk(chunk())).isSameAs(rejection);
+    verify(metrics, times(1)).recordFailed(NAME);
+
+    assertThat(halts).isEmpty();
+    assertThat(handedToTheApplication).isEmpty();
+    verify(health, never()).recordError(any());
+    assertThat(appender.list).isEmpty();
   }
 
   // ---- what leaves the chunk step ---------------------------------------------------------------
@@ -782,7 +824,10 @@ class ProjectionConsumerTest {
   // ---- a late chunk of a run that has ended -----------------------------------------------------
 
   @ParameterizedTest
-  @EnumSource(FailureRule.class)
+  @EnumSource(
+      value = FailureRule.class,
+      names = {"THROW"},
+      mode = EnumSource.Mode.EXCLUDE)
   void aLateFailureOfAnEndedRun_haltsNothing_andSaysSo(FailureRule rule) {
     var consumer = consumer(rule);
     handlerFailures.addAll(List.of(new Poison(), new Poison(), new Poison()));
@@ -1054,6 +1099,7 @@ class ProjectionConsumerTest {
   }
 
   private ProjectionConsumer consumer(FailureRule rule, ProjectionDeliveryMode mode) {
+    var built = new AtomicReference<ProjectionConsumer>();
     var run =
         new ProjectionConsumer.Run() {
           @Override
@@ -1062,13 +1108,13 @@ class ProjectionConsumerTest {
           }
 
           @Override
-          public boolean halt(String reason, Runnable commitNothingMore) {
+          public boolean halt(Runnable haltConsumer) {
             assertThat(appender.list).noneMatch(line -> line.getMessage().contains("halt"));
             if (ended) {
               return false;
             }
-            commitNothingMore.run();
-            halts.add(reason);
+            haltConsumer.run();
+            halts.add(built.get().terminalError());
             whenHalted.run();
             return true;
           }
@@ -1130,31 +1176,36 @@ class ProjectionConsumerTest {
             throwNext(handlerFailures);
           }
         };
-    return new ProjectionConsumer(
-        NAME,
-        LEASE,
-        projection,
-        mode,
-        ConsumerCheckpoint.of(NAME, positions, new ScriptedProcessor(), null),
-        leadership,
-        run,
-        rule,
-        BOUND,
-        Duration.ofMillis(10),
-        Duration.ofSeconds(1),
-        Duration.ofMinutes(1),
-        failure -> {
-          whenClassified.run();
-          return failure instanceof Poison
-              ? ProjectionErrorClass.POISON
-              : ProjectionErrorClass.TRANSIENT;
-        },
-        deadLetters,
-        metrics,
-        health,
-        errorHandler,
-        TimeSource.of(Clock.fixed(NOW, ZoneOffset.UTC)),
-        log);
+    built.set(
+        new ProjectionConsumer(
+            NAME,
+            LEASE,
+            projection,
+            mode,
+            ConsumerCheckpoint.of(NAME, positions, new ScriptedProcessor(), null),
+            leadership,
+            run,
+            new ConsumerSettings(
+                ProjectionBatching.DEFAULT,
+                rule,
+                BOUND,
+                Duration.ofMillis(10),
+                Duration.ofSeconds(1),
+                Duration.ofMinutes(1),
+                5),
+            failure -> {
+              whenClassified.run();
+              return failure instanceof Poison
+                  ? ProjectionErrorClass.POISON
+                  : ProjectionErrorClass.TRANSIENT;
+            },
+            deadLetters,
+            metrics,
+            health,
+            errorHandler,
+            TimeSource.of(Clock.fixed(NOW, ZoneOffset.UTC)),
+            log));
+    return built.get();
   }
 
   /** Runs the updater, then throws the next scripted failure of a commit or an advance. */

@@ -9,10 +9,11 @@ import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.types.ProjectionName;
 
 /**
- * The metrics recording a projection runner does, shared by {@link ScheduledProjectionRunner} and
- * {@link ContinuousProjectionRunner}. The sink is guarded ({@link GuardedMetrics}), so a metrics
- * failure never disrupts projection processing; a sample of one projection goes through a guard
- * owned by the runner and that projection, so its WARN names both.
+ * The metrics recording a projection runner does, shared by {@link ScheduledProjectionRunner},
+ * {@link ContinuousProjectionRunner} and {@link PollingProjectionRunner}. The sink is guarded
+ * ({@link GuardedMetrics}), so a metrics failure never disrupts projection processing; a sample of
+ * one projection goes through a guard owned by the runner and that projection, so its WARN names
+ * both.
  *
  * <p>Each runner owns one instance and passes in its own logger, so every line keeps the runner's
  * logger name. A scheduled runner's projection threads share the instance, and the runners of a
@@ -87,12 +88,12 @@ final class ProjectionRunnerMetrics {
    * Samples the projection dead-letter backlog gauge ({@code
    * streamrune.projections.dead_letter_backlog}) — the projection analog of {@code
    * DeadLetterRetryRunner.sampleObservability} — unless a runner over the same store has done so
-   * within {@link DeadLetterBacklog#INTERVAL}. The scheduled runner calls it once per tick; the
-   * continuous runner in every LIVE wait cycle, in every STANDBY poll and before every catch-up
-   * batch. Skipped when no metrics or no dead-letter store is wired, and the sample is disabled
-   * after the first {@link UnsupportedOperationException} from a store that does not support {@code
-   * countPending()}. A transient count failure is logged and swallowed so it never disturbs the
-   * caller's loop; the gauge simply holds its last value.
+   * within {@link DeadLetterBacklog#INTERVAL}. The scheduled runner calls it at every fire and
+   * before every page; the continuous runner in every LIVE wait cycle, in every STANDBY poll and
+   * before every catch-up page. Skipped when no metrics or no dead-letter store is wired, and the
+   * sample is disabled after the first {@link UnsupportedOperationException} from a store that does
+   * not support {@code countPending()}. A transient count failure is logged and swallowed so it
+   * never disturbs the caller's loop; the gauge simply holds its last value.
    */
   void sampleDeadLetterBacklog() {
     if (metrics != StreamRuneMetrics.NOOP && backlog.isDue()) {

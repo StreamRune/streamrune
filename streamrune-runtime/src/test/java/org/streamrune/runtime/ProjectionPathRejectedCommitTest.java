@@ -54,9 +54,9 @@ class ProjectionPathRejectedCommitTest {
       harness.startWith(2);
 
       if (path == Path.POLLING) {
-        // The polling runner counts it as a failed batch and throws it.
+        // The polling runner throws it.
         assertThat(harness.awaitEnd().thrown()).isInstanceOf(ProjectionCommitFencedException.class);
-        assertThat(failed(harness)).isEqualTo(1);
+        assertThat(failed(harness)).isZero();
         assertLines(harness, List.of());
         return;
       }
@@ -115,7 +115,7 @@ class ProjectionPathRejectedCommitTest {
   @ParameterizedTest
   @MethodSource("pathsAndGuards")
   void aRejectionThatRepeatsAtOneCheckpoint(Path path, Guard guard) throws Exception {
-    try (var harness = new PathHarness(path).leased()) {
+    try (var harness = new PathHarness(path).leased().firesOnce()) {
       harness.onCommit(
           (commit, store) -> {
             throw new ProjectionCommitFencedException(guard, "scripted");
@@ -128,38 +128,40 @@ class ProjectionPathRejectedCommitTest {
         // The polling runner throws the first one.
         assertThat(thrown).isInstanceOf(ProjectionCommitFencedException.class);
         assertThat(harness.calls(Op.COMMIT)).hasSize(1);
-        assertThat(failed(harness)).isEqualTo(1);
+        assertThat(failed(harness)).isZero();
         return;
       }
-      // The call of run() returns as after a stop, also when the first rejection met a catch-up:
-      // the runner goes live on it, and the second one meets the live runner.
-      assertThat(thrown).isNull();
+      if (path == Path.CATCH_UP) {
+        assertThat(thrown)
+            .isInstanceOf(ProjectionCheckpointDivergedException.class)
+            .hasMessage(harness.lastError());
+      } else {
+        // The call of run() of a live runner returns as after a stop.
+        assertThat(thrown).isNull();
+      }
       assertThat(harness.allCalls(Op.COMMIT))
           .extracting(Call::state)
           .startsWith(
               switch (path) {
-                case CATCH_UP -> new String[] {"CATCHING_UP", "LIVE"};
+                case CATCH_UP -> new String[] {"CATCHING_UP", "CATCHING_UP"};
                 case LIVE -> new String[] {"LIVE", "LIVE"};
                 default -> new String[] {"", ""};
               });
       if (path == Path.SCHEDULED) {
-        assertThat(harness.calls(Op.TRY_ACQUIRE)).as("a fire for each").hasSize(2);
+        assertThat(harness.calls(Op.TRY_ACQUIRE)).as("one fire for both").hasSize(1);
       }
       assertThat(harness.lastError()).contains("rejected two commits in a row", guard.name());
       assertThat(failed(harness)).isZero();
       Line halted = Line.error("halting on a configuration error");
       assertFirstLines(
           harness,
-          path == Path.SCHEDULED
-              ? List.of(halted)
-              : List.of(halted, Line.error("; retrying in", harness.lastError())));
+          path == Path.LIVE
+              ? List.of(halted, Line.error("; retrying in", harness.lastError()))
+              : List.of(halted));
     }
   }
 
-  /**
-   * The one way to a second rejection within a catch-up: the lease was lost after the first one and
-   * came back. Then {@code run} throws.
-   */
+  /** A lease that is lost after the first rejection and comes back does not make it forgotten. */
   @Test
   void aRejectionThatRepeatsInTheNextCatchUp_isThrown() throws Exception {
     try (var harness = new PathHarness(Path.CATCH_UP).leased()) {

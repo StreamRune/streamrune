@@ -212,7 +212,7 @@ class TwoRunnerLeadershipFailoverIT extends E2ETestBase {
           .isEqualTo(epochA);
 
       // The takeover stamp — what ContinuousProjectionRunner does right after
-      // awaitLeadership and ScheduledProjectionRunner does on every leader tick, BEFORE reading.
+      // it takes the lease and ScheduledProjectionRunner does on every leader tick, BEFORE reading.
       repo.stampFencingEpoch(PROJECTION, epochB);
 
       assertThat(storedEpoch())

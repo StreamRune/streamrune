@@ -105,6 +105,7 @@ class ProjectionStartTest {
           (Logger) LoggerFactory.getLogger(ContinuousProjectionRunner.class),
           (Logger) LoggerFactory.getLogger(MultiProjectionRunner.class),
           (Logger) LoggerFactory.getLogger(ScheduledProjectionRunner.class),
+          (Logger) LoggerFactory.getLogger(PollingProjectionRunner.class),
           (Logger) LoggerFactory.getLogger(StreamRune.class));
   private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
 
@@ -720,6 +721,7 @@ class ProjectionStartTest {
 
     assertThat(processed).isEmpty();
     assertThat(offsets.startOffset(NAME)).isEmpty();
+    assertThat(lines(Level.ERROR)).as("the caller has the refusal").isEmpty();
   }
 
   @Test

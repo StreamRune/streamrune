@@ -3319,7 +3319,7 @@ class ContinuousProjectionRunnerTest {
    * A metrics registry that throws while registering the subscription lag gauge must not be able to
    * kill the runner before its try/finally bookkeeping exists.
    *
-   * <p>Before the fix, {@code registerStandbyHealthView} (the standby health view) ran AFTER {@code
+   * <p>Before the fix, {@code registerHealthView} (the standby health view) ran AFTER {@code
    * running}/{@code runDone}/{@code runThread} were set but BEFORE run()'s {@code try}, and {@link
    * SubscriptionHealthContributor#register} called {@code metrics.registerSubscriptionLagGauge}
    * bare — the only unwrapped metrics call in the projection stack (a Prometheus registry rejects a
@@ -3408,8 +3408,8 @@ class ContinuousProjectionRunnerTest {
 
   /**
    * The guarded metrics of {@link SubscriptionHealthContributor#register} let only a {@link
-   * VirtualMachineError} through. {@code registerStandbyHealthView} runs inside run()'s {@code try}
-   * so that residual case is safe: the throw still propagates to the caller, but it flows through
+   * VirtualMachineError} through. {@code registerHealthView} runs inside run()'s {@code try} so
+   * that residual case is safe: the throw still propagates to the caller, but it flows through
    * run()'s catch(Throwable)/finally, so state is ERROR, the projection is marked terminally DOWN,
    * the runDone latch is counted down (close() returns promptly) and {@code running} is reset (the
    * runner is not permanently "already running").

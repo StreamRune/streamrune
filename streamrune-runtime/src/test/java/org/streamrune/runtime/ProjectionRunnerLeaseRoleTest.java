@@ -176,21 +176,23 @@ class ProjectionRunnerLeaseRoleTest {
 
   /**
    * Every view a projection runner registers keeps its errors through a standby, not only the one
-   * the lease-loss test above scrapes: the live view while the runner gives up its lease, and the
-   * scheduled runner's view between fires.
+   * the lease-loss test above scrapes: also the live view while the runner gives up its lease.
    */
   @Test
   void everyHealthViewOfAProjectionRunner_keepsItsErrorsThroughAStandby() {
     List<Class<?>> views =
-        Stream.of(ContinuousProjectionRunner.class, ScheduledProjectionRunner.class)
+        Stream.of(
+                ContinuousProjectionRunner.class,
+                ProjectionConsumer.class,
+                HostedLivePhase.class,
+                ScheduledProjectionRunner.class)
             .flatMap(runner -> Arrays.stream(runner.getDeclaredClasses()))
             .filter(SubscriptionLifecycle.class::isAssignableFrom)
             .toList();
 
     assertThat(views)
         .extracting(Class::getSimpleName)
-        .containsExactlyInAnyOrder(
-            "RunnerHealthView", "LiveHealthView", "ScheduledSubscriptionView");
+        .containsExactlyInAnyOrder("RunnerHealthView", "LiveHealthView");
     assertThat(views).allSatisfy(view -> assertThat(view).isAssignableTo(StandbyKeepsErrors.class));
   }
 

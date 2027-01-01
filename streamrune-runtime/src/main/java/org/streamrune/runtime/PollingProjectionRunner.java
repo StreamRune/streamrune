@@ -4,9 +4,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventEnvelope;
@@ -19,12 +19,14 @@ import org.streamrune.core.projection.Projection;
 import org.streamrune.core.projection.ProjectionBatching;
 import org.streamrune.core.projection.ProjectionCheckpointSaveException;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
+import org.streamrune.core.projection.ProjectionErrorClassifier;
 import org.streamrune.core.projection.ProjectionOptions;
 import org.streamrune.core.projection.ProjectionRunner;
+import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
-import org.streamrune.runtime.jdbc.CheckpointRowHeldException;
+import org.streamrune.core.types.SubscriptionName;
 
 /**
  * A {@link ProjectionRunner} that catches up by polling the global event stream. Each fetched page
@@ -67,12 +69,12 @@ public final class PollingProjectionRunner implements ProjectionRunner {
   private static final Logger logger = LoggerFactory.getLogger(PollingProjectionRunner.class);
 
   /**
-   * Backoff bounds for a failed checkpoint save. 100 ms, not the continuous runner's 1 s: this is
-   * the unit-test and batch-job runner.
+   * Backoff bounds for a failed checkpoint save and a held checkpoint row. 100 ms, not the
+   * continuous runner's 1 s: this is the unit-test and batch-job runner.
    */
-  private static final Duration SAVE_RETRY_INITIAL_BACKOFF = Duration.ofMillis(100);
+  private static final Duration RETRY_INITIAL_BACKOFF = Duration.ofMillis(100);
 
-  private static final Duration SAVE_RETRY_MAX_BACKOFF = Duration.ofSeconds(60);
+  private static final Duration RETRY_MAX_BACKOFF = Duration.ofSeconds(60);
 
   private static final String RUNNER_NAME = "PollingProjectionRunner";
 
@@ -86,7 +88,7 @@ public final class PollingProjectionRunner implements ProjectionRunner {
   private final AtomicBatchProcessor atomicProcessor;
   private final int fetchSize;
   private final int batchSize;
-  private final StreamRuneMetrics metrics;
+  private final ProjectionRunnerMetrics runnerMetrics;
   // The checkpoint each projection last ran on, so reset() rewinds it where its run reads it.
   private final Map<ProjectionName, ConsumerCheckpoint> lastRunCheckpoints =
       new ConcurrentHashMap<>();
@@ -157,8 +159,7 @@ public final class PollingProjectionRunner implements ProjectionRunner {
     this.atomicProcessor = atomicProcessor;
     this.fetchSize = fetchSize;
     this.batchSize = batchSize;
-    this.metrics =
-        GuardedMetrics.of(Objects.requireNonNull(metrics, "metrics is required"), RUNNER_NAME);
+    this.runnerMetrics = new ProjectionRunnerMetrics(metrics, new DeadLetterBacklog(null), logger);
     ProjectionBatchingWarning.log(
         logger, RUNNER_NAME, new ProjectionBatching(batchSize, fetchSize));
   }
@@ -244,7 +245,7 @@ public final class PollingProjectionRunner implements ProjectionRunner {
         mode,
         checkpoint.label(),
         verdict.describe());
-    recordDeliveryMode(projectionName, mode);
+    runnerMetrics.recordDeliveryMode(projectionName, mode);
     ProjectionBatching sizes =
         options.batching().orElseGet(() -> new ProjectionBatching(batchSize, fetchSize));
     var start =
@@ -260,73 +261,76 @@ public final class PollingProjectionRunner implements ProjectionRunner {
     } else {
       start.quietly();
     }
+    var consumer =
+        new ProjectionConsumer(
+            projectionName,
+            SubscriptionName.of(projectionName.value()),
+            projection,
+            mode,
+            checkpoint,
+            SubscriptionLeadership.NOOP,
+            new CallersRun(),
+            new ConsumerSettings(
+                sizes,
+                FailureRule.THROW,
+                1, // a failed batch is not tried again
+                Duration.ZERO,
+                RETRY_INITIAL_BACKOFF,
+                RETRY_MAX_BACKOFF,
+                1), // without effect: the reads are those of this method
+            ProjectionErrorClassifier.DEFAULT,
+            null,
+            runnerMetrics,
+            null,
+            null,
+            TimeSource.of(null),
+            logger);
     start.decideBeforeLease();
-    int consecutiveSaveFailures = 0;
     while (true) {
-      GlobalOffset lastOffset = start.decideUnderLeaseAt(checkpoint.position());
-      var events = eventStore.readGlobalStream(lastOffset, sizes.fetchSize());
-      if (events.isEmpty()) {
+      GlobalOffset after = start.decideUnderLeaseAt(checkpoint.position());
+      List<EventEnvelope> page = eventStore.readGlobalStream(after, sizes.fetchSize());
+      // Only an empty page is the end of the stream. A short one is not: a store may return fewer
+      // events than asked for while more are committed, and readGlobalStream withholds everything
+      // from the append still in flight at the tail onwards.
+      if (page.isEmpty() || !applied(consumer, page, sizes.batchSize())) {
         return;
       }
-
-      boolean reReadFromCheckpoint = false;
-      int batchSize = sizes.batchSize();
-      for (int i = 0; i < events.size() && !reReadFromCheckpoint; i += batchSize) {
-        var batch = events.subList(i, Math.min(i + batchSize, events.size()));
-        try {
-          processBatch(checkpoint, projectionName, projection, mode, batch);
-          consecutiveSaveFailures = 0;
-        } catch (CheckpointRowHeldException held) {
-          // Another transaction holds the checkpoint row and nothing ran: read again until it ends.
-          consecutiveSaveFailures++;
-          long backoffMillis = saveRetryBackoffMillis(consecutiveSaveFailures);
-          logger.warn(
-              "Projection '{}' waits for its checkpoint row; reading again from the checkpoint"
-                  + " after {}ms: {}",
-              LogSanitizer.sanitizeForLog(projectionName.value()),
-              backoffMillis,
-              held.getMessage());
-          if (!sleptThrough(backoffMillis)) {
-            return;
-          }
-          reReadFromCheckpoint = true;
-        } catch (ProjectionCheckpointSaveException saveFailed) {
-          // Applied, not checkpointed, store unavailable — back off and re-read from the
-          // un-advanced checkpoint; the idempotent projection applies the batch again.
-          consecutiveSaveFailures++;
-          long backoffMillis = saveRetryBackoffMillis(consecutiveSaveFailures);
-          logger.warn(
-              "Projection '{}' applied the batch up to {} but the checkpoint save failed; re-reading"
-                  + " from the checkpoint after {}ms: {}",
-              LogSanitizer.sanitizeForLog(projectionName.value()),
-              saveFailed.offset().value(),
-              backoffMillis,
-              String.valueOf(saveFailed.getCause()));
-          if (!sleptThrough(backoffMillis)) {
-            return;
-          }
-          reReadFromCheckpoint = true;
-        }
-      }
-
-      // A short page is not the end of the stream: a store may return fewer events than asked
-      // for while more are committed, and readGlobalStream withholds everything from the append
-      // still in flight at the tail onwards. The offset advanced past this page, so the loop reads
-      // again from there and returns only when a read yields nothing (the isEmpty() check above),
-      // which keeps this method's catch-up-in-a-single-call contract.
     }
   }
 
-  private static long saveRetryBackoffMillis(int consecutiveFailures) {
-    return ResilientPollLoop.backoffDelay(
-            SAVE_RETRY_INITIAL_BACKOFF, SAVE_RETRY_MAX_BACKOFF, consecutiveFailures)
-        .toMillis();
+  /**
+   * Applies {@code page} chunk by chunk. After a held row or a failed save it waits, and leaves the
+   * rest to be read again.
+   *
+   * @return {@code false} when the caller was interrupted in a wait
+   */
+  private static boolean applied(ProjectionConsumer consumer, List<EventEnvelope> page, int size) {
+    for (int i = 0; i < page.size(); i += size) {
+      switch (consumer.applyChunk(page.subList(i, Math.min(i + size, page.size())))) {
+        case ChunkOutcome.Committed _ -> {}
+        case ChunkOutcome.RowHeld held -> {
+          return sleptThrough(held.backoff());
+        }
+        case ChunkOutcome.Retry retry -> {
+          return sleptThrough(retry.backoff());
+        }
+        // This runner has no lease and nothing stops it, and the consumer throws every other
+        // failure.
+        case ChunkOutcome.GivenUp _,
+            ChunkOutcome.Rejected _,
+            ChunkOutcome.LeaseLost _,
+            ChunkOutcome.Stopping _,
+            ChunkOutcome.Terminal _ ->
+            throw new IllegalStateException("A chunk of a polled projection cannot end this way");
+      }
+    }
+    return true;
   }
 
   /** Sleeps; {@code false}, with the interrupt flag set again, when it was interrupted. */
-  private static boolean sleptThrough(long millis) {
+  private static boolean sleptThrough(Duration wait) {
     try {
-      Thread.sleep(millis);
+      Thread.sleep(wait);
       return true;
     } catch (InterruptedException _) {
       Thread.currentThread().interrupt();
@@ -334,57 +338,31 @@ public final class PollingProjectionRunner implements ProjectionRunner {
     }
   }
 
-  private void processBatch(
-      ConsumerCheckpoint checkpoint,
-      ProjectionName projectionName,
-      Projection projection,
-      ProjectionDeliveryMode mode,
-      List<EventEnvelope> batch) {
-    GlobalOffset newOffset = batch.getLast().globalOffset();
-    long start = System.nanoTime();
-    try {
-      // Only a registration that writes through the handed repository has a read model in the
-      // processor's store to prepare.
-      boolean writesReadModel = mode.writesInCheckpointTransaction();
-      checkpoint.commit(
-          batch,
-          newOffset,
-          // Single-runner mode: no leadership on this runner, so the commit is unfenced by
-          // design.
-          0L,
-          // Only a TRANSACTIONAL_LOCAL / EXTERNAL_EFFECT registration may write inside the
-          // processor's transaction; an AT_LEAST_ONCE_IDEMPOTENT one is handed null.
-          txRepository -> projection.process(batch, writesReadModel ? txRepository : null),
-          writesReadModel);
-      recordProcessed(projectionName, batch.size());
-    } catch (RuntimeException e) {
-      recordFailed(projectionName);
-      throw e;
-    } finally {
-      recordDuration(projectionName, System.nanoTime() - start);
-    }
-  }
-
   /**
-   * Records {@code count} processed events; metric failures never disrupt projection processing.
+   * One call of {@code run}. The thread is its caller's: nothing stops the call but the caller's
+   * own interrupt, from which nothing is held back, and no health entry shows it.
    */
-  private void recordProcessed(ProjectionName projectionName, int count) {
-    for (int i = 0; i < count; i++) {
-      metrics.recordProjectionProcessed(projectionName);
+  private static final class CallersRun implements ProjectionConsumer.Run {
+    @Override
+    public boolean isRunning() {
+      return true;
     }
-  }
 
-  private void recordFailed(ProjectionName projectionName) {
-    metrics.recordProjectionFailed(projectionName);
-  }
+    @Override
+    public boolean halt(Runnable haltConsumer) {
+      haltConsumer.run();
+      return true;
+    }
 
-  /** Records the delivery-mode gauge; metric failures never disrupt projection processing. */
-  private void recordDeliveryMode(ProjectionName projectionName, ProjectionDeliveryMode mode) {
-    metrics.recordProjectionDeliveryMode(projectionName, mode);
-  }
+    @Override
+    public void unlessEnded(Runnable record) {
+      // The projection has no health entry here.
+    }
 
-  private void recordDuration(ProjectionName projectionName, long durationNanos) {
-    metrics.recordProjectionDuration(projectionName, durationNanos);
+    @Override
+    public <T> T heldFromClose(Supplier<T> write) {
+      return write.get();
+    }
   }
 
   /**

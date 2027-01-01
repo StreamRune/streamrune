@@ -125,6 +125,10 @@ class ProjectionDeadLetteredMetricTest {
       Awaitility.await()
           .atMost(Duration.ofSeconds(5))
           .until(() -> offsets.getLastOffset(name).value() == 1L);
+      // The runner counts right after it moves the offset.
+      Awaitility.await()
+          .atMost(Duration.ofSeconds(5))
+          .until(() -> metrics.count("projection.deadLettered") > 0);
       // The offset advanced past the dead-lettered range, so later ticks find no events to re-drive
       // — the counter must be at exactly one, tagged with the projection name.
       assertEquals(1, metrics.count("projection.deadLettered"), "dead-letter counter fires once");

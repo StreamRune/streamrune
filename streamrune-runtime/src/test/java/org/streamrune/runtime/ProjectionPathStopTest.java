@@ -63,12 +63,7 @@ class ProjectionPathStopTest {
       harness.awaitEnd();
 
       assertThat(harness.state()).isEqualTo("STOPPED");
-      assertThat(harness.checkpoint())
-          .isEqualTo(
-              switch (path) {
-                case CATCH_UP, LIVE -> 2;
-                default -> 6; // the scheduled runner finishes the page it has read
-              });
+      assertThat(harness.checkpoint()).isEqualTo(2);
 
       harness.start();
       harness.awaitCheckpoint(8);
@@ -356,18 +351,20 @@ class ProjectionPathStopTest {
       harness.startWith(2);
       Throwable thrown = harness.awaitEnd().thrown();
 
+      harness.awaitThat("the lease is given back", () -> !harness.allCalls(Op.RESIGN).isEmpty());
       assertThat(harness.allCalls(Op.RESIGN)).hasSize(1);
       assertThat(harness.calls(Op.READ_PAGE, Op.COMMIT)).isEmpty();
-      assertThat(healthOf(harness).status()).isEqualTo(SubscriptionHealth.Status.DOWN);
+      assertThat(harness.state()).isEqualTo("ERROR");
+      assertThat(harness.lastError()).isEqualTo("an optional class");
       if (path == Path.CATCH_UP) {
         assertThat(thrown).isInstanceOf(NoClassDefFoundError.class);
-        assertThat(harness.state()).isEqualTo("ERROR");
-        assertThat(harness.lastError()).isEqualTo("an optional class");
+        assertThat(healthOf(harness).status()).isEqualTo(SubscriptionHealth.Status.DOWN);
       } else {
-        // The scheduled runner reports an error of the drain only: this one leaves no trace here.
-        assertThat(harness.state()).isEqualTo("STOPPED");
-        assertThat(harness.lastError()).isNull();
-        assertThat(harness.messages(Level.ERROR)).isEmpty();
+        awaitTheTerminalMark(harness);
+        assertThat(harness.messages(Level.ERROR))
+            .singleElement()
+            .asString()
+            .contains("terminated on an unrecoverable error");
       }
     }
   }

@@ -45,6 +45,7 @@ import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.test.InMemoryOffsetStore;
 import org.streamrune.test.InMemoryProjectionRepository;
+import org.streamrune.test.MutableClock;
 
 class ScheduledProjectionRunnerTest {
 
@@ -615,10 +616,10 @@ class ScheduledProjectionRunnerTest {
   }
 
   @Test
-  void leaderTick_stampFailure_skipsTheTick_failsClosed() {
+  void leaderTick_stampFailure_isRetriedInTheTick_failsClosed() {
     // Fail-closed discipline: draining WITHOUT the takeover stamp would leave the fence
-    // inert for the superseded leader, so a stamp failure must skip the whole tick (no read, no
-    // process, no advance) and the next cron fire retries the stamp.
+    // inert for the superseded leader, so nothing is read, processed or advanced before the stamp
+    // has succeeded. The tick tries it again: the next cron fire can be a day away.
     var store = listStore(List.of(evt(Instant.parse("2026-01-01T00:00:00Z")))); // offset 1
     var offsets = memOffsetStore();
 
@@ -643,6 +644,7 @@ class ScheduledProjectionRunnerTest {
           public void close() {}
         };
 
+    var clock = MutableClock.startingAt(Instant.parse("2026-01-01T23:59:59.980Z"));
     var stampAttempts = new AtomicInteger();
     var drainedBeforeStamp = new java.util.concurrent.atomic.AtomicBoolean(false);
     var stampSucceeded = new java.util.concurrent.atomic.AtomicBoolean(false);
@@ -670,6 +672,7 @@ class ScheduledProjectionRunnerTest {
 
           @Override
           public void stampFencingEpoch(ProjectionName name, long fencingEpoch) {
+            clock.setInstant(Instant.parse("2026-01-02T00:00:00Z")); // the next fire is a day away
             if (stampAttempts.incrementAndGet() <= 1) {
               throw new RuntimeException("simulated transient stamp failure");
             }
@@ -688,8 +691,10 @@ class ScheduledProjectionRunnerTest {
             .register(
                 ProjectionName.of("stamp-fail"),
                 batch -> {},
-                "* * * * * *",
+                "0 0 0 * * *",
                 AT_LEAST_ONCE_IDEMPOTENT)
+            .drainRetryBackoff(Duration.ofMillis(10), Duration.ofMillis(10))
+            .clock(clock)
             .build();
     runner.start();
 
@@ -698,10 +703,10 @@ class ScheduledProjectionRunnerTest {
         .until(() -> offsets.getLastOffset(ProjectionName.of("stamp-fail")).value() == 1L);
 
     assertThat(stampAttempts.get())
-        .as("the failed stamp is retried on the next cron fire")
+        .as("the failed stamp is retried before anything else")
         .isGreaterThanOrEqualTo(2);
     assertThat(drainedBeforeStamp.get())
-        .as("FAIL-CLOSED: nothing may be drained on a tick whose stamp did not commit")
+        .as("FAIL-CLOSED: nothing may be drained before the stamp has committed")
         .isFalse();
   }
 
@@ -1341,7 +1346,8 @@ class ScheduledProjectionRunnerTest {
           .until(
               () ->
                   List.copyOf(appender.list).stream()
-                      .anyMatch(e -> e.getFormattedMessage().contains("drain failed")));
+                      .anyMatch(
+                          e -> e.getFormattedMessage().contains("dead-letter WRITE failed (")));
       runner.close();
       runner = null;
 
@@ -1358,16 +1364,6 @@ class ScheduledProjectionRunnerTest {
                 assertThat(e.getThrowableProxy())
                     .as("the WARN must not repeat the stack trace of the ERROR line")
                     .isNull();
-              });
-      var drainErrors =
-          events.stream().filter(e -> e.getFormattedMessage().contains("drain failed")).toList();
-      assertThat(drainErrors)
-          .isNotEmpty()
-          .allSatisfy(
-              e -> {
-                assertThat(e.getLevel()).isEqualTo(ch.qos.logback.classic.Level.ERROR);
-                assertThat(e.getThrowableProxy()).isNotNull();
-                assertThat(e.getThrowableProxy().getMessage()).isEqualTo("boom");
               });
       assertThat(events)
           .filteredOn(

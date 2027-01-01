@@ -555,6 +555,9 @@ puts the registration in `ERROR`, the health contributor reports the subscriptio
 - two runners are registered under one projection name and commit through one processor while
   reading their checkpoint from different offset stores.
 
+`ContinuousProjectionRunner.run()` throws that exception when the projection was catching up, and
+returns when it was live.
+
 The read model is not written twice: every rejected batch rolls back before its first write. Give
 the runner a matching pair — `PostgresReadModelStore#checkpointTarget()` for a
 `JdbcProjectionRepository`, `PostgresOffsetStore#subscriptionCheckpoint()` for the subscription
@@ -572,8 +575,8 @@ A runner without an `AtomicBatchProcessor` does not build — `AtomicBatchProces
 is the named non-transactional choice for a runner of `AT_LEAST_ONCE_IDEMPOTENT` projections without
 leadership. It runs `process(batch, null)` and then saves the checkpoint: two commits. When that
 save fails after `process` succeeded, the runner retries the batch from the unchanged checkpoint —
-with backoff, or on the next tick for `ScheduledProjectionRunner` — under every error strategy; the
-range is never skipped and never dead-lettered.
+with backoff, and within the same fire for `ScheduledProjectionRunner` — under every error strategy;
+the range is never skipped and never dead-lettered.
 
 **When a batch fails.** The runner's `ProjectionErrorStrategy` decides. `HALT` retries the batch
 from the checkpoint and stops the runner with an error once the same batch keeps failing: after 50
@@ -628,7 +631,8 @@ attempts come up to a minute apart, 60 to 80 in an hour. When the failure comes 
 an `EXTERNAL_EFFECT` projection outside the database, each attempt repeats the effect, for as long as
 the outage lasts.
 
-The count is kept in memory, so a restart or a new leader starts it again, from the same checkpoint.
+The count is kept in memory, so a restart, a new leader or a runner that lost its lease and got it
+back starts it again, from the same checkpoint.
 A classifier that throws is logged at ERROR, and the failure is treated as `POISON`. A retry runs
 `process` again: under `TRANSACTIONAL_LOCAL` and `EXTERNAL_EFFECT` the failed attempt has rolled
 back, and an `AT_LEAST_ONCE_IDEMPOTENT` projection applies the same events again, as after a crash.

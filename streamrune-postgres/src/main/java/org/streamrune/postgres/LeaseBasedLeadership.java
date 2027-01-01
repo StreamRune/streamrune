@@ -334,8 +334,7 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
       // class the heartbeat already documents as expected and retryable — a
       // wrapped/routing/lazy DataSource throwing IllegalStateException from getConnection() —
       // would escape here into the runners, which call tryAcquire BARE on their tick paths:
-      // ContinuousProjectionRunner would die terminally (state=ERROR via its catch(Throwable)) and
-      // ScheduledProjectionRunner's loop thread silently as STOPPED — a transient blip would become
+      // a projection would end in ERROR — a transient blip would become
       // a permanent, per-replica, restart-requiring outage. An Error is deliberately NOT caught:
       // swallowing an OOME/StackOverflowError as "standby" would mask a fatal JVM condition, and
       // the runners' own Error discipline terminates loudly with

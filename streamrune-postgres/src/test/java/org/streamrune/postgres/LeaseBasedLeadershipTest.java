@@ -543,7 +543,7 @@ class LeaseBasedLeadershipTest {
     // Repro: runners call tryAcquire bare on every tick. The earlier catch hardened only
     // SQLException, but the failure class the heartbeat explicitly documents as expected
     // and retryable — a wrapped/routing/lazy DataSource throwing IllegalStateException from
-    // getConnection() — passed straight through: ContinuousProjectionRunner.awaitLeadership let it
+    // getConnection() — passed straight through: ContinuousProjectionRunner let it
     // reach run()'s catch(Throwable) (state=ERROR, terminal death), and ScheduledProjectionRunner's
     // runLoop has no catch at all around its tryAcquire, so the projection thread died silently as
     // STOPPED. A transient infra blip became a permanent, restart-requiring, per-replica outage —

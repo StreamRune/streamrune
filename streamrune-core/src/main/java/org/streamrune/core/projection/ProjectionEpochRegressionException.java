@@ -12,15 +12,15 @@ import org.streamrune.core.types.ProjectionName;
  * EXCLUDED.epoch > subscription_checkpoint.epoch}, so three quite different situations all produced
  * the same 0-row outcome: a same-epoch re-stamp (every scheduled tick — benign), a late stamp from
  * a leader that has since been superseded (benign), and "the epoch I was handed is BELOW the stored
- * one" (never benign). Discarding the row count made them indistinguishable, so {@code
- * stampTakeoverEpoch} reported success and the runner proceeded to CATCHING_UP — where every {@code
- * executeAtomically} is rejected by {@code rejectStaleEpoch}, and the runners classify that
- * rejection as a benign LEADERSHIP/CAS signal: abandon the batch without advancing, re-check
- * leadership (still legitimately held), go LIVE, convert every live rejection to {@code
- * LeadershipLostException} so the subscription does not advance either. Net effect: the read model
- * froze permanently, on every replica, at INFO log level, with the state reported LIVE and health
- * UP. The guard "did the row exist / did the stamp succeed" simply cannot answer "was this
- * observation produced by a HIGHER epoch".
+ * one" (never benign). Discarding the row count made them indistinguishable, so the stamp reported
+ * success and the runner proceeded to CATCHING_UP — where every {@code executeAtomically} is
+ * rejected by {@code rejectStaleEpoch}, and the runners classify that rejection as a benign
+ * LEADERSHIP/CAS signal: abandon the batch without advancing, re-check leadership (still
+ * legitimately held), go LIVE, convert every live rejection to {@code LeadershipLostException} so
+ * the subscription does not advance either. Net effect: the read model froze permanently, on every
+ * replica, at INFO log level, with the state reported LIVE and health UP. The guard "did the row
+ * exist / did the stamp succeed" simply cannot answer "was this observation produced by a HIGHER
+ * epoch".
  *
  * <p><b>How it is reached.</b> An operator clears the lease table to unstick leadership ({@code
  * DELETE FROM subscription_leases;} — a natural reflex, and what the framework's own

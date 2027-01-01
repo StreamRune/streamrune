@@ -206,12 +206,12 @@ class ProjectionPathWakeUpAndLeaseWatchTest {
       harness.startWith(2);
 
       if (path == Path.SCHEDULED) {
-        // The scheduled runner ends its drain: the next try is at the next fire, a day away here.
+        // In the same fire: the next one is a day away here.
         harness.awaitThat("asleep", () -> sleepsUntilTheNextDay(harness));
-        assertThat(harness.checkpoint()).isZero();
-        assertThat(harness.applied()).isEqualTo(Map.of(1L, 1, 2L, 1));
+        assertThat(harness.checkpoint()).isEqualTo(2);
+        assertThat(harness.applied()).isEqualTo(Map.of(1L, 2, 2L, 2));
         assertThat(harness.lastError()).isNull();
-        assertThat(healthOf(harness).errorCount()).isEqualTo(1);
+        assertThat(healthOf(harness).errorCount()).isZero();
       } else {
         harness.awaitCheckpoint(2);
         assertThat(harness.applied()).isEqualTo(Map.of(1L, 2, 2L, 2));
@@ -222,8 +222,8 @@ class ProjectionPathWakeUpAndLeaseWatchTest {
           .contains("up to 2 but the checkpoint save failed")
           .contains(
               switch (path) {
-                case CATCH_UP, POLLING -> "re-reading from the checkpoint after";
-                case LIVE, SCHEDULED -> "re-reading from the checkpoint:";
+                case CATCH_UP, SCHEDULED, POLLING -> "re-reading from the checkpoint after";
+                case LIVE -> "re-reading from the checkpoint:";
               });
       // The poll loop of a live subscription logs the failure once more.
       assertThat(harness.messages(Level.ERROR)).hasSize(path == Path.LIVE ? 1 : 0);

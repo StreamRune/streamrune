@@ -215,7 +215,10 @@ public final class MultiProjectionRunner implements AutoCloseable {
                       // finally has already set state=ERROR and marked the projection terminally
                       // DOWN and resigned leadership for this name, so a standby
                       // replica takes over immediately — nothing to resign here; we only log.
-                      logger.error("Projection '{}' failed", reg.name().value(), e);
+                      logger.error(
+                          "Projection '{}' failed",
+                          reg.name().value(),
+                          ProjectionConsumer.loggable(e));
                     }
                   });
 

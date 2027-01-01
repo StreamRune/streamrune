@@ -373,8 +373,8 @@ public final class SubscriptionHealthContributor {
    *
    * <p>{@link #register} always starts fresh (errorCount reset to 0) — correct for a genuinely new
    * registration, but wrong for the catch-up-&gt;live transition: the standby view registered by
-   * {@code ContinuousProjectionRunner.registerStandbyHealthView} may have just accrued errors from
-   * a dead-lettered/skipped catch-up chunk, and swapping in the live lifecycle via plain {@code
+   * the {@code ContinuousProjectionRunner} for its whole run may have just accrued errors from a
+   * dead-lettered/skipped catch-up chunk, and swapping in the live lifecycle via plain {@code
    * register} silently discarded that count the instant the runner reported itself LIVE — a poison
    * in the very last catch-up page followed by a quiet live stream then read UP over a read model
    * with a hole, with no clean batch ever having run to legitimately earn it. This keeps the error

@@ -109,6 +109,8 @@ class CatchThrowableRatchetTest {
               "streamrune-runtime/src/main/java/org/streamrune/runtime/PollingEventSubscription.java",
               1),
           entry(
+              "streamrune-runtime/src/main/java/org/streamrune/runtime/ProjectionConsumer.java", 1),
+          entry(
               "streamrune-runtime/src/main/java/org/streamrune/runtime/ResilientPollLoop.java", 1),
           entry("streamrune-runtime/src/main/java/org/streamrune/runtime/SagaRunner.java", 5),
           entry(
