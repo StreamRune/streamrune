@@ -888,7 +888,8 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
       case COMPENSATING_REFUSED -> {
         // Every failed compensation command attempted nothing — REFUSED ADMISSION (open breaker,
         // closing bus, interceptor veto), or refused by this replica being behind the stored
-        // schema (the store refused the load) — so this is NOT recorded as a re-drive:
+        // schema (the store refused the load), or refused because the episode outlived the inbox
+        // window while the command waited — so this is NOT recorded as a re-drive:
         // counting it would, one cycle past giveUpAfter, FAULT the saga with zero actual
         // dispatches (the class DeadLetterRetryRunner also guards against). The saga stays
         // COMPENSATING and is re-driven next cycle, until the gate lifts or a replica that reads
@@ -901,8 +902,9 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
         // dispatches behind it. The INFO line below is the refusal's only signal.
         LOG.info(
             "Re-drive of stuck compensation for {} saga {} was refused (circuit breaker open, bus"
-                + " closing, interceptor veto, or this replica is behind the stored schema of the"
-                + " command's aggregate) — not counted as an attempt; retried next cycle",
+                + " closing, interceptor veto, this replica is behind the stored schema of the"
+                + " command's aggregate, or the episode's keys expired while the command waited)"
+                + " — not counted as an attempt; retried next cycle",
             sagaTypeName,
             LogSanitizer.sanitizeForLog(cs.sagaId().value()));
       }

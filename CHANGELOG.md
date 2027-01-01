@@ -43,6 +43,21 @@ rebuild the projection if it misses any.
   runner leads again. In `1.1.0` the runner takes it for a batch of the new lease: if it fails, `SKIP`
   and `DLQ` move the checkpoint past events that the new lease has not tried, and `HALT` stops the
   projection. The page is abandoned, and its events are read again from the checkpoint.
+- **A replay of a dead-lettered command does not apply it twice when it waits past the inbox
+  window.** The runner refuses a keyed entry that is older than the retention of the command inbox
+  (7 days by default). In `1.1.0` it looks at the age only before the dispatch. When the replay then
+  waits, for an interceptor or the lock of the stream, and the sweeper prunes the key meanwhile, a
+  command that had been applied runs again. The age is checked again under the lock when the inbox
+  has no row: `retry` answers `STALE_REPLAY_BLOCKED`, and the entry stays for an operator. The
+  schedule does the same. `force` still replays such an entry.
+- **A saga does not run a command twice when it waits past the inbox window.** A saga that goes on
+  with its compensation, or replays a forward step, sends the commands again under their keys, and
+  the command inbox answers the ones that ran. In `1.1.0` the age of the keys is checked only before
+  the first command. When a command then waits and the sweeper prunes its key meanwhile, it runs
+  again, a refund for example. The age is checked again for each command the inbox has no row for,
+  for the compensation sweeper, the timeout runner, an event and an operator's call. The saga ends
+  `FAULTED`, and an operator's call answers `STALE_COMPENSATION_BLOCKED` or `STALE_REDRIVE_BLOCKED`.
+  `force` still goes on.
 - **A dead-lettered command without an idempotency key is replayed whatever the characters of its
   id.** A command id may have 255 characters, and the key of its replay is the id with a prefix. With
   more than 250 characters outside the Basic Multilingual Plane (emoji, for example) the key is too

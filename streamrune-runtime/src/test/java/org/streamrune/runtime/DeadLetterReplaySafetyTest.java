@@ -20,6 +20,7 @@ import org.streamrune.core.AggregateHistory;
 import org.streamrune.core.AggregateState;
 import org.streamrune.core.Command;
 import org.streamrune.core.CommandBus;
+import org.streamrune.core.CommandInterceptor;
 import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.DeadLetterRetryPolicy;
 import org.streamrune.core.DeadLetterRetryPolicy.UnkeyedReplay;
@@ -29,6 +30,7 @@ import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.EventTypeRegistry;
+import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.StopSignal;
 import org.streamrune.core.StreamRuneMetrics;
@@ -102,13 +104,16 @@ class DeadLetterReplaySafetyTest {
   static final class FailingAppends implements EventStore {
     private final EventStore delegate;
     private final AtomicInteger failures;
+    private final Runnable before;
 
-    FailingAppends(EventStore delegate, int failures) {
+    FailingAppends(EventStore delegate, int failures, Runnable before) {
       this.delegate = delegate;
+      this.before = before;
       this.failures = new AtomicInteger(failures);
     }
 
     private void maybeFail(StreamId streamId) {
+      before.run();
       if (failures.getAndUpdate(n -> n > 0 ? n - 1 : 0) > 0) {
         throw new EventStoreException("seeded transient append failure for stream: " + streamId);
       }
@@ -201,6 +206,12 @@ class DeadLetterReplaySafetyTest {
     final VirtualThreadCommandBus bus;
     final DeadLetterRetryRunner runner;
 
+    /** What the bus's interceptor does before each command. */
+    Runnable beforeCommand = () -> {};
+
+    /** What the store does before each append. */
+    Runnable beforeAppend = () -> {};
+
     Harness(boolean withInbox, int appendFailures, DeadLetterRetryPolicy policy) {
       store =
           withInbox
@@ -209,7 +220,15 @@ class DeadLetterReplaySafetyTest {
       var busBuilder =
           VirtualThreadCommandBus.builder()
               .eventTypeRegistry(TestEventTypes.simpleNames())
-              .eventStore(new FailingAppends(store, appendFailures))
+              .eventStore(new FailingAppends(store, appendFailures, () -> beforeAppend.run()))
+              .interceptors(
+                  new CommandInterceptor() {
+                    @Override
+                    public boolean before(CommandInterceptor.CommandContext context) {
+                      beforeCommand.run();
+                      return true;
+                    }
+                  })
               .deadLetterQueue(dlq)
               .objectMapper(MAPPER)
               .register(
@@ -536,6 +555,126 @@ class DeadLetterReplaySafetyTest {
     assertEquals(0, entry.dlqAttempts(), "a refusal leaves the entry unchanged");
     assertNull(entry.lastAttemptAt());
     assertEquals(List.of("AdjustStock"), h.metrics.staleBlocked);
+  }
+
+  /** A dead-lettered command whose caller applied it later, one millisecond before the boundary. */
+  private static Harness appliedAndAboutToGoStale(DeadLetterRetryPolicy policy) {
+    var h = new Harness(true, 1, policy);
+    var reserve = new AdjustStock("p-1", -3);
+    assertDeadLettered(() -> h.bus.execute(reserve, key("reserve-o-1")));
+    h.bus.execute(reserve, key("reserve-o-1"));
+    assertEquals(97, h.units("p-1"));
+    h.runnerClock.advance(
+        Duration.between(
+            h.runnerClock.instant(),
+            h.onlyEntry().firstAttemptAt().plus(INBOX_WINDOW).minusMillis(1)));
+    return h;
+  }
+
+  private static void theSweeperPrunesTheRow(Harness h) {
+    h.runnerClock.advance(Duration.ofMinutes(1));
+    assertEquals(
+        1,
+        h.inbox.deleteProcessedBefore(
+            h.runnerClock.instant().minus(INBOX_WINDOW), StopSignal.NEVER));
+  }
+
+  private static void assertRefusedUnchanged(Harness h) {
+    assertEquals(97, h.units("p-1"), "the command is not applied a second time");
+    assertEquals(0, h.onlyEntry().dlqAttempts(), "a refusal leaves the entry unchanged");
+    assertNull(h.onlyEntry().lastAttemptAt());
+    assertEquals(List.of("AdjustStock"), h.metrics.staleBlocked);
+  }
+
+  @Test
+  void aReplayThatWaitsWhileItsRowIsPruned_isRefused() {
+    var h = appliedAndAboutToGoStale(null);
+    h.beforeCommand = () -> theSweeperPrunesTheRow(h);
+
+    assertEquals(RetryOutcome.STALE_REPLAY_BLOCKED, h.runner.retry(h.onlyEntry().commandId()));
+
+    assertRefusedUnchanged(h);
+  }
+
+  @Test
+  void aScheduledReplayThatWaitsWhileItsRowIsPruned_isRefused_andStaysForAnOperator() {
+    var h = appliedAndAboutToGoStale(immediate(UnkeyedReplay.OPERATOR_ONLY));
+    h.beforeCommand = () -> theSweeperPrunesTheRow(h);
+
+    h.runner.pollCycle();
+    h.runner.pollCycle();
+
+    assertRefusedUnchanged(h);
+    assertEquals(1, h.metrics.lastAwaiting());
+  }
+
+  @Test
+  void aReplayThatWaitsPastTheWindowWhileItsRowIsStillThere_isAnsweredFromTheInbox() {
+    var h = appliedAndAboutToGoStale(null);
+    h.beforeCommand = () -> h.runnerClock.advance(Duration.ofMinutes(1));
+
+    assertEquals(RetryOutcome.REPLAYED, h.runner.retry(h.onlyEntry().commandId()));
+
+    assertEquals(97, h.units("p-1"));
+    assertTrue(h.dlq.all().isEmpty());
+  }
+
+  @Test
+  void aForcedReplayThatWaitsWhileItsRowIsPruned_runsTheCommandAgain() {
+    var h = appliedAndAboutToGoStale(null);
+    h.beforeCommand = () -> theSweeperPrunesTheRow(h);
+
+    assertEquals(RetryOutcome.REPLAYED, h.runner.retry(h.onlyEntry().commandId(), true));
+
+    assertEquals(94, h.units("p-1"));
+  }
+
+  @Test
+  void aCommandNeverApplied_isReplayedUpToTheBoundary_andRefusedAfterIt() {
+    for (boolean past : List.of(false, true)) {
+      var h = new Harness(true, 1, null);
+      assertDeadLettered(() -> h.bus.execute(new AdjustStock("p-1", 50), key("restock")));
+      var entry = h.onlyEntry();
+      h.beforeCommand =
+          () ->
+              h.runnerClock.advance(
+                  Duration.between(
+                      h.runnerClock.instant(),
+                      entry.firstAttemptAt().plus(INBOX_WINDOW).plusMillis(past ? 1 : 0)));
+
+      assertEquals(
+          past ? RetryOutcome.STALE_REPLAY_BLOCKED : RetryOutcome.REPLAYED,
+          h.runner.retry(entry.commandId()));
+
+      assertEquals(past ? 100 : 150, h.units("p-1"));
+    }
+  }
+
+  @Test
+  void theAgeIsCheckedOnEveryAttemptOfAReplay() {
+    var h = new Harness(true, 1, null);
+    assertDeadLettered(() -> h.bus.execute(new AdjustStock("p-1", 50), key("restock")));
+    var commandId = h.onlyEntry().commandId();
+    var appends = new AtomicInteger();
+    h.beforeAppend =
+        () -> {
+          appends.incrementAndGet();
+          h.runnerClock.advance(INBOX_WINDOW.plusDays(1));
+          throw new OptimisticLockException("product:p-1", 0, 1);
+        };
+
+    assertEquals(RetryOutcome.STALE_REPLAY_BLOCKED, h.runner.retry(commandId));
+
+    assertEquals(1, appends.get(), "the second attempt does not reach the store");
+    assertEquals(100, h.units("p-1"));
+    assertEquals(0, h.onlyEntry().dlqAttempts());
+  }
+
+  @Test
+  void theRefusalIsFoundUnderADecoratorsException() {
+    var refusal = new ReplayOutlivedItsKeyException();
+    assertTrue(ReplayOutlivedItsKeyException.isCauseOf(new IllegalStateException("x", refusal)));
+    assertFalse(ReplayOutlivedItsKeyException.isCauseOf(new IllegalStateException("x")));
   }
 
   @Test

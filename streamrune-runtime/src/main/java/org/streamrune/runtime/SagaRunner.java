@@ -12,6 +12,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import org.slf4j.Logger;
@@ -1360,7 +1361,7 @@ public final class SagaRunner<S extends SagaState> {
    */
   StepOutcome feedReplay(
       SagaId sagaId, EventEnvelope event, boolean startPath, boolean operatorForced) {
-    return feedReplay(sagaId, event, startPath, operatorForced, false);
+    return feedReplay(sagaId, event, startPath, operatorForced, false, () -> false);
   }
 
   /**
@@ -1368,23 +1369,28 @@ public final class SagaRunner<S extends SagaState> {
    * {@code nullSagaEntry} says whether it is a null-saga entry. A start event that still meets
    * another saga type's row under its saga id writes no other entry: a named entry is refreshed
    * with the collision as its cause; a null-saga entry that records the collision is kept as it is,
-   * and one of another cause is given the collision as its cause.
+   * and one of another cause is given the collision as its cause. {@code outlivedItsKeys} is {@code
+   * ForwardStep.outlivedItsKeys}; a forward command it refuses propagates as {@link
+   * ReplayOutlivedItsKeyException}.
    */
   StepOutcome feedReplay(
       SagaId sagaId,
       EventEnvelope event,
       boolean startPath,
       boolean operatorForced,
-      boolean nullSagaEntry) {
+      boolean nullSagaEntry,
+      BooleanSupplier outlivedItsKeys) {
     Objects.requireNonNull(sagaId, SAGA_ID_REQUIRED);
     if (!traced) {
-      return feedReplayStep(sagaId, event, startPath, operatorForced, nullSagaEntry);
+      return feedReplayStep(
+          sagaId, event, startPath, operatorForced, nullSagaEntry, outlivedItsKeys);
     }
     // The replayer's feed is a step of its saga like a live delivery: the same span, whose
     // outcome is FAULTED where the poison handler swallows the event's poison.
     TraceScope scope = startStepSpan(sagaId, event);
     try {
-      StepOutcome outcome = feedReplayStep(sagaId, event, startPath, operatorForced, nullSagaEntry);
+      StepOutcome outcome =
+          feedReplayStep(sagaId, event, startPath, operatorForced, nullSagaEntry, outlivedItsKeys);
       scope.setAttribute(TraceAttributes.SAGA_STEP_OUTCOME, stepOutcome(outcome));
       scope.recordSuccess();
       return outcome;
@@ -1404,7 +1410,8 @@ public final class SagaRunner<S extends SagaState> {
       EventEnvelope event,
       boolean startPath,
       boolean operatorForced,
-      boolean nullSagaEntry) {
+      boolean nullSagaEntry,
+      BooleanSupplier outlivedItsKeys) {
     try (var _ = stepLock.enterStep(sagaType, sagaId)) {
       for (int attempt = 1; ; attempt++) {
         try {
@@ -1414,7 +1421,8 @@ public final class SagaRunner<S extends SagaState> {
           return executor.execute(
               sagaId,
               row,
-              new SagaTrigger.ForwardStep(event, startPath, true, true, operatorForced));
+              new SagaTrigger.ForwardStep(
+                  event, startPath, true, true, operatorForced, outlivedItsKeys));
         } catch (SagaRowConflictException conflict) {
           rerunOrPropagate(sagaId, event, attempt, conflict, /* replay= */ true);
         } catch (SagaPoisonException poison) {
