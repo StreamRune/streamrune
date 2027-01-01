@@ -24,7 +24,9 @@ import org.streamrune.core.types.SubscriptionName;
  * runs; a follower there acts nowhere.
  *
  * <p>One anchor at a time per lease object: {@link #anchor()} refuses a second one while the first
- * is open. Leadership decides nothing about correctness: the saga row's compare-and-swap, the
+ * is open. An anchor that opens while the one before it is still giving the lease back stands by
+ * until that is done: a resign names no holder within the process, and would end the lease of the
+ * new one. Leadership decides nothing about correctness: the saga row's compare-and-swap, the
  * command inbox and the forward fence hold during every handover overlap, with or without a lease.
  *
  * <p>A lease over {@link SubscriptionLeadership#NOOP}, and {@link #ungated()}, is <em>ungated</em>:
@@ -47,11 +49,14 @@ public final class SubscriptionLease {
   private final SubscriptionName name;
   private final boolean gated;
   private final LongSupplier nanoTime;
-  // Guards openAnchor, everAnchored and each anchor's closed flag; never held across a call to the
-  // leadership.
+  // Guards openAnchor, everAnchored, resigning and each anchor's closed flag; never held across a
+  // call to the leadership.
   private final ReentrantLock lock = new ReentrantLock();
   private volatile Anchor openAnchor;
   private volatile boolean everAnchored;
+  // The resigns of closed anchors that have not returned. Raised before the next anchor can open,
+  // so an open anchor that has led finds none.
+  private volatile int resigning;
 
   private SubscriptionLease(
       SubscriptionLeadership leadership, SubscriptionName name, LongSupplier nanoTime) {
@@ -138,7 +143,26 @@ public final class SubscriptionLease {
     if (!gated) {
       return true;
     }
-    return openAnchor != null && leadership.current(name).isPresent();
+    return openAnchor != null && isHeld();
+  }
+
+  /** Whether the lease is held here, and not being given back by a closed anchor. */
+  private boolean isHeld() {
+    return resigning == 0 && leadership.current(name).isPresent();
+  }
+
+  /** Gives the lease back; {@link #resigning} was raised for it under the lock. */
+  private void resign() {
+    try {
+      leadership.resign(name);
+    } finally {
+      lock.lock();
+      try {
+        resigning--;
+      } finally {
+        lock.unlock();
+      }
+    }
   }
 
   /**
@@ -176,15 +200,19 @@ public final class SubscriptionLease {
      * Whether this process leads now, acquiring the lease when it does not: {@code true} at once
      * while the lease is held (no statement). Otherwise one {@code tryAcquire} — unless the
      * previous attempt of this anchor is younger than {@code minAttemptInterval}, then {@code
-     * false} with no statement. A grant that arrives after {@link #close()} ran is given back.
-     * {@code false} after {@link #close()}.
+     * false} with no statement; {@code false} too, and no attempt, while an anchor before this one
+     * gives the lease back. A grant that arrives after {@link #close()} ran is given back. {@code
+     * false} after {@link #close()}.
      */
     public boolean lead(Duration minAttemptInterval) {
       Objects.requireNonNull(minAttemptInterval, "minAttemptInterval is required");
       if (closed) {
         return false;
       }
-      if (leadership.current(name).isPresent()) {
+      if (resigning > 0) {
+        return false;
+      }
+      if (isHeld()) {
         tookLease();
         return true;
       }
@@ -207,10 +235,11 @@ public final class SubscriptionLease {
         if (openAnchor != null) {
           return false; // a newer anchor of this lease owns the name now: leave the grant to it
         }
+        resigning++;
       } finally {
         lock.unlock();
       }
-      leadership.resign(name); // close() ran while the acquire was in flight
+      resign(); // close() ran while the acquire was in flight
       return false;
     }
 
@@ -219,7 +248,7 @@ public final class SubscriptionLease {
       if (closed) {
         return false;
       }
-      if (leadership.current(name).isPresent()) {
+      if (isHeld()) {
         return true;
       }
       lostLease();
@@ -255,13 +284,14 @@ public final class SubscriptionLease {
         }
         closed = true;
         leading = false;
+        resigning++;
         if (openAnchor == this) {
           openAnchor = null;
         }
       } finally {
         lock.unlock();
       }
-      leadership.resign(name);
+      resign();
     }
 
     /** Whether {@link #close()} has run; for tests. */

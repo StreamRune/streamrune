@@ -145,6 +145,19 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   outbox relay, the dead-letter retry, the saga timeouts, the compensation retry and the retention
   sweepers. `1.1.0` can take a thread that is being started, or one that has
   ended for a `close()`, for one that has died. A thread that ends by itself still reads `DOWN`.
+- **A lease that PostgreSQL grants or renews late is not taken for a live one.** When the answer to an
+  acquire or a renew is under way for longer than the lease lives, another instance can have the lease
+  by then. `1.1.0` reports the old lease as held, or puts it in place of a newer one of the same
+  instance, until the next renew. The time of a lease counts from the request, and a lease that is
+  answered too late, or after a resign of its name, is given back. Checks in the database protect
+  the rest: the epoch of a projection's checkpoint, the compare-and-swap of a saga and the command
+  inbox. The scheduled replay of dead letters without an idempotency key has only the lease, so with
+  `streamrune.dead-letter.unkeyed-replay` set to `automatic` two instances could replay one command.
+- **Closing a leased subscription does not end the lease of the one that replaces it in the same
+  process.** In `1.1.0` the old one can give the lease back after the new one has taken it: another
+  instance then takes over at once, while this one still reads as the leader until the next renew.
+  The new one takes the lease once the old one has given it back. This concerns `SubscriptionLease`,
+  and with it the saga timeouts and the compensation retry that follow the subscription's lease.
 
 ### Changed
 
