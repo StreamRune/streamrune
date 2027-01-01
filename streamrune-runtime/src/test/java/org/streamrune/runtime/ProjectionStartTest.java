@@ -970,6 +970,65 @@ class ProjectionStartTest {
     assertThat(reads).hasValue(1);
   }
 
+  /** The first look comes before the page, the second one before its batch. */
+  @ParameterizedTest
+  @ValueSource(ints = {1, 2})
+  void anInterruptedLookAtTheLease_endsTheRun_andIsNotTriedAgain(int interrupted) throws Exception {
+    append(3);
+    var looks = new AtomicInteger();
+    var looking = new CountDownLatch(1);
+    var waiting =
+        new SubscriptionLeadership() {
+          @Override
+          public Optional<Lease> tryAcquire(SubscriptionName name) {
+            return Optional.of(new Lease(1));
+          }
+
+          @Override
+          public Optional<Lease> current(SubscriptionName name) {
+            if (looks.incrementAndGet() == interrupted) {
+              looking.countDown();
+              try {
+                new CountDownLatch(1).await();
+              } catch (InterruptedException e) {
+                throw ProjectionStartTest.<RuntimeException>unchecked(e);
+              }
+            }
+            return Optional.of(new Lease(1));
+          }
+
+          @Override
+          public void resign(SubscriptionName name) {
+            // Nobody else waits for it.
+          }
+
+          @Override
+          public void close() {
+            // Holds nothing.
+          }
+        };
+    var runner =
+        ContinuousProjectionRunner.builder()
+            .eventStore(events)
+            .offsetStore(offsets)
+            .atomicProcessor(offsets)
+            .leadership(waiting)
+            .subscriptionConfig(fast())
+            .readRetryBackoff(SHORT, SHORT)
+            .build();
+    opened.add(runner);
+    Thread run =
+        Thread.ofVirtual().start(() -> runner.run(NAME, projection, AT_LEAST_ONCE_IDEMPOTENT));
+    assertThat(looking.await(PATIENCE.toSeconds(), TimeUnit.SECONDS)).isTrue();
+
+    run.interrupt();
+
+    assertThat(run.join(PATIENCE)).isTrue();
+    assertThat(runner.state()).isEqualTo(ProjectionState.STOPPED);
+    assertThat(looks).hasValue(interrupted);
+    assertThat(processed).isEmpty();
+  }
+
   /** As Kotlin and Scala code throws a checked exception: undeclared. */
   @SuppressWarnings("unchecked")
   private static <E extends Exception> E unchecked(Exception failure) throws E {

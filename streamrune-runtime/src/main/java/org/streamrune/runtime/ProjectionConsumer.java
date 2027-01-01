@@ -266,6 +266,7 @@ final class ProjectionConsumer {
     }
 
     void notBegun(String what, Exception why) {
+      keepInterrupt(why);
       whatFailed = what;
       notBegun = unchecked(why);
     }
@@ -984,13 +985,10 @@ final class ProjectionConsumer {
         } catch (SubscriptionStartRefusedException refused) {
           throw logged(refused);
         } catch (Exception e) { // a store or a list in another language throws checked ones too
-          boolean interrupted = e instanceof InterruptedException;
-          if (interrupted) {
-            Thread.currentThread().interrupt(); // it ends the run, without a stop too
-          }
-          if (interrupted || !run.isRunning()) {
-            // Cut short by the interrupt of a stop, from which a read is not held back: no failure
-            // worth an ERROR, and no input to the bound of the unreadable pages.
+          keepInterrupt(e);
+          if (!run.isRunning() || Thread.currentThread().isInterrupted()) {
+            // Cut short by an interrupt, of a stop or without one, from which a read is not held
+            // back: no failure worth an ERROR, and no input to the bound of the unreadable pages.
             return Optional.empty();
           }
           int failures = failedReads.incrementAndGet();
@@ -1745,6 +1743,7 @@ final class ProjectionConsumer {
     try {
       return leadership.current(leaseName);
     } catch (Exception lookFailed) {
+      keepInterrupt(lookFailed);
       throw unchecked(lookFailed);
     }
   }
@@ -2144,6 +2143,16 @@ final class ProjectionConsumer {
         e.getMessage(),
         e);
     return new ChunkOutcome.Retry(wait, unchecked(e));
+  }
+
+  /**
+   * Sets the flag again that the exception of an interrupt has cleared. Code in another language
+   * lets it out undeclared, and an interrupt ends the run.
+   */
+  private static void keepInterrupt(Exception failure) {
+    if (failure instanceof InterruptedException) {
+      Thread.currentThread().interrupt();
+    }
   }
 
   /** The failure as an outcome carries it. Code in another language throws checked ones too. */
