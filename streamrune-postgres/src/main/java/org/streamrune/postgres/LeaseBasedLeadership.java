@@ -445,14 +445,16 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
   private boolean renew(Connection conn, Renewal renewal) throws SQLException {
     HeldEpoch of = renewal.of();
     Optional<Long> renewed;
+    boolean answered = false;
     try {
       renewed =
           PostgresTransactions.commitIfManual(
               conn, "lease renew", c -> renew(c, of.consumerName(), of.epoch()));
-    } catch (SQLException | RuntimeException | Error e) {
-      // Error exemption (rethrown unchanged): the renew must not count as in flight for ever.
-      endRenewal(of);
-      throw e;
+      answered = true;
+    } finally {
+      if (!answered) {
+        endRenewal(of); // or it would count as in flight for ever
+      }
     }
     if (renewed.isPresent()) {
       return true;
