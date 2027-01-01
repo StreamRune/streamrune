@@ -201,6 +201,7 @@ class ProjectionRunnerStartStopTest {
   @CsvSource({"SCHEDULED,true", "SCHEDULED,false", "MULTI,true", "MULTI,false"})
   void aStopThatGivesUpOnTheStart_hasEndedWhatRuns(Kind kind, boolean interrupted)
       throws Exception {
+    hook = Hook.THREAD; // the last thing the start does for a projection
     runner = runner(kind, interrupted ? Duration.ofSeconds(30) : Duration.ofMillis(300));
     FutureTask<?> start = startHeldBeforeTheSecond();
 
@@ -212,6 +213,8 @@ class ProjectionRunnerStartStopTest {
     }
     stop.get(10, SECONDS);
 
+    assertThat(health.health())
+        .noneSatisfy(entry -> assertThat(entry.name().value()).contains(SECOND.value()));
     nothingIsHandled();
     assertThatThrownBy(this::start).isInstanceOf(IllegalStateException.class);
     starting.open.countDown();

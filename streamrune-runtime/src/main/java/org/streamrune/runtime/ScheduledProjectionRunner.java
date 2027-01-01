@@ -177,21 +177,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
       var run = new ScheduledRun(reg);
       ProjectionConsumer before = runs.get(reg.name()).consumer;
       run.consumer.reportAtFirst(before.rounds(), lastErrorOf(before));
-      // Register a lifecycle view of this projection with the health contributor (when wired) so
-      // health() lists it and overallStatus() reflects its state: a scheduled projection that has
-      // stopped or errored surfaces as DOWN instead of the endpoint reporting a silent UP. No-op
-      // when no contributor is present.
-      registerHealth(run);
-      boolean launched = false;
-      try {
-        launched = launch(reg, run, start);
-      } finally {
-        if (!launched) {
-          // It has no thread, and the ones that have can take longer to end than a stop waits.
-          healthContributor.unregister(consumerName(reg.name()));
-        }
-      }
-      if (!launched) {
+      if (!launch(reg, run, start)) {
         return;
       }
     }
@@ -221,12 +207,27 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
         verdict.describe());
     runnerMetrics.recordDeliveryMode(reg.name(), reg.deliveryMode());
     Thread thread = run.unstarted();
-    return start.launch(
-        () -> {
-          run.thread = thread; // before it starts: it finds itself here (heldFromClose)
-          runs.put(reg.name(), run);
-          thread.start();
-        });
+    boolean launched = false;
+    try {
+      // Register a lifecycle view of this projection with the health contributor (when wired) so
+      // health() lists it and overallStatus() reflects its state: a scheduled projection that has
+      // stopped or errored surfaces as DOWN instead of the endpoint reporting a silent UP. No-op
+      // when no contributor is present. Last, because the view reads RUNNING before the run does.
+      registerHealth(run);
+      launched =
+          start.launch(
+              () -> {
+                run.thread = thread; // before it starts: it finds itself here (heldFromClose)
+                runs.put(reg.name(), run);
+                thread.start();
+              });
+    } finally {
+      if (!launched) {
+        // It has no thread, and the ones that have can take longer to end than a stop waits.
+        healthContributor.unregister(consumerName(reg.name()));
+      }
+    }
+    return launched;
   }
 
   /**
