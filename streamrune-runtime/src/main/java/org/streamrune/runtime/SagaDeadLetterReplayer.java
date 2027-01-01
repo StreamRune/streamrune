@@ -168,14 +168,17 @@ public final class SagaDeadLetterReplayer {
     /**
      * The entry's anchor — its event's timestamp for a poison raised after dispatch, else its first
      * replay attempt — is older than the command-inbox retention window, so a re-drive could
-     * re-execute a committed forward command; reconcile, then {@code force}.
+     * re-execute a committed forward command; reconcile, then {@code force}. An entry can reach
+     * that age while the replay runs: the command that waited is not run, and the commands before
+     * it may have been applied by this replay.
      */
     STALE_REDRIVE_BLOCKED,
     /**
      * The saga faulted mid-compensation and its episode claim is older than the inbox retention
      * window (a resume could double-execute a succeeded compensation); reconcile, then {@code
      * force} — the forced resume re-dispatches the episode at-least-once, past the executor's own
-     * key-age guard too.
+     * key-age guard too. A claim can reach that age while the episode resumes: the command that
+     * waited is not run, and other compensations may have been applied by this replay.
      */
     STALE_COMPENSATION_BLOCKED,
     /**
@@ -235,8 +238,11 @@ public final class SagaDeadLetterReplayer {
     /**
      * The episode's claim ({@code episode_claimed_at}) is older than the command-inbox retention
      * window, so a succeeded compensation's dedup key may already be pruned and a resume could
-     * execute it again (double refund). Nothing was dispatched and the row is unchanged. Reconcile
-     * what actually executed downstream, then {@code resumeFaulted(sagaId, true)}.
+     * execute it again (double refund). The row is unchanged. A claim that was older than the
+     * window before the resume dispatched nothing. A claim can also reach that age while the resume
+     * runs: the command that waited is not run, and other compensations may have been applied by
+     * this call, which the row does not show. Reconcile what actually executed downstream, this
+     * call included, then {@code resumeFaulted(sagaId, true)}.
      */
     STALE_COMPENSATION_BLOCKED,
     /** No saga row of this replayer's type exists for the id; nothing to resume. */

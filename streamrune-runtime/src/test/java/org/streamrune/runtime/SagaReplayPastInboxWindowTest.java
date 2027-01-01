@@ -482,4 +482,29 @@ class SagaReplayPastInboxWindowTest {
             .minusMillis(1));
     return advanced;
   }
+
+  /** The refund is applied by the resume that is refused at the restock. */
+  @Test
+  void anEpisodeThatExpiresBetweenTwoCompensations() {
+    try (var h = new Harness()) {
+      h.deliver(new Opened(ORDER));
+      h.ship.failure = () -> new IllegalArgumentException("address rejected");
+      h.refund.failure = () -> new IllegalStateException("connection reset");
+      h.deliver(new Advanced(ORDER));
+      assertThat(h.row().status()).isEqualTo(SagaStatus.COMPENSATING);
+      assertThat(h.runs("refund")).isZero();
+      assertThat(h.runs("stock")).isEqualTo(1);
+      h.refund.failure = null;
+      assertThat(h.runner.sweepCompensation(SAGA, true)).isEqualTo(StepOutcome.FAULTED);
+      var faulted = h.row();
+      h.advanceTo(faulted.episodeClaimedAt().plus(WINDOW).minusMillis(1));
+      h.beforeCommand = h::theNextCommandWaitsWhileTheKeysArePruned;
+      var outcome = h.replayer.resumeFaulted(SAGA);
+      assertThat(outcome).isEqualTo(ResumeOutcome.STALE_COMPENSATION_BLOCKED);
+      assertThat(h.runs("refund")).isEqualTo(1);
+      assertThat(h.runs("stock")).isEqualTo(1);
+      assertThat(h.row().version()).isEqualTo(faulted.version());
+      assertThat(h.row().status()).isEqualTo(SagaStatus.FAULTED);
+    }
+  }
 }
