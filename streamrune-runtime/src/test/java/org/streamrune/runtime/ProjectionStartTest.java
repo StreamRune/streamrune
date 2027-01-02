@@ -1347,6 +1347,75 @@ class ProjectionStartTest {
     assertThat(offsets.getLastOffset(NAME)).isEqualTo(GlobalOffset.initial());
   }
 
+  /** The checkpoint saved after the batch must not cover an event the projection has not seen. */
+  @Test
+  void aLivePageThatGrowsWhileItIsApplied_skipsNoEvent() {
+    var page = new AtomicReference<List<EventEnvelope>>(List.of());
+    var store =
+        new FaultInjectingEventStore(events) {
+          @Override
+          public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
+            page.set(new CopyOnWriteArrayList<>(super.readGlobalStream(after, 1)));
+            return page.get();
+          }
+        };
+    var growing =
+        new FencedProcessor(
+            () -> {
+              GlobalOffset end = page.get().getLast().globalOffset();
+              append(1);
+              page.get().addAll(events.readGlobalStream(end, 1));
+            });
+    // Each batch appends the next event; the fifth one ends the run.
+    Projection five =
+        batch -> {
+          projection.process(batch);
+          if (processed.size() == 5) {
+            throw new IllegalStateException("enough");
+          }
+        };
+    ContinuousProjectionRunner runner =
+        led(new WaitingLeadership(), store)
+            .atomicProcessor(growing)
+            .errorStrategy(ProjectionErrorStrategy.HALT)
+            .errorRetry(1, SHORT)
+            .build();
+    opened.add(runner);
+    Thread.ofVirtual()
+        .start(() -> catchThrowable(() -> runner.run(NAME, five, AT_LEAST_ONCE_IDEMPOTENT)));
+    await().atMost(PATIENCE).until(() -> runner.state() == ProjectionState.LIVE);
+
+    append(1);
+
+    await().atMost(PATIENCE).until(() -> runner.state() == ProjectionState.ERROR);
+    assertThat(processed).containsExactly(1L, 2L, 3L, 4L, 5L);
+  }
+
+  @Test
+  void anInterruptedPageOfALiveSubscription_isReadAgain() {
+    var fails = new AtomicBoolean();
+    var store =
+        new FaultInjectingEventStore(events) {
+          @Override
+          public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
+            return fails.getAndSet(false)
+                ? interruptedList()
+                : super.readGlobalStream(after, limit);
+          }
+        };
+    ContinuousProjectionRunner runner = led(new WaitingLeadership(), store).build();
+    opened.add(runner);
+    Thread.ofVirtual().start(() -> runner.run(NAME, projection, AT_LEAST_ONCE_IDEMPOTENT));
+    await().atMost(PATIENCE).until(() -> runner.state() == ProjectionState.LIVE);
+
+    fails.set(true);
+    await().atMost(PATIENCE).until(() -> !fails.get());
+    append(1);
+
+    await().atMost(PATIENCE).until(() -> processed.size() == 1);
+    assertThat(runner.state()).isEqualTo(ProjectionState.LIVE);
+  }
+
   /** As a list in another language: the exception of an interrupt comes out undeclared. */
   private static List<EventEnvelope> interruptedList() {
     return new AbstractList<>() {

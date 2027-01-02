@@ -575,7 +575,7 @@ public final class PollingEventSubscription
       GlobalOffset lastOffset = offsetStore.getLastOffset(name);
       List<EventEnvelope> events;
       try {
-        events = eventStore.readGlobalStream(lastOffset, fetchSize);
+        events = EventPages.copyOf(eventStore.readGlobalStream(lastOffset, fetchSize));
       } catch (RuntimeException readError) {
         // Only the READ is a read-poison candidate — a listener/delivery failure below is a
         // processing failure handled by the caller's error strategy, never bounded here. A poison
