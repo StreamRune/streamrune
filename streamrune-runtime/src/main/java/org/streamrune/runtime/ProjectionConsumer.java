@@ -180,8 +180,11 @@ final class ProjectionConsumer {
   // Written under the monitor of this object, terminalError first: who reads ERROR reads its
   // reason.
   private volatile Phase phase = Phase.PENDING;
-  // The thread of the run; the live batches come on the one of the subscription.
+  // The thread inside the loop of the run; null before and after it. That thread may be one of a
+  // pool, and deliver a late batch once the loop has ended.
   private volatile Thread loopThread;
+  // Whether the loop hosts a live subscription. Only the thread of the loop reads and writes it.
+  private boolean hostsLivePhase;
   private volatile String terminalError;
 
   // The latest failure that is tried again, until a chunk is done, the end of the stream is read or
@@ -422,7 +425,6 @@ final class ProjectionConsumer {
    * @param pacing what follows once the end of the stream is reached
    */
   void run(EventStore events, SubscriptionStart start, Pacing pacing) {
-    loopThread = Thread.currentThread();
     try {
       new Loop(events, start, pacing).turn();
     } catch (Throwable e) {
@@ -499,10 +501,13 @@ final class ProjectionConsumer {
     }
 
     void turn() {
+      loopThread = Thread.currentThread();
       try {
         turnUntilTheEnd();
       } catch (RunInterruptedError _) {
         // The flag is set, as after an interrupt of a wait.
+      } finally {
+        loopThread = null;
       }
       if (run.isRunning() && phase != Phase.ERROR && Thread.currentThread().isInterrupted()) {
         logger.warn(
@@ -653,21 +658,29 @@ final class ProjectionConsumer {
 
     private void applyWhatIsAppended() {
       if (pacing instanceof Pacing.OnAppend onAppend) {
-        onAppend
-            .live()
-            .subscribeToLiveEvents(
-                name, ProjectionConsumer.this, onAppend.signal(), onAppend.config());
+        hostsLivePhase = true;
+        try {
+          onAppend
+              .live()
+              .subscribeToLiveEvents(
+                  name, ProjectionConsumer.this, onAppend.signal(), onAppend.config());
+        } finally {
+          hostsLivePhase = false;
+        }
       }
     }
 
-    /** Drains, and records the end of the round however it came, but for an {@link Error}. */
+    /**
+     * Drains, and records the end of the round however it came, but for an {@link Error} of the
+     * application.
+     */
     private boolean drainRound() {
       boolean drained;
       try {
         drained = drain();
-      } catch (RuntimeException halt) {
+      } catch (RuntimeException | RunInterruptedError ended) {
         roundEnded();
-        throw halt;
+        throw ended;
       }
       roundEnded();
       return drained;
@@ -2168,12 +2181,17 @@ final class ProjectionConsumer {
    * language lets out undeclared. Whoever asked would take it for an outage and go on: to ask for
    * the lease, to read, to halt.
    *
-   * <p>Only on the thread of the run. The one of a live subscription tries the batch again: ended,
-   * it would leave the run waiting for batches that never come.
+   * <p>Only in the loop of the run. The thread of a live subscription tries the batch again: ended,
+   * it would leave the run waiting for batches that never come. A subscription that delivers on the
+   * thread of the run gets the failure as every other one does, never the {@code Error}, which is
+   * none of its business; the flag then ends the live phase at its next wait.
    */
   private void endIfInterrupted(Exception failure) {
-    if (failure instanceof InterruptedException && Thread.currentThread() == loopThread) {
-      Thread.currentThread().interrupt(); // cleared when the exception was thrown
+    if (!(failure instanceof InterruptedException) || Thread.currentThread() != loopThread) {
+      return;
+    }
+    Thread.currentThread().interrupt(); // cleared when the exception was thrown
+    if (!hostsLivePhase) {
       throw new RunInterruptedError();
     }
   }

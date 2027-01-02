@@ -3,6 +3,7 @@ package org.streamrune.runtime;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.streamrune.core.projection.ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT;
@@ -24,6 +25,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -56,6 +58,8 @@ import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.projection.ProjectionOptions;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.projection.ProjectionRunner;
+import org.streamrune.core.subscription.EventListener;
+import org.streamrune.core.subscription.EventSubscription;
 import org.streamrune.core.subscription.LeaseRole;
 import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.subscription.SubscriptionConfig;
@@ -1141,6 +1145,150 @@ class ProjectionStartTest {
     assertThat(leadership.acquires).hasValue(acquiresBefore);
     assertThat(processor.stamps).hasValue(stampsBefore);
     assertThat(pages).hasValue(pagesBefore);
+  }
+
+  @Test
+  void anInterruptedRound_stillReportsWhatItHasDone() throws Exception {
+    append(2);
+    var leadership = new WaitingLeadership();
+    var runner =
+        ScheduledProjectionRunner.builder()
+            .eventStore(events)
+            .offsetStore(offsets)
+            .atomicProcessor(offsets)
+            .leadership(leadership)
+            .fetchSize(1)
+            .batchSize(1)
+            .register(
+                NAME,
+                batch -> leadership.waitAtTheNextLook(),
+                EVERY_SECOND,
+                AT_LEAST_ONCE_IDEMPOTENT)
+            .build();
+    opened.add(runner);
+    runner.start();
+    assertThat(leadership.waiting.await(PATIENCE.toSeconds(), TimeUnit.SECONDS)).isTrue();
+
+    leadership.waiter.interrupt();
+
+    await()
+        .atMost(PATIENCE)
+        .until(() -> runner.status().get(NAME).state() == ScheduledProjectionState.STOPPED);
+    assertThat(runner.status().get(NAME).batchesProcessedLastFire()).isEqualTo(1);
+    assertThat(runner.status().get(NAME).lastFireAt()).isNotNull();
+  }
+
+  /** It delivers on the thread of the run, and must see no failure that is not meant for it. */
+  @Test
+  @SuppressWarnings("deprecation") // the subscription of an application
+  void anInterruptedLookInASynchronousDelivery_endsTheRun_andTellsTheSubscriptionAnException()
+      throws Exception {
+    var leadership = new WaitingLeadership();
+    var told = new AtomicReference<Throwable>();
+    var closes = new AtomicInteger();
+    var runner =
+        led(leadership, events)
+            .subscriptionFactory(
+                (name, listener, bound, checkpoints) ->
+                    new EventSubscription() {
+                      @Override
+                      public void start() {
+                        append(1);
+                        leadership.waitAtTheNextLook();
+                        told.set(
+                            catchThrowable(
+                                () ->
+                                    listener.onEvents(
+                                        events.readGlobalStream(GlobalOffset.initial(), 1))));
+                      }
+
+                      @Override
+                      public boolean isRunning() {
+                        return true;
+                      }
+
+                      @Override
+                      public void close() {
+                        closes.incrementAndGet();
+                      }
+                    })
+            .build();
+    opened.add(runner);
+    Thread run =
+        Thread.ofVirtual().start(() -> runner.run(NAME, projection, AT_LEAST_ONCE_IDEMPOTENT));
+    assertThat(leadership.waiting.await(PATIENCE.toSeconds(), TimeUnit.SECONDS)).isTrue();
+
+    run.interrupt();
+
+    assertThat(run.join(PATIENCE)).isTrue();
+    assertThat(told.get()).isInstanceOf(RuntimeException.class);
+    assertThat(runner.state()).isEqualTo(ProjectionState.STOPPED);
+    assertThat(processed).isEmpty();
+    assertThat(offsets.getLastOffset(NAME)).isEqualTo(GlobalOffset.initial());
+    assertThat(closes).hasValue(1);
+    assertThat(leadership.resigns).hasValue(1);
+  }
+
+  /** The thread of a pool runs the projection, and afterwards delivers a batch to it. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  @SuppressWarnings("deprecation") // the subscription of an application
+  void anInterruptedBatchOnTheThreadOfAnEndedRun_isRefusedAsAnyLateOne(boolean atTheList)
+      throws Exception {
+    var leadership = new WaitingLeadership();
+    var kept = new AtomicReference<EventListener>();
+    var runner =
+        led(leadership, events)
+            .subscriptionFactory(
+                (name, listener, bound, checkpoints) -> {
+                  kept.set(listener);
+                  return PollingEventSubscription.builder()
+                      .subscriptionName(SubscriptionName.of(name.value()))
+                      .eventStore(events)
+                      .offsetStore(checkpoints)
+                      .listener(listener)
+                      .config(fast())
+                      .build();
+                })
+            .build();
+    opened.add(runner);
+    try (var pool = Executors.newSingleThreadExecutor()) {
+      var run = pool.submit(() -> runner.run(NAME, projection, AT_LEAST_ONCE_IDEMPOTENT));
+      await().atMost(PATIENCE).until(() -> kept.get() != null);
+      runner.close();
+      run.get(PATIENCE.toSeconds(), TimeUnit.SECONDS);
+      append(1);
+      List<EventEnvelope> page = events.readGlobalStream(GlobalOffset.initial(), 1);
+      var interrupted =
+          new AbstractList<EventEnvelope>() {
+            @Override
+            public int size() {
+              return 1;
+            }
+
+            @Override
+            public EventEnvelope get(int index) {
+              throw ProjectionStartTest.<RuntimeException>unchecked(new InterruptedException());
+            }
+          };
+      if (!atTheList) {
+        leadership.waitAtTheNextLook();
+      }
+
+      var told =
+          pool.submit(
+              () -> catchThrowable(() -> kept.get().onEvents(atTheList ? interrupted : page)));
+      if (!atTheList) {
+        assertThat(leadership.waiting.await(PATIENCE.toSeconds(), TimeUnit.SECONDS)).isTrue();
+        leadership.waiter.interrupt();
+      }
+
+      assertThat(told.get(PATIENCE.toSeconds(), TimeUnit.SECONDS))
+          .isInstanceOf(RuntimeException.class)
+          .hasMessageContaining("is stopping");
+    }
+    assertThat(processed).isEmpty();
+    assertThat(offsets.getLastOffset(NAME)).isEqualTo(GlobalOffset.initial());
   }
 
   /** The thread of the live subscription is none of the run: it tries the batch again. */
