@@ -439,7 +439,8 @@ public final class ProjectionDeadLetterReplayer {
     // readGlobalStream is exclusive of afterOffset, so start one before the range to include it.
     GlobalOffset cursor = GlobalOffset.of(Math.max(0, entry.fromOffset().value() - 1));
     while (cursor.value() < toOffset) {
-      List<EventEnvelope> page = eventStore.readGlobalStream(cursor, entry.batchSize());
+      List<EventEnvelope> page =
+          EventPages.copyOf(eventStore.readGlobalStream(cursor, entry.batchSize()));
       if (page.isEmpty()) {
         break;
       }

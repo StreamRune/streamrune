@@ -9,8 +9,10 @@ import static org.streamrune.core.projection.ProjectionDeliveryMode.TRANSACTIONA
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.AggregateHistory;
 import org.streamrune.core.AggregateState;
@@ -35,6 +37,7 @@ import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
+import org.streamrune.test.FaultInjectingEventStore;
 import org.streamrune.test.InMemoryProjectionDeadLetterStore;
 import org.streamrune.test.InMemoryProjectionRepository;
 
@@ -121,6 +124,36 @@ class ProjectionDeadLetterReplayerTest {
     replayer.replay(PROJ, growing, AT_LEAST_ONCE_IDEMPOTENT, 10);
 
     assertEquals(List.of(List.of(1L), List.of(1L, 2L)), processed);
+    assertTrue(dlqStore.all().isEmpty());
+  }
+
+  /** The entry goes only once its whole range was replayed. */
+  @Test
+  void aPageThatGrowsWhileItIsRead_leavesNoEventOut() {
+    var all = new FixedOffsetEventStore();
+    all.addEvents(envelope(1), envelope(2));
+    var growing =
+        new FaultInjectingEventStore(all) {
+          @Override
+          public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
+            return new CopyOnWriteArrayList<>(super.readGlobalStream(after, 1)) {
+              @Override
+              public Iterator<EventEnvelope> iterator() {
+                Iterator<EventEnvelope> asItWas = super.iterator();
+                addAll(all.readGlobalStream(getLast().globalOffset(), 1));
+                return asItWas;
+              }
+            };
+          }
+        };
+    var dlqStore = new InMemoryProjectionDeadLetterStore();
+    dlqStore.save(entry(1, 2, 2, Instant.now()));
+    var processed = new ArrayList<List<Long>>();
+
+    replayer(growing, dlqStore)
+        .replay(PROJ, batch -> processed.add(offsets(batch)), AT_LEAST_ONCE_IDEMPOTENT, 10);
+
+    assertEquals(List.of(List.of(1L, 2L)), processed);
     assertTrue(dlqStore.all().isEmpty());
   }
 

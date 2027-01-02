@@ -243,10 +243,14 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   skips or dead-letters a batch.**
 - **`streamrune.projections.duration` of a scheduled projection is the time of the batch and its
   commit.** The time to skip or dead-letter a failed batch is not part of it.
-- **A page of events that grows while it is delivered loses no event.** An event store of your own may
-  return a list it still adds to. `PollingEventSubscription` and `PostgresNotificationSubscription`
-  deliver a copy and save the offset of its last event, where `1.1.0` saves the one of the grown
-  list and skips what the listener has not seen.
+- **A page of events that grows while it is read or delivered loses no event.** An event store of
+  your own may return a list it still adds to. `PollingEventSubscription`,
+  `PostgresNotificationSubscription`, `PollingProjectionRunner` and the dead-letter replay of a
+  projection go on from a copy, where `1.1.0` can move a checkpoint past an event that was added
+  meanwhile, or discard a dead letter without it.
+- **`PollingEventSubscription.pause()` during a read neither stops the subscription for good nor
+  leaves a second polling thread after `resume()`.** A read that a pause or a close cut short does
+  not count towards the bound of unreadable events.
 - **An interrupt of the thread that runs a continuous projection ends the run, not only while it
   stands by.** When something other than `close()` interrupts that thread, the runner begins no
   further batch, gives the lease back and logs a `WARN`. The run ends `STOPPED`, where `1.1.0` keeps

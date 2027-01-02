@@ -7,7 +7,9 @@ import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.Internal;
 
 /**
- * The page a subscription has read, as it delivers it and saves its end.
+ * Takes over the page of events an event store has returned. Each reader does so once, inside the
+ * read, and goes on from the copy: an event store of the application's own may return a list that
+ * still grows, and a reader that looks at it twice skips what was added in between.
  *
  * @hidden
  */
@@ -17,18 +19,26 @@ public final class EventPages {
   private EventPages() {}
 
   /**
-   * A copy that stays as it is. An event store of the application's own may return a list that
-   * still grows: the listener would get fewer events than the checkpoint saved after it covers.
-   *
-   * <p>Call it inside the read: what the list throws is a failure of the read. Code in another
-   * language throws checked exceptions too; they arrive unchecked, so that the read is tried again.
+   * An unmodifiable copy. What the list throws comes out as it is, a checked exception of a list in
+   * another language too.
    *
    * @param page what the event store returned
-   * @return an unmodifiable copy
+   * @return the events it held
    */
   public static List<EventEnvelope> copyOf(List<EventEnvelope> page) {
+    return Collections.unmodifiableList(new ArrayList<>(page));
+  }
+
+  /**
+   * As {@link #copyOf}, for a poll loop that tries again after a {@link RuntimeException} only: a
+   * checked exception arrives wrapped.
+   *
+   * @param page what the event store returned
+   * @return the events it held
+   */
+  public static List<EventEnvelope> copyForAPollLoop(List<EventEnvelope> page) {
     try {
-      return Collections.unmodifiableList(new ArrayList<>(page));
+      return copyOf(page);
     } catch (RuntimeException failed) {
       throw failed;
     } catch (Exception failed) {

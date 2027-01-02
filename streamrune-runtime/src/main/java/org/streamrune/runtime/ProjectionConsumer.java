@@ -2,8 +2,6 @@ package org.streamrune.runtime;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -991,7 +989,7 @@ final class ProjectionConsumer {
           // The list of an event store of the application's own can fail too, and then the read
           // has.
           List<EventEnvelope> page =
-              copyOf(events.readGlobalStream(after, settings.sizes().fetchSize()));
+              EventPages.copyOf(events.readGlobalStream(after, settings.sizes().fetchSize()));
           failedReads.set(0);
           poison.reset();
           if (!chunkFailed || page.isEmpty()) {
@@ -1252,10 +1250,11 @@ final class ProjectionConsumer {
     var attempt = new Attempt(of);
     // The list of a subscription or an event store of the application's own can run code of the
     // application, and fail or wait in it. It is read once, before the chunk begins: a failure is
-    // no failure of the projection, and nothing that follows waits for it under the lease.
+    // no failure of the projection, and nothing that follows waits for it under the lease. Nor can
+    // the projection or its processor change the range of a chunk that is given up.
     List<EventEnvelope> chunk;
     try {
-      chunk = copyOf(delivered);
+      chunk = EventPages.copyOf(delivered);
     } catch (Exception listFailed) { // a list in another language throws checked ones too
       if (throwsFailures()) {
         throw listFailed;
@@ -2017,14 +2016,6 @@ final class ProjectionConsumer {
         e.getMessage(),
         lookFailed);
     return new ChunkOutcome.Retry(wait, unchecked(e));
-  }
-
-  /**
-   * A list that neither runs code of the application nor lets the projection or its processor
-   * change it: the range of a chunk that is given up is read from it after both had it.
-   */
-  private static List<EventEnvelope> copyOf(List<EventEnvelope> events) {
-    return Collections.unmodifiableList(new ArrayList<>(events));
   }
 
   /** A chunk that is given up. */

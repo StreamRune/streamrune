@@ -11,10 +11,13 @@ import static org.streamrune.core.projection.ProjectionDeliveryMode.AT_LEAST_ONC
 import static org.streamrune.core.projection.ProjectionDeliveryMode.TRANSACTIONAL_LOCAL;
 
 import java.time.Instant;
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.AggregateHistory;
@@ -37,6 +40,7 @@ import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
+import org.streamrune.test.FaultInjectingEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 
 class PollingProjectionRunnerTest {
@@ -79,6 +83,74 @@ class PollingProjectionRunnerTest {
 
     // Offset should be at 5 (last event)
     assertEquals(GlobalOffset.of(5), offsetStore.getLastOffset(ProjectionName.of("test-proj")));
+  }
+
+  @Test
+  void aPageThatGrowsWhileItIsApplied_skipsNoEvent() {
+    StreamId s1 = StreamId.of(TYPE, AggregateId.of("s1"));
+    eventStore.addEvents(
+        envelope(GlobalOffset.of(1), s1, 1, new TestEvent("A")),
+        envelope(GlobalOffset.of(2), s1, 2, new TestEvent("B")),
+        envelope(GlobalOffset.of(3), s1, 3, new TestEvent("C")));
+    var first = new CopyOnWriteArrayList<>(eventStore.readGlobalStream(GlobalOffset.initial(), 1));
+    var growing = reading(first);
+    var seen = new ArrayList<Long>();
+    Projection projection =
+        batch -> {
+          batch.forEach(e -> seen.add(e.globalOffset().value()));
+          if (first.size() == 1) {
+            first.addAll(eventStore.readGlobalStream(GlobalOffset.of(1), 2));
+          }
+        };
+
+    new PollingProjectionRunner(
+            growing, offsetStore, 4, 2, AtomicBatchProcessor.nonAtomicAtLeastOnce())
+        .run(ProjectionName.of("test-proj"), projection, AT_LEAST_ONCE_IDEMPOTENT);
+
+    assertEquals(List.of(1L, 2L, 3L), seen);
+  }
+
+  /** As a list in another language throws it: undeclared. */
+  @Test
+  void aCheckedFailureOfThePage_reachesTheCallerAsItIs() {
+    var failure = new java.util.concurrent.TimeoutException("page away");
+    var failing =
+        new AbstractList<EventEnvelope>() {
+          @Override
+          public EventEnvelope get(int index) {
+            throw PollingProjectionRunnerTest.<RuntimeException>undeclared(failure);
+          }
+
+          @Override
+          public int size() {
+            return 1;
+          }
+        };
+    var broken =
+        new PollingProjectionRunner(
+            reading(failing), offsetStore, 4, 2, AtomicBatchProcessor.nonAtomicAtLeastOnce());
+
+    Exception thrown =
+        assertThrows(
+            Exception.class,
+            () -> broken.run(ProjectionName.of("p"), batch -> {}, AT_LEAST_ONCE_IDEMPOTENT));
+
+    assertSame(failure, thrown);
+  }
+
+  private org.streamrune.core.EventStore reading(List<EventEnvelope> first) {
+    var once = new AtomicBoolean(true);
+    return new FaultInjectingEventStore(eventStore) {
+      @Override
+      public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
+        return once.getAndSet(false) ? first : super.readGlobalStream(after, limit);
+      }
+    };
+  }
+
+  @SuppressWarnings("unchecked")
+  private static <E extends Exception> E undeclared(Exception failure) throws E {
+    throw (E) failure;
   }
 
   // ==================== Runs on a CheckpointTarget ====================

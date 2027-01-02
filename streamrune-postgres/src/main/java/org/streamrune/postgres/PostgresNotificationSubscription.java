@@ -890,7 +890,7 @@ public final class PostgresNotificationSubscription implements EventSubscription
         GlobalOffset lastOffset = offsetStore.getLastOffset(name);
         List<EventEnvelope> events;
         try {
-          events = EventPages.copyOf(eventStore.readGlobalStream(lastOffset, fetchSize));
+          events = EventPages.copyForAPollLoop(eventStore.readGlobalStream(lastOffset, fetchSize));
         } catch (RuntimeException readError) {
           if (closed.get()) {
             // close() interrupted the read; nothing was delivered from it.
