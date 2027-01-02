@@ -22,7 +22,9 @@ import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.AbstractList;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -30,6 +32,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -37,7 +41,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventEnvelope;
@@ -108,6 +114,7 @@ class ProjectionConsumerTest {
   private final OffsetStore positions = mock(OffsetStore.class);
   private final ProjectionDeadLetterStore deadLetters = mock(ProjectionDeadLetterStore.class);
 
+  private Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
   private boolean leads = true;
   private long epoch = 7;
   private RuntimeException leadershipFailure;
@@ -116,6 +123,8 @@ class ProjectionConsumerTest {
   private final List<String> halts = new ArrayList<>();
   private boolean held;
   private Runnable whenHandled = () -> {};
+  private Consumer<List<EventEnvelope>> whenProjected = batch -> {};
+  private Consumer<List<EventEnvelope>> whenCommitted = batch -> {};
   private Runnable whenClassified = () -> {};
   private Runnable whenHalted = () -> {};
   private Consumer<Throwable> errorHandler = handedToTheApplication::add;
@@ -162,6 +171,47 @@ class ProjectionConsumerTest {
     verify(health).recordSuccess(LEASE);
     verify(health, never()).recordError(any());
     assertThat(appender.list).isEmpty();
+  }
+
+  /**
+   * A clock of the application that throws at its {@code reading}-th reading, and at each later.
+   */
+  @ParameterizedTest
+  @CsvSource({"1,true", "1,false", "2,true", "2,false"})
+  void aClockThatThrows_costsTheDurationAndNoChunk(int reading, boolean checked) {
+    var readings = new AtomicInteger();
+    clock =
+        reading(
+            () -> {
+              if (readings.incrementAndGet() < reading) {
+                return;
+              }
+              if (checked) {
+                ProjectionConsumerTest.<RuntimeException>raise(new IOException("no time"));
+              }
+              throw new IllegalStateException("no time");
+            });
+    var consumer = consumer(FailureRule.SKIP);
+
+    assertThat(consumer.applyChunk(chunk())).isEqualTo(new ChunkOutcome.Committed());
+    assertThat(consumer.applyChunk(chunk())).isEqualTo(new ChunkOutcome.Committed());
+
+    assertThat(calls)
+        .containsExactly(
+            "held commit 2 events to 12 epoch 7", "held commit 2 events to 12 epoch 7");
+    verify(metrics, times(2)).recordProcessed(NAME, 2);
+    verify(metrics, never()).recordDuration(any(), anyLong());
+    verify(metrics, never()).recordFailed(any());
+    assertThat(messages(Level.WARN))
+        .singleElement()
+        .asString()
+        .contains("could not read its clock");
+  }
+
+  /** Throws without declaring it, as code in Kotlin or Scala can. */
+  @SuppressWarnings("unchecked")
+  private static <T extends Throwable> void raise(Throwable problem) throws T {
+    throw (T) problem;
   }
 
   @ParameterizedTest
@@ -831,10 +881,11 @@ class ProjectionConsumerTest {
   void aLateFailureOfAnEndedRun_haltsNothing_andSaysSo(FailureRule rule) {
     var consumer = consumer(rule);
     handlerFailures.addAll(List.of(new Poison(), new Poison(), new Poison()));
-    ended = true;
-    running = false;
+    whenHandled = this::endTheRun;
 
     for (int i = 0; i < BOUND; i++) {
+      ended = false;
+      running = true;
       assertThat(consumer.applyChunk(chunk())).isEqualTo(new ChunkOutcome.Stopping());
     }
 
@@ -856,6 +907,8 @@ class ProjectionConsumerTest {
 
     assertThat(messages(Level.ERROR)).isEmpty();
     // Nothing halted, so the consumer is not either.
+    ended = false;
+    whenHandled = () -> {};
     assertThat(consumer.applyChunk(chunk())).isEqualTo(new ChunkOutcome.Committed());
   }
 
@@ -863,10 +916,11 @@ class ProjectionConsumerTest {
   void lateRejectionsOfAnEndedRun_haltNothing_andSaySo() {
     var consumer = consumer(FailureRule.HALT);
     commitFailures.addAll(List.of(fenced(Guard.OVERLAP), fenced(Guard.OVERLAP)));
-    ended = true;
-    running = false;
+    whenHandled = this::endTheRun;
 
     assertThat(consumer.applyChunk(chunk())).isInstanceOf(ChunkOutcome.Rejected.class);
+    ended = false;
+    running = true;
     assertThat(consumer.applyChunk(chunk())).isEqualTo(new ChunkOutcome.Stopping());
 
     assertThat(messages(Level.ERROR)).isEmpty();
@@ -874,13 +928,162 @@ class ProjectionConsumerTest {
 
   @Test
   void aLateSuccessOfAnEndedRun_commits_andLeavesTheHealthEntryAlone() {
-    ended = true;
-    running = false;
+    whenHandled = this::endTheRun;
 
     assertThat(consumer(FailureRule.HALT).applyChunk(chunk()))
         .isEqualTo(new ChunkOutcome.Committed());
 
     verify(health, never()).recordSuccess(any());
+  }
+
+  private void endTheRun() {
+    ended = true;
+    running = false;
+  }
+
+  /** The lease found then can be the one of the next run. */
+  @ParameterizedTest
+  @EnumSource(FailureRule.class)
+  void aChunkThatBeginsAfterItsRun_isLeftAlone(FailureRule rule) {
+    endTheRun();
+
+    assertThat(consumer(rule).applyChunk(chunk())).isEqualTo(new ChunkOutcome.Stopping());
+
+    assertThat(calls).isEmpty();
+    assertThat(repositoryHandedOver).isNull();
+    assertThat(messages(Level.INFO)).singleElement().asString().contains("is stopping");
+  }
+
+  /**
+   * The run can also end, or the lease go, while the clock is read or the list asked for its end.
+   */
+  @ParameterizedTest
+  @CsvSource({"clock,end", "clock,lease", "list,end", "list,lease"})
+  void whatTheApplicationHoldsUpBeforeAChunk_isOverBeforeTheLook(String holds, String lost) {
+    Runnable losing = lost.equals("end") ? this::endTheRun : () -> leads = false;
+    if (holds.equals("clock")) {
+      clock = reading(losing);
+    }
+    List<EventEnvelope> chunk = holds.equals("list") ? listRunning(1, losing) : chunk();
+
+    assertThat(consumer(FailureRule.DLQ).applyChunk(chunk))
+        .isEqualTo(lost.equals("end") ? new ChunkOutcome.Stopping() : new ChunkOutcome.LeaseLost());
+
+    assertThat(calls).isEmpty();
+  }
+
+  /** At the first event or the last one. The projection has seen none of them. */
+  @ParameterizedTest
+  @CsvSource({"HALT,0", "HALT,1", "SKIP,0", "SKIP,1", "DLQ,0", "DLQ,1"})
+  void aListThatFailsBeforeTheChunkBegins_isReadAgain_andGivesNothingUp(
+      FailureRule rule, int index) {
+    var failed = new AtomicBoolean();
+    List<EventEnvelope> chunk =
+        listRunning(
+            index,
+            () -> {
+              if (failed.compareAndSet(false, true)) {
+                throw new Poison();
+              }
+            });
+    var consumer = consumer(rule);
+
+    assertRetryBackoff(((ChunkOutcome.Retry) consumer.applyChunk(chunk)).backoff(), 1000);
+
+    assertThat(calls).isEmpty();
+    assertThat(handedToTheApplication).isEmpty();
+    verify(metrics, never()).recordFailed(any());
+    assertThat(messages(Level.WARN))
+        .singleElement()
+        .asString()
+        .contains("could not read the events of a batch");
+    assertThat(consumer.applyChunk(chunk)).isEqualTo(new ChunkOutcome.Committed());
+  }
+
+  /** The range of the dead letter is read after the projection and the processor had the list. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aBatchTheApplicationTriesToShorten_isDeadLetteredWhole(boolean byTheProcessor) {
+    Consumer<List<EventEnvelope>> shortening =
+        batch -> {
+          try {
+            batch.removeFirst();
+          } catch (UnsupportedOperationException _) {
+            // the list stays whole
+          }
+          throw new Poison();
+        };
+    if (byTheProcessor) {
+      whenCommitted = shortening;
+    } else {
+      whenProjected = shortening;
+    }
+
+    consumer(FailureRule.DLQ).applyChunk(new ArrayList<>(chunk()));
+
+    assertThat(entries)
+        .singleElement()
+        .satisfies(
+            entry -> {
+              assertThat(entry.fromOffset()).isEqualTo(GlobalOffset.of(11));
+              assertThat(entry.toOffset()).isEqualTo(GlobalOffset.of(12));
+              assertThat(entry.batchSize()).isEqualTo(2);
+            });
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void underThrow_aListThatFailsLeavesAsItIs(boolean checked) {
+    Exception failure = checked ? new IOException("list") : new Poison();
+    List<EventEnvelope> chunk =
+        listRunning(1, () -> ProjectionConsumerTest.<RuntimeException>raise(failure));
+
+    assertThatThrownBy(() -> consumer(FailureRule.THROW).applyChunk(chunk)).isSameAs(failure);
+
+    assertThat(calls).isEmpty();
+  }
+
+  /**
+   * {@link #chunk()} as the list of an application, which runs {@code step} at the event {@code
+   * at}.
+   */
+  private static List<EventEnvelope> listRunning(int at, Runnable step) {
+    List<EventEnvelope> events = chunk();
+    return new AbstractList<>() {
+      @Override
+      public EventEnvelope get(int index) {
+        if (index == at) {
+          step.run();
+        }
+        return events.get(index);
+      }
+
+      @Override
+      public int size() {
+        return events.size();
+      }
+    };
+  }
+
+  /** A clock that runs {@code step} at each reading. */
+  private static Clock reading(Runnable step) {
+    return new Clock() {
+      @Override
+      public Instant instant() {
+        step.run();
+        return NOW;
+      }
+
+      @Override
+      public ZoneId getZone() {
+        return ZoneOffset.UTC;
+      }
+
+      @Override
+      public Clock withZone(ZoneId zone) {
+        return this;
+      }
+    };
   }
 
   // ---- a chunk that outlasts its lease ----------------------------------------------------------
@@ -1177,6 +1380,7 @@ class ProjectionConsumerTest {
           @Override
           public void process(List<EventEnvelope> events, ProjectionRepository repository) {
             repositoryHandedOver = repository;
+            whenProjected.accept(events);
             whenHandled.run();
             throwNext(handlerFailures);
           }
@@ -1208,7 +1412,7 @@ class ProjectionConsumerTest {
             metrics,
             health,
             errorHandler,
-            TimeSource.of(Clock.fixed(NOW, ZoneOffset.UTC)),
+            TimeSource.of(clock),
             log));
     return built.get();
   }
@@ -1231,6 +1435,7 @@ class ProjectionConsumerTest {
         throwNext(advanceFailures);
         return;
       }
+      whenCommitted.accept(batch);
       updater.update(mock(ProjectionRepository.class));
       throwNext(commitFailures);
     }

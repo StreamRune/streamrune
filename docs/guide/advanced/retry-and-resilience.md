@@ -649,7 +649,8 @@ because a batch that failed deterministically would only re-fail on a schedule. 
 deleted by age either: they stay in `projection_dead_letters` until a replay or `discard` removes
 them. An entry says that the range was given up, not that it is missing: when the checkpoint could
 not be moved past the range, the runner reads it again and may apply it, and the entry stays. A
-replay then applies the range once more.
+replay then applies the range once more. An entry never gets shorter: saving a batch from the same
+offset again keeps the longer of the two ranges.
 
 Construct it directly (no builder) with the event store, the dead-letter store and **the
 checkpoint target of each projection's runner registration**: a
@@ -668,7 +669,9 @@ never moved — replay fills the hole behind it.
 `JdbcProjectionRepository`, the projection's `readmodel_checkpoint` row, `FOR UPDATE` (on the
 subscription checkpoint processor of an at-least-once projection, its `subscription_checkpoint` row). A replay and a
 live batch of one projection therefore never run at the same time, in one process or across
-replicas, and a replay is safe while the runner is live. The lock is what protects a
+replicas, and a replay is safe while the runner is live. That holds for the dead-letter stores of the
+framework. A store of your own, or a decorator, that inherits `discard(entry)` can remove an entry
+that has just grown: stop the runner before you replay from it. The lock is what protects a
 read-modify-write projection (`findById` → change a field → `save`): without it both sides can read
 a row before either saves it, and one of the two writes is lost. **Idempotency does not prevent
 that** — neither side applies anything twice; one side's read is stale.
@@ -688,8 +691,8 @@ above. For such a registration stop the projection's runner and call
 `replayWithRunnerStopped(ProjectionName, Projection, int maxEntries)`: it feeds each range with no
 lock and no transaction, and the method name is your statement that nothing else is processing the
 projection, in this process or any other. Nothing verifies it. `replayWithRunnerStopped` is in turn
-refused on a processor that serializes replays, where `replay` gives the same result with the
-runner live or stopped. Under `nonAtomicAtLeastOnce()` a dead-letter entry can only come from a
+refused on a processor that serializes replays: `replay` works there with the runner stopped too, and
+with the runner live if the dead-letter store removes an entry with one conditional delete. Under `nonAtomicAtLeastOnce()` a dead-letter entry can only come from a
 projection failure, never from a checkpoint-save failure.
 
 **`process` must still be idempotent, under every delivery mode.** That covers what the lock does
@@ -710,16 +713,19 @@ not — re-application and order:
   the projection sees an older event after a newer one.
 
 Each range is fed through `Projection#processDeadLetterReplay(List, ProjectionRepository)`, which
-reports whether the projection applied anything, and an entry is discarded only when it did:
+reports whether the projection is done with the range: it applied the events, or left out on purpose
+those that fail their validation. Only then is the entry discarded:
 
-- `replayed` — the feed succeeded (or the range's events are not in the event store) and the entry
-  was discarded;
+- `replayed` — the feed succeeded (or the range's events are not in the event store). The entry was
+  discarded, unless it grew to a longer range during the replay: it then stays for the next one. So
+  does an entry that the default `discard(entry)` of a store of your own did not find, and an `INFO`
+  line says so;
 - `failed` — the feed threw, or a statement on the replay transaction's repository failed and the
   projection caught its exception; the entry is kept for a later replay, and the remaining entries
   are still attempted;
 - `fenced` — the feed returned normally but applied **nothing**, because a self-fencing projection
   (the deprecated `WindowedProjection`, which dedups on the highest offset it has accumulated) had already moved
-  its fence past the range. The entry is kept, not discarded, with a WARN naming the remedy: replay
+  its fence past the range, or past a hole at its start. The entry is kept, not discarded, with a WARN naming the remedy: replay
   it from a fresh process (the fence is per-JVM) before the live runner advances again, or discard
   it deliberately.
 

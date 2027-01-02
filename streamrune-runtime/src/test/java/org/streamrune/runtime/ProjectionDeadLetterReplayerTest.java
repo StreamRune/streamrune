@@ -9,8 +9,10 @@ import static org.streamrune.core.projection.ProjectionDeliveryMode.TRANSACTIONA
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.AggregateHistory;
 import org.streamrune.core.AggregateState;
@@ -35,6 +37,7 @@ import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
+import org.streamrune.test.FaultInjectingEventStore;
 import org.streamrune.test.InMemoryProjectionDeadLetterStore;
 import org.streamrune.test.InMemoryProjectionRepository;
 
@@ -95,6 +98,79 @@ class ProjectionDeadLetterReplayerTest {
     assertEquals(1, processed.size());
     assertEquals(List.of(2L, 3L), offsets(processed.getFirst()));
     assertTrue(dlqStore.all().isEmpty(), "replayed entry must be discarded");
+  }
+
+  @Test
+  void anEntryThatGrowsDuringItsReplayStays_andTheNextReplayAppliesTheLongerRange() {
+    var eventStore = new FixedOffsetEventStore();
+    eventStore.addEvents(envelope(1), envelope(2));
+    var dlqStore = new InMemoryProjectionDeadLetterStore();
+    dlqStore.save(entry(1, 1, 1, Instant.now()));
+    var processed = new ArrayList<List<Long>>();
+    Projection growing =
+        batch -> {
+          if (processed.isEmpty()) {
+            dlqStore.save(entry(1, 2, 2, Instant.now())); // a runner gives a longer batch up
+          }
+          processed.add(offsets(batch));
+        };
+    var replayer = replayer(eventStore, dlqStore);
+
+    var first = replayer.replay(PROJ, growing, AT_LEAST_ONCE_IDEMPOTENT, 10);
+
+    assertEquals(new ProjectionDeadLetterReplayer.ReplayResult(1, 0, 0), first);
+    assertEquals(2, dlqStore.all().getFirst().toOffset().value());
+
+    replayer.replay(PROJ, growing, AT_LEAST_ONCE_IDEMPOTENT, 10);
+
+    assertEquals(List.of(List.of(1L), List.of(1L, 2L)), processed);
+    assertTrue(dlqStore.all().isEmpty());
+  }
+
+  /** The entry goes only once its whole range was replayed. */
+  @Test
+  void aPageThatGrowsWhileItIsRead_leavesNoEventOut() {
+    var all = new FixedOffsetEventStore();
+    all.addEvents(envelope(1), envelope(2));
+    var growing =
+        new FaultInjectingEventStore(all) {
+          @Override
+          public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
+            return new CopyOnWriteArrayList<>(super.readGlobalStream(after, 1)) {
+              @Override
+              public Iterator<EventEnvelope> iterator() {
+                Iterator<EventEnvelope> asItWas = super.iterator();
+                addAll(all.readGlobalStream(getLast().globalOffset(), 1));
+                return asItWas;
+              }
+            };
+          }
+        };
+    var dlqStore = new InMemoryProjectionDeadLetterStore();
+    dlqStore.save(entry(1, 2, 2, Instant.now()));
+    var processed = new ArrayList<List<Long>>();
+
+    replayer(growing, dlqStore)
+        .replay(PROJ, batch -> processed.add(offsets(batch)), AT_LEAST_ONCE_IDEMPOTENT, 10);
+
+    assertEquals(List.of(List.of(1L, 2L)), processed);
+    assertTrue(dlqStore.all().isEmpty());
+  }
+
+  /** A processor shortening the list would hand the projection less than the entry stands for. */
+  @Test
+  void theBatchOfAReplayCannotBeChanged() {
+    var eventStore = new FixedOffsetEventStore();
+    eventStore.addEvents(envelope(1), envelope(2));
+    var dlqStore = new InMemoryProjectionDeadLetterStore();
+    dlqStore.save(entry(1, 2, 2, Instant.now()));
+
+    var result =
+        replayer(eventStore, dlqStore)
+            .replay(PROJ, batch -> batch.removeFirst(), AT_LEAST_ONCE_IDEMPOTENT, 10);
+
+    assertEquals(new ProjectionDeadLetterReplayer.ReplayResult(0, 1, 0), result);
+    assertEquals(1, dlqStore.all().size(), "failed entry must be kept");
   }
 
   @Test
@@ -262,6 +338,52 @@ class ProjectionDeadLetterReplayerTest {
     assertEquals(new ProjectionDeadLetterReplayer.ReplayResult(0, 0, 1), result);
     assertEquals(
         1, dlqStore.all().size(), "a feed that applied NOTHING must keep the range's only record");
+  }
+
+  /**
+   * The batch [1-3] is given up and its checkpoint does not move. Read again one by one, 1 and 3
+   * are given up and 2 goes through: two entries that overlap, and event 1 is only in the first.
+   */
+  @Test
+  void anEntryWithAHoleAtItsStart_staysUntilAFreshProcessAppliesIt() {
+    var eventStore = new FixedOffsetEventStore();
+    eventStore.addEvents(envelope(1), envelope(2), envelope(3));
+    var dlqStore = new InMemoryProjectionDeadLetterStore();
+    dlqStore.save(entry(1, 3, 3, Instant.parse("2026-01-01T00:00:00Z")));
+    dlqStore.save(entry(1, 1, 1, Instant.parse("2026-01-01T00:00:01Z")));
+    dlqStore.save(entry(3, 3, 1, Instant.parse("2026-01-01T00:00:02Z")));
+    var counted = new ArrayList<Long>();
+    var windowed = counting(counted);
+    windowed.process(List.of(envelope(2)));
+    var replayer = replayer(eventStore, dlqStore);
+
+    var result = replayer.replay(PROJ, windowed, AT_LEAST_ONCE_IDEMPOTENT, 10);
+
+    assertEquals(new ProjectionDeadLetterReplayer.ReplayResult(1, 0, 1), result);
+    assertEquals(List.of(2L, 3L), counted);
+    assertEquals(1, dlqStore.all().size());
+    assertEquals(3, dlqStore.all().getFirst().toOffset().value());
+
+    counted.clear();
+    var again = replayer.replay(PROJ, counting(counted), AT_LEAST_ONCE_IDEMPOTENT, 10);
+
+    assertEquals(new ProjectionDeadLetterReplayer.ReplayResult(1, 0, 0), again);
+    assertEquals(List.of(1L, 2L, 3L), counted);
+    assertTrue(dlqStore.all().isEmpty());
+  }
+
+  private static WindowedProjection<Integer> counting(List<Long> offsets) {
+    return WindowedProjection.<Integer>builder()
+        .size(java.time.Duration.ofMinutes(10))
+        .grace(java.time.Duration.ZERO)
+        .initialState(() -> 0)
+        .accumulator(
+            (acc, e) -> {
+              offsets.add(e.globalOffset().value());
+              return acc + 1;
+            })
+        .sink(r -> {})
+        .build();
   }
 
   @Test

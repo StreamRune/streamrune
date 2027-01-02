@@ -25,8 +25,8 @@ import org.streamrune.runtime.jdbc.StoredValues;
  *
  * <p>{@link #save} is one upsert on the primary key {@code (projection_name, from_offset)}: a batch
  * that fails again refreshes its entry, and {@code attempts} becomes the larger of the stored count
- * plus one and the new entry's. {@code failed_at} is the entry's own instant, in epoch
- * microseconds.
+ * plus one and the new entry's, at most {@link Integer#MAX_VALUE}. {@code failed_at} is the entry's
+ * own instant, in epoch microseconds.
  *
  * <p><b>Durable on return.</b> Every write, single statements included, runs as {@code BEGIN
  * IMMEDIATE} … {@code COMMIT} through the one SQLite write helper, so it is committed when it
@@ -56,11 +56,13 @@ public final class SqliteProjectionDeadLetterStore implements ProjectionDeadLett
           + COLUMNS
           + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
           + "ON CONFLICT (projection_name, from_offset) DO UPDATE SET "
-          + "to_offset = excluded.to_offset, "
-          + "batch_size = excluded.batch_size, "
+          + "to_offset = max(projection_dead_letters.to_offset, excluded.to_offset), "
+          + "batch_size = CASE WHEN projection_dead_letters.to_offset > excluded.to_offset "
+          + "THEN projection_dead_letters.batch_size ELSE excluded.batch_size END, "
           + "error_type = excluded.error_type, "
           + "error_message = excluded.error_message, "
-          + "attempts = max(projection_dead_letters.attempts + 1, excluded.attempts), "
+          + "attempts = max(min(projection_dead_letters.attempts, 2147483646) + 1, "
+          + "excluded.attempts), "
           + "failed_at = excluded.failed_at";
 
   private static final String SELECT_BY_NAME =
@@ -76,6 +78,11 @@ public final class SqliteProjectionDeadLetterStore implements ProjectionDeadLett
 
   private static final String DELETE =
       "DELETE FROM projection_dead_letters WHERE projection_name = ? AND from_offset = ?";
+
+  // Keeps an entry that covers a longer range than the one replayed.
+  private static final String DELETE_REPLAYED =
+      "DELETE FROM projection_dead_letters "
+          + "WHERE projection_name = ? AND from_offset = ? AND to_offset <= ?";
 
   private static final String COUNT_PENDING = "SELECT count(*) FROM projection_dead_letters";
 
@@ -187,6 +194,36 @@ public final class SqliteProjectionDeadLetterStore implements ProjectionDeadLett
             return ps.executeUpdate();
           }
         });
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * @throws EventStoreException if the write fails, including when the write lock is not granted
+   *     within {@code busy_timeout}
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
+   */
+  @Override
+  public boolean discard(ProjectionDeadLetterEntry replayed) {
+    if (replayed == null) {
+      throw new IllegalArgumentException("replayed is required");
+    }
+    return write(
+            "projection dead letter discard",
+            "Failed to discard projection dead letter: "
+                + LogSanitizer.sanitizeForLog(replayed.projectionName().value())
+                + "/"
+                + replayed.fromOffset().value(),
+            conn -> {
+              try (PreparedStatement ps = conn.prepareStatement(DELETE_REPLAYED)) {
+                ps.setString(1, replayed.projectionName().value());
+                ps.setLong(2, replayed.fromOffset().value());
+                ps.setLong(3, replayed.toOffset().value());
+                return ps.executeUpdate();
+              }
+            })
+        > 0;
   }
 
   /** {@inheritDoc} A {@code count(*)} over {@code projection_dead_letters}. */

@@ -7,18 +7,25 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import java.io.InterruptedIOException;
+import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventEnvelope;
@@ -294,6 +301,116 @@ class PollingEventSubscriptionReadFailureTest {
   }
 
   /** Starts a subscription that polls once an hour and waits until its first read failed. */
+  // ---- a read its owner cuts short --------------------------------------------------------------
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aPageThatAPauseOrACloseCutsShort_isNoUnreadableEvent(boolean pause) throws Exception {
+    append(1);
+    var page = new WaitingPage(() -> new UncheckedIOException(new InterruptedIOException()));
+    PollingEventSubscription subscription = reading(page);
+    Thread poll = subscription.pollingThread();
+    assertThat(page.waiting.await(10, TimeUnit.SECONDS)).isTrue();
+
+    if (pause) {
+      subscription.pause();
+    } else {
+      subscription.close();
+    }
+
+    assertThat(poll.join(Duration.ofSeconds(10))).isTrue();
+    assertThat(subscription.readPoisonError()).isNull();
+    assertThat(subscription.consecutiveReadFailures()).isZero();
+    if (pause) {
+      assertThat(subscription.state()).isEqualTo(SubscriptionLifecycleState.PAUSED);
+      subscription.resume();
+      await().atMost(10, TimeUnit.SECONDS).until(() -> delivered.equals(List.of(1L)));
+    }
+  }
+
+  /** The state reads RUNNING again when the paused thread comes back from its read. */
+  @Test
+  void aPausedThreadThatComesBackAfterTheResume_ends() throws Exception {
+    append(1);
+    var resumed = new CountDownLatch(1);
+    var page =
+        new WaitingPage(
+            () -> {
+              try {
+                resumed.await();
+              } catch (InterruptedException _) {
+                // Nobody interrupts it a second time.
+              }
+              return new InterruptedException();
+            });
+    PollingEventSubscription subscription = reading(page);
+    Thread paused = subscription.pollingThread();
+    assertThat(page.waiting.await(10, TimeUnit.SECONDS)).isTrue();
+
+    subscription.pause();
+    subscription.resume();
+    resumed.countDown();
+
+    assertThat(paused.join(Duration.ofSeconds(10))).isTrue();
+    assertThat(subscription.pollingThread().isAlive()).isTrue();
+    assertThat(subscription.consecutiveReadFailures()).isZero();
+    await().atMost(10, TimeUnit.SECONDS).until(() -> delivered.equals(List.of(1L)));
+  }
+
+  /** A subscription whose first read returns {@code first}, and whose bound is one failure. */
+  private PollingEventSubscription reading(List<EventEnvelope> first) {
+    var once = new AtomicBoolean(true);
+    PollingEventSubscription subscription =
+        PollingEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of(NAME))
+            .eventStore(
+                new FaultInjectingEventStore(events) {
+                  @Override
+                  public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
+                    return once.getAndSet(false) ? first : super.readGlobalStream(after, limit);
+                  }
+                })
+            .offsetStore(offsets)
+            .listener(listener())
+            .config(new SubscriptionConfig(false, Duration.ofMillis(50), Duration.ofMillis(5)))
+            .readPoisonBound(1)
+            .build();
+    subscriptions.add(subscription);
+    subscription.start();
+    return subscription;
+  }
+
+  /** A page loaded on the first access, which waits until it is interrupted and then fails. */
+  private static final class WaitingPage extends AbstractList<EventEnvelope> {
+    final CountDownLatch waiting = new CountDownLatch(1);
+    private final Supplier<Exception> failure;
+
+    WaitingPage(Supplier<Exception> failure) {
+      this.failure = failure;
+    }
+
+    @Override
+    public int size() {
+      waiting.countDown();
+      try {
+        new CountDownLatch(1).await();
+      } catch (InterruptedException _) {
+        throw WaitingPage.<RuntimeException>undeclared(failure.get());
+      }
+      return 1;
+    }
+
+    @Override
+    public EventEnvelope get(int index) {
+      throw new IndexOutOfBoundsException(index);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <E extends Exception> E undeclared(Exception failure) throws E {
+      throw (E) failure;
+    }
+  }
+
   private PollingEventSubscription startedAndFirstReadFailed() {
     PollingEventSubscription subscription = started();
     await()

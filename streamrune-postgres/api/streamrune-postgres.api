@@ -312,6 +312,7 @@ public final class org.streamrune.postgres.PostgresOutboxStore implements org.st
 
 public final class org.streamrune.postgres.PostgresProjectionDeadLetterStore implements org.streamrune.core.projection.ProjectionDeadLetterStore
   public <init>(javax.sql.DataSource)
+  public boolean discard(org.streamrune.core.projection.ProjectionDeadLetterEntry)
   public java.util.List<org.streamrune.core.projection.ProjectionDeadLetterEntry> read(org.streamrune.core.types.ProjectionName, int)
   public java.util.List<org.streamrune.core.projection.ProjectionDeadLetterEntry> readAll(int)
   public long countPending()

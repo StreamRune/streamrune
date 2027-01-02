@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.projection.WindowResult;
 import org.streamrune.core.projection.WindowSink;
@@ -71,9 +72,7 @@ class WindowedProjectionRecoveryTest {
   /**
    * The replay probe reports whether anything passed the fence: a range wholly at or below the
    * fence applied nothing (the replayer keeps its entry), while a range the fence sits inside
-   * applied its suffix — and a fence inside a range proves its prefix was genuinely accumulated
-   * (the fence advances per applied event; only later batches can move it past a hole, and then the
-   * whole range is below it).
+   * applied its suffix when no hole lies before the fence.
    */
   @Test
   void processDeadLetterReplay_reportsFalseWhenWhollyFenced_trueWhenAnythingApplied() {
@@ -102,5 +101,96 @@ class WindowedProjectionRecoveryTest {
     assertThat(windowed.processDeadLetterReplay(List.of(e3, e4), null))
         .as("and the fence still dedups the re-delivery of the same range")
         .isFalse();
+  }
+
+  /**
+   * The first event was given up and the second went through, and the entry of the first still
+   * covers all three. The fence inside the range proves nothing about its start then.
+   */
+  @Test
+  void aReplayedRangeThatStartsInAHole_appliesNothing_andAFreshProcessAppliesAll() {
+    var e1 = evt(T0.plusSeconds(10));
+    var e2 = evt(T0.plusSeconds(20));
+    var e3 = evt(T0.plusSeconds(30));
+    var counted = new AtomicInteger();
+    var windowed = counting(counted);
+    windowed.process(List.of(e2));
+
+    assertThat(windowed.processDeadLetterReplay(List.of(e1, e2, e3), null)).isFalse();
+    assertThat(counted).as("nothing of the range").hasValue(1);
+
+    var fresh = new AtomicInteger();
+    assertThat(counting(fresh).processDeadLetterReplay(List.of(e1, e2, e3), null)).isTrue();
+    assertThat(fresh).hasValue(3);
+  }
+
+  /** What lies before the hole counts as unknown; what was applied since does not. */
+  @Test
+  void aReplayedRangeThatStartsAfterTheHole_goesOnFromTheFence() {
+    var e1 = evt(T0.plusSeconds(10));
+    evt(T0.plusSeconds(20)); // given up
+    var e3 = evt(T0.plusSeconds(30));
+    var e4 = evt(T0.plusSeconds(40));
+    var e5 = evt(T0.plusSeconds(50));
+    var counted = new AtomicInteger();
+    var windowed = counting(counted);
+    windowed.process(List.of(e1));
+    windowed.process(List.of(e3));
+    windowed.process(List.of(e3, e4)); // read again with one more
+
+    assertThat(windowed.processDeadLetterReplay(List.of(e3, e4, e5), null)).isTrue();
+    assertThat(counted).as("only the last one is new").hasValue(4);
+  }
+
+  private static WindowedProjection<Integer> counting(AtomicInteger events) {
+    return WindowedProjection.<Integer>builder()
+        .size(Duration.ofMinutes(10))
+        .grace(Duration.ZERO)
+        .initialState(() -> 0)
+        .accumulator(
+            (acc, e) -> {
+              events.incrementAndGet();
+              return acc + 1;
+            })
+        .sink(r -> {})
+        .build();
+  }
+
+  /**
+   * A validating decorator left event 2 out, the fourth one failed, and the entry covers all four.
+   * At the replay event 2 is valid: the fence must not take it for an accumulated one.
+   */
+  @Test
+  void anEventLeftOutWithinABatch_isAHoleForTheReplay() {
+    var e1 = evt(T0.plusSeconds(10));
+    var e2 = evt(T0.plusSeconds(20));
+    var e3 = evt(T0.plusSeconds(30));
+    var e4 = evt(T0.plusSeconds(40));
+    var failing = new AtomicBoolean(true);
+    var counted = new AtomicInteger();
+    var windowed =
+        WindowedProjection.<Integer>builder()
+            .size(Duration.ofMinutes(10))
+            .grace(Duration.ZERO)
+            .initialState(() -> 0)
+            .accumulator(
+                (acc, e) -> {
+                  if (e == e4 && failing.get()) {
+                    throw new IllegalStateException("bad event");
+                  }
+                  counted.incrementAndGet();
+                  return acc + 1;
+                })
+            .sink(r -> {})
+            .build();
+    assertThatThrownBy(() -> windowed.process(List.of(e1, e3, e4)))
+        .isInstanceOf(IllegalStateException.class);
+    failing.set(false);
+
+    assertThat(windowed.processDeadLetterReplay(List.of(e1, e2, e3, e4), null)).isFalse();
+    assertThat(counted).hasValue(2);
+
+    assertThat(windowed.processDeadLetterReplay(List.of(e3, e4), null)).isTrue();
+    assertThat(counted).hasValue(3);
   }
 }

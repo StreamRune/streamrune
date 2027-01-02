@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -153,6 +154,7 @@ final class ProjectionConsumer {
   private final SubscriptionHealthContributor health;
   private final Consumer<Throwable> errorHandler;
   private final TimeSource time;
+  private final AtomicBoolean clockFailureLogged = new AtomicBoolean();
   private final Logger logger;
 
   // Tells a commit rejection the re-read resolves from one that repeats at an unchanged checkpoint.
@@ -176,6 +178,9 @@ final class ProjectionConsumer {
   // Written under the monitor of this object, terminalError first: who reads ERROR reads its
   // reason.
   private volatile Phase phase = Phase.PENDING;
+  // The thread inside the loop of the run; null before and after it. That thread may be one of a
+  // pool, and deliver a late batch once the loop has ended.
+  private volatile Thread loopThread;
   private volatile String terminalError;
 
   // The latest failure that is tried again, until a chunk is done, the end of the stream is read or
@@ -251,11 +256,19 @@ final class ProjectionConsumer {
     private final Term term;
     // Null until the lease was looked up, and when the lookup failed.
     private SubscriptionLeadership.Lease lease;
-    // Why the lookup before the commit failed; null when it did not.
-    private RuntimeException lookFailed;
+    // Why the chunk never began, and what it is that failed; null when nothing did.
+    private RuntimeException notBegun;
+    private String whatFailed;
+    // The run was over before the chunk began.
+    private boolean afterTheEnd;
 
     Attempt(Term term) {
       this.term = term;
+    }
+
+    void notBegun(String what, Exception why) {
+      whatFailed = what;
+      notBegun = unchecked(why);
     }
 
     boolean beganUnder(SubscriptionLeadership.Lease held) {
@@ -484,6 +497,22 @@ final class ProjectionConsumer {
     }
 
     void turn() {
+      loopThread = Thread.currentThread();
+      try {
+        turnUntilTheEnd();
+      } catch (RunInterruptedError _) {
+        // The flag is set, as after an interrupt of a wait.
+      } finally {
+        loopThread = null;
+      }
+      if (run.isRunning() && phase != Phase.ERROR && Thread.currentThread().isInterrupted()) {
+        logger.warn(
+            "Projection '{}' ends: its thread was interrupted, and nobody told the runner to stop",
+            LogSanitizer.sanitizeForLog(name.value()));
+      }
+    }
+
+    private void turnUntilTheEnd() {
       if (pacing instanceof Pacing.OnCron) {
         enter(Phase.STANDBY); // it sleeps to its first fire
       }
@@ -507,11 +536,6 @@ final class ProjectionConsumer {
         if (goesOn()) {
           standByWithoutTheLease();
         }
-      }
-      if (run.isRunning() && phase != Phase.ERROR && Thread.currentThread().isInterrupted()) {
-        logger.warn(
-            "Projection '{}' ends: its thread was interrupted, and nobody told the runner to stop",
-            LogSanitizer.sanitizeForLog(name.value()));
       }
     }
 
@@ -613,7 +637,7 @@ final class ProjectionConsumer {
      */
     private Optional<SubscriptionLeadership.Lease> leaseInView() {
       try {
-        return leadership.current(leaseName);
+        return currentLease();
       } catch (RuntimeException lookFailed) {
         logger.warn(
             "Projection '{}' could not look at its lease; asking for it", name.value(), lookFailed);
@@ -637,14 +661,17 @@ final class ProjectionConsumer {
       }
     }
 
-    /** Drains, and records the end of the round however it came, but for an {@link Error}. */
+    /**
+     * Drains, and records the end of the round however it came, but for an {@link Error} of the
+     * application.
+     */
     private boolean drainRound() {
       boolean drained;
       try {
         drained = drain();
-      } catch (RuntimeException halt) {
+      } catch (RuntimeException | RunInterruptedError ended) {
         roundEnded();
-        throw halt;
+        throw ended;
       }
       roundEnded();
       return drained;
@@ -922,7 +949,7 @@ final class ProjectionConsumer {
           }
           if (page.get().isEmpty()) {
             lastFailure = null;
-            return run.isRunning() && stillLeads(new AtomicBoolean());
+            return run.isRunning() && goesOnLeading(new AtomicBoolean());
           }
           if (!applyPage(page.get())) {
             return false;
@@ -947,15 +974,22 @@ final class ProjectionConsumer {
       while (true) {
         metrics.sampleDeadLetterBacklog();
         GlobalOffset after = GlobalOffset.initial();
+        boolean deciding = false;
+        boolean readingPage = false;
         try {
           // The lease can be lost between two pages: no page is read without it. A look that throws
           // is a failed read: it says nothing about the lease, and the next try looks again.
-          if (leadership.current(leaseName).isEmpty()) {
+          if (currentLease().isEmpty()) {
             return Optional.empty();
           }
           GlobalOffset position = checkpoint.position();
+          deciding = true;
           after = run.heldFromClose(() -> start.decideUnderLeaseAt(position));
-          List<EventEnvelope> page = events.readGlobalStream(after, settings.sizes().fetchSize());
+          readingPage = true;
+          // The list of an event store of the application's own can fail too, and then the read
+          // has.
+          List<EventEnvelope> page =
+              EventPages.copyOf(events.readGlobalStream(after, settings.sizes().fetchSize()));
           failedReads.set(0);
           poison.reset();
           if (!chunkFailed || page.isEmpty()) {
@@ -964,16 +998,23 @@ final class ProjectionConsumer {
           return Optional.of(page);
         } catch (SubscriptionStartRefusedException refused) {
           throw logged(refused);
-        } catch (RuntimeException e) {
-          if (!run.isRunning()) {
-            // Cut short by the interrupt of a stop, from which a read is not held back: no failure
-            // worth an ERROR, and no input to the bound of the unreadable pages.
+        } catch (Exception e) { // a store or a list in another language throws checked ones too
+          endIfInterrupted(e);
+          if (!run.isRunning() || Thread.currentThread().isInterrupted()) {
+            // Cut short by an interrupt, of a stop or without one, from which a read is not held
+            // back: no failure worth an ERROR, and no input to the bound of the unreadable pages.
             return Optional.empty();
           }
           int failures = failedReads.incrementAndGet();
           failedTries++;
           lastFailure = describe(e);
-          ProjectionReadPoisonException unreadable = poison.record(name.value(), after, e);
+          // Only a read of the events says that an event cannot be read: of the page, or of the
+          // oldest event, which a start asks for. A look at the lease or at the checkpoint can fail
+          // with the same kind of exception and is an outage.
+          ProjectionReadPoisonException unreadable =
+              readingPage || (deciding && start.couldNotReadEvents())
+                  ? poison.record(name.value(), after, e)
+                  : null;
           if (unreadable != null) {
             String reason = unreadable.getMessage();
             if (!stillLeads(new AtomicBoolean())) {
@@ -1016,7 +1057,7 @@ final class ProjectionConsumer {
      * @return {@code false} when the run was told to stop first; nothing is logged then
      */
     private boolean haltOnUnreadable(
-        ProjectionReadPoisonException unreadable, String reason, RuntimeException read) {
+        ProjectionReadPoisonException unreadable, String reason, Exception read) {
       if (halt(unreadable, reason) == null) {
         return false;
       }
@@ -1101,11 +1142,18 @@ final class ProjectionConsumer {
         if (!sleepQuietly(Math.clamp(left, 0, LEASE_CHECK_MILLIS)) || !run.isRunning()) {
           return false;
         }
-        if (!stillLeads(probeFailureLogged)) {
+        if (!goesOnLeading(probeFailureLogged)) {
           return false;
         }
       } while (end - System.nanoTime() > 0);
       return true;
+    }
+
+    /**
+     * Whether the run may go on as the leader. An interrupt can cut the look at the lease short.
+     */
+    private boolean goesOnLeading(AtomicBoolean failureLogged) {
+      return stillLeads(failureLogged) && goesOn();
     }
 
     /**
@@ -1118,7 +1166,7 @@ final class ProjectionConsumer {
      */
     private boolean stillLeads(AtomicBoolean failureLogged) {
       try {
-        return leadership.current(leaseName).isPresent();
+        return currentLease().isPresent();
       } catch (RuntimeException probeFailed) {
         if (failureLogged.compareAndSet(false, true)) {
           logger.warn(
@@ -1177,23 +1225,58 @@ final class ProjectionConsumer {
   }
 
   /**
+   * As {@link #applyChunk(List, Term)}, for a listener that code of the application calls. That may
+   * be on the thread of the run, inside its loop: an interrupt then ends the chunk here, with the
+   * thread's flag set, and never reaches the caller as the {@code Error} that leaves the loop.
+   */
+  ChunkOutcome applyDelivered(List<EventEnvelope> delivered, Term of) {
+    try {
+      return applyChunk(delivered, of);
+    } catch (RunInterruptedError _) {
+      return new ChunkOutcome.Stopping();
+    }
+  }
+
+  /**
    * As {@link #applyChunk(List)}, for a chunk that was read in {@code of}. Once that term is over
    * the chunk is abandoned, also when this instance leads again: its failures are not for the lease
    * held now to settle.
    */
-  ChunkOutcome applyChunk(List<EventEnvelope> chunk, Term of) {
+  ChunkOutcome applyChunk(List<EventEnvelope> delivered, Term of) {
     ChunkOutcome.Terminal haltedBefore = halted;
     if (haltedBefore != null) {
       return haltedBefore;
     }
     var attempt = new Attempt(of);
+    // The list of a subscription or an event store of the application's own can run code of the
+    // application, and fail or wait in it. It is read once, before the chunk begins: a failure is
+    // no failure of the projection, and nothing that follows waits for it under the lease. Nor can
+    // the projection or its processor change the range of a chunk that is given up.
+    List<EventEnvelope> chunk;
+    try {
+      chunk = EventPages.copyOf(delivered);
+    } catch (Exception listFailed) { // a list in another language throws checked ones too
+      if (throwsFailures()) {
+        throw listFailed;
+      }
+      endIfInterrupted(listFailed);
+      attempt.notBegun("read the events of", listFailed);
+      return retryNotBegun(attempt);
+    }
     try {
       // The chunk and its checkpoint commit run with close()'s interrupt held back: an interrupt
       // landing in them would fail the commit at the socket and hand an intact chunk to the
       // failure rule (SKIP or DLQ would then move past it). close() waits for it.
       boolean leads = run.heldFromClose(() -> commitUnderTheLease(chunk, attempt));
-      if (attempt.lookFailed != null) {
-        return retryWithoutALook(attempt);
+      if (attempt.notBegun != null) {
+        return retryNotBegun(attempt);
+      }
+      if (attempt.afterTheEnd) {
+        logger.info(
+            "Projection '{}' is stopping; a batch that arrived after its run is not applied and is"
+                + " read again on the next start",
+            LogSanitizer.sanitizeForLog(name.value()));
+        return new ChunkOutcome.Stopping();
       }
       if (!leads) {
         // Not a processing error: no dead letter, no backoff.
@@ -1257,10 +1340,11 @@ final class ProjectionConsumer {
   }
 
   /**
-   * The lease could not be looked at, so the chunk never started: its events are not at fault, and
-   * this never reaches the failure rule. It is a failed checkpoint save in all but the words.
+   * The lease could not be looked at, or the list of the chunk could not be read, so the chunk
+   * never started: its events are not at fault, and this never reaches the failure rule. It is a
+   * failed checkpoint save in all but the words.
    */
-  private ChunkOutcome retryWithoutALook(Attempt attempt) {
+  private ChunkOutcome retryNotBegun(Attempt attempt) {
     if (!run.isRunning()) {
       logAbandonedByStop();
       return new ChunkOutcome.Stopping();
@@ -1268,12 +1352,12 @@ final class ProjectionConsumer {
     report(attempt, this::recordHealthError);
     Duration wait = retryBackoff(attempt.term.notSaved());
     logger.warn(
-        "Projection '{}' could not look at its lease before a batch; reading again from the"
-            + " checkpoint{}",
+        "Projection '{}' could not {} a batch; reading again from the checkpoint{}",
         LogSanitizer.sanitizeForLog(name.value()),
+        attempt.whatFailed,
         attempt.term.named(" after %dms", wait),
-        attempt.lookFailed);
-    return new ChunkOutcome.Retry(wait, attempt.lookFailed);
+        attempt.notBegun);
+    return new ChunkOutcome.Retry(wait, attempt.notBegun);
   }
 
   /**
@@ -1283,15 +1367,24 @@ final class ProjectionConsumer {
    * regresses or races it is the split-brain the lease guards against. {@link
    * SubscriptionLeadership#NOOP} always leads, at epoch 0, which is not fenced.
    *
-   * @return {@code false} when this instance does not lead, or when the look failed, which the
-   *     attempt has then; nothing was processed
+   * @return {@code false} when this instance does not lead, when the run is over, or when the chunk
+   *     could not begin; the attempt says which, and nothing was processed
    */
   private boolean commitUnderTheLease(List<EventEnvelope> chunk, Attempt attempt) {
+    // Before the look: the clock can be one of the application's own, and wait.
+    OptionalLong start = clockReading();
     Optional<SubscriptionLeadership.Lease> lease;
     try {
-      lease = leadership.current(leaseName);
-    } catch (Exception lookFailed) { // a leadership in another language throws checked ones too
-      attempt.lookFailed = unchecked(lookFailed);
+      lease = currentLease();
+    } catch (RuntimeException lookFailed) {
+      attempt.notBegun("look at its lease before", lookFailed);
+      return false;
+    }
+    // The run after the lease: the next run of the projection begins only once this one has ended,
+    // so a chunk that outlasted its run cannot commit under the lease of the next one. Terms do not
+    // tell the two apart, because each run has a consumer of its own.
+    if (run.hasEnded()) {
+      attempt.afterTheEnd = true;
       return false;
     }
     // The term after the lease: a term ends before the next lease is asked for, so a chunk of an
@@ -1300,7 +1393,7 @@ final class ProjectionConsumer {
       return false;
     }
     attempt.lease = lease.get();
-    commit(chunk, lease.get().epoch());
+    commit(chunk, lease.get().epoch(), start);
     return true;
   }
 
@@ -1337,9 +1430,10 @@ final class ProjectionConsumer {
    * Processes {@code chunk} and moves the checkpoint to its end under {@code epoch}, and records
    * the metrics of the attempt. A commit the processor's guards reject is not counted as failed,
    * nor is a checked exception under {@link FailureRule#THROW}.
+   *
+   * @param start the clock before the chunk; empty when it could not be read
    */
-  private void commit(List<EventEnvelope> chunk, long epoch) {
-    long start = time.nanoTime();
+  private void commit(List<EventEnvelope> chunk, long epoch, OptionalLong start) {
     try {
       // Only a registration that writes through the handed repository has a read model in the
       // processor's store to prepare; an at-least-once one keeps its read models wherever it
@@ -1367,7 +1461,29 @@ final class ProjectionConsumer {
       }
       throw e;
     } finally {
-      metrics.recordDuration(name, time.nanoTime() - start);
+      if (start.isPresent()) {
+        clockReading().ifPresent(now -> metrics.recordDuration(name, now - start.getAsLong()));
+      }
+    }
+  }
+
+  /**
+   * The clock, for the duration metric; empty when a clock of the application's own throws. A chunk
+   * is not at fault for that: thrown on, it would reach the failure rule, which could give up a
+   * chunk that was never processed, or one that was committed.
+   */
+  private OptionalLong clockReading() {
+    try {
+      return OptionalLong.of(time.nanoTime());
+    } catch (Exception clockFailed) { // a clock in another language throws checked ones too
+      if (clockFailureLogged.compareAndSet(false, true)) {
+        logger.warn(
+            "Projection '{}' could not read its clock; the duration of such a batch is not"
+                + " recorded. Logged once",
+            LogSanitizer.sanitizeForLog(name.value()),
+            clockFailed);
+      }
+      return OptionalLong.empty();
     }
   }
 
@@ -1424,13 +1540,12 @@ final class ProjectionConsumer {
 
   /** The dead letter for the range of a failed chunk. It asks the failure for its message. */
   private ProjectionDeadLetterEntry deadLetterOf(GivingUp dead) {
-    List<EventEnvelope> chunk = dead.chunk();
     Exception error = dead.failure();
     return new ProjectionDeadLetterEntry(
         name,
-        chunk.getFirst().globalOffset(),
-        chunk.getLast().globalOffset(),
-        chunk.size(),
+        dead.from(),
+        dead.to(),
+        dead.size(),
         error.getClass().getName(),
         // Persisted free text, sanitized at the projection_dead_letters sink.
         LogSanitizer.sanitizeFreeText(error.getMessage()),
@@ -1656,12 +1771,25 @@ final class ProjectionConsumer {
     return fenced.guard() == ProjectionCommitFencedException.Guard.EPOCH_FENCE;
   }
 
+  /**
+   * The lease this instance holds now. A leadership in another language throws checked exceptions
+   * too; they arrive unchecked, so that every look treats each failure alike.
+   */
+  private Optional<SubscriptionLeadership.Lease> currentLease() {
+    try {
+      return leadership.current(leaseName);
+    } catch (Exception lookFailed) {
+      endIfInterrupted(lookFailed);
+      throw unchecked(lookFailed);
+    }
+  }
+
   /** Whether this instance still holds the lease a chunk began under and no newer term began. */
   private boolean leaseKept(Attempt attempt) {
     if (attempt.term != term) {
       return false;
     }
-    boolean kept = leadership.current(leaseName).filter(attempt::beganUnder).isPresent();
+    boolean kept = currentLease().filter(attempt::beganUnder).isPresent();
     // The term again, after the lease: the answer may be older than the term that began meanwhile.
     return kept && attempt.term == term;
   }
@@ -1676,7 +1804,7 @@ final class ProjectionConsumer {
     }
     boolean ledAgain;
     try {
-      ledAgain = leadership.current(leaseName).filter(now -> !attempt.beganUnder(now)).isPresent();
+      ledAgain = currentLease().filter(now -> !attempt.beganUnder(now)).isPresent();
     } catch (RuntimeException _) {
       ledAgain = false; // unknown; the chunk is judged as one of the lease it began under
     }
@@ -1804,7 +1932,7 @@ final class ProjectionConsumer {
     if (refusal != null) {
       return refusal;
     }
-    var givenUp = new GivingUp(chunk, e, failures, attempt);
+    var givenUp = GivingUp.of(chunk, e, failures, attempt);
     return settings.onFailure() == FailureRule.SKIP
         ? skip(givenUp)
         : deadLetter(givenUp, errorClass);
@@ -1858,7 +1986,7 @@ final class ProjectionConsumer {
         logger.info(
             "Projection '{}' has stopped; the failed batch is dead-lettered but the checkpoint has"
                 + " not moved past it: it is read again on the next start, and its entry is"
-                + " replaced if it fails again",
+                + " refreshed if it fails again",
             LogSanitizer.sanitizeForLog(name.value()));
       } else {
         logAbandonedByStop();
@@ -1892,7 +2020,23 @@ final class ProjectionConsumer {
 
   /** A chunk that is given up. */
   private record GivingUp(
-      List<EventEnvelope> chunk, Exception failure, BatchFailures failures, Attempt attempt) {
+      GlobalOffset from,
+      GlobalOffset to,
+      int size,
+      Exception failure,
+      BatchFailures failures,
+      Attempt attempt) {
+
+    static GivingUp of(
+        List<EventEnvelope> chunk, Exception failure, BatchFailures failures, Attempt attempt) {
+      return new GivingUp(
+          chunk.getFirst().globalOffset(),
+          chunk.getLast().globalOffset(),
+          chunk.size(),
+          failure,
+          failures,
+          attempt);
+    }
 
     /** The epoch the advance of the checkpoint is fenced with: the one the chunk began under. */
     long epoch() {
@@ -1945,9 +2089,9 @@ final class ProjectionConsumer {
         "SKIP: Projection '{}' skipping batch [{}-{}] of {} event(s) after {} failure(s) in a row"
             + " due to error: {}",
         name.value(),
-        skipped.chunk().getFirst().globalOffset().value(),
-        skipped.chunk().getLast().globalOffset().value(),
-        skipped.chunk().size(),
+        skipped.from().value(),
+        skipped.to().value(),
+        skipped.size(),
         skipped.failures().inARow(),
         skipped.failure().getMessage(),
         skipped.failure());
@@ -2029,6 +2173,33 @@ final class ProjectionConsumer {
     return new ChunkOutcome.Retry(wait, unchecked(e));
   }
 
+  /**
+   * Ends the run when {@code failure} is the exception of an interrupt, which code in another
+   * language lets out undeclared. Whoever asked would take it for an outage and go on: to ask for
+   * the lease, to read, to halt.
+   *
+   * <p>Only inside the loop of the run. The thread of a live subscription tries the batch again:
+   * ended, it would leave the run waiting for batches that never come.
+   */
+  private void endIfInterrupted(Exception failure) {
+    if (failure instanceof InterruptedException && Thread.currentThread() == loopThread) {
+      Thread.currentThread().interrupt(); // cleared when the exception was thrown
+      throw new RunInterruptedError();
+    }
+  }
+
+  /**
+   * Leaves the loop of an interrupted run from wherever it is. An {@code Error}, so that nothing on
+   * the way takes it for a failure of the lease, of a read or of a chunk. {@link Loop#turn} catches
+   * it, and {@link #applyDelivered} where code of the application is in between.
+   */
+  @SuppressWarnings({"serial", "java:S1194"})
+  private static final class RunInterruptedError extends Error {
+    RunInterruptedError() {
+      super("the run was interrupted", null, false, false);
+    }
+  }
+
   /** The failure as an outcome carries it. Code in another language throws checked ones too. */
   private static RuntimeException unchecked(Exception failure) {
     return failure instanceof RuntimeException already
@@ -2042,8 +2213,8 @@ final class ProjectionConsumer {
    * <p>A rejection of the advance is a leadership or compare-and-set signal, as for a chunk's
    * commit, and a held row is waited for as there. Any other failure is a transient one of the
    * infrastructure and no reason to end the projection. After each of them the chunk is read again
-   * and given up again. The dead-letter store upserts on {@code (projection_name, from_offset)}, so
-   * a second entry for the same range replaces the first.
+   * and given up again. The dead-letter store keeps one entry per first offset, which covers the
+   * longest range saved for it.
    */
   private ChunkOutcome moveOn(GivingUp givenUp) {
     ChunkOutcome refusal =
@@ -2055,8 +2226,8 @@ final class ProjectionConsumer {
     if (refusal != null) {
       return refusal;
     }
-    long start = givenUp.chunk().getFirst().globalOffset().value();
-    GlobalOffset end = givenUp.chunk().getLast().globalOffset();
+    long start = givenUp.from().value();
+    GlobalOffset end = givenUp.to();
     Term counts = givenUp.attempt().term;
     try {
       run.heldFromClose(

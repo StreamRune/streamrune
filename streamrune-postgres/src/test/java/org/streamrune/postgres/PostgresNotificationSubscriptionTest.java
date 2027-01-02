@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -41,6 +42,7 @@ import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.Version;
+import org.streamrune.test.FaultInjectingEventStore;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -256,6 +258,47 @@ class PostgresNotificationSubscriptionTest {
     }
     // close() should also close the listen data source
     assertTrue(listenDs.isClosed(), "listen data source must be closed after sub.close()");
+  }
+
+  /** The checkpoint saved after the page must not cover an event the listener has not seen. */
+  @Test
+  void aPageThatGrowsWhileItIsDelivered_skipsNoEvent() throws Exception {
+    StreamId s = TestStreams.stream("cart-growing-page");
+    store.append(s, List.of(envelope(s, 1), envelope(s, 2)), Version.initial());
+    var page = new AtomicReference<List<EventEnvelope>>();
+    var growing =
+        new FaultInjectingEventStore(store) {
+          @Override
+          public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
+            page.set(new CopyOnWriteArrayList<>(super.readGlobalStream(after, 1)));
+            return page.get();
+          }
+        };
+    var received = new CopyOnWriteArrayList<Long>();
+    HikariDataSource listenDs = PostgresNotificationSubscription.createListenPool(eventDataSource);
+    var sub =
+        PostgresNotificationSubscription.builder(SubscriptionName.of("growing-sub"))
+            .listenDataSource(listenDs)
+            .eventStore(growing)
+            .offsetStore(new InMemoryOffsetStore())
+            .listener(
+                events -> {
+                  events.forEach(e -> received.add(e.version().value()));
+                  GlobalOffset end = page.get().getLast().globalOffset();
+                  page.get().addAll(store.readGlobalStream(end, 1));
+                })
+            .config(FAST_CONFIG)
+            .fetchSize(10)
+            .build();
+
+    sub.start();
+    try (sub) {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (received.size() < 2 && System.nanoTime() < deadline) {
+        Thread.sleep(20);
+      }
+      assertEquals(List.of(1L, 2L), received);
+    }
   }
 
   /**

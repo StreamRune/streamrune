@@ -1493,12 +1493,26 @@ first and moves the checkpoint second. When the move fails or the runner stops i
 is read again. If it goes through then, the range is applied and its entry stays; replaying it applies
 the range a second time, which `process` has to bear anyway. Nothing deletes entries by age:
 `projection_dead_letters` has no retention setting and no sweeper, because an entry is the only
-record of its hole. Replay an entry, or call `discard(projectionName, fromOffset)` once you know that
-its range is in the read model.
+record of its hole. Replay an entry, or call `discard(entry)` with the entry you have read once you
+know that its range is in the read model.
+
+**An entry never gets shorter.** There is one entry per projection and first offset. When a batch
+from the same offset is given up again, the entry takes the error and the time of the last write and keeps
+the longer of the two ranges. A leader that has lost its lease can write its entry late, after the next leader has
+moved the checkpoint past a longer batch, and the entry is then the only record of the events at its
+end. `discard(entry)` returns `false` and removes nothing when the entry has grown since you read it;
+`discard(projectionName, fromOffset)` removes it in any case.
+
+**A `ProjectionDeadLetterStore` of your own has to do the same.** Its `save` keeps the longer range,
+in the write itself, and `discard(entry)` removes the entry only if its `toOffset` is not above that
+of the entry it is given, in one conditional delete. A decorator around a store of the framework has
+to forward `discard(entry)`. Without that, the inherited default reads the entry again and then
+deletes it, and a runner that gives up a longer batch between the two loses the end of it. Until your
+store does both, stop the runner of a projection before you replay its dead letters.
 
 ### Inspect
 
-To see the actual data, re-read the event store over the entry's `[fromOffset, toOffset]` range — `event_stream` remains the single crypto-governed source of truth. A range whose events cannot be read comes back empty; replaying such an entry discards it without processing, which is the correct outcome. Crypto-shredded events are still read — with their `@Encrypted` fields redacted — and a replay feeds them like any other.
+To see the actual data, re-read the event store over the entry's `[fromOffset, toOffset]` range — `event_stream` remains the single crypto-governed source of truth. A range none of whose events is left in the event store comes back empty; replaying such an entry discards it without processing, which is the correct outcome. An event that is stored and cannot be read, for example one of a type nobody registered, is no empty range: the read throws, and the replay counts the entry as `failed` and keeps it. Crypto-shredded events are still read — with their `@Encrypted` fields redacted — and a replay feeds them like any other.
 
 ### Fix and deploy
 
@@ -1526,11 +1540,15 @@ ProjectionDeadLetterReplayer.ReplayResult result =
         ProjectionDeliveryMode.TRANSACTIONAL_LOCAL, // the mode it is registered with
         50);
 
-int recovered = result.replayed();   // entries re-processed (or empty) and discarded
+int recovered = result.replayed();   // entries re-processed (or empty); each is discarded
+                                     // unless it grew to a longer range meanwhile, or
+                                     // discard(entry) of your own store did not find it
 int stillDead = result.failed();     // entries that failed again and were kept, also when
                                      // process() caught the exception of a failed statement
 int fenced = result.fenced();        // entries the projection applied nothing from, kept
 ```
+
+No failed and no fenced entry does not mean that the queue is empty: `read(projectionName, 1)` says whether the projection has entries left.
 
 A projection the function returns `null` for is refused before any entry is read. A runner whose projections all commit through one default pair can pass that one `AtomicBatchProcessor` instead of the function.
 
@@ -1549,9 +1567,9 @@ exists to prevent. Only an at-least-once projection that writes outside every st
 subscription checkpoint. A transactional projection mapped to the wrong store has its range written
 into that store's database instead of its own.
 
-Each entry is re-read from the global stream and fed to the projection through `Projection.processDeadLetterReplay`; on success the entry is discarded. A still-failing entry is kept and logged, and the remaining entries are still attempted, so one poisoned batch does not block recovery of the others. A feed that returns normally but reports it applied **nothing** keeps the entry too and counts it as `fenced`: a self-fencing projection such as `WindowedProjection`, whose offset fence has already moved past the hole, reads the never-accumulated range as done — replay such an entry from a fresh process before the live runner advances again, or discard it deliberately. A `Projection` decorator must forward `processDeadLetterReplay` to its delegate (the shipped decorators do), or a wrapped self-fencing projection reports "applied" and the replayer discards the range's only record.
+Each entry is re-read from the global stream and fed to the projection through `Projection.processDeadLetterReplay`; on success the entry is discarded, unless it has grown to a longer range meanwhile: it then stays for the next replay. An `INFO` line names each entry that was replayed and not removed, also one that the `discard(entry)` of a store of your own did not find. A still-failing entry is kept and logged, and the remaining entries are still attempted, so one poisoned batch does not block recovery of the others. A feed that returns normally but reports it applied **nothing** keeps the entry too and counts it as `fenced`: a self-fencing projection such as `WindowedProjection`, whose offset fence has already moved past the hole, reads the never-accumulated range as done, and it applies nothing either from a range that starts in such a hole and reaches past the fence — replay such an entry from a fresh process before the live runner advances again, or discard it deliberately. A `Projection` decorator must forward `processDeadLetterReplay` to its delegate (the shipped decorators do), or a wrapped self-fencing projection reports "applied" and the replayer discards the range's only record.
 
-**Replay is safe while the projection is live.** Each range runs through the processor under the lock a live batch takes — on `JdbcProjectionRepository` the projection's `readmodel_checkpoint` row, `FOR UPDATE` (on the subscription checkpoint processor of an at-least-once projection, its `subscription_checkpoint` row) — so a replay and a live batch of one projection never interleave, on one replica or across several, and a read-modify-write projection does not lose either side's update. A `TRANSACTIONAL_LOCAL` or `EXTERNAL_EFFECT` projection is handed the replay transaction's repository and its range is applied all-or-nothing; an `AT_LEAST_ONCE_IDEMPOTENT` projection is handed `null` and writes through its own repository while the replay holds the lock. A replay holds that lock for as long as the projection takes to apply the range, and the live runner waits for it: replay in batches (`maxEntries`) sized for the lag you accept.
+**Replay is safe while the projection is live**, with the dead-letter stores of the framework. A store of your own, or a decorator, that inherits `discard(entry)` needs the runner stopped first ([why](#operations-runbook-projection-dead-letters)); `replay` is the same call then. Each range runs through the processor under the lock a live batch takes — on `JdbcProjectionRepository` the projection's `readmodel_checkpoint` row, `FOR UPDATE` (on the subscription checkpoint processor of an at-least-once projection, its `subscription_checkpoint` row) — so a replay and a live batch of one projection never interleave, on one replica or across several, and a read-modify-write projection does not lose either side's update. A `TRANSACTIONAL_LOCAL` or `EXTERNAL_EFFECT` projection is handed the replay transaction's repository and its range is applied all-or-nothing; an `AT_LEAST_ONCE_IDEMPOTENT` projection is handed `null` and writes through its own repository while the replay holds the lock. A replay holds that lock for as long as the projection takes to apply the range, and the live runner waits for it: replay in batches (`maxEntries`) sized for the lag you accept.
 
 `Projection.process(List)` **must be idempotent** under every delivery mode — the lock covers concurrency, not re-application. Replay is at-least-once: it commits the range and then discards the entry, so a crash (or a failed discard) between the two leaves the range applied and the entry queued, and the next replay applies the range again. It is also an out-of-order patch behind the projection's checkpoint (the checkpoint is never moved): later offsets in the stream were already applied when the batch was skipped.
 

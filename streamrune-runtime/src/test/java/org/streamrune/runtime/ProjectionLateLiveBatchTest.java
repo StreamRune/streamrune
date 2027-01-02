@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -46,6 +47,7 @@ import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.Version;
 import org.streamrune.runtime.jdbc.CheckpointRowHeldException;
+import org.streamrune.test.FaultInjectingOffsetStore;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 import org.streamrune.test.InMemoryProjectionDeadLetterStore;
@@ -169,7 +171,7 @@ class ProjectionLateLiveBatchTest {
                 };
               }
             });
-    awaitLive();
+    awaitLive(listener);
     append(6);
     Thread delivery =
         Thread.ofVirtual()
@@ -195,54 +197,212 @@ class ProjectionLateLiveBatchTest {
     assertThat(deadLetters.all()).isEmpty();
   }
 
+  @ParameterizedTest
+  @EnumSource(
+      value = ProjectionErrorStrategy.class,
+      names = {"SKIP", "DLQ"})
+  void aRunThatEndsWhileTheDeliveredListIsRead_movesNoCheckpoint(ProjectionErrorStrategy strategy)
+      throws Exception {
+    var listener = new AtomicReference<EventListener>();
+    runner =
+        runner(
+            strategy,
+            AtomicBatchProcessor.nonAtomicAtLeastOnce(),
+            keepingTheFirstListener(listener));
+    Thread first = run(A, ProjectionLateLiveBatchTest::failOnEvent6);
+    awaitLive(listener);
+    append(6);
+    var page = event6();
+    var armed = new AtomicBoolean();
+    var access = new AtomicBoolean();
+    var ready = new CountDownLatch(1);
+    // The list of a subscription of the application's own runs code of the application.
+    List<EventEnvelope> delivered =
+        new java.util.AbstractList<>() {
+          @Override
+          public int size() {
+            return page.size();
+          }
+
+          @Override
+          public EventEnvelope get(int index) {
+            if (armed.get() && access.compareAndSet(false, true)) {
+              ready.countDown();
+              holdThroughInterrupts(aMayGoOn);
+            }
+            return page.get(index);
+          }
+        };
+    String line =
+        strategy == ProjectionErrorStrategy.SKIP
+            ? "skipping batch"
+            : "written to dead letter store";
+    try (var _ = OnLogLine.containing(line, () -> armed.set(true))) {
+      Thread delivery =
+          Thread.ofVirtual()
+              .start(
+                  () -> {
+                    try {
+                      listener.get().onEvents(delivered);
+                    } catch (RuntimeException abandoned) {
+                    } finally {
+                      ready.countDown();
+                    }
+                  });
+      assertThat(ready.await(10, SECONDS)).isTrue();
+      assertThat(armed).isTrue();
+      runner.close();
+      assertThat(first.join(PATIENCE)).isTrue();
+      long atClose = offsets.getLastOffset(A).value();
+      aMayGoOn.countDown();
+      assertThat(delivery.join(PATIENCE)).isTrue();
+      long beforeRestart = offsets.getLastOffset(A).value();
+      var replayed = new CopyOnWriteArrayList<Long>();
+      run(A, batch -> batch.forEach(e -> replayed.add(e.globalOffset().value())));
+      awaitLive();
+      // A runner that has read the range before its last look moves on before the close.
+      assertThat(atClose).isEqualTo(access.get() ? 5L : 6L);
+      assertThat(beforeRestart).isEqualTo(atClose);
+      assertThat(replayed).isEqualTo(atClose == 5 ? List.of(6L) : List.of());
+    }
+  }
+
   @Test
-  void aBatchDeliveredAfterTheClose_commitsToItsOwnProjection_notTheOneRunning() throws Exception {
+  void aBatchDeliveredAfterTheClose_isNotApplied_andIsReadOnTheNextStart() throws Exception {
     var listener = new AtomicReference<EventListener>();
     runner =
         runner(
             ProjectionErrorStrategy.HALT,
             AtomicBatchProcessor.nonAtomicAtLeastOnce(),
             keepingTheFirstListener(listener));
-    Thread runOfA = run(A, batch -> {});
-    awaitLive();
+    var handled = new CopyOnWriteArrayList<Long>();
+    Projection a = batch -> batch.forEach(e -> handled.add(e.globalOffset().value()));
+    Thread runOfA = run(A, a);
+    awaitLive(listener);
     closeAndStartB(runOfA);
     append(6);
 
-    listener.get().onEvents(event6());
+    assertThat(catchThrowable(() -> listener.get().onEvents(event6())))
+        .hasMessageContaining("is stopping");
 
-    assertThat(offsets.getLastOffset(A)).isEqualTo(GlobalOffset.of(6));
+    assertThat(offsets.getLastOffset(A)).isEqualTo(GlobalOffset.of(5));
     assertThat(offsets.getLastOffset(B)).isEqualTo(GlobalOffset.initial());
     bHandlesEveryEvent();
+    runner.close();
+    await().atMost(PATIENCE).until(() -> runner.state() == ProjectionState.STOPPED);
+    run(A, a);
+    awaitPosition(A, 6);
+    assertThat(handled).containsExactly(1L, 2L, 3L, 4L, 5L, 6L);
   }
 
+  /**
+   * The list of the batch is held while the run ends and the same projection begins again under
+   * epoch 2. The lease the batch finds then is the one of the new run, and the database would take
+   * its commit.
+   */
   @Test
-  void rejectionsOfALateBatch_areJudgedByItsOwnCheckpoint() throws Exception {
-    // A second rejection halts the runner only at an unchanged checkpoint. The checkpoint of a
-    // moves between the two, the one of b, held in its first event, does not.
-    var rejecting = new AtomicBoolean();
+  void aBatchHeldBeforeItBegins_doesNotCommitUnderTheLeaseOfTheNextRun() throws Exception {
+    List<String> commits = new CopyOnWriteArrayList<>();
+    var leadership = ScriptedSubscriptionLeadership.granting();
+    var listener = new AtomicReference<EventListener>();
+    runner =
+        ContinuousProjectionRunner.builder()
+            .eventStore(events)
+            .offsetStore(offsets)
+            .atomicProcessor(recordingCommitsOfEvent6(commits))
+            .errorStrategy(ProjectionErrorStrategy.DLQ)
+            .deadLetterStore(deadLetters)
+            .leadership(leadership)
+            .fetchSize(1)
+            .batchSize(1)
+            .subscriptionFactory(keepingTheFirstListener(listener))
+            .build();
+    var old = new CopyOnWriteArrayList<Long>();
+    Thread first = run(A, batch -> batch.forEach(e -> old.add(e.globalOffset().value())));
+    awaitLive(listener);
+    append(6);
+    var page = event6();
+    List<EventEnvelope> delivered =
+        new java.util.AbstractList<>() {
+          @Override
+          public int size() {
+            return page.size();
+          }
+
+          @Override
+          public EventEnvelope get(int index) {
+            aHoldsEvent6.countDown();
+            holdThroughInterrupts(aMayGoOn);
+            return page.get(index);
+          }
+        };
+    var end = new CompletableFuture<Throwable>();
+    Thread.ofVirtual()
+        .start(() -> end.complete(catchThrowable(() -> listener.get().onEvents(delivered))));
+    assertThat(aHoldsEvent6.await(10, SECONDS)).isTrue();
+    runner.close();
+    assertThat(first.join(PATIENCE)).isTrue();
+    leadership.revoke();
+    leadership.grant();
+    run(A, batch -> batch.forEach(e -> handledByB.add(e.globalOffset().value())));
+    assertThat(bStarted.await(10, SECONDS)).isTrue(); // it stamps epoch 2
+
+    aMayGoOn.countDown();
+    assertThat(end.get(10, SECONDS)).hasMessageContaining("is stopping");
+
+    assertThat(commits).isEmpty();
+    assertThat(old).doesNotContain(6L);
+    bMayGoOn.countDown();
+    awaitPosition(A, 6);
+    assertThat(commits).containsExactly("apply@2");
+    assertThat(handledByB).containsExactly(6L);
+  }
+
+  /** Whether a rejection repeats is asked of the checkpoint of the projection it was for. */
+  @Test
+  void theRejectionOfALateBatch_isJudgedByItsOwnCheckpoint() throws Exception {
     AtomicBatchProcessor processor =
         (name, batch, newOffset, epoch, updater, store) -> {
-          if (rejecting.get()) {
+          if (name.equals(A) && newOffset.value() == 6) {
+            aHoldsEvent6.countDown();
+            holdThroughInterrupts(aMayGoOn);
             throw rejected();
           }
           AtomicBatchProcessor.nonAtomicAtLeastOnce()
               .executeAtomically(name, batch, newOffset, epoch, updater, store);
         };
+    List<ProjectionName> asked = new CopyOnWriteArrayList<>();
+    var checkpoints =
+        new FaultInjectingOffsetStore(offsets) {
+          @Override
+          public GlobalOffset getLastOffset(ProjectionName name) {
+            asked.add(name);
+            return super.getLastOffset(name);
+          }
+        };
     var listener = new AtomicReference<EventListener>();
-    runner = runner(ProjectionErrorStrategy.HALT, processor, keepingTheFirstListener(listener));
+    runner =
+        ContinuousProjectionRunner.builder()
+            .eventStore(events)
+            .offsetStore(checkpoints)
+            .atomicProcessor(processor)
+            .errorStrategy(ProjectionErrorStrategy.HALT)
+            .fetchSize(1)
+            .batchSize(1)
+            .subscriptionFactory(keepingTheFirstListener(listener))
+            .build();
     Thread runOfA = run(A, batch -> {});
-    awaitLive();
-    closeAndStartB(runOfA);
+    awaitLive(listener);
     append(6);
+    CompletableFuture<Throwable> late = deliverEvent6(listener);
+    closeAndStartB(runOfA);
+    asked.clear(); // b is held in its first event and asks for nothing
 
-    rejecting.set(true);
-    Throwable first = catchThrowable(() -> listener.get().onEvents(event6()));
-    offsets.saveOffset(A, GlobalOffset.of(6));
-    Throwable second = catchThrowable(() -> listener.get().onEvents(event6()));
-    rejecting.set(false);
+    aMayGoOn.countDown();
+    assertThat(late.get(10, SECONDS)).isNotNull();
 
-    assertThat(first).isNotNull().isNotInstanceOf(ProjectionCheckpointDivergedException.class);
-    assertThat(second).isNotNull().isNotInstanceOf(ProjectionCheckpointDivergedException.class);
+    assertThat(asked).isNotEmpty().containsOnly(A);
+    bIsNotHalted();
     bHandlesEveryEvent();
   }
 
@@ -276,42 +436,17 @@ class ProjectionLateLiveBatchTest {
   }
 
   @Test
-  void twoRejectionsOfLateBatches_doNotHaltTheOtherRun() throws Exception {
-    AtomicBatchProcessor processor =
-        (name, batch, newOffset, epoch, updater, store) -> {
-          if (name.equals(A) && newOffset.value() == 6) {
-            throw rejected();
-          }
-          AtomicBatchProcessor.nonAtomicAtLeastOnce()
-              .executeAtomically(name, batch, newOffset, epoch, updater, store);
-        };
-    var listener = new AtomicReference<EventListener>();
-    runner = runner(ProjectionErrorStrategy.HALT, processor, keepingTheFirstListener(listener));
-    Thread runOfA = run(A, batch -> {});
-    awaitLive();
-    closeAndStartB(runOfA);
-    append(6);
-
-    Throwable first = catchThrowable(() -> listener.get().onEvents(event6()));
-    Throwable second = catchThrowable(() -> listener.get().onEvents(event6()));
-
-    assertThat(first).isNotNull().isNotInstanceOf(ProjectionCheckpointDivergedException.class);
-    assertThat(second).hasMessageContaining("is stopping");
-    bIsNotHalted();
-    bHandlesEveryEvent();
-  }
-
-  @Test
   void aLateBatchThatReachesTheBoundOfItsFailures_doesNotHaltTheOtherRun() throws Exception {
     var listener = new AtomicReference<EventListener>();
     runner = haltingAtTheFirstFailure(listener);
-    Thread runOfA = run(A, ProjectionLateLiveBatchTest::failOnEvent6);
-    awaitLive();
-    closeAndStartB(runOfA);
+    Thread runOfA = run(A, holdingEvent6(true));
+    awaitLive(listener);
     append(6);
+    CompletableFuture<Throwable> late = deliverEvent6(listener);
+    closeAndStartB(runOfA);
 
-    assertThat(catchThrowable(() -> listener.get().onEvents(event6())))
-        .hasMessageContaining("is stopping");
+    aMayGoOn.countDown();
+    assertThat(late.get(10, SECONDS)).hasMessageContaining("is stopping");
 
     bIsNotHalted();
     bHandlesEveryEvent();
@@ -321,14 +456,15 @@ class ProjectionLateLiveBatchTest {
   void aLateBatchThatReachesTheBoundOfItsFailures_leavesAStoppedRunnerStopped() throws Exception {
     var listener = new AtomicReference<EventListener>();
     runner = haltingAtTheFirstFailure(listener);
-    Thread runOfA = run(A, ProjectionLateLiveBatchTest::failOnEvent6);
-    awaitLive();
+    Thread runOfA = run(A, holdingEvent6(true));
+    awaitLive(listener);
+    append(6);
+    CompletableFuture<Throwable> late = deliverEvent6(listener);
     runner.close();
     assertThat(runOfA.join(PATIENCE)).isTrue();
-    append(6);
 
-    assertThat(catchThrowable(() -> listener.get().onEvents(event6())))
-        .hasMessageContaining("is stopping");
+    aMayGoOn.countDown();
+    assertThat(late.get(10, SECONDS)).hasMessageContaining("is stopping");
 
     assertThat(runner.state()).isEqualTo(ProjectionState.STOPPED);
     assertThat(runner.lastError()).isNull();
@@ -353,14 +489,12 @@ class ProjectionLateLiveBatchTest {
             .batchSize(1)
             .subscriptionFactory(keepingTheFirstListener(listener))
             .build();
-    Thread first =
-        run(
-            A,
-            fails ? ProjectionLateLiveBatchTest::failOnEvent6 : ProjectionLateLiveBatchTest::none);
-    awaitLive();
+    Thread first = run(A, holdingEvent6(fails));
+    awaitLive(listener);
+    append(6);
+    CompletableFuture<Throwable> late = deliverEvent6(listener);
     runner.close();
     assertThat(first.join(PATIENCE)).isTrue();
-    append(6);
     run(
         A,
         batch -> {
@@ -370,8 +504,10 @@ class ProjectionLateLiveBatchTest {
     assertThat(bStarted.await(10, SECONDS)).isTrue();
     health.recordError(SubscriptionName.of(A.value())); // an error of the next run
 
-    catchThrowable(() -> listener.get().onEvents(event6()));
+    aMayGoOn.countDown();
+    Throwable end = late.get(10, SECONDS);
 
+    assertThat(end == null).isEqualTo(!fails);
     assertThat(health.health()).singleElement().extracting("errorCount").isEqualTo(1);
   }
 
@@ -385,9 +521,14 @@ class ProjectionLateLiveBatchTest {
   @EnumSource(Halting.class)
   void aBatchOfARunThatHasEnded_doesNotSayThatTheProjectionHalted(Halting halting)
       throws Exception {
+    var tries = new AtomicInteger();
     AtomicBatchProcessor processor =
         (name, batch, newOffset, epoch, updater, store) -> {
           if (newOffset.value() == 6) {
+            if (halting == Halting.FAILURE || tries.incrementAndGet() == 2) {
+              aHoldsEvent6.countDown();
+              holdThroughInterrupts(aMayGoOn);
+            }
             throw halting == Halting.FAILURE ? new IllegalArgumentException("poison") : rejected();
           }
           AtomicBatchProcessor.nonAtomicAtLeastOnce()
@@ -396,14 +537,18 @@ class ProjectionLateLiveBatchTest {
     var listener = new AtomicReference<EventListener>();
     runner = haltingAtTheFirstFailure(processor, listener);
     Thread runOfA = run(A, batch -> {});
-    awaitLive();
+    awaitLive(listener);
+    append(6);
+    if (halting == Halting.SECOND_REJECTION) {
+      assertThat(catchThrowable(() -> listener.get().onEvents(event6()))).isNotNull();
+    }
+    CompletableFuture<Throwable> late = deliverEvent6(listener);
     runner.close();
     assertThat(runOfA.join(PATIENCE)).isTrue();
-    append(6);
 
     try (var log = new CapturedLog("org.streamrune.runtime", Level.INFO)) {
-      catchThrowable(() -> listener.get().onEvents(event6()));
-      catchThrowable(() -> listener.get().onEvents(event6()));
+      aMayGoOn.countDown();
+      assertThat(late.get(10, SECONDS)).isNotNull();
 
       assertThat(linesOfA(log, Level.ERROR)).isEmpty();
       assertThat(linesOfA(log, Level.INFO)).anyMatch(line -> line.contains("is stopping"));
@@ -662,7 +807,28 @@ class ProjectionLateLiveBatchTest {
         .build();
   }
 
-  private static void none(List<EventEnvelope> batch) {}
+  /** Holds event 6 until {@code aMayGoOn}, and then fails or goes through. */
+  private Projection holdingEvent6(boolean fails) {
+    return batch -> {
+      if (batch.getLast().globalOffset().value() == 6) {
+        aHoldsEvent6.countDown();
+        holdThroughInterrupts(aMayGoOn);
+        if (fails) {
+          throw new IllegalArgumentException("poison");
+        }
+      }
+    };
+  }
+
+  /** Delivers event 6 on a thread of its own, which holds it on return. */
+  private CompletableFuture<Throwable> deliverEvent6(AtomicReference<EventListener> listener)
+      throws InterruptedException {
+    var end = new CompletableFuture<Throwable>();
+    Thread.ofVirtual()
+        .start(() -> end.complete(catchThrowable(() -> listener.get().onEvents(event6()))));
+    assertThat(aHoldsEvent6.await(10, SECONDS)).isTrue();
+    return end;
+  }
 
   private static void failOnEvent6(List<EventEnvelope> batch) {
     if (batch.getLast().globalOffset().value() == 6) {
@@ -743,6 +909,12 @@ class ProjectionLateLiveBatchTest {
 
   private void awaitLive() {
     await().atMost(PATIENCE).until(() -> runner.state() == ProjectionState.LIVE);
+  }
+
+  /** Also until the run has built its subscription, which it does once it is live. */
+  private void awaitLive(AtomicReference<EventListener> listener) {
+    awaitLive();
+    await().atMost(PATIENCE).until(() -> listener.get() != null);
   }
 
   private void closeAndStartB(Thread runOfA) throws InterruptedException {
@@ -839,7 +1011,7 @@ class ProjectionLateLiveBatchTest {
             failOnEvent6(batch);
           }
         });
-    awaitLive();
+    awaitLive(listener);
     await().atMost(PATIENCE).until(() -> listener.get() != null);
     append(6);
     var page = event6();

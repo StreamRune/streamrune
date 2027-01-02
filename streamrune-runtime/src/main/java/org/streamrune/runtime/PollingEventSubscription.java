@@ -126,6 +126,9 @@ public final class PollingEventSubscription
   // so a wake-up turned away by a cycle that was ending still gets a poll.
   private final AtomicBoolean pollRequested = new AtomicBoolean();
   private volatile PollThread pollThread;
+  // The deferral of the calling polling thread. pollThread has the one of the latest thread, and a
+  // thread that was paused may still be at work after a resume().
+  private final ThreadLocal<InterruptDeferral> ownInterrupts = new ThreadLocal<>();
 
   /**
    * The lease this subscription delivers under; {@link SubscriptionLease#ungated()} for a
@@ -244,7 +247,8 @@ public final class PollingEventSubscription
     this.pollLoop =
         new ResilientPollLoop(
             "subscription '" + this.subscriptionName.value() + "'",
-            () -> lifecycleState.get() == SubscriptionLifecycleState.RUNNING,
+            // The thread's own stop too: a resume() may have set RUNNING again, for another thread.
+            () -> lifecycleState.get() == SubscriptionLifecycleState.RUNNING && !toldToStop(),
             this::intervalWithJitter,
             this::awaitNextPoll,
             this.config.pollingInterval(),
@@ -575,14 +579,16 @@ public final class PollingEventSubscription
       GlobalOffset lastOffset = offsetStore.getLastOffset(name);
       List<EventEnvelope> events;
       try {
-        events = eventStore.readGlobalStream(lastOffset, fetchSize);
+        events = EventPages.copyForAPollLoop(eventStore.readGlobalStream(lastOffset, fetchSize));
       } catch (RuntimeException readError) {
         // Only the READ is a read-poison candidate — a listener/delivery failure below is a
         // processing failure handled by the caller's error strategy, never bounded here. A poison
         // read may throw itself (stopping the loop); a transient read is rethrown for the
         // resilient loop's unbounded backoff-retry.
-        countReadFailure(lastOffset, readError);
-        onReadFailure(lastOffset, readError);
+        if (!cutShortByTheOwner()) {
+          countReadFailure(lastOffset, readError);
+          onReadFailure(lastOffset, readError);
+        }
         throw readError;
       }
       // A successful read clears any read-poison streak and ends a run of failed reads.
@@ -625,7 +631,7 @@ public final class PollingEventSubscription
     try {
       return orStop(decision);
     } catch (RuntimeException failed) {
-      if (!Thread.currentThread().isInterrupted() && mayContinueDraining()) {
+      if (!cutShortByTheOwner()) {
         readFailures.incrementAndGet();
       }
       throw failed;
@@ -684,15 +690,8 @@ public final class PollingEventSubscription
     return Optional.ofNullable(startRefusal.get());
   }
 
-  /**
-   * Counts a failed read of the event stream, and logs the first of a run with its checkpoint. A
-   * read that the stop or the pause of this subscription cut short (its interrupt) is no failure of
-   * the stream and is not counted.
-   */
+  /** Counts a failed read of the event stream, and logs the first of a run with its checkpoint. */
   private void countReadFailure(GlobalOffset checkpoint, RuntimeException readError) {
-    if (Thread.currentThread().isInterrupted() || !mayContinueDraining()) {
-      return;
-    }
     readFailures.incrementAndGet();
     if (checkpoint.equals(failingReadCheckpoint)) {
       return;
@@ -709,6 +708,20 @@ public final class PollingEventSubscription
                 + " its EventTypeRegistry does not register, a payload its class cannot bind, an"
                 + " upcaster that throws) is read once a deployment makes it readable"
             : "");
+  }
+
+  /**
+   * Whether a read failed because a {@link #pause()} or {@link #close()} cut it short. That is no
+   * failure of the stream: it is not counted, and says nothing about an event that cannot be read.
+   */
+  private boolean cutShortByTheOwner() {
+    return Thread.currentThread().isInterrupted() || toldToStop() || !mayContinueDraining();
+  }
+
+  /** Whether the calling thread is a polling thread that a pause() or close() has told to stop. */
+  private boolean toldToStop() {
+    InterruptDeferral own = ownInterrupts.get();
+    return own != null && own.stopRequested();
   }
 
   /** Ends a run of failed reads: a read succeeded, or this replica stands by for the lease. */
@@ -855,6 +868,7 @@ public final class PollingEventSubscription
     // ResilientPollLoop logs failures and retries with capped exponential backoff. The loop only
     // exits when the lifecycle leaves RUNNING (pause/close) or the thread is interrupted — a
     // transient event-store or listener error never silently kills the subscription.
+    ownInterrupts.set(interrupts);
     try {
       pollLoop.run(this::pollUnlessRefused);
     } catch (Throwable t) {

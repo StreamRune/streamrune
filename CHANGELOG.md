@@ -27,6 +27,11 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 - **`stopTimeout(Duration)`** on the builders of `OutboxPoller`, `DeadLetterRetryRunner`,
   `SagaTimeoutRunner` and `SagaCompensationRetrySweeper`, as on that of `MultiProjectionRunner`, and
   a constructor with a stop timeout for each of the four retention sweepers.
+- **`ProjectionDeadLetterStore.discard(ProjectionDeadLetterEntry)`** removes the entry of a batch
+  that was replayed, unless the entry has grown to a longer range since it was read. The dead-letter
+  replay uses it. The default reads the entry again and then calls `discard(projectionName,
+  fromOffset)`, which an entry that grows between the two does not survive. A store of your own
+  should override it with one conditional delete, and a decorator has to forward it.
 
 ### Fixed
 
@@ -179,9 +184,46 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   runner leads again under a newer lease, a late batch that fails is neither skipped nor
   dead-lettered and does not halt the projection: the runner has read its events again. The same
   holds after the run has ended: the next start reads the events again. This includes a lease or a
-  run that ends while the failure is being handled, for example in a slow log appender. A write that
-  has begun is finished: a dead letter can stand for a batch that is read again, and is replaced if
-  the batch fails again. A late batch of a run that has ended logs no `ERROR` about a halt.
+  run that ends while the failure is being handled, for example in a slow log appender or in a
+  leadership of your own that throws. A late batch of a run that has ended logs no `ERROR` about a
+  halt.
+- **What a write that has begun can still do.** A late batch finishes the store call it is in. A move
+  of the checkpoint is rejected once a newer lease has stamped its epoch on the row. Without a
+  leadership, or under the same epoch, nothing in the database tells the two apart. A dead letter
+  has no epoch and is always written, so an entry can stand for a batch that is read again. If that
+  batch fails again, the entry is refreshed. If it goes through, the entry stays, and a replay applies
+  the batch once more.
+- **A dead letter written late does not lose events.** A leader that loses its lease while it writes
+  a dead letter can finish after the next leader has given up a longer batch from the same offset and
+  moved the checkpoint past it. In `1.1.1` the late write shortens the entry, and a replay then
+  reports success without the events at its end. The entry keeps the longer range, in PostgreSQL,
+  SQLite and the in-memory store, and a replay leaves an entry in place that has grown meanwhile.
+  This holds once every instance runs this version. **A `ProjectionDeadLetterStore` of your own has
+  to change too:** its `save` keeps the longer range, where the contract of `1.1.1` asks for the new
+  one, and it implements `discard(entry)`. Until then, stop the runner of a projection before you
+  replay its dead letters.
+- **`WindowedProjection` applies nothing from a replayed range that starts in a hole and reaches past
+  its fence**, and the entry stays and counts as `fenced`. In the other case, where the start of the
+  range is known to be accumulated, it goes on from there. An event the projection was not handed, for
+  example one a validating decorator left out, counts as a hole. Replay such an entry from a fresh
+  process.
+- **A batch that arrives after its run has ended is not applied.** A subscription can outlast the
+  `close()` of its runner. In `1.1.1` a batch it delivers then is still committed. If the runner runs
+  the same projection again by then, the commit carries the lease of the new run, which skips those
+  events. The batch is left alone and read again on the next start. A batch that had begun still
+  commits.
+- **A batch is not given up because a clock of your own throws.** In `1.1.1` the failure counts as one
+  of the batch, which `SKIP` and `DLQ` then move past. The duration of such a batch is not recorded,
+  and a `WARN` says so once.
+- **A batch is not given up because its list throws.** The list can come from an `EventStore` or a
+  subscription of your own. In `1.1.1` its failure counts as one of the projection, which `SKIP` and
+  `DLQ` then move past. The runner copies the list before the batch begins, and a batch whose list
+  throws is read again after a backoff. A page of a catch-up or of a scheduled projection whose list
+  throws counts as a failed read. `PollingProjectionRunner.run()` throws the exception, as in `1.1.1`.
+- **A projection or an `AtomicBatchProcessor` cannot change the list of a batch**, neither of a live
+  one nor of a replayed one. The range of a dead letter is read from it after a failure. A list of your own `EventStore` or subscription can be
+  changed in `1.1.1`, and a dead letter then lacks the events that were removed.
+- **`attempts` of a dead letter stops at the largest `int`**, in all three stores.
 - **An instance that has lost its lease does not halt on a page it cannot read.** A catch-up and a
   scheduled projection stand by when the lease is gone at the last try, and the next leader reads
   the page with a count of its own. `1.1.0` ends in `ERROR`. When the lease cannot be looked at, the
@@ -201,6 +243,14 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   skips or dead-letters a batch.**
 - **`streamrune.projections.duration` of a scheduled projection is the time of the batch and its
   commit.** The time to skip or dead-letter a failed batch is not part of it.
+- **A page of events that grows while it is read or delivered loses no event.** An event store of
+  your own may return a list it still adds to. `PollingEventSubscription`,
+  `PostgresNotificationSubscription`, `PollingProjectionRunner` and the dead-letter replay of a
+  projection go on from a copy, where `1.1.0` can move a checkpoint past an event that was added
+  meanwhile, or discard a dead letter without it.
+- **`PollingEventSubscription.pause()` during a read neither stops the subscription for good nor
+  leaves a second polling thread after `resume()`.** A read that a pause or a close cut short does
+  not count towards the bound of unreadable events.
 - **An interrupt of the thread that runs a continuous projection ends the run, not only while it
   stands by.** When something other than `close()` interrupts that thread, the runner begins no
   further batch, gives the lease back and logs a `WARN`. The run ends `STOPPED`, where `1.1.0` keeps
@@ -218,8 +268,10 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   failed read of the event stream does.
 - **A `SubscriptionLeadership` of your own whose `current()` throws costs no batch, and does not end
   a projection that catches up.** The look at the lease is tried again after a backoff. Before a
-  page it counts as a failed read. Before a batch, and before a batch is skipped or dead-lettered,
-  the batch is read again: no throw counts towards the halt, and none gives a batch up. `1.1.0` ends
+  page it counts as a failed read, and never as an event that cannot be read. A checkpoint store that
+  throws counts the same there. Before a batch, and before a batch is skipped or dead-lettered, the
+  batch is read again: no throw counts towards the halt, and none gives a batch up. A checked
+  exception, which Kotlin and Scala code can throw without declaring it, counts the same. `1.1.0` ends
   `ContinuousProjectionRunner` in `ERROR` when the look before a page throws, and takes one before a
   batch for a failure of the batch, which `SKIP` and `DLQ` then move past. A live projection still
   ends in `ERROR` when its look between two batches, once a second, throws. The leaderships of

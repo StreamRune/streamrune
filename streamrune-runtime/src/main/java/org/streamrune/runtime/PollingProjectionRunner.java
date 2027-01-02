@@ -288,7 +288,8 @@ public final class PollingProjectionRunner implements ProjectionRunner {
     start.decideBeforeLease();
     while (true) {
       GlobalOffset after = start.decideUnderLeaseAt(checkpoint.position());
-      List<EventEnvelope> page = eventStore.readGlobalStream(after, sizes.fetchSize());
+      List<EventEnvelope> page =
+          EventPages.copyOf(eventStore.readGlobalStream(after, sizes.fetchSize()));
       // Only an empty page is the end of the stream. A short one is not: a store may return fewer
       // events than asked for while more are committed, and readGlobalStream withholds everything
       // from the append still in flight at the tail onwards.

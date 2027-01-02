@@ -1,6 +1,7 @@
 package org.streamrune.runtime;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.function.Function;
@@ -84,6 +85,12 @@ import org.streamrune.core.types.ProjectionName;
  *       do.
  * </ul>
  *
+ * <p><b>An entry that grows meanwhile.</b> A runner can extend the entry to a longer range while
+ * its shorter one is replayed. {@link ProjectionDeadLetterStore#discard(ProjectionDeadLetterEntry)}
+ * then leaves it in the store, and the next replay applies the longer range. A store or a decorator
+ * that inherits the default of that method cannot rule out that it removes the longer entry: stop
+ * the runner before a replay from such a store.
+ *
  * <p><b>Let a failed write propagate.</b> The entry is discarded when the feed returned and the
  * replay committed. Under {@code TRANSACTIONAL_LOCAL} and {@code EXTERNAL_EFFECT} a failed
  * statement on the handed repository fails the replay even if the projection catches its exception:
@@ -103,16 +110,18 @@ import org.streamrune.core.types.ProjectionName;
  * [REDACTED]} value fails the read instead, and its entry is kept and counted in {@link
  * ReplayResult#failed()}.
  *
- * <p><b>A feed that applied nothing keeps the entry.</b> The batch is fed through {@link
+ * <p><b>A range the projection refuses keeps its entry.</b> The batch is fed through {@link
  * Projection#processDeadLetterReplay(List, org.streamrune.core.projection.ProjectionRepository)},
- * which reports whether the projection applied anything; discard happens only on a non-exceptional
- * feed that DID apply. A self-fencing projection — {@link WindowedProjection}, which dedups on the
- * highest offset it ever accumulated — fences a dead-lettered range out wholesale once the live
- * runner has advanced its fence past the hole the entry records, so its {@code process} returns
- * normally having changed nothing. Such entries are counted as {@link ReplayResult#fenced()} and
- * kept, with the remedy logged: replay from a fresh process (the fence and the windows are per-JVM
- * — see {@code WindowedProjection}'s rebuild contract), before the live runner advances again. The
- * fence itself is deliberately not weakened — a genuinely re-delivered range must still dedup.
+ * which reports whether the projection is done with the range: it applied the events, or left out
+ * on purpose those that fail their validation. Only then is the entry discarded. A self-fencing
+ * projection — {@link WindowedProjection}, which dedups on the highest offset it ever accumulated —
+ * fences a dead-lettered range out wholesale once the live runner has advanced its fence past the
+ * hole the entry records, so its {@code process} returns normally having changed nothing. It
+ * applies nothing either from a range that starts in such a hole and reaches past the fence. Such
+ * entries are counted as {@link ReplayResult#fenced()} and kept, with the remedy logged: replay
+ * from a fresh process (the fence and the windows are per-JVM — see {@code WindowedProjection}'s
+ * rebuild contract), before the live runner advances again. The fence itself is deliberately not
+ * weakened — a genuinely re-delivered range must still dedup.
  */
 public final class ProjectionDeadLetterReplayer {
 
@@ -221,20 +230,24 @@ public final class ProjectionDeadLetterReplayer {
    * Replays up to {@code maxEntries} dead-letter entries for the given projection, oldest range
    * first, each under the processor's per-projection lock. For each entry the original {@code
    * [fromOffset, toOffset]} range is re-read from the global stream and processed through the
-   * projection; on success the entry is discarded. A failing entry is kept (and logged) and the
-   * remaining entries are still attempted, so one still-poisoned batch does not block recovery of
-   * the others.
+   * projection; on success the entry is discarded, with the exceptions that {@link
+   * ReplayResult#replayed()} names. A failing entry is kept (and logged) and the remaining entries
+   * are still attempted, so one still-poisoned batch does not block recovery of the others.
    *
-   * <p>Safe while the projection's runner is live. The projection's offset checkpoint is never
-   * touched — replay fills holes behind the checkpoint, it does not move it.
+   * <p>Safe while the projection's runner is live, if the dead-letter store implements {@link
+   * ProjectionDeadLetterStore#discard(ProjectionDeadLetterEntry)} as one conditional delete, as the
+   * stores of the framework do. With any other store, stop the runner first and call this method
+   * all the same. The projection's offset checkpoint is never touched — replay fills holes behind
+   * the checkpoint, it does not move it.
    *
    * @param projectionName the projection whose dead letters to replay; must not be null
    * @param projection the projection to feed the re-read batches to; must not be null
    * @param deliveryMode the delivery mode the projection is registered with; decides what the
    *     projection is handed, exactly as for a live batch
    * @param maxEntries maximum number of entries to replay in this pass; must be > 0
-   * @return how many entries were replayed and discarded, how many failed and were kept, and how
-   *     many the projection fenced out wholesale and were kept
+   * @return how many entries were replayed, how many failed and were kept, and how many the
+   *     projection fenced out and were kept; a replayed entry is discarded, but see {@link
+   *     ReplayResult#replayed()}
    * @throws IllegalArgumentException if the projection has no checkpoint target, or cannot run
    *     under {@code deliveryMode} on its target's processor (the check a runner makes at
    *     registration)
@@ -299,14 +312,15 @@ public final class ProjectionDeadLetterReplayer {
    * other way round, and the entry is discarded either way.
    *
    * <p>Refused on a processor whose {@link AtomicBatchProcessor#serializesReplay()} is {@code
-   * true}: there {@link #replay} gives the same result with the runner live or stopped, and applies
-   * a transactional registration's range all-or-nothing.
+   * true}: there {@link #replay} works with the runner stopped too, and applies a transactional
+   * registration's range all-or-nothing.
    *
    * @param projectionName the projection whose dead letters to replay; must not be null
    * @param projection the projection to feed the re-read batches to; must not be null
    * @param maxEntries maximum number of entries to replay in this pass; must be > 0
-   * @return how many entries were replayed and discarded, how many failed and were kept, and how
-   *     many the projection fenced out wholesale and were kept
+   * @return how many entries were replayed, how many failed and were kept, and how many the
+   *     projection fenced out and were kept; a replayed entry is discarded, but see {@link
+   *     ReplayResult#replayed()}
    * @throws IllegalArgumentException if the projection has no checkpoint target
    * @throws IllegalStateException if the projection's processor serializes replays
    */
@@ -320,7 +334,8 @@ public final class ProjectionDeadLetterReplayer {
               + resolved.label()
               + " serializes a replay with a live batch, so call replay(...) for projection '"
               + LogSanitizer.sanitizeForLog(projectionName.value())
-              + "' — with the runner live or stopped.");
+              + "'. It works with the runner stopped too; keep it stopped if the dead-letter store"
+              + " does not remove an entry with one conditional delete.");
     }
     return replayEntries(
         projectionName, maxEntries, batch -> projection.processDeadLetterReplay(batch, null));
@@ -341,8 +356,8 @@ public final class ProjectionDeadLetterReplayer {
 
   /**
    * The replay pass shared by both entry points: read the entries, re-read each range, hand it to
-   * {@code feed} (which reports whether the projection applied anything) and discard the entry
-   * after a feed that applied.
+   * {@code feed} (which reports whether the projection is done with the range) and discard the
+   * entry once it is.
    */
   private ReplayResult replayEntries(
       ProjectionName projectionName, int maxEntries, Predicate<List<EventEnvelope>> feed) {
@@ -358,7 +373,8 @@ public final class ProjectionDeadLetterReplayer {
     int fenced = 0;
     for (var entry : entries) {
       try {
-        List<EventEnvelope> batch = readRange(entry);
+        // As a live batch: neither the projection nor the processor can change what the other gets.
+        List<EventEnvelope> batch = Collections.unmodifiableList(readRange(entry));
         if (batch.isEmpty()) {
           logger.info(
               "Dead-letter batch [{}-{}] for projection '{}' is not in the event store (no event of"
@@ -373,10 +389,11 @@ public final class ProjectionDeadLetterReplayer {
           fenced++;
           logger.warn(
               "Replay of dead-letter batch [{}-{}] for projection '{}' applied NOTHING: the"
-                  + " projection reports the whole range as already accumulated (a self-fencing"
-                  + " projection such as WindowedProjection, whose offset fence has moved past this"
-                  + " hole while later batches were applied). The range was never accumulated, so"
-                  + " the entry is KEPT rather than discarded. Replay it from a fresh process —"
+                  + " projection takes the range, or its start, as already accumulated (a"
+                  + " self-fencing projection such as WindowedProjection, whose offset fence has"
+                  + " moved past this hole while later batches were applied). Events of it may never"
+                  + " have been accumulated, so the entry is KEPT rather than discarded. Replay it"
+                  + " from a fresh process —"
                   + " the fence and the open windows are per-JVM — before the live runner advances"
                   + " again, or discard the entry deliberately if the range is not needed.",
               entry.fromOffset().value(),
@@ -384,7 +401,15 @@ public final class ProjectionDeadLetterReplayer {
               name);
           continue;
         }
-        deadLetterStore.discard(projectionName, entry.fromOffset());
+        if (!deadLetterStore.discard(entry)) {
+          logger.info(
+              "Dead-letter batch [{}-{}] for projection '{}' was replayed, but its entry was not"
+                  + " removed: it covers a longer range by now and stays for the next replay, it is"
+                  + " gone already, or the dead-letter store did not find it",
+              entry.fromOffset().value(),
+              entry.toOffset().value(),
+              name);
+        }
         replayed++;
       } catch (RuntimeException e) {
         failed++;
@@ -414,7 +439,8 @@ public final class ProjectionDeadLetterReplayer {
     // readGlobalStream is exclusive of afterOffset, so start one before the range to include it.
     GlobalOffset cursor = GlobalOffset.of(Math.max(0, entry.fromOffset().value() - 1));
     while (cursor.value() < toOffset) {
-      List<EventEnvelope> page = eventStore.readGlobalStream(cursor, entry.batchSize());
+      List<EventEnvelope> page =
+          EventPages.copyOf(eventStore.readGlobalStream(cursor, entry.batchSize()));
       if (page.isEmpty()) {
         break;
       }
@@ -446,12 +472,18 @@ public final class ProjectionDeadLetterReplayer {
   }
 
   /**
-   * Outcome of one replay pass.
+   * Outcome of one replay pass. It counts what became of the entries this pass read: no failed and
+   * no fenced entry does not mean that the store is empty. {@link ProjectionDeadLetterStore#read}
+   * says whether the projection has entries left.
    *
-   * @param replayed entries successfully processed (or empty) and discarded
+   * @param replayed entries whose range, as it was read, the projection is done with (or whose
+   *     events are not in the event store). Each is discarded, unless {@link
+   *     ProjectionDeadLetterStore#discard(ProjectionDeadLetterEntry)} answers {@code false}: the
+   *     entry grew to a longer range during the replay and stays, it is gone already, or the store
+   *     did not find it
    * @param failed entries that failed again and were kept in the store
    * @param fenced entries whose feed returned normally but applied NOTHING — the projection fenced
-   *     the whole range out — and were kept in the store; replay them from a fresh process
+   *     the range out — and were kept in the store; replay them from a fresh process
    */
   public record ReplayResult(int replayed, int failed, int fenced) {}
 }

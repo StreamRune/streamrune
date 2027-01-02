@@ -38,6 +38,7 @@ import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.runtime.AwaitedStart;
+import org.streamrune.runtime.EventPages;
 import org.streamrune.runtime.ProjectionReadPoisonException;
 import org.streamrune.runtime.ReadPoisonAware;
 import org.streamrune.runtime.ReadPoisonClassifier;
@@ -889,7 +890,7 @@ public final class PostgresNotificationSubscription implements EventSubscription
         GlobalOffset lastOffset = offsetStore.getLastOffset(name);
         List<EventEnvelope> events;
         try {
-          events = eventStore.readGlobalStream(lastOffset, fetchSize);
+          events = EventPages.copyForAPollLoop(eventStore.readGlobalStream(lastOffset, fetchSize));
         } catch (RuntimeException readError) {
           if (closed.get()) {
             // close() interrupted the read; nothing was delivered from it.

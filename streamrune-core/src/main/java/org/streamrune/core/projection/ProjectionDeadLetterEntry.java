@@ -17,8 +17,10 @@ import org.streamrune.core.types.ProjectionName;
  * @param batchSize the number of events in the failed batch; must be > 0
  * @param errorType the fully-qualified class name of the exception; must not be null or blank
  * @param errorMessage the detail message of the exception; may be null
- * @param attempts the number of processing attempts made
- * @param failedAt the timestamp of the last failure; must not be null
+ * @param attempts the number of processing attempts made; a store stops counting at {@link
+ *     Integer#MAX_VALUE}
+ * @param failedAt when the failure of the last write happened, as the error is the one of the last
+ *     write: a write that arrives late can set both back to an earlier failure; must not be null
  */
 public record ProjectionDeadLetterEntry(
     ProjectionName projectionName,

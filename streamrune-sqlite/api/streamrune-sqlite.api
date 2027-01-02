@@ -144,6 +144,7 @@ public final class org.streamrune.sqlite.SqliteOutboxStore implements org.stream
 
 public final class org.streamrune.sqlite.SqliteProjectionDeadLetterStore implements org.streamrune.core.projection.ProjectionDeadLetterStore
   public <init>(org.streamrune.sqlite.SqliteDatabase)
+  public boolean discard(org.streamrune.core.projection.ProjectionDeadLetterEntry)
   public java.util.List<org.streamrune.core.projection.ProjectionDeadLetterEntry> read(org.streamrune.core.types.ProjectionName, int)
   public java.util.List<org.streamrune.core.projection.ProjectionDeadLetterEntry> readAll(int)
   public long countPending()
