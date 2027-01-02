@@ -183,8 +183,6 @@ final class ProjectionConsumer {
   // The thread inside the loop of the run; null before and after it. That thread may be one of a
   // pool, and deliver a late batch once the loop has ended.
   private volatile Thread loopThread;
-  // Whether the loop hosts a live subscription. Only the thread of the loop reads and writes it.
-  private boolean hostsLivePhase;
   private volatile String terminalError;
 
   // The latest failure that is tried again, until a chunk is done, the end of the stream is read or
@@ -658,15 +656,10 @@ final class ProjectionConsumer {
 
     private void applyWhatIsAppended() {
       if (pacing instanceof Pacing.OnAppend onAppend) {
-        hostsLivePhase = true;
-        try {
-          onAppend
-              .live()
-              .subscribeToLiveEvents(
-                  name, ProjectionConsumer.this, onAppend.signal(), onAppend.config());
-        } finally {
-          hostsLivePhase = false;
-        }
+        onAppend
+            .live()
+            .subscribeToLiveEvents(
+                name, ProjectionConsumer.this, onAppend.signal(), onAppend.config());
       }
     }
 
@@ -1231,6 +1224,19 @@ final class ProjectionConsumer {
    */
   ChunkOutcome applyChunk(List<EventEnvelope> chunk) {
     return applyChunk(chunk, term);
+  }
+
+  /**
+   * As {@link #applyChunk(List, Term)}, for a listener that code of the application calls. That may
+   * be on the thread of the run, inside its loop: an interrupt then ends the chunk here, with the
+   * thread's flag set, and never reaches the caller as the {@code Error} that leaves the loop.
+   */
+  ChunkOutcome applyDelivered(List<EventEnvelope> delivered, Term of) {
+    try {
+      return applyChunk(delivered, of);
+    } catch (RunInterruptedError _) {
+      return new ChunkOutcome.Stopping();
+    }
   }
 
   /**
@@ -2181,25 +2187,20 @@ final class ProjectionConsumer {
    * language lets out undeclared. Whoever asked would take it for an outage and go on: to ask for
    * the lease, to read, to halt.
    *
-   * <p>Only in the loop of the run. The thread of a live subscription tries the batch again: ended,
-   * it would leave the run waiting for batches that never come. A subscription that delivers on the
-   * thread of the run gets the failure as every other one does, never the {@code Error}, which is
-   * none of its business; the flag then ends the live phase at its next wait.
+   * <p>Only inside the loop of the run. The thread of a live subscription tries the batch again:
+   * ended, it would leave the run waiting for batches that never come.
    */
   private void endIfInterrupted(Exception failure) {
-    if (!(failure instanceof InterruptedException) || Thread.currentThread() != loopThread) {
-      return;
-    }
-    Thread.currentThread().interrupt(); // cleared when the exception was thrown
-    if (!hostsLivePhase) {
+    if (failure instanceof InterruptedException && Thread.currentThread() == loopThread) {
+      Thread.currentThread().interrupt(); // cleared when the exception was thrown
       throw new RunInterruptedError();
     }
   }
 
   /**
    * Leaves the loop of an interrupted run from wherever it is. An {@code Error}, so that nothing on
-   * the way takes it for a failure of the lease, of a read or of a chunk; {@link Loop#turn} catches
-   * it.
+   * the way takes it for a failure of the lease, of a read or of a chunk. {@link Loop#turn} catches
+   * it, and {@link #applyDelivered} where code of the application is in between.
    */
   @SuppressWarnings({"serial", "java:S1194"})
   private static final class RunInterruptedError extends Error {

@@ -118,7 +118,7 @@ final class HostedLivePhase {
       ProjectionConsumer consumer,
       ProjectionConsumer.Term term,
       List<EventEnvelope> events) {
-    switch (consumer.applyChunk(events, term)) {
+    switch (consumer.applyDelivered(events, term)) {
       case ChunkOutcome.Committed _, ChunkOutcome.GivenUp _ -> {
         // The checkpoint is at the batch's end: the subscription's own save changes nothing.
       }
@@ -241,7 +241,9 @@ final class HostedLivePhase {
       subscription.start();
       // Wait until closed, watching for the underlying subscription dying. Without this check a
       // dead subscription would leave the runner reporting LIVE forever while no events flow.
-      while (consumer.isRunning()) {
+      // A start that delivers on this thread may return with the interrupt flag set. The run ends
+      // then, and a subscription that has stopped for the interrupt has not died.
+      while (consumer.isRunning() && !Thread.currentThread().isInterrupted()) {
         // Sample the projection dead-letter backlog, at most once per interval and store,
         // the projection analog of DeadLetterRetryRunner.sampleObservability. The runner advances
         // its checkpoint past dead-lettered ranges and stays health-UP, so this gauge is the only
@@ -291,6 +293,11 @@ final class HostedLivePhase {
       }
     } catch (InterruptedException _) {
       Thread.currentThread().interrupt();
+    } catch (StoppingException stopping) {
+      // A start that delivers on this thread let the listener's answer out.
+      if (consumer.isRunning() && !Thread.currentThread().isInterrupted()) {
+        throw stopping;
+      }
     } finally {
       if (consumer.phase() != ProjectionConsumer.Phase.ERROR) {
         // Before the close: a closed subscription is STOPPED, and a health call that found its

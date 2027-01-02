@@ -1178,55 +1178,188 @@ class ProjectionStartTest {
     assertThat(runner.status().get(NAME).lastFireAt()).isNotNull();
   }
 
-  /** It delivers on the thread of the run, and must see no failure that is not meant for it. */
-  @Test
-  @SuppressWarnings("deprecation") // the subscription of an application
-  void anInterruptedLookInASynchronousDelivery_endsTheRun_andTellsTheSubscriptionAnException()
+  /** What a subscription that delivers on the thread of the run does with the listener's answer. */
+  enum Reaction {
+    GOES_ON,
+    STOPS,
+    LETS_IT_OUT
+  }
+
+  /** It must see no failure that is not meant for it. */
+  @ParameterizedTest
+  @EnumSource
+  void anInterruptedLookInASynchronousDelivery_endsTheRun(Reaction reaction) throws Exception {
+    var leadership = new WaitingLeadership();
+    var delivery = new SynchronousSubscription(reaction, leadership::waitAtTheNextLook);
+
+    interruptInside(delivery, leadership, offsets, ProjectionErrorStrategy.HALT);
+
+    assertThat(processed).isEmpty();
+  }
+
+  @ParameterizedTest
+  @EnumSource
+  void anInterruptedLookAfterAFailedSynchronousBatch_endsTheRun_withoutAHalt(Uncommitted why)
       throws Exception {
     var leadership = new WaitingLeadership();
-    var told = new AtomicReference<Throwable>();
-    var closes = new AtomicInteger();
+    var delivery = new SynchronousSubscription(Reaction.GOES_ON, () -> {});
+    var failing =
+        new FencedProcessor(
+            () -> {
+              leadership.waitAtTheNextLook();
+              throw why.failure;
+            });
+
+    interruptInside(delivery, leadership, failing, why.strategy());
+  }
+
+  @SuppressWarnings("deprecation") // the subscription of an application
+  private void interruptInside(
+      SynchronousSubscription delivery,
+      WaitingLeadership leadership,
+      AtomicBatchProcessor processor,
+      ProjectionErrorStrategy strategy)
+      throws Exception {
+    var checkpointReads = new AtomicInteger();
+    var store =
+        new FaultInjectingOffsetStore(offsets) {
+          @Override
+          public GlobalOffset getLastOffset(ProjectionName name) {
+            checkpointReads.incrementAndGet();
+            return super.getLastOffset(name);
+          }
+        };
     var runner =
         led(leadership, events)
-            .subscriptionFactory(
-                (name, listener, bound, checkpoints) ->
-                    new EventSubscription() {
-                      @Override
-                      public void start() {
-                        append(1);
-                        leadership.waitAtTheNextLook();
-                        told.set(
-                            catchThrowable(
-                                () ->
-                                    listener.onEvents(
-                                        events.readGlobalStream(GlobalOffset.initial(), 1))));
-                      }
-
-                      @Override
-                      public boolean isRunning() {
-                        return true;
-                      }
-
-                      @Override
-                      public void close() {
-                        closes.incrementAndGet();
-                      }
-                    })
+            .offsetStore(store)
+            .atomicProcessor(processor)
+            .errorStrategy(strategy)
+            .errorRetry(1, SHORT)
+            .subscriptionFactory((name, listener, bound, checkpoints) -> delivery.to(listener))
             .build();
     opened.add(runner);
+    var escaped = new AtomicReference<Throwable>();
     Thread run =
-        Thread.ofVirtual().start(() -> runner.run(NAME, projection, AT_LEAST_ONCE_IDEMPOTENT));
+        Thread.ofVirtual()
+            .start(
+                () ->
+                    escaped.set(
+                        catchThrowable(
+                            () -> runner.run(NAME, projection, AT_LEAST_ONCE_IDEMPOTENT))));
     assertThat(leadership.waiting.await(PATIENCE.toSeconds(), TimeUnit.SECONDS)).isTrue();
+    int looksBefore = leadership.looks.get();
+    int readsBefore = checkpointReads.get();
 
     run.interrupt();
 
     assertThat(run.join(PATIENCE)).isTrue();
-    assertThat(told.get()).isInstanceOf(RuntimeException.class);
+    assertThat(delivery.told)
+        .isInstanceOf(RuntimeException.class)
+        .hasMessageContaining("is stopping");
+    assertThat(escaped.get()).isNull();
     assertThat(runner.state()).isEqualTo(ProjectionState.STOPPED);
-    assertThat(processed).isEmpty();
+    assertThat(leadership.looks).hasValue(looksBefore);
+    assertThat(checkpointReads).hasValue(readsBefore);
     assertThat(offsets.getLastOffset(NAME)).isEqualTo(GlobalOffset.initial());
-    assertThat(closes).hasValue(1);
+    assertThat(delivery.closes).hasValue(1);
     assertThat(leadership.resigns).hasValue(1);
+  }
+
+  /** Delivers one event inside its start. */
+  private class SynchronousSubscription implements EventSubscription {
+    final AtomicInteger closes = new AtomicInteger();
+    volatile Throwable told;
+    private final Reaction reaction;
+    private final Runnable beforeTheDelivery;
+    private EventListener listener;
+
+    SynchronousSubscription(Reaction reaction, Runnable beforeTheDelivery) {
+      this.reaction = reaction;
+      this.beforeTheDelivery = beforeTheDelivery;
+    }
+
+    SynchronousSubscription to(EventListener listener) {
+      this.listener = listener;
+      return this;
+    }
+
+    @Override
+    public void start() {
+      append(1);
+      List<EventEnvelope> page = events.readGlobalStream(GlobalOffset.initial(), 1);
+      beforeTheDelivery.run();
+      told = catchThrowable(() -> listener.onEvents(page));
+      if (reaction == Reaction.LETS_IT_OUT) {
+        throw (RuntimeException) told;
+      }
+    }
+
+    @Override
+    public boolean isRunning() {
+      return reaction != Reaction.STOPS;
+    }
+
+    @Override
+    public void close() {
+      closes.incrementAndGet();
+    }
+  }
+
+  /** The store completes a delivery of an earlier live phase while the run catches up again. */
+  @Test
+  @SuppressWarnings("deprecation") // the subscription of an application
+  void anInterruptedLateBatchInsideTheLoop_isAnsweredWithAnException() throws Exception {
+    var leadership = new WaitingLeadership();
+    var kept = new AtomicReference<EventListener>();
+    var told = new AtomicReference<Throwable>();
+    var store =
+        new FaultInjectingEventStore(events) {
+          @Override
+          public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
+            if (kept.get() != null && told.get() == null) {
+              told.set(catchThrowable(() -> kept.get().onEvents(interruptedList())));
+            }
+            return super.readGlobalStream(after, limit);
+          }
+        };
+    var runner =
+        led(leadership, store)
+            .subscriptionFactory(
+                (name, listener, bound, checkpoints) -> {
+                  kept.set(listener);
+                  leadership.loseTheLeaseOnce();
+                  return new SynchronousSubscription(Reaction.GOES_ON, () -> {}) {
+                    @Override
+                    public void start() {
+                      // Delivers later.
+                    }
+                  };
+                })
+            .build();
+    opened.add(runner);
+
+    Thread run =
+        Thread.ofVirtual().start(() -> runner.run(NAME, projection, AT_LEAST_ONCE_IDEMPOTENT));
+
+    assertThat(run.join(PATIENCE)).isTrue();
+    assertThat(told.get()).isInstanceOf(RuntimeException.class).hasMessageContaining("is stopping");
+    assertThat(runner.state()).isEqualTo(ProjectionState.STOPPED);
+    assertThat(offsets.getLastOffset(NAME)).isEqualTo(GlobalOffset.initial());
+  }
+
+  /** As a list in another language: the exception of an interrupt comes out undeclared. */
+  private static List<EventEnvelope> interruptedList() {
+    return new AbstractList<>() {
+      @Override
+      public int size() {
+        return 1;
+      }
+
+      @Override
+      public EventEnvelope get(int index) {
+        throw ProjectionStartTest.<RuntimeException>unchecked(new InterruptedException());
+      }
+    };
   }
 
   /** The thread of a pool runs the projection, and afterwards delivers a batch to it. */
@@ -1259,25 +1392,14 @@ class ProjectionStartTest {
       run.get(PATIENCE.toSeconds(), TimeUnit.SECONDS);
       append(1);
       List<EventEnvelope> page = events.readGlobalStream(GlobalOffset.initial(), 1);
-      var interrupted =
-          new AbstractList<EventEnvelope>() {
-            @Override
-            public int size() {
-              return 1;
-            }
-
-            @Override
-            public EventEnvelope get(int index) {
-              throw ProjectionStartTest.<RuntimeException>unchecked(new InterruptedException());
-            }
-          };
       if (!atTheList) {
         leadership.waitAtTheNextLook();
       }
 
       var told =
           pool.submit(
-              () -> catchThrowable(() -> kept.get().onEvents(atTheList ? interrupted : page)));
+              () ->
+                  catchThrowable(() -> kept.get().onEvents(atTheList ? interruptedList() : page)));
       if (!atTheList) {
         assertThat(leadership.waiting.await(PATIENCE.toSeconds(), TimeUnit.SECONDS)).isTrue();
         leadership.waiter.interrupt();
@@ -1362,10 +1484,16 @@ class ProjectionStartTest {
     final CountDownLatch waiting = new CountDownLatch(1);
     volatile Thread waiter;
     private volatile int waitingLook;
+    private final AtomicBoolean lost = new AtomicBoolean();
     private volatile Thread other;
 
     void waitAtLook(int number) {
       waitingLook = number;
+    }
+
+    /** The next look finds no lease; it is handed out again at once. */
+    void loseTheLeaseOnce() {
+      lost.set(true);
     }
 
     void waitAtTheNextLook() {
@@ -1395,7 +1523,7 @@ class ProjectionStartTest {
           throw ProjectionStartTest.<RuntimeException>unchecked(e);
         }
       }
-      return Optional.of(new Lease(1));
+      return lost.getAndSet(false) ? Optional.empty() : Optional.of(new Lease(1));
     }
 
     @Override
