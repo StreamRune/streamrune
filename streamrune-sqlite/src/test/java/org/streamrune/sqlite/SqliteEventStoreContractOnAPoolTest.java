@@ -15,6 +15,7 @@ import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubjectId;
 import org.streamrune.test.EventStoreContract;
 import org.streamrune.test.EventStoreValueContract;
+import org.streamrune.test.PartitionedReadContract;
 
 /**
  * The shared event-store contract once more, with the command inbox and the outbox, each store on a
@@ -105,6 +106,15 @@ class SqliteEventStoreContractOnAPoolTest extends EventStoreContract {
     @Override
     protected EventStore reopen(EventStore store, Setup setup) {
       return SqliteEventStoreContractOnAPoolTest.this.reopen(store, setup);
+    }
+  }
+
+  /** {@link PartitionedReadContract} on the same store. */
+  @Nested
+  class PartitionedRead extends PartitionedReadContract {
+    @Override
+    protected EventStore newStore(EventStoreContract.Setup setup) {
+      return SqliteEventStoreContractOnAPoolTest.this.newStore(setup);
     }
   }
 }

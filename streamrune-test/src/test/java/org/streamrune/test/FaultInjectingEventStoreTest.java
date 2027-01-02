@@ -40,7 +40,7 @@ class FaultInjectingEventStoreTest {
   @Test
   void everyMethodOfTheInterfaceIsOverridden_theThrowingDefaultsIncluded() {
     ForwardingDecoratorChecks.assertEveryMethodOverridden(
-        EventStore.class, FaultInjectingEventStore.class, 12);
+        EventStore.class, FaultInjectingEventStore.class, 13);
   }
 
   @Test

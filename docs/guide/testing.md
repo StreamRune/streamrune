@@ -1198,6 +1198,10 @@ class MyEventStoreContractTest extends EventStoreContract {
   hooks: half of a surrogate pair is stored as `?` in a text and refused as an escape or in the
   subject of an `@Encrypted` field, and ids and idempotency keys that differ in one
   supplementary-plane character are streams and keys of their own.
+- `PartitionedReadContract` — for `readGlobalStream(afterOffset, maxCount, partition)`, with the same
+  `newStore(setup)`. It covers that the partitions of a count together hold every event once, that no
+  event is missing up to `scannedTo`, also while appends run, and that only the end of the stream is
+  `drained`. A store that keeps the default of the interface passes it.
 - `CommandInboxContract` — `newStore()` returns an `Inboxed` pair: an empty `CommandInbox` and the
   event store whose `appendWithKey` writes its rows (the inbox has no write method of its own).
   `setProcessedAt(inboxed, key, processedAt)` moves a recorded row's processed time, so the
@@ -1240,7 +1244,7 @@ version passes the same suites of the next. What a release adds is a suite of it
 `EventStoreValueContract`, `OutboxStoreValueContract`, `DeadLetterQueueValueContract`,
 `CryptoKeyStoreSubjectContract`, `CryptoKeyStoreMissingKeyContract`,
 `AtomicBatchProcessorFailureContract`, `ProjectionRepositoryBulkContract` and
-`OffsetStoreStartContract` in `1.1.0`. Add a test class for each that applies to your backend. A
+`OffsetStoreStartContract` in `1.1.0`, and `PartitionedReadContract` in `1.2.0`. Add a test class for each that applies to your backend. A
 `@Nested` class inside the test of the first suite can call its factory hooks, as the shipped
 stores' tests do.
 
@@ -1302,6 +1306,7 @@ Every public type of `streamrune-test` (package `org.streamrune.test`):
 | `SagaForwardFenceContract` | The contract suite of an `EventStore` that fences a saga's forward command against the rows of a `SagaStore`. |
 | `EventStoreContract` | The contract suite of every `EventStore`: versions, conflicts, atomicity, reads, the global head, snapshots and the idempotent append; extend it to prove a custom store. |
 | `EventStoreValueContract` | The contract suite beside `EventStoreContract`: what an `EventStore` does with half of a surrogate pair in a text or a subject, and with ids and idempotency keys that differ in one supplementary-plane character. |
+| `PartitionedReadContract` | The contract suite beside `EventStoreContract`: what the read of one partition of the global stream returns, and how far it says it looked. |
 | `CommandInboxContract` | The contract suite of every `CommandInbox`, written through the keyed append of its event store: the recorded result and retention. |
 | `DeadLetterQueueContract` | The contract suite of every `DeadLetterQueue`: newest-first read, retry bookkeeping, counts, lookup by idempotency key and retention. |
 | `DeadLetterQueueValueContract` | The contract suite beside `DeadLetterQueueContract`: that a `DeadLetterQueue` refuses a payload PostgreSQL's `jsonb` cannot store with `UnstorableValueException`, and stores nothing. |

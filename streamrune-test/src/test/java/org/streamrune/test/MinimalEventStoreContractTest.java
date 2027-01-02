@@ -122,4 +122,13 @@ class MinimalEventStoreContractTest extends EventStoreContract {
       return MinimalEventStoreContractTest.this.supportsLastGlobalOffset();
     }
   }
+
+  /** {@link PartitionedReadContract} on the same store. */
+  @Nested
+  class PartitionedRead extends PartitionedReadContract {
+    @Override
+    protected EventStore newStore(EventStoreContract.Setup setup) {
+      return MinimalEventStoreContractTest.this.newStore(setup);
+    }
+  }
 }

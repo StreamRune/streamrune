@@ -21,6 +21,7 @@ import org.streamrune.core.types.Version;
 import org.streamrune.sqlite.SqliteCrashPoints.Kill;
 import org.streamrune.test.EventStoreContract;
 import org.streamrune.test.EventStoreValueContract;
+import org.streamrune.test.PartitionedReadContract;
 import org.streamrune.test.StorageFailure;
 
 /**
@@ -174,6 +175,15 @@ class SqliteEventStoreContractTest extends EventStoreContract {
     @Override
     protected EventStore reopen(EventStore store, Setup setup) {
       return SqliteEventStoreContractTest.this.reopen(store, setup);
+    }
+  }
+
+  /** {@link PartitionedReadContract} on the same store. */
+  @Nested
+  class PartitionedRead extends PartitionedReadContract {
+    @Override
+    protected EventStore newStore(EventStoreContract.Setup setup) {
+      return SqliteEventStoreContractTest.this.newStore(setup);
     }
   }
 }

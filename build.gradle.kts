@@ -1480,7 +1480,8 @@ subprojects {
         // The checker is gradle/api-check/ApiSurfaceCheck.java, a JDK-only program that reads the
         // class files with java.lang.classfile; it runs with the source launcher of the module's
         // Java 25 toolchain (the JVM that runs Gradle may be older). It compares source shape, not
-        // binary compatibility against a released artifact.
+        // binary compatibility against a released artifact: verifyBinaryCompatibility, further
+        // down in this file, does that.
         if (file("src/main/java").isDirectory) {
             val apiCheckSource = rootProject.file("gradle/api-check/ApiSurfaceCheck.java")
             val apiBaseline = file("api/${project.name}.api")
@@ -2573,6 +2574,103 @@ configure<com.diffplug.gradle.spotless.SpotlessExtension> {
         target("gradle/test-support/**/*.java", "gradle/api-check/**/*.java")
         googleJavaFormat("1.34.1")
         removeUnusedImports()
+    }
+}
+
+// ── Binary compatibility with the released version ─────────────────────────────────────────
+//
+// An application compiled against the released version runs with the new jars without being
+// compiled again. `api/<module>.api` cannot show that: it lists what the source says, and it is
+// rewritten with every deliberate change. japicmp compares the class files of a module with the
+// released jar and fails on a removed or changed public or protected member a caller links to, and
+// on a change that an implementor or a caller does not compile with, such as a method without a
+// body added to an interface. What is marked @Internal is left out.
+//
+// The root project fetches the released jars: in a module, Gradle would resolve the released
+// coordinates of that module to the module itself.
+//
+// The version compared with is the newest one CHANGELOG.md lists beside the one being built, so a
+// release moves the check on without an edit here.
+val releasedVersion =
+    providers.fileContents(layout.projectDirectory.file("CHANGELOG.md")).asText.get().let { text ->
+        val building =
+            (findProperty("releaseVersion") as String? ?: project(":streamrune-core").version.toString())
+                .removeSuffix("-SNAPSHOT")
+        Regex("(?m)^## \\[(\\d+\\.\\d+\\.\\d+)]").findAll(text).map { it.groupValues[1] }
+            .first { it != building }
+    }
+val binaryCheckedModules = listOf(":streamrune-core", ":streamrune-postgres", ":streamrune-test")
+
+repositories {
+    exclusiveContent {
+        forRepository { maven("https://maven.streamrune.com") { name = "streamruneReleases" } }
+        filter { includeGroup("org.streamrune") }
+    }
+}
+
+val releasedModules =
+    configurations.create("releasedModules") {
+        isCanBeConsumed = false
+        isTransitive = false
+        description = "The released jars verifyBinaryCompatibility compares with."
+    }
+
+dependencies {
+    binaryCheckedModules.forEach {
+        releasedModules("org.streamrune:${it.substringAfterLast(':')}:$releasedVersion")
+    }
+}
+
+val releasedJars =
+    tasks.register<Sync>("releasedJars") {
+        description = "Fetches the released jars verifyBinaryCompatibility compares with."
+        from(releasedModules)
+        into(layout.buildDirectory.dir("released-jars"))
+    }
+
+configure(subprojects.filter { it.path in binaryCheckedModules }) {
+    val japicmp =
+        configurations.create("japicmp") {
+            isCanBeConsumed = false
+            description = "The binary compatibility checker."
+        }
+    dependencies.add(japicmp.name, rootProject.libs.japicmp)
+    val moduleName = name
+    afterEvaluate {
+        val jar = tasks.named<Jar>("jar").flatMap { it.archiveFile }
+        val releasedJar =
+            releasedJars.map { it.destinationDir.resolve("$moduleName-$releasedVersion.jar") }
+        val types: FileCollection = files(configurations.named("compileClasspath"))
+        val report = layout.buildDirectory.file("reports/binary-compatibility.html")
+        val verifyBinaryCompatibility =
+            tasks.register<JavaExec>("verifyBinaryCompatibility") {
+                group = "verification"
+                description =
+                    "Fails when code compiled against $releasedVersion does not link to this module."
+                classpath = files(japicmp)
+                mainClass = "japicmp.JApiCmp"
+                inputs.file(jar).withPropertyName("jar").withNormalizer(ClasspathNormalizer::class)
+                inputs.files(releasedJars).withPropertyName("released")
+                    .withNormalizer(ClasspathNormalizer::class)
+                inputs.files(types).withPropertyName("types")
+                    .withNormalizer(CompileClasspathNormalizer::class)
+                outputs.file(report).withPropertyName("report")
+                argumentProviders.add(
+                    CommandLineArgumentProvider {
+                        listOf(
+                            "--old", releasedJar.get().absolutePath,
+                            "--new", jar.get().asFile.absolutePath,
+                            "--old-classpath", types.asPath,
+                            "--new-classpath", types.asPath,
+                            "-a", "protected",
+                            "--exclude", "@org.streamrune.core.Internal",
+                            "--only-modified", "--report-only-summary",
+                            "--html-file", report.get().asFile.absolutePath,
+                            "--error-on-binary-incompatibility",
+                            "--error-on-source-incompatibility")
+                    })
+            }
+        tasks.named("check") { dependsOn(verifyBinaryCompatibility) }
     }
 }
 

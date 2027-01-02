@@ -7,12 +7,18 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.streamrune.core.projection.PartitionPage;
+import org.streamrune.core.projection.StreamPartition;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaOrigin;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
+import org.streamrune.core.types.CorrelationId;
+import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.SagaType;
@@ -359,5 +365,59 @@ class EventStoreDefaultMethodsTest {
   void sagaFenceStorageIdentity_isNullByDefault() {
     assertNull(new KeyedOnlyEventStore().sagaFenceStorageIdentity());
     assertNull(new MinimalEventStore().sagaFenceStorageIdentity());
+  }
+
+  @Test
+  void theReadOfOnePartitionReturnsItsEventsAndTheEndOfWhatItRead() {
+    var partition = new StreamPartition(2, 0);
+    List<StreamId> streams = new ArrayList<>();
+    for (int i = 0; streams.size() < 2; i++) {
+      StreamId stream = StreamId.of(TYPE, AggregateId.of("cart-" + i));
+      if (partition.contains(stream) == streams.isEmpty()) {
+        streams.add(stream);
+      }
+    }
+    List<EventEnvelope> events = List.of(stored(3, streams.get(0)), stored(7, streams.get(1)));
+    EventStore store =
+        new MinimalEventStore() {
+          @Override
+          public List<EventEnvelope> readGlobalStream(GlobalOffset afterOffset, int maxCount) {
+            return events.stream()
+                .filter(e -> e.globalOffset().value() > afterOffset.value())
+                .limit(maxCount)
+                .toList();
+          }
+        };
+
+    PartitionPage page = store.readGlobalStream(GlobalOffset.initial(), 10, partition);
+
+    assertEquals(List.of(events.getFirst()), page.events());
+    assertEquals(GlobalOffset.of(7), page.scannedTo(), "the event of the other partition counts");
+    assertFalse(page.drained(), "only a read that finds nothing is at the end");
+    assertEquals(
+        new PartitionPage(List.of(), GlobalOffset.of(7), true),
+        store.readGlobalStream(page.scannedTo(), 10, partition));
+    assertEquals(
+        new PartitionPage(List.of(), GlobalOffset.initial(), false),
+        store.readGlobalStream(GlobalOffset.initial(), 0, partition));
+  }
+
+  private record CartEvent() implements DomainEvent {}
+
+  private static EventEnvelope stored(long offset, StreamId stream) {
+    return new EventEnvelope(
+        GlobalOffset.of(offset),
+        stream,
+        new Version(1),
+        new EventType("CartEvent"),
+        new CartEvent(),
+        new EventMetadata(
+            IdGenerator.generateEventId(),
+            IdGenerator.generateCommandId(),
+            null,
+            CorrelationId.of("partitioned-read"),
+            null,
+            null,
+            Instant.EPOCH));
   }
 }

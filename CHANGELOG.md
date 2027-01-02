@@ -32,6 +32,15 @@ Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
   replay uses it. The default reads the entry again and then calls `discard(projectionName,
   fromOffset)`, which an entry that grows between the two does not survive. A store of your own
   should override it with one conditional delete, and a decorator has to forward it.
+- **`EventStore.readGlobalStream(afterOffset, maxCount, partition)`** reads one partition of the
+  global stream. A `StreamPartition(count, index)` holds whole event streams, spread by a hash of
+  the stream id that never changes, so one reader per partition reads the events in parallel and
+  each still sees the events of a stream in version order. The returned `PartitionPage` says how far
+  the store looked and whether it came to the end. `PostgresEventStore` filters in the database; the
+  default, which `SqliteEventStore` and a store of your own keep, reads every event and filters in
+  Java. A decorator has to forward it.
+- **`PartitionedReadContract`** in `streamrune-test` checks that read on a store of your own, beside
+  `EventStoreContract`.
 
 ### Fixed
 

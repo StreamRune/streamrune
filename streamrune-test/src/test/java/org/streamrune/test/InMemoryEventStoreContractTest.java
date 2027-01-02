@@ -48,4 +48,13 @@ class InMemoryEventStoreContractTest extends EventStoreContract {
       return InMemoryEventStoreContractTest.this.reopen(store, setup);
     }
   }
+
+  /** {@link PartitionedReadContract} on the same store. */
+  @Nested
+  class PartitionedRead extends PartitionedReadContract {
+    @Override
+    protected EventStore newStore(EventStoreContract.Setup setup) {
+      return InMemoryEventStoreContractTest.this.newStore(setup);
+    }
+  }
 }

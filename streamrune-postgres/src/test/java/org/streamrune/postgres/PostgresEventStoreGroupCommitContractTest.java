@@ -21,6 +21,7 @@ import org.streamrune.core.types.SubjectId;
 import org.streamrune.core.types.Version;
 import org.streamrune.test.EventStoreContract;
 import org.streamrune.test.EventStoreValueContract;
+import org.streamrune.test.PartitionedReadContract;
 import org.streamrune.test.StorageFailure;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
@@ -200,6 +201,15 @@ class PostgresEventStoreGroupCommitContractTest extends EventStoreContract {
     @Override
     protected EventStore reopen(EventStore store, Setup setup) {
       return PostgresEventStoreGroupCommitContractTest.this.reopen(store, setup);
+    }
+  }
+
+  /** {@link PartitionedReadContract} on the same store. */
+  @Nested
+  class PartitionedRead extends PartitionedReadContract {
+    @Override
+    protected EventStore newStore(EventStoreContract.Setup setup) {
+      return PostgresEventStoreGroupCommitContractTest.this.newStore(setup);
     }
   }
 }
