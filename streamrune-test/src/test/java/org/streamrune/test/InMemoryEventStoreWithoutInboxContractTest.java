@@ -52,4 +52,13 @@ class InMemoryEventStoreWithoutInboxContractTest extends EventStoreContract {
       return InMemoryEventStoreWithoutInboxContractTest.this.supportsIdempotentAppend();
     }
   }
+
+  /** {@link PartitionedReadContract} on the same store. */
+  @Nested
+  class PartitionedRead extends PartitionedReadContract {
+    @Override
+    protected EventStore newStore(EventStoreContract.Setup setup) {
+      return InMemoryEventStoreWithoutInboxContractTest.this.newStore(setup);
+    }
+  }
 }

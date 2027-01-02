@@ -170,6 +170,11 @@ Gradle provisions the Java 25 toolchain; running Gradle itself needs JDK 17 or n
   and counted against the class files). The checker is `gradle/api-check/ApiSurfaceCheck.java`;
   `testApiSurfaceCheck`, part of `check` and `quickCheck`, runs `ApiSurfaceCheckTest.java` beside
   it on compiled fixtures.
+- **Code compiled against the last release keeps running.** `verifyBinaryCompatibility`, part of
+  `check` in the modules `binaryCheckedModules` lists in the root build script, compares the
+  module's jar with the released one and fails on a member a caller cannot link to, and on a
+  method without a body added to an interface. The released version is the newest one `CHANGELOG.md`
+  lists. The report is `build/reports/binary-compatibility.html` of the module.
 - **Twin backends.** `streamrune-postgres` and `streamrune-sqlite`, and their crypto modules,
   implement the same stores. The stores' backend-neutral logic lives once in
   `org.streamrune.runtime.jdbc` of `streamrune-runtime`: the event read path (`EventReadPath`) and

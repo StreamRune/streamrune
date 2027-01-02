@@ -30,6 +30,8 @@ import org.streamrune.core.backend.AppendMode;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEventMapper;
+import org.streamrune.core.projection.PartitionPage;
+import org.streamrune.core.projection.StreamPartition;
 import org.streamrune.core.saga.SagaForwardFencedException;
 import org.streamrune.core.saga.SagaOrigin;
 import org.streamrune.core.tracing.SpanLink;
@@ -317,6 +319,36 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
       "SELECT global_offset, aggregate_type, aggregate_id, version, event_type, payload, metadata,"
           + " schema_version FROM event_stream WHERE global_offset > ? "
           + "ORDER BY global_offset LIMIT ?";
+
+  /**
+   * {@link StreamPartition#bucketOf} of a row's stream. {@code %} binds tighter than {@code &}, so
+   * the outer parentheses belong to the expression.
+   */
+  static final String STREAM_BUCKET =
+      "(('x' || encode(substr(sha256(convert_to(aggregate_type || ':' || aggregate_id, 'UTF8')),"
+          + " 1, 4), 'hex'))::bit(32)::int & 2147483647)";
+
+  // One statement, so one snapshot: the head it bounds the scan with and the rows it returns are
+  // of the same moment, and a committed offset implies every lower one is committed. Parameters:
+  // the end of the window, the checkpoint, the count, the index, the limit. Always returns a row,
+  // with null event columns when the range holds no event of the partition.
+  static final String READ_GLOBAL_PARTITION =
+      "WITH head AS (SELECT COALESCE(max(global_offset), 0) AS top FROM event_stream),"
+          + " bound AS (SELECT top, LEAST(top, ?) AS upto FROM head)"
+          + " SELECT bound.top, bound.upto, e.* FROM bound LEFT JOIN LATERAL ("
+          + "SELECT global_offset, aggregate_type, aggregate_id, version, event_type, payload,"
+          + " metadata, schema_version FROM event_stream"
+          + " WHERE global_offset > ? AND global_offset <= bound.upto AND "
+          + STREAM_BUCKET
+          + " % ? = ? ORDER BY global_offset LIMIT ?) e ON true ORDER BY e.global_offset";
+
+  // The offsets one partitioned read scans, as a multiple of those that hold maxCount events of
+  // the partition when the streams are spread evenly. It bounds the time of one statement.
+  private static final int PARTITION_WINDOW_FACTOR = 4;
+
+  // The most offsets one partitioned read scans. A reader that met the statement timeout would scan
+  // the same window again, so a large maxCount must not widen it without limit.
+  private static final long MAX_PARTITION_WINDOW = 1_000_000;
 
   // Writes only while the row still has the purge generation the command's load saw. The purge
   // (PostgresSnapshotStorePurger) upserts the same primary key, so the unique index serializes the
@@ -1423,6 +1455,65 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
     }
     // Deserialize (and decrypt, if any field is @Encrypted) AFTER the connection is released.
     return readPath.readEvents(rawRows, "GLOBAL", started);
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>The database filters the partition, so only its events are transferred and decrypted. One
+   * call scans at most {@code 4 * maxCount * count} offsets, and never more than a million, after
+   * {@code afterOffset} and nothing above the highest committed offset. Every offset below a
+   * committed one is settled (see {@link #lastGlobalOffset()}), so no event becomes readable at or
+   * below {@code scannedTo} later. An offset that no row holds does not end a page: between the
+   * events of a partition most offsets are those of other partitions.
+   */
+  @Override
+  public PartitionPage readGlobalStream(
+      GlobalOffset afterOffset, int maxCount, StreamPartition partition) {
+    Objects.requireNonNull(afterOffset, "afterOffset is required");
+    Objects.requireNonNull(partition, "partition is required");
+    EventReadPath.requireMaxCount(maxCount);
+    if (maxCount == 0) {
+      return new PartitionPage(List.of(), afterOffset, false);
+    }
+    long after = afterOffset.value();
+    long window =
+        Math.min(
+            (long) PARTITION_WINDOW_FACTOR * maxCount * partition.count(), MAX_PARTITION_WINDOW);
+    long windowEnd = after > Long.MAX_VALUE - window ? Long.MAX_VALUE : after + window;
+    Instant started = traced ? Instant.now() : null;
+    List<RawEventRow> rawRows = new ArrayList<>();
+    long scannedTo;
+    boolean drained;
+    try (var conn = Connections.borrow(dataSource);
+        var ps = conn.prepareStatement(READ_GLOBAL_PARTITION)) {
+      statementTimeout.applyTo(ps);
+      ps.setLong(1, windowEnd);
+      ps.setLong(2, after);
+      ps.setInt(3, partition.count());
+      ps.setInt(4, partition.index());
+      ps.setInt(5, maxCount);
+      try (var rs = ps.executeQuery()) {
+        rs.next();
+        long top = rs.getLong("top");
+        long upto = rs.getLong("upto");
+        rs.getLong("global_offset");
+        if (!rs.wasNull()) {
+          do {
+            rawRows.add(EventReadPath.readRawRow(rs));
+          } while (rs.next());
+        }
+        boolean full = rawRows.size() == maxCount;
+        scannedTo = full ? rawRows.getLast().globalOffset() : Math.max(after, upto);
+        drained = !full && upto == top;
+      }
+    } catch (SQLException e) {
+      throw new EventStoreException(
+          "Failed to read " + partition + " of the global stream from offset: " + afterOffset, e);
+    }
+    // Deserialize (and decrypt, if any field is @Encrypted) AFTER the connection is released.
+    return new PartitionPage(
+        readPath.readEvents(rawRows, "GLOBAL", started), GlobalOffset.of(scannedTo), drained);
   }
 
   private static final String LAST_GLOBAL_OFFSET =

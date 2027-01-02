@@ -2,6 +2,8 @@ package org.streamrune.core;
 
 import java.util.List;
 import java.util.Objects;
+import org.streamrune.core.projection.PartitionPage;
+import org.streamrune.core.projection.StreamPartition;
 import org.streamrune.core.saga.SagaForwardFencedException;
 import org.streamrune.core.saga.SagaOrigin;
 import org.streamrune.core.types.GlobalOffset;
@@ -99,11 +101,12 @@ import org.streamrune.core.types.Version;
  *
  * <p>A store that wraps another one (to observe, meter or fail its calls) forwards to the wrapped
  * store every method of this interface, the {@code default} methods included. The defaults of
- * {@code load(StreamId, int)}, {@code saveSnapshot}, {@code lastGlobalOffset()} and the two {@code
- * appendWithKey} methods do not reach the wrapped store's own implementation, and the default of
- * {@link #sagaFenceStorageIdentity()}, a wiring probe, reports a store that cannot fence a saga's
- * forward command: a command bus built over such a decorator is refused by a {@code SagaRunner}
- * whose forward fence is on. A decorator calls the wrapped store on the calling thread.
+ * {@code load(StreamId, int)}, {@code saveSnapshot}, {@code lastGlobalOffset()}, the {@code
+ * readGlobalStream} of one partition and the two {@code appendWithKey} methods do not reach the
+ * wrapped store's own implementation, and the default of {@link #sagaFenceStorageIdentity()}, a
+ * wiring probe, reports a store that cannot fence a saga's forward command: a command bus built
+ * over such a decorator is refused by a {@code SagaRunner} whose forward fence is on. A decorator
+ * calls the wrapped store on the calling thread.
  *
  * <p>{@code FaultInjectingEventStore} in {@code streamrune-test} forwards all of them and injects
  * faults. A new method added to this interface comes with a {@code default}; a decorator forwards
@@ -554,6 +557,47 @@ public interface EventStore {
    * @throws IllegalArgumentException if {@code maxCount} is negative
    */
   List<EventEnvelope> readGlobalStream(GlobalOffset afterOffset, int maxCount);
+
+  /**
+   * Reads the events of one partition of the global stream after the given offset, in the order of
+   * the global stream. Each event is read as Read path in the class javadoc describes.
+   *
+   * <p><b>Contract: nothing of the partition is missing up to {@code scannedTo}.</b> The page holds
+   * every event of the partition with an offset in ({@code afterOffset}, {@code scannedTo}], and
+   * none becomes readable there later. {@code scannedTo} is never before {@code afterOffset}. A
+   * reader that keeps it as its checkpoint and reads on after it misses no event of the partition.
+   *
+   * <p><b>An empty or a short page is not the end.</b> A store may look at a bounded part of the
+   * stream in one call, and that part can hold few events of the partition or none. Only a page
+   * that is {@link PartitionPage#drained() drained} says that the call came to the end of the
+   * stream; a page that is not drained has {@code scannedTo} after {@code afterOffset}, unless
+   * {@code maxCount} is {@code 0}: such a call reads nothing and returns an empty page at {@code
+   * afterOffset} that is not drained.
+   *
+   * <p>The default implementation reads at most {@code maxCount} events with {@link
+   * #readGlobalStream(GlobalOffset, int)} and returns those of the partition. Each reader of a
+   * partition then reads, decrypts and discards the events of all the others; a store that can
+   * filter in its storage overrides it, as {@code PostgresEventStore} does.
+   *
+   * @param afterOffset read events with global_offset strictly greater than this value
+   * @param maxCount maximum number of events to return; {@code 0} returns none
+   * @param partition the partition to read
+   * @return the events of the partition and how far the store looked
+   * @throws IllegalArgumentException if {@code maxCount} is negative
+   */
+  default PartitionPage readGlobalStream(
+      GlobalOffset afterOffset, int maxCount, StreamPartition partition) {
+    Objects.requireNonNull(afterOffset, "afterOffset is required");
+    Objects.requireNonNull(partition, "partition is required");
+    List<EventEnvelope> read = readGlobalStream(afterOffset, maxCount);
+    if (read.isEmpty()) {
+      return new PartitionPage(List.of(), afterOffset, maxCount > 0);
+    }
+    return new PartitionPage(
+        read.stream().filter(event -> partition.contains(event.streamId())).toList(),
+        read.getLast().globalOffset(),
+        false);
+  }
 
   /**
    * Reads events from a specific stream starting after the given version. Each event is read as

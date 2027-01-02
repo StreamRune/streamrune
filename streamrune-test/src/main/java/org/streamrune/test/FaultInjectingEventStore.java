@@ -7,6 +7,8 @@ import org.streamrune.core.AggregateHistory;
 import org.streamrune.core.AggregateState;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventStore;
+import org.streamrune.core.projection.PartitionPage;
+import org.streamrune.core.projection.StreamPartition;
 import org.streamrune.core.saga.SagaOrigin;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
@@ -114,6 +116,13 @@ public class FaultInjectingEventStore implements EventStore {
   public List<EventEnvelope> readGlobalStream(GlobalOffset afterOffset, int maxCount) {
     return schedule.call(
         "readGlobalStream", () -> delegate.readGlobalStream(afterOffset, maxCount));
+  }
+
+  @Override
+  public PartitionPage readGlobalStream(
+      GlobalOffset afterOffset, int maxCount, StreamPartition partition) {
+    return schedule.call(
+        "readGlobalStream", () -> delegate.readGlobalStream(afterOffset, maxCount, partition));
   }
 
   @Override

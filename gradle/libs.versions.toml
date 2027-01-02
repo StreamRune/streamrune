@@ -118,6 +118,9 @@ graalvm = "0.10.6"
 versions-plugin = "0.54.0"
 version-catalog-update = "1.1.2"
 
+# Compares the class files of a module with those of a released version (verifyBinaryCompatibility).
+japicmp = "1.1.0"
+
 [libraries]
 # Jackson
 jackson-annotations = { module = "com.fasterxml.jackson.core:jackson-annotations", version.ref = "jackson" }
@@ -221,6 +224,9 @@ micronaut-test-junit5 = { module = "io.micronaut.test:micronaut-test-junit5", ve
 # Jakarta
 jakarta-annotation-api = { module = "jakarta.annotation:jakarta.annotation-api", version.ref = "jakarta-annotation" }
 jakarta-servlet-api = { module = "jakarta.servlet:jakarta.servlet-api", version.ref = "jakarta-servlet" }
+
+# Build checks
+japicmp = { module = "com.github.siom79.japicmp:japicmp", version.ref = "japicmp" }
 
 # Other
 snakeyaml = { module = "org.yaml:snakeyaml", version.ref = "snakeyaml" }

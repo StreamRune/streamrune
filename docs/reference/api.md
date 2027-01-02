@@ -54,6 +54,7 @@ building custom projections or subscription runners.
 | `saveSnapshot` (versioned) | `void saveSnapshot(StreamId streamId, Version version, AggregateState state, int snapshotVersion)` | Default: saves at purge generation `0`, for a caller with no load behind the state (a test, a tool); throws `IllegalStateException` on a stream whose snapshot was purged. |
 | `saveSnapshot` (unversioned) | `void saveSnapshot(StreamId streamId, Version version, AggregateState state)` | Default: the versioned save at snapshot schema version `1`. |
 | `readGlobalStream` | `List<EventEnvelope> readGlobalStream(GlobalOffset afterOffset, int maxCount)` | Used by projections and subscriptions to consume the global event log. |
+| `readGlobalStream` (one partition) | `PartitionPage readGlobalStream(GlobalOffset afterOffset, int maxCount, StreamPartition partition)` | Use when several readers share the global event log: partition `index` of `count` holds the same whole streams on every read. Read on after `PartitionPage.scannedTo()`, not after the last event, and stop only on a page that is `drained()`: a page can be empty while the partition has events further on. Default: reads every event and filters in Java; `PostgresEventStore` filters in the database. |
 | `readStream` | `List<EventEnvelope> readStream(StreamId streamId, Version afterVersion, int maxCount)` | Used when replaying a single aggregate stream without loading its snapshot. |
 
 `AppendResult` is a nested record:

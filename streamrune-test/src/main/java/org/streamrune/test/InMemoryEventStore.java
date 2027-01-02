@@ -37,6 +37,8 @@ import org.streamrune.core.UnknownEventTypeException;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.crypto.CryptoMappingException;
 import org.streamrune.core.crypto.CryptoOperationException;
+import org.streamrune.core.projection.PartitionPage;
+import org.streamrune.core.projection.StreamPartition;
 import org.streamrune.core.saga.SagaForwardFencedException;
 import org.streamrune.core.saga.SagaOrigin;
 import org.streamrune.core.tracing.SpanAttributes;
@@ -1415,6 +1417,41 @@ public final class InMemoryEventStore implements EventStore {
         "GLOBAL",
         spanned,
         started);
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>One call looks at the whole stream after {@code afterOffset}: a page is short only at its
+   * end. Only the events of the partition are deserialized.
+   */
+  @Override
+  public PartitionPage readGlobalStream(
+      GlobalOffset afterOffset, int maxCount, StreamPartition partition) {
+    Objects.requireNonNull(afterOffset, "afterOffset is required");
+    Objects.requireNonNull(partition, "partition is required");
+    requireMaxCount(maxCount);
+    if (maxCount == 0) {
+      return new PartitionPage(List.of(), afterOffset, false);
+    }
+    boolean spanned = traced();
+    Instant started = spanned ? Instant.now() : null;
+    List<StoredEvent> after =
+        globalStream.stream()
+            .filter(e -> e.globalOffset().value() > afterOffset.value())
+            .sorted(Comparator.comparingLong(e -> e.globalOffset().value()))
+            .toList();
+    List<StoredEvent> page =
+        after.stream().filter(e -> partition.contains(e.streamId())).limit(maxCount).toList();
+    boolean full = page.size() == maxCount;
+    GlobalOffset scannedTo = afterOffset;
+    if (full) {
+      scannedTo = page.getLast().globalOffset();
+    } else if (!after.isEmpty()) {
+      scannedTo = after.getLast().globalOffset();
+    }
+    return new PartitionPage(
+        readEvents(page.stream(), "GLOBAL", spanned, started), scannedTo, !full);
   }
 
   @Override

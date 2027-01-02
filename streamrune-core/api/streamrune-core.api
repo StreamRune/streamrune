@@ -309,6 +309,7 @@ public interface org.streamrune.core.EventStore
   public default org.streamrune.core.AggregateHistory load(org.streamrune.core.types.StreamId, int)
   public default org.streamrune.core.EventStore$IdempotentAppendResult appendWithKey(org.streamrune.core.types.StreamId, java.util.List<org.streamrune.core.EventEnvelope>, org.streamrune.core.types.Version, org.streamrune.core.types.IdempotencyKey, java.lang.String)
   public default org.streamrune.core.EventStore$IdempotentAppendResult appendWithKey(org.streamrune.core.types.StreamId, java.util.List<org.streamrune.core.EventEnvelope>, org.streamrune.core.types.Version, org.streamrune.core.types.IdempotencyKey, java.lang.String, org.streamrune.core.saga.SagaOrigin)
+  public default org.streamrune.core.projection.PartitionPage readGlobalStream(org.streamrune.core.types.GlobalOffset, int, org.streamrune.core.projection.StreamPartition)
   public default org.streamrune.core.types.GlobalOffset lastGlobalOffset()
   public default void saveSnapshot(org.streamrune.core.types.StreamId, org.streamrune.core.types.Version, org.streamrune.core.AggregateState)
   public default void saveSnapshot(org.streamrune.core.types.StreamId, org.streamrune.core.types.Version, org.streamrune.core.AggregateState, int)
@@ -1313,6 +1314,15 @@ public interface org.streamrune.core.projection.OffsetStore
   public default void reset(org.streamrune.core.types.ProjectionName)
   public static final java.lang.String SUBSCRIPTION_CHECKPOINT = "subscription_checkpoint"
 
+public final record org.streamrune.core.projection.PartitionPage
+  public <init>(java.util.List<org.streamrune.core.EventEnvelope>, org.streamrune.core.types.GlobalOffset, boolean)
+  public boolean drained()
+  public final boolean equals(java.lang.Object)
+  public final int hashCode()
+  public final java.lang.String toString()
+  public java.util.List<org.streamrune.core.EventEnvelope> events()
+  public org.streamrune.core.types.GlobalOffset scannedTo()
+
 public interface org.streamrune.core.projection.Projection
   public abstract void process(java.util.List<org.streamrune.core.EventEnvelope>)
   public default boolean processDeadLetterReplay(java.util.List<org.streamrune.core.EventEnvelope>, org.streamrune.core.projection.ProjectionRepository)
@@ -1462,6 +1472,17 @@ public interface org.streamrune.core.projection.ReadModelStore
   public default org.streamrune.core.projection.CheckpointTarget checkpointTarget()
   public static final java.lang.String DEFAULT = "default"
   public static org.streamrune.core.projection.ReadModelStore of(java.lang.String, org.streamrune.core.projection.ProjectionRepository, org.streamrune.core.projection.OffsetStore, org.streamrune.core.projection.AtomicBatchProcessor)
+
+public final record org.streamrune.core.projection.StreamPartition
+  public <init>(int, int)
+  public boolean contains(org.streamrune.core.types.StreamId)
+  public final boolean equals(java.lang.Object)
+  public final int hashCode()
+  public final java.lang.String toString()
+  public int count()
+  public int index()
+  public static final int MAX_COUNT = 64
+  public static int bucketOf(org.streamrune.core.types.StreamId)
 
 @Deprecated public final record org.streamrune.core.projection.Window
   public <init>(java.time.Instant, java.time.Instant)
