@@ -499,6 +499,19 @@ final class ProjectionConsumer {
     }
 
     void turn() {
+      try {
+        turnUntilTheEnd();
+      } catch (RunInterruptedError _) {
+        // The flag is set, as after an interrupt of a wait.
+      }
+      if (run.isRunning() && phase != Phase.ERROR && Thread.currentThread().isInterrupted()) {
+        logger.warn(
+            "Projection '{}' ends: its thread was interrupted, and nobody told the runner to stop",
+            LogSanitizer.sanitizeForLog(name.value()));
+      }
+    }
+
+    private void turnUntilTheEnd() {
       if (pacing instanceof Pacing.OnCron) {
         enter(Phase.STANDBY); // it sleeps to its first fire
       }
@@ -522,11 +535,6 @@ final class ProjectionConsumer {
         if (goesOn()) {
           standByWithoutTheLease();
         }
-      }
-      if (run.isRunning() && phase != Phase.ERROR && Thread.currentThread().isInterrupted()) {
-        logger.warn(
-            "Projection '{}' ends: its thread was interrupted, and nobody told the runner to stop",
-            LogSanitizer.sanitizeForLog(name.value()));
       }
     }
 
@@ -987,7 +995,7 @@ final class ProjectionConsumer {
         } catch (SubscriptionStartRefusedException refused) {
           throw logged(refused);
         } catch (Exception e) { // a store or a list in another language throws checked ones too
-          keepInterrupt(e);
+          endIfInterrupted(e);
           if (!run.isRunning() || Thread.currentThread().isInterrupted()) {
             // Cut short by an interrupt, of a stop or without one, from which a read is not held
             // back: no failure worth an ERROR, and no input to the bound of the unreadable pages.
@@ -1233,7 +1241,7 @@ final class ProjectionConsumer {
       if (throwsFailures()) {
         throw listFailed;
       }
-      keepInterrupt(listFailed);
+      endIfInterrupted(listFailed);
       attempt.notBegun("read the events of", listFailed);
       return retryNotBegun(attempt);
     }
@@ -1753,7 +1761,7 @@ final class ProjectionConsumer {
     try {
       return leadership.current(leaseName);
     } catch (Exception lookFailed) {
-      keepInterrupt(lookFailed);
+      endIfInterrupted(lookFailed);
       throw unchecked(lookFailed);
     }
   }
@@ -2156,14 +2164,29 @@ final class ProjectionConsumer {
   }
 
   /**
-   * Sets the flag again that the exception of an interrupt has cleared, on the thread of the run,
-   * which an interrupt ends. Code in another language lets that exception out undeclared. The
-   * thread of a live subscription tries the batch again instead: with the flag set it would end
-   * alone, and the run would wait for batches that never come.
+   * Ends the run when {@code failure} is the exception of an interrupt, which code in another
+   * language lets out undeclared. Whoever asked would take it for an outage and go on: to ask for
+   * the lease, to read, to halt.
+   *
+   * <p>Only on the thread of the run. The one of a live subscription tries the batch again: ended,
+   * it would leave the run waiting for batches that never come.
    */
-  private void keepInterrupt(Exception failure) {
+  private void endIfInterrupted(Exception failure) {
     if (failure instanceof InterruptedException && Thread.currentThread() == loopThread) {
-      Thread.currentThread().interrupt();
+      Thread.currentThread().interrupt(); // cleared when the exception was thrown
+      throw new RunInterruptedError();
+    }
+  }
+
+  /**
+   * Leaves the loop of an interrupted run from wherever it is. An {@code Error}, so that nothing on
+   * the way takes it for a failure of the lease, of a read or of a chunk; {@link Loop#turn} catches
+   * it.
+   */
+  @SuppressWarnings({"serial", "java:S1194"})
+  private static final class RunInterruptedError extends Error {
+    RunInterruptedError() {
+      super("the run was interrupted", null, false, false);
     }
   }
 

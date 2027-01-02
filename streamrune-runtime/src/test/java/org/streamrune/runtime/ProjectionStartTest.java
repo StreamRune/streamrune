@@ -44,10 +44,13 @@ import org.streamrune.core.EventStore;
 import org.streamrune.core.IdGenerator;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.UnknownEventTypeException;
+import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.CheckpointTarget;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.Projection;
 import org.streamrune.core.projection.ProjectionBatching;
+import org.streamrune.core.projection.ProjectionCommitFencedException;
+import org.streamrune.core.projection.ProjectionCommitFencedException.Guard;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.projection.ProjectionOptions;
@@ -1031,6 +1034,115 @@ class ProjectionStartTest {
     assertThat(live).hasValue(0);
   }
 
+  /** Why the run looks at its lease once more after a batch that did not commit. */
+  enum Uncommitted {
+    OVERLAP(new ProjectionCommitFencedException(Guard.OVERLAP, "scripted")),
+    MONOTONIC(new ProjectionCommitFencedException(Guard.MONOTONIC, "scripted")),
+    HALT(new IllegalStateException("scripted")),
+    SKIP(new IllegalStateException("scripted"));
+
+    private final RuntimeException failure;
+
+    Uncommitted(RuntimeException failure) {
+      this.failure = failure;
+    }
+
+    private ProjectionErrorStrategy strategy() {
+      return this == SKIP ? ProjectionErrorStrategy.SKIP : ProjectionErrorStrategy.HALT;
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource
+  void anInterruptedLookAfterAFailedBatch_endsTheRun_withoutAnotherCall(Uncommitted why)
+      throws Exception {
+    append(1);
+    var leadership = new WaitingLeadership();
+    var checkpointReads = new AtomicInteger();
+    var store =
+        new FaultInjectingOffsetStore(offsets) {
+          @Override
+          public GlobalOffset getLastOffset(ProjectionName name) {
+            checkpointReads.incrementAndGet();
+            return super.getLastOffset(name);
+          }
+        };
+    var runner =
+        led(leadership, events)
+            .offsetStore(store)
+            .atomicProcessor(
+                new FencedProcessor(
+                    () -> {
+                      leadership.waitAtTheNextLook();
+                      throw why.failure;
+                    }))
+            .errorStrategy(why.strategy())
+            .errorRetry(1, SHORT)
+            .build();
+    opened.add(runner);
+    Thread run =
+        Thread.ofVirtual().start(() -> runner.run(NAME, projection, AT_LEAST_ONCE_IDEMPOTENT));
+    assertThat(leadership.waiting.await(PATIENCE.toSeconds(), TimeUnit.SECONDS)).isTrue();
+    int looksBefore = leadership.looks.get();
+    int readsBefore = checkpointReads.get();
+
+    run.interrupt();
+
+    assertThat(run.join(PATIENCE)).isTrue();
+    assertThat(runner.state()).isEqualTo(ProjectionState.STOPPED);
+    assertThat(leadership.looks).hasValue(looksBefore);
+    assertThat(checkpointReads).hasValue(readsBefore);
+    assertThat(leadership.resigns).hasValue(1);
+  }
+
+  @Test
+  void anInterruptedLookAtAFire_endsTheScheduledRun_withoutAskingForTheLease() throws Exception {
+    append(1);
+    var leadership = new WaitingLeadership();
+    var pages = new AtomicInteger();
+    var processor = new FencedProcessor(() -> {});
+    var counting =
+        new FaultInjectingEventStore(events) {
+          @Override
+          public List<EventEnvelope> readGlobalStream(GlobalOffset after, int limit) {
+            pages.incrementAndGet();
+            return super.readGlobalStream(after, limit);
+          }
+        };
+    var runner =
+        ScheduledProjectionRunner.builder()
+            .eventStore(counting)
+            .offsetStore(offsets)
+            .atomicProcessor(processor)
+            .leadership(leadership)
+            .register(NAME, projection, EVERY_SECOND, AT_LEAST_ONCE_IDEMPOTENT)
+            .build();
+    opened.add(runner);
+    runner.start();
+    await()
+        .atMost(PATIENCE)
+        .until(
+            () ->
+                processed.size() == 1
+                    && runner.status().get(NAME).state() == ScheduledProjectionState.SLEEPING);
+    leadership.waitAtTheNextLook();
+    assertThat(leadership.waiting.await(PATIENCE.toSeconds(), TimeUnit.SECONDS)).isTrue();
+    int acquiresBefore = leadership.acquires.get();
+    int stampsBefore = processor.stamps.get();
+    int pagesBefore = pages.get();
+
+    leadership.waiter.interrupt();
+
+    await()
+        .atMost(PATIENCE)
+        .until(() -> runner.status().get(NAME).state() == ScheduledProjectionState.STOPPED);
+    await().atMost(PATIENCE).untilAsserted(() -> assertThat(leadership.resigns).hasValue(1));
+    assertThat(stampsBefore).isPositive();
+    assertThat(leadership.acquires).hasValue(acquiresBefore);
+    assertThat(processor.stamps).hasValue(stampsBefore);
+    assertThat(pages).hasValue(pagesBefore);
+  }
+
   /** The thread of the live subscription is none of the run: it tries the batch again. */
   @Test
   void anInterruptedLookBeforeALiveBatch_isTriedAgain() throws Exception {
@@ -1061,9 +1173,44 @@ class ProjectionStartTest {
         .readRetryBackoff(SHORT, SHORT);
   }
 
+  /** Runs {@code beforeABatch} and commits to the test's own store. Counts the stamps. */
+  private final class FencedProcessor implements AtomicBatchProcessor {
+    final AtomicInteger stamps = new AtomicInteger();
+    private final Runnable beforeABatch;
+
+    FencedProcessor(Runnable beforeABatch) {
+      this.beforeABatch = beforeABatch;
+    }
+
+    @Override
+    public void executeAtomically(
+        ProjectionName name,
+        List<EventEnvelope> batch,
+        GlobalOffset newOffset,
+        long epoch,
+        ProjectionUpdater updater,
+        OffsetStore checkpoints) {
+      beforeABatch.run();
+      offsets.executeAtomically(name, batch, newOffset, epoch, updater, checkpoints);
+    }
+
+    @Override
+    public boolean fencesCheckpoint() {
+      return true;
+    }
+
+    @Override
+    public void stampFencingEpoch(ProjectionName name, long epoch) {
+      stamps.incrementAndGet();
+      offsets.stampFencingEpoch(name, epoch);
+    }
+  }
+
   /** Always leads. One look waits until its thread is interrupted, and lets the exception out. */
   private static final class WaitingLeadership implements SubscriptionLeadership {
     final AtomicInteger looks = new AtomicInteger();
+    final AtomicInteger acquires = new AtomicInteger();
+    final AtomicInteger resigns = new AtomicInteger();
     final CountDownLatch waiting = new CountDownLatch(1);
     volatile Thread waiter;
     private volatile int waitingLook;
@@ -1073,6 +1220,10 @@ class ProjectionStartTest {
       waitingLook = number;
     }
 
+    void waitAtTheNextLook() {
+      waitingLook = looks.get() + 1;
+    }
+
     /** The next look of any thread but {@code run} waits. */
     void waitOffThread(Thread run) {
       other = run;
@@ -1080,6 +1231,7 @@ class ProjectionStartTest {
 
     @Override
     public Optional<Lease> tryAcquire(SubscriptionName name) {
+      acquires.incrementAndGet();
       return Optional.of(new Lease(1));
     }
 
@@ -1100,7 +1252,7 @@ class ProjectionStartTest {
 
     @Override
     public void resign(SubscriptionName name) {
-      // Nobody else waits for it.
+      resigns.incrementAndGet();
     }
 
     @Override
