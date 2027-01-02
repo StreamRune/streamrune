@@ -1,6 +1,16 @@
 # StreamRune
 
-Event sourcing framework for Java.
+StreamRune is a CQRS and event sourcing framework for Java 25. Events are stored in your PostgreSQL
+database or in one SQLite file, so there is no separate event store to run. Business rules are plain
+Java classes that you register in code. It runs on Spring Boot, Quarkus and Micronaut, or in plain
+Java, and includes projections, sagas, a transactional outbox for Kafka and RabbitMQ and GDPR erasure
+by crypto-shredding.
+
+[Website](https://streamrune.com) ·
+[Quick start](https://streamrune.com/docs/quick-start/) ·
+[Concepts](https://streamrune.com/docs/concepts/) ·
+[Guides](https://streamrune.com/guides/) ·
+[Demo application](https://github.com/StreamRune/streamrune-ecommerce-demo)
 
 ## Status
 
