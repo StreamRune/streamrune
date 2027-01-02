@@ -3,6 +3,7 @@ package org.streamrune.runtime;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -10,7 +11,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventStore;
@@ -71,13 +71,8 @@ public final class MultiProjectionRunner implements AutoCloseable {
   private final ConcurrentHashMap<ProjectionName, ContinuousProjectionRunner> runners =
       new ConcurrentHashMap<>();
   private final ConcurrentHashMap<ProjectionName, Thread> threads = new ConcurrentHashMap<>();
-  private final AtomicBoolean started = new AtomicBoolean(false);
-  // Makes reset() and start()'s claim mutually exclusive: reset() holds it for its whole rewind
-  // (checking that the runner is not started inside it), start() claims `started` inside it. The
-  // `started` flag alone cannot serve as reset's claim, because stop() clears it unconditionally
-  // once every thread has exited: a stop() landing during a reset would release the claim, let a
-  // start() through, and the reset's own release would then clear a running runner's flag.
-  private final Object resetLock = new Object();
+  private final ProjectionRunnerLifecycle lifecycle =
+      new ProjectionRunnerLifecycle(RUNNER_NAME, logger);
 
   MultiProjectionRunner(
       List<ProjectionRegistration> registrations,
@@ -148,13 +143,10 @@ public final class MultiProjectionRunner implements AutoCloseable {
    * @throws IllegalStateException if already started
    */
   public void start() {
-    // A reset in progress finishes before the claim: start() waits for it rather than racing it.
-    synchronized (resetLock) {
-      if (!started.compareAndSet(false, true)) {
-        throw new IllegalStateException("MultiProjectionRunner already started");
-      }
-    }
+    lifecycle.start(this::launchAll, this::end);
+  }
 
+  private void launchAll(ProjectionRunnerLifecycle.Start start) {
     // One backlog for all of them: the gauge covers the whole store.
     var deadLetterBacklog = new DeadLetterBacklog(deadLetterStore);
     for (var reg : registrations) {
@@ -196,12 +188,10 @@ public final class MultiProjectionRunner implements AutoCloseable {
       }
       var runner = builder.build();
 
-      runners.put(reg.name(), runner);
-
       Thread thread =
           Thread.ofVirtual()
               .name("projection-" + reg.name().value())
-              .start(
+              .unstarted(
                   () -> {
                     try {
                       runner.run(
@@ -222,7 +212,16 @@ public final class MultiProjectionRunner implements AutoCloseable {
                     }
                   });
 
-      threads.put(reg.name(), thread);
+      boolean admitted =
+          start.admit(
+              () -> {
+                runners.put(reg.name(), runner);
+                threads.put(reg.name(), thread);
+              });
+      if (!admitted) {
+        return;
+      }
+      thread.start();
     }
   }
 
@@ -257,7 +256,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
       throw new IllegalArgumentException(
           "No projection registered as '" + LogSanitizer.sanitizeForLog(name.value()) + "'");
     }
-    ContinuousProjectionRunner runner = started.get() ? runners.get(name) : null;
+    ContinuousProjectionRunner runner = lifecycle.isStarted() ? runners.get(name) : null;
     return runner != null
         ? runner.awaitBegun(name, timeout)
         : AwaitedStart.recorded(checkpoint.start());
@@ -269,29 +268,54 @@ public final class MultiProjectionRunner implements AutoCloseable {
    * is not cut short: the interrupt is held until its commit finishes, as in {@link
    * ContinuousProjectionRunner#close()}.
    *
+   * <p>A stop that meets a {@link #start()} in progress ends the projections it has begun and waits
+   * for the start too, for the same time at most. The start begins no further projection then. When
+   * the wait for it ends first, or the stop comes from inside the start, the start stops the runner
+   * itself when it ends, as a call of this method.
+   *
    * <p>If a thread does not exit within the timeout (e.g. stuck inside a projection), this runner
    * stays in the started state and {@link #start()} keeps throwing {@link IllegalStateException} —
    * restarting would run a duplicate runner against the same projection names, clobbering their
    * offset rows while the old thread is still alive.
    */
   public void stop() {
-    // requestStop() only flips each runner's flag (non-blocking), so all runners are signalled
-    // before any join; runner.close() would interrupt and join serially per runner instead.
-    for (var runner : runners.values()) {
+    lifecycle.stop(this::end);
+  }
+
+  private void end(ProjectionRunnerLifecycle.Start start) {
+    var running = new HashMap<ProjectionName, ContinuousProjectionRunner>();
+    var begun = new HashMap<ProjectionName, Thread>();
+    boolean requested =
+        start.requestStop(
+            () -> {
+              running.putAll(runners);
+              begun.putAll(threads);
+            });
+    if (!requested) {
+      return;
+    }
+    // All runners are signalled before any join: runner.close() would interrupt and join one after
+    // the other instead. requestStop() only flips the runner's flag (non-blocking).
+    for (var runner : running.values()) {
       runner.requestStop();
     }
-    boolean allStopped = true;
-    for (var entry : threads.entrySet()) {
-      Thread thread = entry.getValue();
+    for (var entry : begun.entrySet()) {
       // The interrupt wakes backoff/live-mode sleeps (up to 60s — longer than the stop timeout)
       // so the flag is observed before the join times out. It goes through the runner, which
       // holds it back while the run is in a store write (a batch commit, a resign) and delivers it
       // afterwards; a thread whose run() has not claimed the runner yet is interrupted directly
       // (the stop requested above is held for that run()).
-      ContinuousProjectionRunner runner = runners.get(entry.getKey());
+      ContinuousProjectionRunner runner = running.get(entry.getKey());
       if (runner == null || !runner.interruptRun()) {
-        thread.interrupt();
+        entry.getValue().interrupt();
       }
+    }
+    if (start.isInProgressHere()) {
+      return; // the start waits for the threads when it ends, and releases the runner
+    }
+    boolean allStopped = start.awaitOver(stopTimeoutMs); // a thread can still start before
+    for (var entry : begun.entrySet()) {
+      Thread thread = entry.getValue();
       try {
         thread.join(stopTimeoutMs);
       } catch (InterruptedException _) {
@@ -309,7 +333,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
       }
     }
     if (allStopped) {
-      started.set(false);
+      start.release(() -> {});
     }
   }
 
@@ -351,16 +375,12 @@ public final class MultiProjectionRunner implements AutoCloseable {
       throw new IllegalArgumentException(
           "No projection registered as '" + LogSanitizer.sanitizeForLog(name.value()) + "'");
     }
-    // Held for the whole rewind, so a concurrent start() waits until it is done.
-    synchronized (resetLock) {
-      if (started.get()) {
-        throw new IllegalStateException(
-            "MultiProjectionRunner is started: stop it before resetting '"
-                + LogSanitizer.sanitizeForLog(name.value())
-                + "'");
-      }
-      checkpoint.reset();
-    }
+    lifecycle.whileStopped(
+        checkpoint::reset,
+        RUNNER_NAME
+            + " is started: stop it before resetting '"
+            + LogSanitizer.sanitizeForLog(name.value())
+            + "'");
   }
 
   @Override
